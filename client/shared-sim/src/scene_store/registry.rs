@@ -11,11 +11,12 @@
 #![forbid(unsafe_code)]
 
 pub use super::components::{
-    categories_with_component_specs, component_specs_in_category, decode_component_ref_prop,
-    decode_entity_ref_prop, encode_component_ref_prop, encode_entity_ref_prop, lookup_field_spec,
-    ComponentCategory, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind,
-    ALL_COMPONENT_SPECS, BOX_COLLIDER_COMPONENT_SPEC, BOX_MESH_COMPONENT_SPEC,
-    GRABBABLE_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, LOGIC_COMPONENT_SPEC,
-    LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, MESH_RENDERER_COMPONENT_SPEC,
-    NODE_FIELD_SPECS, OBJECT_ROOT_COMPONENT_SPEC,
+    categories_with_component_specs, component_specs_in_category, component_specs_with_role,
+    decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
+    encode_entity_ref_prop, lookup_field_spec, ColliderAssetView, ComponentCategory, ComponentKind,
+    ComponentRole, ComponentSpec, FieldSpec, FieldValueKind, MaterialAssetView, MeshAssetView,
+    ResolvedRendererView, ALL_COMPONENT_SPECS, BOX_COLLIDER_COMPONENT_SPEC,
+    BOX_MESH_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS,
+    LOGIC_COMPONENT_SPEC, LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS,
+    MESH_RENDERER_COMPONENT_SPEC, NODE_FIELD_SPECS, OBJECT_ROOT_COMPONENT_SPEC,
 };

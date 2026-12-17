@@ -18,6 +18,7 @@ use alchemy_protocol::{
 
 use super::super::PropValue;
 use super::catalog::ComponentKind;
+use super::roles::ComponentRole;
 
 /// Inspector / browser category for [`ComponentSpec`] (s-714 · Resonite-inspired).
 ///
@@ -83,12 +84,41 @@ pub enum FieldValueKind {
     Blake3Hex,
     /// Reference to an EntityId (`0` = unset; S11).
     EntityRef,
-    /// Reference to a ComponentId (`0` = unset; S11).
-    ComponentRef,
+    /// Reference to a ComponentId (`0` = unset; S11 / s-770).
+    ///
+    /// Wire `EditSetField` still quarantines type/length (`u64`) only; `accepts` is enforced
+    /// fail-closed at resolution (`resolve_component_ref_by_role`) and in the Inspector picker.
+    /// `None` permits any role (e.g. `Logic` `SOURCE/TARGET_COMPONENT`).
+    ComponentRef {
+        accepts: Option<ComponentRole>,
+    },
     /// UTF-8 node display name (≤ 64 bytes, no ASCII control characters; S13).
     Utf8Name,
     /// Monotonic trigger pulse counter (`U32`, incremented via Fire button / interact; S15).
     TriggerPulse,
+}
+
+impl FieldValueKind {
+    /// If this field is a `ComponentRef`, return its accepted role filter (`None` = any role).
+    #[inline]
+    pub const fn component_ref_accepts(self) -> Option<Option<ComponentRole>> {
+        match self {
+            Self::ComponentRef { accepts } => Some(accepts),
+            _ => None,
+        }
+    }
+
+    /// True iff this field is a `ComponentRef` that accepts `role`.
+    #[inline]
+    pub const fn accepts_component_role(self, role: ComponentRole) -> bool {
+        match self {
+            Self::ComponentRef { accepts: None } => true,
+            Self::ComponentRef {
+                accepts: Some(expected),
+            } => expected as u8 == role as u8,
+            _ => false,
+        }
+    }
 }
 
 /// Single specification for a sparse property field (node or component).
@@ -126,6 +156,8 @@ impl FieldSpec {
 pub struct ComponentSpec {
     pub kind: ComponentKind,
     pub title: &'static str,
+    /// Functional role used by rendering, physics, and `ComponentRef` resolution (s-770).
+    pub role: ComponentRole,
     /// Legacy 1-level category (kept compatible during s-769 / s-771 migration).
     pub category: ComponentCategory,
     /// Resonite-aligned hierarchical category path (e.g. `&["Assets", "Procedural Meshes"]` · s-769).

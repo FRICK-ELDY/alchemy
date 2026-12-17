@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_f32_prop, decode_f32x4_prop, decode_u32_prop, encode_f32_prop, encode_f32x4_prop,
     encode_u32_prop, validate_non_neg_rgba, ComponentCategory, ComponentSpec, FieldSpec,
@@ -81,6 +82,7 @@ pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Material,
     // Wire discriminant stays `Material`; browser display name is PBS Metallic (s-714).
     title: "PBS Metallic",
+    role: ComponentRole::Material,
     category: ComponentCategory::Assets,
     category_path: &["Assets", "Materials"],
     // s-715: Material no longer owns COMP_MESH_RENDER (MeshRenderer does).

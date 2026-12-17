@@ -14,6 +14,7 @@ mod interaction;
 mod node_fields;
 mod physics;
 mod rendering;
+mod roles;
 mod spec;
 mod world;
 
@@ -22,14 +23,17 @@ mod tests;
 
 pub use assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
 pub use catalog::{
-    categories_with_component_specs, component_specs_in_category, lookup_field_spec, ComponentKind,
-    ALL_COMPONENT_SPECS,
+    categories_with_component_specs, component_specs_in_category, component_specs_with_role,
+    lookup_field_spec, ComponentKind, ALL_COMPONENT_SPECS,
 };
 pub use data::OBJECT_ROOT_COMPONENT_SPEC;
 pub use interaction::GRABBABLE_COMPONENT_SPEC;
 pub use node_fields::NODE_FIELD_SPECS;
 pub use physics::BOX_COLLIDER_COMPONENT_SPEC;
 pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
+pub use roles::{
+    ColliderAssetView, ComponentRole, MaterialAssetView, MeshAssetView, ResolvedRendererView,
+};
 pub use spec::{
     decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
     encode_entity_ref_prop, ComponentCategory, ComponentSpec, FieldSpec, FieldValueKind,

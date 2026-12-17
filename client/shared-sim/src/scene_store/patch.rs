@@ -20,8 +20,8 @@ use crate::ids::LocalSlotId;
 /// is applied at the host/bridge boundary (not yet on the live edit path).
 ///
 /// Guarantees: variants cover Allocate / Free / SetParent / transform / bit
-/// masks / procedural box (roadmap §6). Non-guarantees: SoftLease; drag
-/// volatile stream; Depth Bucket rebuild on SetParent (optional later).
+/// masks / role-projected procedural bounds (roadmap §6 / s-770). Non-guarantees:
+/// SoftLease; drag volatile stream; Depth Bucket rebuild on SetParent (optional later).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimPatch {
     AllocateSlot {
@@ -57,7 +57,9 @@ pub enum SimPatch {
         add: u64,
         remove: u64,
     },
-    SetProceduralBox {
+    /// Role-projected local AABB half-extents + optional corner radius from enabled
+    /// `ComponentRole::Collider` / `ComponentRole::Mesh` components (s-715 / s-770).
+    SetProceduralBounds {
         slot: LocalSlotId,
         half_extents: [f32; 3],
         corner_radius: f32,

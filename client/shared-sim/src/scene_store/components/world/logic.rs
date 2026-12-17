@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_component_ref_prop, decode_entity_ref_prop, decode_f32_prop, decode_u32_prop,
     encode_component_ref_prop, encode_entity_ref_prop, encode_f32_prop, encode_u32_prop,
@@ -83,7 +84,7 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::LOGIC_SOURCE_COMPONENT,
         label: "Src Comp",
-        kind: FieldValueKind::ComponentRef,
+        kind: FieldValueKind::ComponentRef { accepts: None },
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
         wire_encode: encode_component_ref_prop,
@@ -101,7 +102,7 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
         label: "Dst Comp",
-        kind: FieldValueKind::ComponentRef,
+        kind: FieldValueKind::ComponentRef { accepts: None },
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
         wire_encode: encode_component_ref_prop,
@@ -159,6 +160,7 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
 pub static LOGIC_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Logic,
     title: "Logic",
+    role: ComponentRole::Logic,
     category: ComponentCategory::Uncategorized,
     category_path: &["Uncategorized"],
     arena_summary_bit: Some(crate::sim_arena::COMP_LOGIC),

@@ -279,13 +279,14 @@ pub(super) fn push_inspector_fields(
     }
     y += 22.0;
 
-    // 4. Attached component cards from frozen SceneStore (S7)
-    let pick_comp_mode = ref_bind_pending.is_some_and(|p| p.is_component_ref);
+    // 4. Attached component cards from frozen SceneStore (S7 / s-770 role-filtered [Pick])
     for (ci, comp) in frame.scene.entity_components(entity_id).enumerate() {
         let collapsed = collapsed_components.contains(&comp.id);
         let toggle_b = comp_toggle_binding(ci);
         let remove_b = comp_remove_binding(ci);
         let pick_b = comp_pick_ref_binding(ci);
+        let pick_this_comp = ref_bind_pending
+            .is_some_and(|p| p.accepts_component_candidate(comp.kind, comp.attached, comp.enabled));
         // Component header bar
         if y + ROW_H > clip_top && y < clip_bottom {
             let hdr_fill = if hovered_binding == toggle_b {
@@ -293,7 +294,7 @@ pub(super) fn push_inspector_fields(
             } else {
                 CHROME_FILL
             };
-            let right_btns_w = if pick_comp_mode { 72.0 } else { 26.0 };
+            let right_btns_w = if pick_this_comp { 72.0 } else { 26.0 };
             view.push_rect_bound(
                 toggle_b,
                 LayoutRect::new(
@@ -321,7 +322,7 @@ pub(super) fn push_inspector_fields(
                 LayoutRect::new(
                     label_x + 24.0,
                     y + 5.0,
-                    (pane_w - 80.0 - if pick_comp_mode { 46.0 } else { 0.0 }).max(24.0),
+                    (pane_w - 80.0 - if pick_this_comp { 46.0 } else { 0.0 }).max(24.0),
                     16.0,
                 ),
                 LabelText::Static(component_kind_title(comp.kind)),
@@ -329,7 +330,7 @@ pub(super) fn push_inspector_fields(
                 label_scale(16.0),
                 Some(MSDF_ADVANCE_SCALE),
             );
-            if pick_comp_mode {
+            if pick_this_comp {
                 let pick_x = pane_x + pane_w - pad - 68.0;
                 let pick_fill = if hovered_binding == pick_b {
                     CONTROL_HOT
@@ -389,9 +390,9 @@ pub(super) fn push_inspector_fields(
                     field,
                 );
                 match field.kind {
-                    FieldValueKind::EntityRef | FieldValueKind::ComponentRef => {
+                    FieldValueKind::EntityRef | FieldValueKind::ComponentRef { .. } => {
                         let ry = m.start_y;
-                        let is_comp_ref = matches!(field.kind, FieldValueKind::ComponentRef);
+                        let is_comp_ref = matches!(field.kind, FieldValueKind::ComponentRef { .. });
                         let is_pending_this = ref_bind_pending.is_some_and(|p| {
                             p.owner_entity_id == entity_id
                                 && p.component_id == comp.id

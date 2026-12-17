@@ -792,7 +792,7 @@ impl PhysicsWorld {
                         remove,
                     }
                 }
-                SimPatch::SetProceduralBox {
+                SimPatch::SetProceduralBounds {
                     slot,
                     half_extents,
                     corner_radius,
@@ -800,7 +800,7 @@ impl PhysicsWorld {
                     let Some(&h) = self.entity_rows.get(&slot) else {
                         continue;
                     };
-                    SimPatch::SetProceduralBox {
+                    SimPatch::SetProceduralBounds {
                         slot: h.row_id,
                         half_extents,
                         corner_radius,

@@ -78,7 +78,7 @@ impl LiveEditLedger {
     /// Apply quarantined AttachComponent into scene_store (S5 / s-715).
     ///
     /// Uses [`SceneStore::apply`] so summary-bit kinds enqueue `SimPatch::SetAttachedBits`
-    /// / `SetEnabledBits` / `SetProceduralBox` for Arena + host cuboid sync.
+    /// / `SetEnabledBits` / `SetProceduralBounds` for Arena + host cuboid sync.
     pub fn apply_attach_component(
         &mut self,
         entity_id: u32,

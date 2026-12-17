@@ -1221,3 +1221,363 @@ fn s717_parent_create_requires_selection() {
     assert!(!consumed);
     assert!(act.is_none());
 }
+
+#[test]
+fn s770_component_ref_picker_filters_by_role_and_blocks_wrong_role_assignment() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    let mut lamport = 1u64;
+    let mut next_ts = || {
+        let t = OpTimestamp::new(lamport, 1);
+        lamport += 1;
+        t
+    };
+
+    // Entity 10: render slot with MeshRenderer.
+    // Entity 20: mixed asset slot with BoxMesh(ci=0, id=101), Material(ci=1, id=102),
+    //            BoxCollider(ci=2, id=103), Light(ci=3, id=104).
+    // Entity 30: material-only slot with Material(id=201) (for 3D laser wrong-role test).
+    // Entity 40: logic slot with Logic(id=301) (for unconstrained `accepts: None` check).
+    for eid in [10u32, 20, 30, 40] {
+        assert!(store.seed_node(eid, None));
+    }
+    for (eid, cid, kind) in [
+        (10u32, 100u64, ComponentKind::MeshRenderer),
+        (20, 101, ComponentKind::BoxMesh),
+        (20, 102, ComponentKind::Material),
+        (20, 103, ComponentKind::BoxCollider),
+        (20, 104, ComponentKind::Light),
+        (30, 201, ComponentKind::Material),
+        (40, 301, ComponentKind::Logic),
+    ] {
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: cid,
+                owner: eid,
+                kind,
+            })
+            .is_success());
+    }
+
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    let mr_spec = ComponentSpec::lookup(ComponentKind::MeshRenderer);
+    let mesh_fi = mr_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MESH)
+        .expect("MeshRenderer.Mesh field") as u16;
+    let mat_fi = mr_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MATERIAL)
+        .expect("MeshRenderer.Material field") as u16;
+
+    // 1) Start bind on MeshRenderer.Mesh (`accepts: Some(ComponentRole::Mesh)`).
+    let (consumed, act) = state.handle_click_with_frame(
+        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && act.is_none());
+    assert!(state.is_ref_bind_pending());
+
+    // 3D laser click on Material-only Entity 30 must NOT bind wrong role and keeps bind pending.
+    assert_eq!(state.try_complete_world_ref_bind(30, &frame), None);
+    assert!(
+        state.is_ref_bind_pending(),
+        "wrong-role world pick must keep bind pending"
+    );
+
+    // Switch Inspector to mixed Entity 20 via select_entity (keeps ComponentRef bind pending).
+    // Collapse all 4 component cards so every header sits inside the visible clip rect (no false
+    // negative from vertical scroll clipping when asserting [Pick] absence on slots 1..=3).
+    state.select_entity(20, &epoch);
+    state.collapsed_components.extend([101u64, 102, 103, 104]);
+    assert!(state.is_ref_bind_pending());
+
+    // Pack Inspector UI: only ci=0 (BoxMesh) should expose [Pick]; ci=1..=3 must NOT.
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(
+        prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
+        "BoxMesh (ComponentRole::Mesh) must expose [Pick] for MeshRenderer.Mesh"
+    );
+    for disallowed_ci in [1usize, 2, 3] {
+        assert!(
+            !prims
+                .iter()
+                .any(|p| p.binding_id == comp_pick_ref_binding(disallowed_ci)),
+            "disallowed component slot {disallowed_ci} must not expose [Pick] for MeshRenderer.Mesh"
+        );
+        // Even a direct click on a disallowed pick binding must fail closed and keep bind pending.
+        let (c, a) = state.handle_click_with_frame(
+            comp_pick_ref_binding(disallowed_ci),
+            &frame,
+            &pending,
+            &epoch,
+        );
+        assert!(
+            !c && a.is_none(),
+            "direct click on wrong-role slot {disallowed_ci} must be rejected"
+        );
+        assert!(state.is_ref_bind_pending());
+    }
+
+    // Valid pick on ci=0 (BoxMesh id=101) completes the bind.
+    let (consumed, act) =
+        state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
+    assert!(consumed);
+    assert_eq!(
+        act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 100,
+            field_id: edit_field_id::MESH_RENDERER_MESH,
+            value: PropValue::ComponentRef(101),
+        })
+    );
+    assert!(!state.is_ref_bind_pending());
+
+    // 2) Start bind on MeshRenderer.Material (`accepts: Some(ComponentRole::Material)`).
+    state.select_entity(10, &epoch);
+    let (consumed, _) = state.handle_click_with_frame(
+        comp_field_binding(0, mat_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && state.is_ref_bind_pending());
+    // 3D laser click on mixed Entity 20 picks Material(102), NOT BoxMesh(101).
+    let act_mat = state.try_complete_world_ref_bind(20, &frame);
+    assert_eq!(
+        act_mat,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 100,
+            field_id: edit_field_id::MESH_RENDERER_MATERIAL,
+            value: PropValue::ComponentRef(102),
+        })
+    );
+    assert!(!state.is_ref_bind_pending());
+
+    // 3) Logic Dst Comp (`accepts: None`) continues to expose [Pick] on all component roles.
+    let logic_spec = ComponentSpec::lookup(ComponentKind::Logic);
+    let dst_fi = logic_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
+        .expect("Logic.Dst Comp field") as u16;
+    state.select_entity(40, &epoch);
+    let (consumed, _) = state.handle_click_with_frame(
+        comp_field_binding(0, dst_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && state.is_ref_bind_pending());
+    state.select_entity(20, &epoch);
+    state.collapsed_components.extend([101u64, 102, 103, 104]);
+    headers.clear();
+    prims.clear();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    for ci in 0..4 {
+        assert!(
+            prims
+                .iter()
+                .any(|p| p.binding_id == comp_pick_ref_binding(ci)),
+            "unconstrained Logic ComponentRef must expose [Pick] on component slot {ci}"
+        );
+    }
+}
+
+/// s-770 (review hardening): ComponentRef picker rejects disabled components (3D pick, `[Pick]`
+/// hidden, direct click), trashed owners on `COMP_HEADER_PICK_REF`, and mismatched
+/// `RefBindPending { field_id, target }`.
+#[test]
+fn s770_component_ref_picker_rejects_disabled_trashed_and_mismatched_target() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentRole, ComponentSpec, CrdtOp, OpTimestamp};
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    let mut lamport = 1u64;
+    let mut next_ts = || {
+        let t = OpTimestamp::new(lamport, 1);
+        lamport += 1;
+        t
+    };
+
+    for eid in [10u32, 20, 30] {
+        assert!(store.seed_node(eid, None));
+    }
+    // Entity 10: MeshRenderer(100) + Logic(101)
+    for (eid, cid, kind) in [
+        (10u32, 100u64, ComponentKind::MeshRenderer),
+        (10, 101, ComponentKind::Logic),
+        (20, 200, ComponentKind::BoxMesh),
+        (20, 201, ComponentKind::Light),
+        (30, 300, ComponentKind::BoxMesh),
+    ] {
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: cid,
+                owner: eid,
+                kind,
+            })
+            .is_success());
+    }
+    // Disable both components on Entity 20.
+    for cid in [200u64, 201] {
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentEnabled {
+                ts: next_ts(),
+                component_id: cid,
+                enabled: false,
+            })
+            .is_success());
+    }
+    // Trash Entity 30 (its BoxMesh(300) remains enabled on a trashed owner).
+    store
+        .move_to_trash_sparse(30, next_ts())
+        .expect("trash entity 30");
+
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    let mr_spec = ComponentSpec::lookup(ComponentKind::MeshRenderer);
+    let mesh_fi = mr_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MESH)
+        .expect("MeshRenderer.Mesh") as u16;
+    let logic_spec = ComponentSpec::lookup(ComponentKind::Logic);
+    let dst_fi = logic_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
+        .expect("Logic.Dst") as u16;
+
+    // 1) Constrained Mesh bind: disabled BoxMesh(200) must be rejected on 3D pick, hidden in UI,
+    // and rejected on direct COMP_HEADER_PICK_REF click.
+    let (consumed, _) = state.handle_click_with_frame(
+        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && state.is_ref_bind_pending());
+    assert_eq!(state.try_complete_world_ref_bind(20, &frame), None);
+    assert!(state.is_ref_bind_pending());
+
+    state.select_entity(20, &epoch);
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(
+        !prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
+        "disabled BoxMesh must not expose [Pick]"
+    );
+    let (c, a) = state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
+    assert!(!c && a.is_none());
+    assert!(state.is_ref_bind_pending());
+
+    // 2) Trashed entity 30: direct COMP_HEADER_PICK_REF click must fail closed.
+    state.selected_entity_id = Some(30);
+    let (c, a) = state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
+    assert!(
+        !c && a.is_none(),
+        "trashed owner must reject COMP_HEADER_PICK_REF"
+    );
+    assert!(state.is_ref_bind_pending());
+
+    // 3) Unconstrained Logic ComponentRef intentionally allows binding an initially-OFF Light(201)
+    //    so S15 gimmicks can toggle it on via pulse.
+    state.ref_bind_pending = None;
+    state.select_entity(10, &epoch);
+    let (consumed, _) = state.handle_click_with_frame(
+        comp_field_binding(1, dst_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && state.is_ref_bind_pending());
+    assert_eq!(
+        state.try_complete_world_ref_bind(20, &frame),
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
+            value: alchemy_shared_sim::PropValue::ComponentRef(201),
+        })
+    );
+
+    // 4) Mismatched RefBindPending (field_id=MESH_RENDERER_MESH vs target=accepts:None) fails closed.
+    let mismatched = RefBindPending {
+        owner_entity_id: 10,
+        component_id: 100,
+        field_id: edit_field_id::MESH_RENDERER_MESH,
+        target: RefBindTarget::Component { accepts: None },
+    };
+    assert_eq!(mismatched.validated_component_accepts(), None);
+    assert!(!mismatched.accepts_component_candidate(ComponentKind::BoxMesh, true, true));
+    assert!(!mismatched.accepts_component_candidate(ComponentKind::Material, true, true));
+
+    // Also mismatched against wrong role.
+    let wrong_role = RefBindPending {
+        owner_entity_id: 10,
+        component_id: 100,
+        field_id: edit_field_id::MESH_RENDERER_MESH,
+        target: RefBindTarget::Component {
+            accepts: Some(ComponentRole::Material),
+        },
+    };
+    assert_eq!(wrong_role.validated_component_accepts(), None);
+    assert!(!wrong_role.accepts_component_candidate(ComponentKind::Material, true, true));
+    assert!(!wrong_role.accepts_component_candidate(ComponentKind::BoxMesh, true, true));
+}

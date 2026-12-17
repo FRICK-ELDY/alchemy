@@ -1,0 +1,304 @@
+//! Value-type component roles and asset views (DoD / non-trait-object · s-770).
+//!
+//! Guarantees:
+//! - Every registered [`super::catalog::ComponentKind`] maps to exactly one [`ComponentRole`].
+//! - [`MeshAssetView`], [`ColliderAssetView`], [`MaterialAssetView`], and [`ResolvedRendererView`]
+//!   provide zero-allocation value-type projections over Ring 1 components so rendering, physics,
+//!   and `SimArena` projection depend on roles rather than concrete kinds like `BoxMesh`/`BoxCollider`.
+//! - [`ColliderAssetView`] stays distinct from [`crate::tape::ColliderShape`] (`#[repr(C, align(16))]`
+//!   Pod Ring 2 layout) and fails closed on non-finite / non-positive extents when converting via
+//!   [`ColliderAssetView::to_tape_collider_shape`] / `From<ColliderAssetView> for ColliderShape`.
+//!
+//! Non-guarantees:
+//! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
+
+use crate::scene_store::ComponentId;
+use crate::tape::ColliderShape;
+
+/// Functional role of a Ring 1 component kind (s-770).
+///
+/// Used for fail-closed `ComponentRef` resolution, Inspector candidate filtering,
+/// and shape/renderer/physics projection without hardcoding concrete kinds.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentRole {
+    /// Procedural or asset mesh provider (e.g. `BoxMesh`, future `SphereMesh`).
+    Mesh = 1,
+    /// Surface shading material provider (e.g. `Material` / `PBS Metallic`).
+    Material = 2,
+    /// Draw binding linking a Mesh and Material (e.g. `MeshRenderer`).
+    Renderer = 3,
+    /// Collision geometry provider (e.g. `BoxCollider`, future `SphereCollider`).
+    Collider = 4,
+    /// Grab / interaction capability provider (e.g. `Grabbable`).
+    Grab = 5,
+    /// Scene lighting source (e.g. `Light`).
+    Light = 6,
+    /// Reactive Dual-AST logic node (e.g. `Logic`).
+    Logic = 7,
+    /// Structural / scope marker (e.g. `ObjectRoot`).
+    Marker = 8,
+}
+
+impl ComponentRole {
+    /// Total number of defined [`ComponentRole`] variants.
+    pub const COUNT: usize = 8;
+
+    /// All defined roles in deterministic order.
+    pub const ALL: &'static [ComponentRole] = &[
+        Self::Mesh,
+        Self::Material,
+        Self::Renderer,
+        Self::Collider,
+        Self::Grab,
+        Self::Light,
+        Self::Logic,
+        Self::Marker,
+    ];
+
+    /// Dense 0-based index (`0..Self::COUNT`), exhaustively covering every variant.
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Mesh => 0,
+            Self::Material => 1,
+            Self::Renderer => 2,
+            Self::Collider => 3,
+            Self::Grab => 4,
+            Self::Light => 5,
+            Self::Logic => 6,
+            Self::Marker => 7,
+        }
+    }
+
+    /// True for spatial object-authoring roles that supersede legacy node `FLAGS` Grab
+    /// (`Mesh` / `Material` / `Renderer` / `Collider` / `Grab` / `Marker`; s-737 / s-770).
+    #[inline]
+    pub const fn is_spatial_authoring(self) -> bool {
+        matches!(
+            self,
+            Self::Mesh
+                | Self::Material
+                | Self::Renderer
+                | Self::Collider
+                | Self::Grab
+                | Self::Marker
+        )
+    }
+}
+
+// Compile-time exhaustiveness guard: adding a new `ComponentRole` variant forces updating
+// `ComponentRole::index` (exhaustive match), `ComponentRole::COUNT`, and `ComponentRole::ALL`.
+const _: () = {
+    assert!(ComponentRole::ALL.len() == ComponentRole::COUNT);
+    let mut seen = [false; ComponentRole::COUNT];
+    let mut i = 0;
+    while i < ComponentRole::ALL.len() {
+        let idx = ComponentRole::ALL[i].index();
+        assert!(idx < ComponentRole::COUNT);
+        assert!(!seen[idx], "duplicate entry in ComponentRole::ALL");
+        seen[idx] = true;
+        i += 1;
+    }
+    let mut j = 0;
+    while j < ComponentRole::COUNT {
+        assert!(seen[j], "missing variant in ComponentRole::ALL");
+        j += 1;
+    }
+};
+
+#[inline]
+fn all_finite_positive_3(v: [f32; 3]) -> bool {
+    v[0].is_finite()
+        && v[0] > 0.0
+        && v[1].is_finite()
+        && v[1] > 0.0
+        && v[2].is_finite()
+        && v[2] > 0.0
+}
+
+/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeshAssetView {
+    /// Axis-aligned procedural box (`BoxMesh`).
+    Box {
+        half_extents: [f32; 3],
+        uv_scale: [f32; 3],
+    },
+}
+
+impl MeshAssetView {
+    /// True iff all geometric parameters are finite and strictly positive.
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Box {
+                half_extents,
+                uv_scale,
+            } => all_finite_positive_3(half_extents) && all_finite_positive_3(uv_scale),
+        }
+    }
+
+    /// Local axis-aligned bounding half-extents `[hx, hy, hz]`.
+    #[inline]
+    pub const fn bounding_half_extents(self) -> [f32; 3] {
+        match self {
+            Self::Box { half_extents, .. } => half_extents,
+        }
+    }
+
+    /// Uniform bounding half-extent (max axis) for legacy uniform cuboid mirrors.
+    ///
+    /// Fails closed to `0.0` when any geometric parameter is non-finite or `<= 0.0`
+    /// (prevents IEEE `f32::max` from hiding a `NaN` or negative axis behind a positive sibling).
+    #[inline]
+    pub fn uniform_half_extent(self) -> f32 {
+        if !self.is_valid() {
+            return 0.0;
+        }
+        let he = self.bounding_half_extents();
+        he[0].max(he[1]).max(he[2])
+    }
+
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes).
+    #[inline]
+    pub const fn corner_radius(self) -> f32 {
+        match self {
+            Self::Box { .. } => 0.0,
+        }
+    }
+}
+
+/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770).
+///
+/// Intentionally distinct from [`ColliderShape`] (`#[repr(C, align(16))]` Pod Ring 2 tape).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColliderAssetView {
+    /// Axis-aligned box collider (`BoxCollider`).
+    Box { half_extents: [f32; 3] },
+}
+
+impl ColliderAssetView {
+    /// True iff all collider extents are finite and strictly positive.
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Box { half_extents } => all_finite_positive_3(half_extents),
+        }
+    }
+
+    /// Local axis-aligned bounding half-extents `[hx, hy, hz]`.
+    #[inline]
+    pub const fn bounding_half_extents(self) -> [f32; 3] {
+        match self {
+            Self::Box { half_extents } => half_extents,
+        }
+    }
+
+    /// Uniform bounding half-extent (max axis) for legacy uniform host `CuboidBoxes`.
+    ///
+    /// Fails closed to `0.0` when any axis is non-finite or `<= 0.0`.
+    #[inline]
+    pub fn uniform_half_extent(self) -> f32 {
+        if !self.is_valid() {
+            return 0.0;
+        }
+        let he = self.bounding_half_extents();
+        he[0].max(he[1]).max(he[2])
+    }
+
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes).
+    #[inline]
+    pub const fn corner_radius(self) -> f32 {
+        match self {
+            Self::Box { .. } => 0.0,
+        }
+    }
+
+    /// Convert into Ring 2 [`ColliderShape`] preserving exact local extents.
+    ///
+    /// Fails closed to [`ColliderShape::default`] (`NONE`) when [`Self::is_valid`] is false.
+    #[inline]
+    pub fn to_tape_collider_shape(self) -> ColliderShape {
+        if !self.is_valid() {
+            return ColliderShape::default();
+        }
+        match self {
+            Self::Box { half_extents } => ColliderShape {
+                shape_type: ColliderShape::BOX,
+                extents: half_extents,
+            },
+        }
+    }
+
+    /// Convert into Ring 2 [`ColliderShape`] using the uniform max-axis cuboid mirror
+    /// required by host `CuboidBoxes` (non-guarantee: anisotropic host CuboidBoxes).
+    ///
+    /// Fails closed to [`ColliderShape::default`] (`NONE`) when [`Self::is_valid`] is false.
+    #[inline]
+    pub fn to_uniform_tape_collider_shape(self) -> ColliderShape {
+        if !self.is_valid() {
+            return ColliderShape::default();
+        }
+        match self {
+            Self::Box { .. } => {
+                let he = self.uniform_half_extent();
+                ColliderShape {
+                    shape_type: ColliderShape::BOX,
+                    extents: [he, he, he],
+                }
+            }
+        }
+    }
+}
+
+impl From<ColliderAssetView> for ColliderShape {
+    #[inline]
+    fn from(view: ColliderAssetView) -> Self {
+        view.to_tape_collider_shape()
+    }
+}
+
+/// Ring 1 value-type view over any enabled [`ComponentRole::Material`] component (s-770).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaterialAssetView {
+    /// PBS / Toon metallic material (`ComponentKind::Material` / `"PBS Metallic"`).
+    PbsMetallic {
+        shader: u32,
+        metallic: f32,
+        roughness: f32,
+        emissive_rgba: [f32; 4],
+    },
+}
+
+impl MaterialAssetView {
+    /// True iff all material parameters satisfy the [`super::super::components`] field-spec bounds.
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::PbsMetallic {
+                shader,
+                metallic,
+                roughness,
+                emissive_rgba,
+            } => {
+                shader <= 1
+                    && metallic.is_finite()
+                    && (0.0..=1.0).contains(&metallic)
+                    && roughness.is_finite()
+                    && (0.04..=1.0).contains(&roughness)
+                    && emissive_rgba.iter().all(|&x| x.is_finite() && x >= 0.0)
+            }
+        }
+    }
+}
+
+/// Resolved draw binding for an enabled [`ComponentRole::Renderer`] component (s-770).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedRendererView {
+    pub renderer_id: ComponentId,
+    pub mesh_id: ComponentId,
+    pub material_id: ComponentId,
+    pub mesh: MeshAssetView,
+    pub material: MaterialAssetView,
+}

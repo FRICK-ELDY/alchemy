@@ -1,12 +1,17 @@
-//! Procedural Box runtime projection helpers (s-715 / s-733 / s-735 / s-737 / design §5 / §8).
+//! Role-based Ring 1 runtime projection helpers (s-715 / s-733 / s-735 / s-737 / s-770).
 //!
-//! Guarantees: ComponentRef resolve — explicit wins across entities when
-//! attached/enabled/correct kind/live owner (s-733); MeshRenderer mesh/material
-//! require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
-//! other kinds keep `0` → min enabled same-entity id; ObjectRoot-subtree
-//! Grabbable+BoxCollider grab gate (s-735; Cuboid/Grab move target =
-//! enclosing ObjectRoot); Material-only `HALF_EXTENT` draw fallback **removed**
-//! (s-737; see [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
+//! Guarantees:
+//! - Role-based `ComponentRef` resolve ([`resolve_component_ref_by_role`]): explicit non-zero
+//!   ref wins across entities when attached, enabled, live owner, and matching `accepts`
+//!   (`Some(role)` = strict role match; `None` = any role for e.g. `Logic`). Missing / detached /
+//!   disabled / wrong role / trashed owner fails closed (`None`, no implicit fallback).
+//! - Value-type views ([`MeshAssetView`] / [`ColliderAssetView`] / [`MaterialAssetView`] /
+//!   [`ResolvedRendererView`]) abstract rendering, physics, and `SimArena` projection over
+//!   [`ComponentRole`] rather than concrete kinds like `BoxMesh` / `BoxCollider`.
+//! - `MeshRenderer` mesh/material require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
+//!   ObjectRoot-subtree `Grab + Collider` grab gate (s-735; move target = enclosing `ObjectRoot`);
+//!   Material-only `HALF_EXTENT` draw fallback **removed** (s-737; [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
+//!
 //! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
 //! (uniform max-axis half-extent mirror); unlimited ancestor Collider scan
 //! outside ObjectRoot; auto-upgrade of Manifest-only cuboids to MeshRenderer.
@@ -14,7 +19,10 @@
 use alchemy_protocol::edit_field_id;
 
 use super::op::PropValue;
-use super::registry::ComponentKind;
+use super::registry::{
+    ColliderAssetView, ComponentKind, ComponentRole, MaterialAssetView, MeshAssetView,
+    ResolvedRendererView,
+};
 use super::store::SceneStore;
 use super::{ComponentId, EntityId};
 
@@ -25,17 +33,64 @@ use super::{ComponentId, EntityId};
 /// `HALF_EXTENT` via [`entity_projected_draw_half_extent`] (not this fallback).
 pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "removed";
 
-/// Resolve `ComponentRef` for Mesh／Material style asset links (s-733 / design §5.2).
+/// Resolve an explicit `ComponentRef` by [`ComponentRole`] (fail-closed · s-770).
 ///
-/// - Non-zero explicit id: attached + enabled + correct `kind` + **live owner** →
-///   resolve even when `rec.owner != owner` (cross-entity asset slots).
-/// - `0`: min enabled attached `ComponentId` of `kind` on **`owner` only**
-///   (still used by BoxMesh／BoxCollider／MeshRenderer-self lookups).
-///   **MeshRenderer mesh／material draw** rejects `0` before calling this
-///   ([`entity_mesh_renderer_draw_half_extent`], s-734).
+/// - `explicit_ref == 0` (unset sentinel) always returns `None` (no implicit fallback;
+///   use [`entity_first_enabled_component_by_role`] when scanning an entity's own components).
+/// - Non-zero `explicit_ref`: resolves iff the target component is attached, enabled,
+///   its owner is live, and `accepts.is_none_or(|r| rec.kind.role() == r)` (cross-entity
+///   asset slots supported). Missing / detached / disabled / wrong role / trashed owner
+///   all return `None`.
+pub fn resolve_component_ref_by_role(
+    store: &SceneStore,
+    accepts: Option<ComponentRole>,
+    explicit_ref: u64,
+) -> Option<ComponentId> {
+    if explicit_ref == 0 {
+        return None;
+    }
+    let rec = store.component(explicit_ref)?;
+    let role_ok = accepts.is_none_or(|role| rec.kind.role() == role);
+    (rec.attached && rec.enabled && store.is_live(rec.owner) && role_ok).then_some(explicit_ref)
+}
+
+/// Resolve an explicit `ComponentRef` by [`ComponentRole`] restricted to `owner` (s-770).
 ///
-/// Missing / detached / disabled / wrong kind / trashed asset owner → `None`
-/// (fail-closed; no silent fallback from a bad explicit id to implicit).
+/// Fails closed on `explicit_ref == 0`, cross-entity owner, wrong role, disabled, detached,
+/// or trashed owner.
+pub fn resolve_same_entity_component_ref_by_role(
+    store: &SceneStore,
+    owner: EntityId,
+    accepts: Option<ComponentRole>,
+    explicit_ref: u64,
+) -> Option<ComponentId> {
+    let id = resolve_component_ref_by_role(store, accepts, explicit_ref)?;
+    let rec = store.component(id)?;
+    (rec.owner == owner).then_some(id)
+}
+
+/// Find the minimum enabled attached `ComponentId` on live `owner` matching `accepts` (s-770).
+///
+/// Distinct from [`resolve_component_ref_by_role`] so explicit `ComponentRef(0)` sentinels
+/// cannot silently fall back to same-entity implicit lookup.
+pub fn entity_first_enabled_component_by_role(
+    store: &SceneStore,
+    owner: EntityId,
+    accepts: Option<ComponentRole>,
+) -> Option<ComponentId> {
+    if !store.is_live(owner) {
+        return None;
+    }
+    store
+        .entity_components(owner)
+        .filter(|c| c.attached && c.enabled && accepts.is_none_or(|role| c.kind.role() == role))
+        .map(|c| c.id)
+        .min()
+}
+
+/// Resolve `ComponentRef` for a specific concrete [`ComponentKind`] (s-733 / design §5.2).
+///
+/// Prefer [`resolve_component_ref_by_role`] for role-abstract asset links.
 pub fn resolve_component_ref(
     store: &SceneStore,
     owner: EntityId,
@@ -47,6 +102,9 @@ pub fn resolve_component_ref(
         return (rec.attached && rec.enabled && rec.kind == kind && store.is_live(rec.owner))
             .then_some(explicit_ref);
     }
+    if !store.is_live(owner) {
+        return None;
+    }
     store
         .entity_components(owner)
         .filter(|c| c.attached && c.enabled && c.kind == kind)
@@ -54,13 +112,7 @@ pub fn resolve_component_ref(
         .min()
 }
 
-/// Resolve `ComponentRef` restricted to the same `owner` (Phase1 / local kinds).
-///
-/// Explicit ref that is missing, detached, disabled, **wrong owner**, or wrong kind
-/// → `None` (fail-closed; no silent fallback to implicit).
-///
-/// Prefer [`resolve_component_ref`] for MeshRenderer mesh/material links that may
-/// point at child asset slots.
+/// Resolve `ComponentRef` restricted to the same `owner` and concrete [`ComponentKind`].
 pub fn resolve_same_entity_component_ref(
     store: &SceneStore,
     owner: EntityId,
@@ -75,12 +127,32 @@ pub fn resolve_same_entity_component_ref(
     (rec.owner == owner).then_some(id)
 }
 
-/// True when `owner` has at least one attached & enabled component of `kind`.
+/// True when `owner` is live and has at least one attached & enabled component of `kind`.
 #[inline]
 pub fn entity_has_enabled_kind(store: &SceneStore, owner: EntityId, kind: ComponentKind) -> bool {
-    store
-        .entity_components(owner)
-        .any(|c| c.attached && c.enabled && c.kind == kind)
+    store.is_live(owner)
+        && store
+            .entity_components(owner)
+            .any(|c| c.attached && c.enabled && c.kind == kind)
+}
+
+/// True when `owner` is live and has at least one attached & enabled component with `role` (s-770).
+#[inline]
+pub fn entity_has_enabled_role(store: &SceneStore, owner: EntityId, role: ComponentRole) -> bool {
+    store.is_live(owner)
+        && store
+            .entity_components(owner)
+            .any(|c| c.attached && c.enabled && c.kind.role() == role)
+}
+
+/// True when `owner` has any enabled spatial object-authoring role (`Mesh` / `Material` /
+/// `Renderer` / `Collider` / `Grab` / `Marker`), suppressing legacy node `FLAGS` Grab (s-737 / s-770).
+#[inline]
+pub fn entity_has_component_authoring_role(store: &SceneStore, owner: EntityId) -> bool {
+    store.is_live(owner)
+        && store
+            .entity_components(owner)
+            .any(|c| c.attached && c.enabled && c.kind.role().is_spatial_authoring())
 }
 
 fn f32x3_size_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option<[f32; 3]> {
@@ -97,28 +169,174 @@ fn f32x3_size_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option
     }
 }
 
+/// Extract a [`MeshAssetView`] from a live, enabled [`ComponentRole::Mesh`] component (s-770).
+pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<MeshAssetView> {
+    let rec = store.component(component_id)?;
+    if !(rec.attached
+        && rec.enabled
+        && store.is_live(rec.owner)
+        && rec.kind.role() == ComponentRole::Mesh)
+    {
+        return None;
+    }
+    match rec.kind {
+        ComponentKind::BoxMesh => {
+            let half_extents = f32x3_size_or_default(
+                store.component_property(component_id, edit_field_id::BOX_MESH_SIZE),
+                [0.5, 0.5, 0.5],
+            )?;
+            let uv_scale = f32x3_size_or_default(
+                store.component_property(component_id, edit_field_id::BOX_MESH_UV_SCALE),
+                [1.0, 1.0, 1.0],
+            )?;
+            Some(MeshAssetView::Box {
+                half_extents,
+                uv_scale,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Extract a [`ColliderAssetView`] from a live, enabled [`ComponentRole::Collider`] component (s-770).
+pub fn collider_asset_view(
+    store: &SceneStore,
+    component_id: ComponentId,
+) -> Option<ColliderAssetView> {
+    let rec = store.component(component_id)?;
+    if !(rec.attached
+        && rec.enabled
+        && store.is_live(rec.owner)
+        && rec.kind.role() == ComponentRole::Collider)
+    {
+        return None;
+    }
+    match rec.kind {
+        ComponentKind::BoxCollider => {
+            let half_extents = f32x3_size_or_default(
+                store.component_property(component_id, edit_field_id::BOX_COLLIDER_SIZE),
+                [0.5, 0.5, 0.5],
+            )?;
+            Some(ColliderAssetView::Box { half_extents })
+        }
+        _ => None,
+    }
+}
+
+/// Extract a [`MaterialAssetView`] from a live, enabled [`ComponentRole::Material`] component (s-770).
+pub fn material_asset_view(
+    store: &SceneStore,
+    component_id: ComponentId,
+) -> Option<MaterialAssetView> {
+    let rec = store.component(component_id)?;
+    if !(rec.attached
+        && rec.enabled
+        && store.is_live(rec.owner)
+        && rec.kind.role() == ComponentRole::Material)
+    {
+        return None;
+    }
+    match rec.kind {
+        ComponentKind::Material => {
+            let shader =
+                match store.component_property(component_id, edit_field_id::MATERIAL_SHADER) {
+                    Some(PropValue::U32(k)) => *k,
+                    None => 0,
+                    Some(_) => return None,
+                };
+            let metallic =
+                match store.component_property(component_id, edit_field_id::MATERIAL_METALLIC) {
+                    Some(PropValue::F32(f)) => *f,
+                    None => 0.0,
+                    Some(_) => return None,
+                };
+            let roughness =
+                match store.component_property(component_id, edit_field_id::MATERIAL_ROUGHNESS) {
+                    Some(PropValue::F32(f)) => *f,
+                    None => 0.5,
+                    Some(_) => return None,
+                };
+            let emissive_rgba = match store
+                .component_property(component_id, edit_field_id::MATERIAL_EMISSIVE_RGBA)
+            {
+                Some(PropValue::F32x4(c)) => *c,
+                None => [0.0, 0.0, 0.0, 0.0],
+                Some(_) => return None,
+            };
+            let view = MaterialAssetView::PbsMetallic {
+                shader,
+                metallic,
+                roughness,
+                emissive_rgba,
+            };
+            view.is_valid().then_some(view)
+        }
+        _ => None,
+    }
+}
+
+/// First enabled [`MeshAssetView`] (min `ComponentId`) owned by `owner` (s-770).
+pub fn entity_mesh_asset_view(store: &SceneStore, owner: EntityId) -> Option<MeshAssetView> {
+    let cid = entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Mesh))?;
+    mesh_asset_view(store, cid)
+}
+
+/// First enabled [`ColliderAssetView`] (min `ComponentId`) owned by `owner` (s-770).
+pub fn entity_collider_asset_view(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<ColliderAssetView> {
+    let cid = entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Collider))?;
+    collider_asset_view(store, cid)
+}
+
+/// First enabled [`MaterialAssetView`] (min `ComponentId`) owned by `owner` (s-770).
+pub fn entity_material_asset_view(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<MaterialAssetView> {
+    let cid = entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Material))?;
+    material_asset_view(store, cid)
+}
+
 /// Local half-extents from an enabled `BoxMesh` on `owner` (FieldSpec default when unset).
 pub fn entity_box_mesh_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
     let cid = resolve_same_entity_component_ref(store, owner, ComponentKind::BoxMesh, 0)?;
-    f32x3_size_or_default(
-        store.component_property(cid, edit_field_id::BOX_MESH_SIZE),
-        [0.5, 0.5, 0.5],
-    )
+    mesh_asset_view(store, cid).map(MeshAssetView::bounding_half_extents)
 }
 
 /// Local half-extents from an enabled `BoxCollider` on `owner` (FieldSpec default when unset).
 pub fn entity_box_collider_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
     let cid = resolve_same_entity_component_ref(store, owner, ComponentKind::BoxCollider, 0)?;
-    f32x3_size_or_default(
-        store.component_property(cid, edit_field_id::BOX_COLLIDER_SIZE),
-        [0.5, 0.5, 0.5],
-    )
+    collider_asset_view(store, cid).map(ColliderAssetView::bounding_half_extents)
 }
 
-/// Prefer BoxCollider Size, else BoxMesh Size (SimPatch / host cuboid mirror).
+/// Role-driven local bounds `(half_extents, corner_radius)`: prefers enabled `Collider`,
+/// else enabled `Mesh` on `owner` (`SimPatch::SetProceduralBounds` projection · s-770).
+pub fn entity_procedural_bounds_projection(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<([f32; 3], f32)> {
+    entity_collider_asset_view(store, owner)
+        .map(|v| (v.bounding_half_extents(), v.corner_radius()))
+        .or_else(|| {
+            entity_mesh_asset_view(store, owner)
+                .map(|v| (v.bounding_half_extents(), v.corner_radius()))
+        })
+}
+
+/// Role-driven local half-extents: prefers enabled `Collider`, else enabled `Mesh` on `owner` (s-770).
+pub fn entity_procedural_bounds_half_extents(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<[f32; 3]> {
+    entity_procedural_bounds_projection(store, owner).map(|(he, _)| he)
+}
+
+/// Compatibility alias for [`entity_procedural_bounds_half_extents`] (prefer role-based name).
+#[inline]
 pub fn entity_procedural_box_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
-    entity_box_collider_half_extents(store, owner)
-        .or_else(|| entity_box_mesh_half_extents(store, owner))
+    entity_procedural_bounds_half_extents(store, owner)
 }
 
 /// Uniform half-extent mirror for legacy `BoxDefs` / host `CuboidBoxes` (max axis).
@@ -127,40 +345,57 @@ pub fn uniform_half_extent(half_extents: [f32; 3]) -> f32 {
     half_extents[0].max(half_extents[1]).max(half_extents[2])
 }
 
-fn mesh_renderer_refs(store: &SceneStore, renderer_id: ComponentId) -> (u64, u64) {
-    let mesh = match store.component_property(renderer_id, edit_field_id::MESH_RENDERER_MESH) {
-        Some(PropValue::ComponentRef(r)) => *r,
-        _ => 0,
-    };
-    let material =
-        match store.component_property(renderer_id, edit_field_id::MESH_RENDERER_MATERIAL) {
-            Some(PropValue::ComponentRef(r)) => *r,
-            _ => 0,
-        };
-    (mesh, material)
+fn renderer_asset_refs(store: &SceneStore, renderer_id: ComponentId) -> Option<(u64, u64)> {
+    let rec = store.component(renderer_id)?;
+    match rec.kind {
+        ComponentKind::MeshRenderer => {
+            let mesh =
+                match store.component_property(renderer_id, edit_field_id::MESH_RENDERER_MESH) {
+                    Some(PropValue::ComponentRef(r)) => *r,
+                    _ => 0,
+                };
+            let material = match store
+                .component_property(renderer_id, edit_field_id::MESH_RENDERER_MATERIAL)
+            {
+                Some(PropValue::ComponentRef(r)) => *r,
+                _ => 0,
+            };
+            Some((mesh, material))
+        }
+        _ => None,
+    }
 }
 
-/// Canonical draw half-extent when an enabled MeshRenderer resolves BoxMesh + Material.
+/// Resolve an enabled [`ComponentRole::Renderer`] on `owner` into [`ResolvedRendererView`] (s-770).
+///
+/// Mesh / Material must be **explicit** non-zero `ComponentRef`s (s-734) whose targets resolve
+/// fail-closed under `ComponentRole::Mesh` and `ComponentRole::Material` respectively.
+pub fn entity_renderer_view(store: &SceneStore, owner: EntityId) -> Option<ResolvedRendererView> {
+    let renderer_id =
+        entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Renderer))?;
+    let (mesh_ref, mat_ref) = renderer_asset_refs(store, renderer_id)?;
+    let mesh_id = resolve_component_ref_by_role(store, Some(ComponentRole::Mesh), mesh_ref)?;
+    let material_id = resolve_component_ref_by_role(store, Some(ComponentRole::Material), mat_ref)?;
+    let mesh = mesh_asset_view(store, mesh_id)?;
+    let material = material_asset_view(store, material_id)?;
+    Some(ResolvedRendererView {
+        renderer_id,
+        mesh_id,
+        material_id,
+        mesh,
+        material,
+    })
+}
+
+/// Canonical draw half-extent when an enabled `Renderer` resolves `Mesh` + `Material` roles.
 ///
 /// Mesh／Material must be **explicit** non-zero `ComponentRef`s (s-734). `0` / unset is
 /// unresolved (= no draw); no same-entity implicit fill. Resolved ids may live on other
-/// entities ([`resolve_component_ref`], s-733).
+/// entities ([`resolve_component_ref_by_role`], s-733 / s-770).
 ///
-/// Returns `None` when MeshRenderer is present but unresolved (no Material-only fallback).
+/// Returns `None` when a `Renderer` is present but unresolved (no Material-only fallback).
 pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
-    let renderer_id =
-        resolve_same_entity_component_ref(store, owner, ComponentKind::MeshRenderer, 0)?;
-    let (mesh_ref, mat_ref) = mesh_renderer_refs(store, renderer_id);
-    if mesh_ref == 0 || mat_ref == 0 {
-        return None;
-    }
-    let mesh_id = resolve_component_ref(store, owner, ComponentKind::BoxMesh, mesh_ref)?;
-    let _mat_id = resolve_component_ref(store, owner, ComponentKind::Material, mat_ref)?;
-    let size = f32x3_size_or_default(
-        store.component_property(mesh_id, edit_field_id::BOX_MESH_SIZE),
-        [0.5, 0.5, 0.5],
-    )?;
-    Some(uniform_half_extent(size))
+    entity_renderer_view(store, owner).map(|view| view.mesh.uniform_half_extent())
 }
 
 /// Material-only legacy draw path — **removed** (s-737).
@@ -174,20 +409,20 @@ pub fn entity_material_only_fallback_half_extent(
     None
 }
 
-/// Draw half-extent: MeshRenderer path first; else node `HALF_EXTENT` when
-/// MeshRenderer is not enabled **and** Material is not enabled (Manifest /
-/// primitive nodes, including intermediate BoxMesh-only slots).
+/// Draw half-extent: `Renderer` role path first; else node `HALF_EXTENT` when
+/// no `Renderer` is enabled **and** no `Material` is enabled (Manifest /
+/// primitive nodes, including intermediate Mesh-only slots).
 ///
-/// s-737 removes **Material-only** draw from `HALF_EXTENT`. Other enabled kinds
-/// (BoxMesh / ObjectRoot / …) do **not** by themselves suppress node
+/// s-737 removes **Material-only** draw from `HALF_EXTENT`. Other enabled roles
+/// (Mesh / Marker / …) do **not** by themselves suppress node
 /// `HALF_EXTENT` draw — Grab FLAGS suppression is a separate, wider gate in
 /// the client `project_render_defs_from_scene_store`.
 pub fn entity_projected_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
-    if entity_has_enabled_kind(store, owner, ComponentKind::MeshRenderer) {
+    if entity_has_enabled_role(store, owner, ComponentRole::Renderer) {
         return entity_mesh_renderer_draw_half_extent(store, owner);
     }
-    // s-737: Material without MeshRenderer is fail-closed (no HALF_EXTENT draw).
-    if entity_has_enabled_kind(store, owner, ComponentKind::Material) {
+    // s-737: Material without Renderer is fail-closed (no HALF_EXTENT draw).
+    if entity_has_enabled_role(store, owner, ComponentRole::Material) {
         return None;
     }
     store.node_half_extent(owner)
@@ -241,68 +476,81 @@ fn object_root_exclusive_entity_ids(store: &SceneStore, root: EntityId) -> Vec<E
     out
 }
 
-/// Uniform half-extent from the first sized `BoxCollider` in an ObjectRoot exclusive
-/// scope (or on `owner` for Phase1). Shared by client hit and host Cuboid Size.
-pub fn entity_object_root_collider_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+/// First enabled [`ColliderAssetView`] with finite positive extent in an ObjectRoot exclusive
+/// scope (or on `owner` for Phase1; s-735 / s-770).
+pub fn entity_object_root_collider_view(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<ColliderAssetView> {
     let scope_root = entity_enclosing_object_root(store, owner).unwrap_or(owner);
     object_root_exclusive_entity_ids(store, scope_root)
         .into_iter()
         .find_map(|eid| {
-            if !entity_has_enabled_kind(store, eid, ComponentKind::BoxCollider) {
-                return None;
-            }
-            entity_procedural_box_half_extents(store, eid)
-                .map(uniform_half_extent)
-                .filter(|he| he.is_finite() && *he > 0.0)
+            let view = entity_collider_asset_view(store, eid)?;
+            let he = view.uniform_half_extent();
+            (he.is_finite() && he > 0.0).then_some(view)
         })
 }
 
-/// Grab gate (s-735 / design §5.2).
+/// Uniform half-extent from the first sized `Collider`-role component in an ObjectRoot exclusive
+/// scope (or on `owner` for Phase1). Shared by client hit and host Cuboid Size.
+pub fn entity_object_root_collider_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    entity_object_root_collider_view(store, owner).map(ColliderAssetView::uniform_half_extent)
+}
+
+/// Grab gate (s-735 / s-770 / design §5.2).
 ///
 /// - With an enclosing `ObjectRoot`: **only the ObjectRoot entity** is grabbable, and
-///   only when its **exclusive** ObjectRoot scope has both enabled `Grabbable` and
-///   enabled `BoxCollider` (nested child ObjectRoots are separate objects).
-/// - Without ObjectRoot (Phase1): same-entity `Grabbable` + `BoxCollider`.
+///   only when its **exclusive** ObjectRoot scope has both an enabled `Grab`-role component
+///   and a valid, sized `Collider`-role component (`entity_collider_asset_view`; nested child
+///   ObjectRoots are separate objects).
+/// - Without ObjectRoot (Phase1): same-entity `Grab` + valid `Collider`.
 pub fn entity_component_grabbable(store: &SceneStore, owner: EntityId) -> bool {
     if let Some(root) = entity_enclosing_object_root(store, owner) {
         if owner != root {
             return false;
         }
-        let mut has_grabbable = false;
+        let mut has_grab = false;
         let mut has_collider = false;
         for eid in object_root_exclusive_entity_ids(store, root) {
-            if !has_grabbable && entity_has_enabled_kind(store, eid, ComponentKind::Grabbable) {
-                has_grabbable = true;
+            if !has_grab && entity_has_enabled_role(store, eid, ComponentRole::Grab) {
+                has_grab = true;
             }
-            if !has_collider && entity_has_enabled_kind(store, eid, ComponentKind::BoxCollider) {
+            if !has_collider && entity_collider_asset_view(store, eid).is_some() {
                 has_collider = true;
             }
-            if has_grabbable && has_collider {
+            if has_grab && has_collider {
                 return true;
             }
         }
         return false;
     }
-    entity_has_enabled_kind(store, owner, ComponentKind::Grabbable)
-        && entity_has_enabled_kind(store, owner, ComponentKind::BoxCollider)
+    entity_has_enabled_role(store, owner, ComponentRole::Grab)
+        && entity_collider_asset_view(store, owner).is_some()
 }
 
-/// Cuboid / Grab **move** target for a collider-bearing entity (s-735).
+/// Cuboid / Grab **move** target for a collider-bearing entity (s-735 / s-770).
 ///
-/// Prefers enclosing ObjectRoot; otherwise the collider owner (Phase1).
+/// Prefers enclosing `ObjectRoot`; otherwise the collider owner (Phase1).
+#[inline]
+pub fn entity_collider_promote_target(store: &SceneStore, collider_owner: EntityId) -> EntityId {
+    entity_enclosing_object_root(store, collider_owner).unwrap_or(collider_owner)
+}
+
+/// Compatibility alias for [`entity_collider_promote_target`].
 #[inline]
 pub fn entity_procedural_box_promote_target(
     store: &SceneStore,
     collider_owner: EntityId,
 ) -> EntityId {
-    entity_enclosing_object_root(store, collider_owner).unwrap_or(collider_owner)
+    entity_collider_promote_target(store, collider_owner)
 }
 
-/// Uniform half-extent for Grab / client hit when `owner` is the Grab move target (s-735).
+/// Uniform half-extent for Grab / client hit when `owner` is the Grab move target (s-735 / s-770).
 ///
-/// Reads Size from an enabled `BoxCollider` in the exclusive ObjectRoot scope (or on
-/// `owner` for Phase1). Independent of MeshRenderer draw projection so ObjectRoot
-/// can carry hit size without a local MeshRenderer.
+/// Reads size from an enabled `Collider`-role component in the exclusive ObjectRoot scope (or on
+/// `owner` for Phase1). Independent of `Renderer` draw projection so `ObjectRoot`
+/// can carry hit size without a local `Renderer`.
 pub fn entity_grab_hit_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
     if !entity_component_grabbable(store, owner) {
         return None;
@@ -637,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_box_mesh_enqueues_set_procedural_box() {
+    fn attach_box_mesh_enqueues_set_procedural_bounds() {
         let mut store = SceneStore::new();
         spawn(&mut store, 10, 1);
         let _ = store.drain_patches();
@@ -645,7 +893,7 @@ mod tests {
         let patches = store.drain_patches();
         assert!(patches.iter().any(|p| matches!(
             p,
-            crate::scene_store::SimPatch::SetProceduralBox {
+            crate::scene_store::SimPatch::SetProceduralBounds {
                 slot: 10,
                 half_extents: [0.5, 0.5, 0.5],
                 ..
@@ -756,5 +1004,415 @@ mod tests {
         );
         assert_eq!(entity_grab_hit_half_extent(&store, 401), Some(0.5));
         assert_eq!(entity_grab_hit_half_extent(&store, 400), None);
+    }
+
+    /// s-770: `resolve_component_ref_by_role`, `resolve_same_entity_component_ref_by_role`,
+    /// and `entity_first_enabled_component_by_role` are fail-closed for `Some(role)`,
+    /// `explicit_ref == 0`, cross-entity same-entity checks, and keep arbitrary-role resolution
+    /// for `None` (Logic `SOURCE/TARGET_COMPONENT`).
+    #[test]
+    fn s770_resolve_component_ref_by_role_fail_closed_and_logic_any_role() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        spawn(&mut store, 20, 2);
+        attach(&mut store, 3, 100, 20, ComponentKind::BoxMesh);
+        attach(&mut store, 4, 200, 20, ComponentKind::Material);
+        attach(&mut store, 5, 300, 20, ComponentKind::BoxCollider);
+        attach(&mut store, 6, 400, 20, ComponentKind::Light);
+        attach(&mut store, 7, 500, 10, ComponentKind::BoxMesh);
+
+        // Matching role resolves across entities.
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Mesh), 100),
+            Some(100)
+        );
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Material), 200),
+            Some(200)
+        );
+        // explicit_ref == 0 is always None (no implicit fallback).
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Mesh), 0),
+            None
+        );
+        assert_eq!(resolve_component_ref_by_role(&store, None, 0), None);
+
+        // Same-entity ref resolver accepts only refs owned by `owner` and rejects 0 / cross-entity.
+        assert_eq!(
+            resolve_same_entity_component_ref_by_role(&store, 10, Some(ComponentRole::Mesh), 500),
+            Some(500)
+        );
+        assert_eq!(
+            resolve_same_entity_component_ref_by_role(&store, 10, Some(ComponentRole::Mesh), 100),
+            None,
+            "cross-entity ref must be rejected by same-entity resolver"
+        );
+        assert_eq!(
+            resolve_same_entity_component_ref_by_role(&store, 10, Some(ComponentRole::Mesh), 0),
+            None,
+            "explicit_ref == 0 must be rejected by same-entity resolver"
+        );
+        // First enabled component lookup on owner.
+        assert_eq!(
+            entity_first_enabled_component_by_role(&store, 10, Some(ComponentRole::Mesh)),
+            Some(500)
+        );
+        assert_eq!(
+            entity_first_enabled_component_by_role(&store, 10, Some(ComponentRole::Material)),
+            None
+        );
+
+        // Mismatched role fails closed with no fallback to local BoxMesh(500).
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Mesh), 200),
+            None,
+            "Material must not satisfy Mesh role"
+        );
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Mesh), 300),
+            None,
+            "Collider must not satisfy Mesh role"
+        );
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Material), 100),
+            None,
+            "Mesh must not satisfy Material role"
+        );
+        // `accepts: None` (Logic SOURCE/TARGET_COMPONENT) resolves any live enabled role.
+        for cid in [100u64, 200, 300, 400] {
+            assert_eq!(
+                resolve_component_ref_by_role(&store, None, cid),
+                Some(cid),
+                "unconstrained ComponentRef must resolve component {cid}"
+            );
+        }
+        // Disabled / detached / trashed owner stay fail-closed even when `accepts: None`.
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(8),
+                component_id: 400,
+                enabled: false,
+            })
+            .is_success());
+        assert_eq!(resolve_component_ref_by_role(&store, None, 400), None);
+        assert!(store
+            .apply(CrdtOp::DetachComponent {
+                ts: ts(9),
+                component_id: 300,
+            })
+            .is_success());
+        assert_eq!(resolve_component_ref_by_role(&store, None, 300), None);
+        store
+            .move_to_trash_sparse(20, ts(10))
+            .expect("trash owner 20");
+        assert_eq!(
+            resolve_component_ref_by_role(&store, Some(ComponentRole::Mesh), 100),
+            None
+        );
+        assert_eq!(resolve_component_ref_by_role(&store, None, 200), None);
+        assert_eq!(
+            resolve_same_entity_component_ref_by_role(&store, 20, Some(ComponentRole::Mesh), 100),
+            None,
+            "trashed owner must fail closed in same-entity resolver"
+        );
+        assert_eq!(
+            entity_first_enabled_component_by_role(&store, 20, Some(ComponentRole::Mesh)),
+            None,
+            "trashed owner must fail closed in first-enabled lookup"
+        );
+    }
+
+    /// s-770: Renderer / Mesh / Material / Collider value-type views and wrong-role rejection.
+    #[test]
+    fn s770_asset_views_and_renderer_reject_swapped_roles() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        spawn(&mut store, 20, 2);
+        attach(&mut store, 3, 1, 20, ComponentKind::BoxMesh);
+        attach(&mut store, 4, 2, 20, ComponentKind::Material);
+        attach(&mut store, 5, 3, 10, ComponentKind::MeshRenderer);
+        attach(&mut store, 6, 4, 10, ComponentKind::BoxCollider);
+
+        assert_eq!(
+            entity_collider_asset_view(&store, 10),
+            Some(ColliderAssetView::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            })
+        );
+        assert_eq!(
+            entity_mesh_asset_view(&store, 20),
+            Some(MeshAssetView::Box {
+                half_extents: [0.5, 0.5, 0.5],
+                uv_scale: [1.0, 1.0, 1.0],
+            })
+        );
+        assert_eq!(
+            entity_material_asset_view(&store, 20),
+            Some(MaterialAssetView::PbsMetallic {
+                shader: 0,
+                metallic: 0.0,
+                roughness: 0.5,
+                emissive_rgba: [0.0, 0.0, 0.0, 0.0],
+            })
+        );
+
+        // Swapped roles (Material in Mesh slot, Mesh in Material slot) fail closed.
+        set_component_ref(&mut store, 7, 3, edit_field_id::MESH_RENDERER_MESH, 2);
+        set_component_ref(&mut store, 8, 3, edit_field_id::MESH_RENDERER_MATERIAL, 1);
+        assert_eq!(entity_renderer_view(&store, 10), None);
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), None);
+
+        // Correct roles resolve complete ResolvedRendererView.
+        set_component_ref(&mut store, 9, 3, edit_field_id::MESH_RENDERER_MESH, 1);
+        set_component_ref(&mut store, 10, 3, edit_field_id::MESH_RENDERER_MATERIAL, 2);
+        let resolved = entity_renderer_view(&store, 10).expect("resolved renderer view");
+        assert_eq!(resolved.renderer_id, 3);
+        assert_eq!(resolved.mesh_id, 1);
+        assert_eq!(resolved.material_id, 2);
+        assert_eq!(resolved.mesh.uniform_half_extent(), 0.5);
+    }
+
+    /// s-770: asset views fail closed on invalid property values (NaN / <=0 / out-of-range /
+    /// wrong PropValue variant) and invalid component states (disabled / detached / trashed),
+    /// and `entity_component_grabbable` shares the same valid-collider gate.
+    #[test]
+    fn s770_asset_views_fail_closed_on_invalid_values_and_states() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
+        attach(&mut store, 3, 2, 10, ComponentKind::BoxCollider);
+        attach(&mut store, 4, 3, 10, ComponentKind::Material);
+        attach(&mut store, 5, 4, 10, ComponentKind::Grabbable);
+        assert!(entity_component_grabbable(&store, 10));
+
+        // Corrupt BoxCollider size via direct LWW overwrite -> ColliderAssetView & Grabbable both reject.
+        for bad_size in [
+            PropValue::F32x3([f32::NAN, 0.5, 0.5]),
+            PropValue::F32x3([0.0, 0.5, 0.5]),
+            PropValue::F32x3([-1.0, 0.5, 0.5]),
+            PropValue::F32(0.5), // wrong variant
+        ] {
+            let mut s = store.clone();
+            assert!(s
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(20),
+                    component_id: 2,
+                    prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+                    value: bad_size,
+                })
+                .is_success());
+            assert_eq!(collider_asset_view(&s, 2), None);
+            assert_eq!(entity_collider_asset_view(&s, 10), None);
+            assert!(
+                !entity_component_grabbable(&s, 10),
+                "invalid BoxCollider size must fail-closed entity_component_grabbable"
+            );
+        }
+
+        // Corrupt BoxMesh size / uv_scale -> MeshAssetView rejects.
+        for (fid, val) in [
+            (
+                edit_field_id::BOX_MESH_SIZE,
+                PropValue::F32x3([f32::NAN, 0.5, 0.5]),
+            ),
+            (
+                edit_field_id::BOX_MESH_SIZE,
+                PropValue::F32x3([0.0, 0.5, 0.5]),
+            ),
+            (
+                edit_field_id::BOX_MESH_SIZE,
+                PropValue::F32x3([-0.5, 0.5, 0.5]),
+            ),
+            (edit_field_id::BOX_MESH_SIZE, PropValue::U32(1)),
+            (
+                edit_field_id::BOX_MESH_UV_SCALE,
+                PropValue::F32x3([1.0, f32::INFINITY, 1.0]),
+            ),
+        ] {
+            let mut s = store.clone();
+            assert!(s
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(21),
+                    component_id: 1,
+                    prop_key: fid,
+                    value: val,
+                })
+                .is_success());
+            assert_eq!(mesh_asset_view(&s, 1), None);
+        }
+
+        // Corrupt Material properties (shader > 1, roughness < 0.04, metallic out of [0,1], NaN emissive, wrong variant).
+        for (fid, val) in [
+            (edit_field_id::MATERIAL_SHADER, PropValue::U32(2)),
+            (edit_field_id::MATERIAL_SHADER, PropValue::F32(0.0)),
+            (edit_field_id::MATERIAL_ROUGHNESS, PropValue::F32(0.03)),
+            (edit_field_id::MATERIAL_ROUGHNESS, PropValue::F32(f32::NAN)),
+            (edit_field_id::MATERIAL_METALLIC, PropValue::F32(-0.1)),
+            (edit_field_id::MATERIAL_METALLIC, PropValue::F32(1.5)),
+            (
+                edit_field_id::MATERIAL_EMISSIVE_RGBA,
+                PropValue::F32x4([0.0, f32::NAN, 0.0, 0.0]),
+            ),
+        ] {
+            let mut s = store.clone();
+            assert!(s
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(22),
+                    component_id: 3,
+                    prop_key: fid,
+                    value: val,
+                })
+                .is_success());
+            assert_eq!(material_asset_view(&s, 3), None);
+        }
+
+        // Disabled / detached / trashed owner all return None.
+        let mut s_dis = store.clone();
+        assert!(s_dis
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(30),
+                component_id: 1,
+                enabled: false,
+            })
+            .is_success());
+        assert_eq!(mesh_asset_view(&s_dis, 1), None);
+
+        let mut s_det = store.clone();
+        assert!(s_det
+            .apply(CrdtOp::DetachComponent {
+                ts: ts(30),
+                component_id: 2,
+            })
+            .is_success());
+        assert_eq!(collider_asset_view(&s_det, 2), None);
+
+        let mut s_trash = store.clone();
+        s_trash.move_to_trash_sparse(10, ts(30)).expect("trash 10");
+        assert_eq!(mesh_asset_view(&s_trash, 1), None);
+        assert_eq!(collider_asset_view(&s_trash, 2), None);
+        assert_eq!(material_asset_view(&s_trash, 3), None);
+    }
+
+    /// s-770: `SimPatch::SetProceduralBounds` prefers `Collider` over `Mesh`, emits no patch
+    /// when non-bounds fields (e.g. `BOX_MESH_UV_SCALE`) or disabled components are edited, and
+    /// clears bounds to `[0.0; 3]` on disable / detach.
+    #[test]
+    fn s770_procedural_bounds_patch_precedence_no_churn_and_clear() {
+        use crate::scene_store::patch::SimPatch;
+
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        let _ = store.drain_patches();
+
+        // Attach BoxMesh -> emits mesh default bounds [0.5; 3].
+        attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds {
+                half_extents,
+                corner_radius,
+                ..
+            } if *half_extents == [0.5, 0.5, 0.5] && *corner_radius == 0.0
+        )));
+
+        // Editing BOX_MESH_UV_SCALE does not change bounds -> must emit NO SetProceduralBounds.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(3),
+                component_id: 1,
+                prop_key: edit_field_id::BOX_MESH_UV_SCALE,
+                value: PropValue::F32x3([2.0, 2.0, 2.0]),
+            })
+            .is_success());
+        assert!(
+            store
+                .drain_patches()
+                .iter()
+                .all(|p| !matches!(p, SimPatch::SetProceduralBounds { .. })),
+            "UV scale edit must not churn SetProceduralBounds"
+        );
+
+        // Attach BoxCollider with larger size -> Collider wins over Mesh.
+        attach(&mut store, 4, 2, 10, ComponentKind::BoxCollider);
+        let _ = store.drain_patches();
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(5),
+                component_id: 2,
+                prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+                value: PropValue::F32x3([2.0, 4.0, 6.0]),
+            })
+            .is_success());
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds { half_extents, .. } if *half_extents == [2.0, 4.0, 6.0]
+        )));
+
+        // While Collider is active, editing BoxMesh size does not change projected bounds -> no patch.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(6),
+                component_id: 1,
+                prop_key: edit_field_id::BOX_MESH_SIZE,
+                value: PropValue::F32x3([8.0, 8.0, 8.0]),
+            })
+            .is_success());
+        assert!(
+            store
+                .drain_patches()
+                .iter()
+                .all(|p| !matches!(p, SimPatch::SetProceduralBounds { .. })),
+            "mesh resize while collider takes precedence must not emit duplicate bounds patch"
+        );
+
+        // Disable BoxCollider -> falls back to BoxMesh ([8.0; 3]).
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(7),
+                component_id: 2,
+                enabled: false,
+            })
+            .is_success());
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds { half_extents, .. } if *half_extents == [8.0, 8.0, 8.0]
+        )));
+
+        // Editing disabled BoxCollider emits NO SetProceduralBounds.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(8),
+                component_id: 2,
+                prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+                value: PropValue::F32x3([10.0, 10.0, 10.0]),
+            })
+            .is_success());
+        assert!(
+            store
+                .drain_patches()
+                .iter()
+                .all(|p| !matches!(p, SimPatch::SetProceduralBounds { .. })),
+            "disabled collider edit must not emit SetProceduralBounds"
+        );
+
+        // Detach BoxMesh -> clears bounds to [0.0; 3].
+        assert!(store
+            .apply(CrdtOp::DetachComponent {
+                ts: ts(9),
+                component_id: 1,
+            })
+            .is_success());
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds {
+                half_extents,
+                corner_radius,
+                ..
+            } if *half_extents == [0.0, 0.0, 0.0] && *corner_radius == 0.0
+        )));
     }
 }

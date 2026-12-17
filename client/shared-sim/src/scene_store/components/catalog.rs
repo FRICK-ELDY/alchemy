@@ -16,6 +16,7 @@ use super::interaction::GRABBABLE_COMPONENT_SPEC;
 use super::node_fields::NODE_FIELD_SPECS;
 use super::physics::BOX_COLLIDER_COMPONENT_SPEC;
 use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
+use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
 use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
 
@@ -74,6 +75,14 @@ macro_rules! define_component_registry {
             pub const fn arena_summary_bit(self) -> Option<u64> {
                 ComponentSpec::lookup(self).arena_summary_bit
             }
+
+            /// Functional [`ComponentRole`] of this component kind (s-770).
+            ///
+            /// Single source of truth: delegates directly to [`ComponentSpec::role`].
+            #[inline]
+            pub const fn role(self) -> ComponentRole {
+                ComponentSpec::lookup(self).role
+            }
         }
 
         impl ComponentSpec {
@@ -128,6 +137,16 @@ pub fn component_specs_in_category(category: ComponentCategory) -> Vec<&'static 
         .iter()
         .copied()
         .filter(|spec| spec.category == category)
+        .collect()
+}
+
+/// Specs matching `role` (deterministic [`ALL_COMPONENT_SPECS`] order · s-770).
+#[inline]
+pub fn component_specs_with_role(role: ComponentRole) -> Vec<&'static ComponentSpec> {
+    ALL_COMPONENT_SPECS
+        .iter()
+        .copied()
+        .filter(|spec| spec.role == role)
         .collect()
 }
 

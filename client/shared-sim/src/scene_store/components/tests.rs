@@ -371,3 +371,136 @@ fn range_validation_rejects_out_of_bounds() {
         .decode_and_validate(&encode_f32x3([1.0, 0.0, 3.0]))
         .is_none());
 }
+
+#[test]
+fn component_roles_cover_all_registered_kinds_and_ref_filters() {
+    let expected = [
+        (ComponentKind::BoxMesh, ComponentRole::Mesh),
+        (ComponentKind::Material, ComponentRole::Material),
+        (ComponentKind::MeshRenderer, ComponentRole::Renderer),
+        (ComponentKind::BoxCollider, ComponentRole::Collider),
+        (ComponentKind::Grabbable, ComponentRole::Grab),
+        (ComponentKind::Light, ComponentRole::Light),
+        (ComponentKind::Logic, ComponentRole::Logic),
+        (ComponentKind::ObjectRoot, ComponentRole::Marker),
+    ];
+    assert_eq!(expected.len(), ComponentKind::COUNT);
+    for (kind, role) in expected {
+        assert_eq!(kind.role(), role);
+        assert_eq!(ComponentSpec::lookup(kind).role, role);
+        assert!(component_specs_with_role(role)
+            .iter()
+            .any(|s| s.kind == kind));
+    }
+    for &role in ComponentRole::ALL {
+        assert!(
+            !component_specs_with_role(role).is_empty(),
+            "role {role:?} should have at least one registered kind"
+        );
+    }
+
+    let mr_mesh = lookup_field_spec(edit_field_id::MESH_RENDERER_MESH).unwrap();
+    assert_eq!(
+        mr_mesh.kind,
+        FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Mesh),
+        }
+    );
+    assert!(mr_mesh.kind.accepts_component_role(ComponentRole::Mesh));
+    assert!(!mr_mesh.kind.accepts_component_role(ComponentRole::Material));
+    assert!(!mr_mesh.kind.accepts_component_role(ComponentRole::Collider));
+
+    let mr_mat = lookup_field_spec(edit_field_id::MESH_RENDERER_MATERIAL).unwrap();
+    assert_eq!(
+        mr_mat.kind,
+        FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Material),
+        }
+    );
+    assert!(mr_mat.kind.accepts_component_role(ComponentRole::Material));
+    assert!(!mr_mat.kind.accepts_component_role(ComponentRole::Mesh));
+
+    for fid in [
+        edit_field_id::LOGIC_SOURCE_COMPONENT,
+        edit_field_id::LOGIC_TARGET_COMPONENT,
+    ] {
+        let spec = lookup_field_spec(fid).unwrap();
+        assert_eq!(spec.kind, FieldValueKind::ComponentRef { accepts: None });
+        for &role in ComponentRole::ALL {
+            assert!(
+                spec.kind.accepts_component_role(role),
+                "Logic ComponentRef {fid} must allow any role ({role:?})"
+            );
+        }
+    }
+
+    let non_ref = lookup_field_spec(edit_field_id::BOX_MESH_SIZE).unwrap();
+    assert_eq!(non_ref.kind.component_ref_accepts(), None);
+    assert!(!non_ref.kind.accepts_component_role(ComponentRole::Mesh));
+}
+
+#[test]
+fn collider_asset_view_converts_to_tape_collider_shape() {
+    use crate::tape::ColliderShape;
+
+    let view = ColliderAssetView::Box {
+        half_extents: [0.25, 0.75, 0.5],
+    };
+    assert!(view.is_valid());
+    assert_eq!(view.bounding_half_extents(), [0.25, 0.75, 0.5]);
+    assert_eq!(view.uniform_half_extent(), 0.75);
+
+    let exact: ColliderShape = view.into();
+    assert_eq!(
+        exact,
+        ColliderShape {
+            shape_type: ColliderShape::BOX,
+            extents: [0.25, 0.75, 0.5],
+        }
+    );
+    assert_eq!(
+        view.to_uniform_tape_collider_shape(),
+        ColliderShape {
+            shape_type: ColliderShape::BOX,
+            extents: [0.75, 0.75, 0.75],
+        }
+    );
+
+    // Invalid extents (NaN / Inf / <= 0 on any axis) must fail closed on both Mesh and Collider views.
+    for bad in [
+        [f32::NAN, 0.5, 0.5],
+        [0.5, f32::INFINITY, 0.5],
+        [0.5, 0.5, f32::NEG_INFINITY],
+        [0.0, 0.5, 0.5],
+        [-1.0, 0.5, 0.5],
+    ] {
+        let bad_collider = ColliderAssetView::Box { half_extents: bad };
+        assert!(
+            !bad_collider.is_valid(),
+            "expected invalid collider {bad:?}"
+        );
+        assert_eq!(bad_collider.uniform_half_extent(), 0.0);
+        assert_eq!(
+            bad_collider.to_tape_collider_shape(),
+            ColliderShape::default()
+        );
+        assert_eq!(
+            bad_collider.to_uniform_tape_collider_shape(),
+            ColliderShape::default()
+        );
+
+        let bad_mesh = MeshAssetView::Box {
+            half_extents: bad,
+            uv_scale: [1.0, 1.0, 1.0],
+        };
+        assert!(!bad_mesh.is_valid(), "expected invalid mesh {bad:?}");
+        assert_eq!(bad_mesh.uniform_half_extent(), 0.0);
+    }
+
+    let bad_uv = MeshAssetView::Box {
+        half_extents: [0.5, 0.5, 0.5],
+        uv_scale: [1.0, f32::NAN, 1.0],
+    };
+    assert!(!bad_uv.is_valid());
+    assert_eq!(bad_uv.uniform_half_extent(), 0.0);
+}
