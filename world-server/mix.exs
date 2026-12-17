@@ -11,6 +11,7 @@ defmodule World.MixProject do
       releases: releases(),
       aliases: aliases(),
       deps: deps(),
+      docs: docs(),
       package: [
         licenses: ["MPL-2.0"]
       ]
@@ -50,7 +51,29 @@ defmodule World.MixProject do
       {:ash_sql, "~> 0.9.1"},
       {:ash_sqlite, "~> 0.2"},
       {:zenohex, "~> 0.10.1"},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  # HexDocs 形式の開発者向け HTML（`mix docs`）。成果物は doc/ に出力される。
+  # 保証・非保証は各モジュールの @moduledoc に記載し、ここではサイドバーの分類のみを定義する。
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_url: "https://github.com/FRICK-ELDY/alchemy",
+      source_url_pattern:
+        "https://github.com/FRICK-ELDY/alchemy/blob/main/world-server/%{path}#L%{line}",
+      nest_modules_by_prefix: [World.Rooms, World.Moderation, World.Verifier],
+      groups_for_modules: [
+        Rooms: [~r/^World\.Rooms/],
+        Verifier: [~r/^World\.Verifier/],
+        Moderation: [~r/^World\.Moderation/],
+        "Web / Controllers": [~r/^WorldWeb\.[A-Za-z]+Controller$/],
+        "Web / Plugs": [~r/^WorldWeb\.Plugs/],
+        "Mix tasks": [~r/^Mix\.Tasks\./]
+      ]
     ]
   end
 

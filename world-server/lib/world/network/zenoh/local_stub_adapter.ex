@@ -3,7 +3,7 @@ defmodule World.Network.Zenoh.LocalStubAdapter do
   In-memory Zenoh adapter for `mix test` (no NIF session / zenohd).
 
   Guarantees: process-local publish fans out to exact-match subscribers as
-  `World.Network.Zenoh.Adapter.sample_message/0`; dead subscriber pids are
+  `t:World.Network.Zenoh.Adapter.sample_message/0`; dead subscriber pids are
   dropped via `Process.monitor`.
   Non-guarantees: key-expression wildcards; durability; multi-node fanout.
   """

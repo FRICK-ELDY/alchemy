@@ -4,7 +4,7 @@ defmodule World.Network.Zenoh.ZenohexAdapter do
 
   Guarantees: sole module that calls `Zenohex.*`; `%Zenohex.Sample{}` never
   leaves this module (forwarder normalizes to
-  `World.Network.Zenoh.Adapter.sample_message/0`); `:ring` channel config is
+  `t:World.Network.Zenoh.Adapter.sample_message/0`); `:ring` channel config is
   assumed from app config; failed opens retry every 3s without crashing the
   supervisor; publishers are cached per `key_expr`; dead subscriber / forwarder
   pids are cleaned via `Process.monitor`; GenServer shutdown (`trap_exit` →

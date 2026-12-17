@@ -115,8 +115,30 @@ flowchart LR
 
 ### Phase 0：足場とルール整備（直列・最初に実施）
 - [x] `.cursor/rules/implementation.mdc` に Rust / Elixir のモジュール分割・ドキュメント規約を反映
-- [ ] 人間承認のもと `world-server/mix.exs` に `{:ex_doc, "~> 0.34", only: :dev, runtime: false}` を導入し、`docs/0`（`groups_for_modules` / `extras` / `nest_modules_by_prefix`）の最小構成で `mix docs` が通ることを確認
-- [ ] Rust 対象（`client/` ワークスペース、および単独クレートの `protocol/`, `relay-agent/`, `wt-gateway/`）で `cargo doc --no-deps` の現状警告を棚卸し
+- [x] 人間承認（2026-12-17）のもと `world-server/mix.exs` に `{:ex_doc, "~> 0.34", only: :dev, runtime: false}` を導入し、`docs/0`（`groups_for_modules` / `extras` / `nest_modules_by_prefix` / `source_url_pattern`）を設定。`mix docs --warnings-as-errors` が exit 0、`mix test` 481 件・`mix credo --strict`・`mix format --check-formatted` 通過（詳細は下記「Phase 0 結果」）
+- [ ] Rust 対象で `cargo doc --no-deps` の現状警告を棚卸し（protocol / relay-agent / wt-gateway は計測済み。`client/` は一部のみ計測、残りは下記ブロッカー参照）
+
+#### Phase 0 結果（2026-12-17）
+
+**Elixir（world-server）**
+
+- `mix docs` の初回実行では警告行 11 件（ExDoc が同一警告を 2 回ずつ出力するため、一意な警告は 6 件）。内訳は (a) README の `../.workspace/...` 相対リンク（extras 外として扱われる）1 件、(b) `@moduledoc false` の `World.Rooms.Internal` を指す参照 1 件、(c) 非公開の `World.Application.start/2` を指す参照 1 件、(d) 型 `sample_message/0` を `t:` 接頭辞なしで参照して関数として解決された Zenoh 系 3 件（3 ファイル）。
+- ドキュメント文字列のみ修正（README は GitHub 絶対 URL に変更、Zenoh 系は型参照 `t:...sample_message/0` に統一、非公開モジュールへのリンクは平文化）し、警告 0 件で `mix docs --warnings-as-errors` が通過。
+- 生成物 `doc/` は `.gitignore` 済み。サイドバー分類・ソースリンクが HTML に反映されていることを確認。
+- `mix.lock` は `ex_doc` 本体 1 件と推移的依存 5 件（`earmark_parser` / `makeup` / `makeup_elixir` / `makeup_erlang` / `nimble_parsec`）、計 6 件の追加のみ（既存依存の更新なし）。
+
+**Rust（`cargo doc --no-deps` の現状警告）**
+
+| 対象 | 結果 | 警告（`warning:` 行、概算） |
+|:---|:---|---:|
+| `protocol/`（lib + bin） | 計測済み | 8（`broken_intra_doc_links`） |
+| `relay-agent/` | 計測済み | 1（`broken_intra_doc_links`） |
+| `wt-gateway/` | 計測済み | 3（`broken_intra_doc_links`） |
+| `client/`（opus 非依存の crate のみ） | 計測済み | 22（`private_intra_doc_links` 14 / `broken_intra_doc_links` 8） |
+| `client/`（`alchemy-audio-io` / `alchemy-voice-bus` / `client` / `voice-e2e-probe`） | **未計測** | — |
+
+- **ブロッカー**: 上記 4 crate は `opusic-sys`（`opus` 経由）のビルドスクリプトで失敗する。cmake は導入済みだが、MSVC の `cl.exe` が簡単なテストプログラムをコンパイルできず（`CMake Error: The C compiler ... is not able to compile a simple test program`）、この開発機の C ツールチェーン設定の問題と推定される。repo 側の変更では解消しないため、CI（Linux 等）または C ツールチェーン修復後に計測する。
+- Phase 0 は棚卸しのみとし、Rust の警告修正は Phase 1 以降の各 PR で扱う。
 
 ### Phase 1：パイロット分割（Elixir / Rust 1 本ずつ並行）
 - [ ] **Elixir パイロット**: `world-server/lib/world/rooms/scene.ex` をファサード維持のまま分割＋`@moduledoc` / `@doc` 整備＋`mix docs` HTML の見栄え確認
@@ -152,7 +174,7 @@ flowchart LR
 
 ## 5. ExDoc 設定テンプレート（参考）
 
-各 `mix.exs` に入れる `docs/0` の基本形（プロジェクトごとの責務・保証単位に合わせて `groups_for_modules` を調整する）：
+各 `mix.exs` に入れる `docs/0` の基本形（プロジェクトごとの責務・保証単位に合わせて `groups_for_modules` を調整する）。**注意**: `source_url_pattern` の `world-server/` は world-server 用の値なので、横展開時は各プロジェクトのディレクトリ名（`auth-server/`、`assets-server/`、`shared/alchemy_*/` 等）に差し替えること。`groups_for_modules` も実在するモジュール名（`WorldWeb` 等）に合わせて書き換えること。
 
 ```elixir
 def project do
@@ -173,13 +195,16 @@ defp docs do
   [
     main: "readme",
     extras: ["README.md"],
+    source_url: "https://github.com/FRICK-ELDY/alchemy",
+    source_url_pattern: "https://github.com/FRICK-ELDY/alchemy/blob/main/world-server/%{path}#L%{line}",
     nest_modules_by_prefix: [World.Rooms, World.Moderation, World.Verifier],
     groups_for_modules: [
       Rooms: [~r/^World\.Rooms/],
       Verifier: [~r/^World\.Verifier/],
       Moderation: [~r/^World\.Moderation/],
       "Web / Controllers": [~r/^WorldWeb\.[A-Za-z]+Controller$/],
-      "Web / Plugs": [~r/^WorldWeb\.Plugs/]
+      "Web / Plugs": [~r/^WorldWeb\.Plugs/],
+      "Mix tasks": [~r/^Mix\.Tasks\./]
     ]
   ]
 end

@@ -4,7 +4,7 @@ defmodule World.Rooms do
 
   **x00d6 module split:** this module is the stable public facade (create / get / owner /
   editors / eligible hosts / visibility + `defdelegate` for moved APIs). Implementation lives in
-  `World.Rooms.Internal` (shared storage-error / overlay-SQL / lease helpers; not public API),
+  World.Rooms.Internal (shared storage-error / overlay-SQL / lease helpers; not public API),
   `World.Rooms.RoomKey` (rotate / grace / due sweep / narrow-rotate CAS),
   `World.Rooms.Catalog` (`list_visible_summaries/3`),
   `World.Rooms.Scene` (canonical + overlay packed CAS, Save, entry append/delete) and

@@ -38,4 +38,4 @@ curl -s -X POST http://127.0.0.1:4003/api/v1/rooms/local/tokens \
   -d "{\"role\":\"host\",\"session_pub\":\"${SPK}\"}"
 ```
 
-設計の正本: [`.workspace/0_doc/architecture/world-server.md`](../.workspace/0_doc/architecture/world-server.md)
+設計の正本: [`.workspace/0_doc/architecture/world-server.md`](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/world-server.md)
