@@ -4,7 +4,7 @@ defmodule World.Network.Zenoh.Client do
 
   Guarantees: all publish/subscribe go through the configured
   `World.Network.Zenoh.Adapter` (`:world, :zenoh_adapter`); subscribed
-  samples arrive as `World.Network.Zenoh.Adapter.sample_message/0`
+  samples arrive as `t:World.Network.Zenoh.Adapter.sample_message/0`
   (`{:zenoh_sample, key_expr, payload}`).
   Non-guarantees: which adapter is live; key expression layout; payload
   crypto; session survival / automatic re-subscribe after disconnect;

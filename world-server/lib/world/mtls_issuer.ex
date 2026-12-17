@@ -40,7 +40,7 @@ defmodule World.MtlsIssuer do
   @doc """
   Resolve openssl once and optionally warm the CLI when CA is configured.
 
-  Call from `World.Application.start/2` so Join `/tokens` does not pay cold
+  Call from application start-up so Join `/tokens` does not pay cold
   `detect_openssl` + first-process latency on the request path (#323).
 
   Each `openssl version` probe is capped at `@warmup_timeout_ms` (not a single
