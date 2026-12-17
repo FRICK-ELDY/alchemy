@@ -844,3 +844,97 @@ fn s728_host_loop_create_then_attach_promotes_grabbable_box() {
         .expect("promoted into boxes");
     assert!(phys.boxes.grabbable[idx]);
 }
+
+#[test]
+fn s773_host_loop_syncs_material_and_object_root_without_sim_patch_and_restores_legacy_box() {
+    use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED};
+    use alchemy_shared_sim::{ComponentKind, PropValue};
+
+    let mut host = test_loop(true);
+    let t0 = Instant::now();
+    // Seed DemoScene entries into LiveEditLedger (zero Empty nodes in the room).
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        for entry in &demo_entries_for_test() {
+            assert!(led.note_spawn_entry(entry));
+        }
+    }
+    assert!(host.physics_for_test().empty_node_entity_ids().is_empty());
+    host.tick(t0);
+
+    // 1) Attach Material (arena_summary_bit = None -> emits NO SimPatch) to legacy Box 10.
+    //    HostLoop::tick must still trigger sync_procedural_box_projection via component_projection_rev.
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_attach_component(10, 9801, ComponentKind::Material)
+            .is_success());
+    }
+    host.tick(t0 + Duration::from_millis(16));
+    let idx10 = host
+        .physics_for_test()
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 10)
+        .expect("box 10");
+    assert!(
+        !host.physics_for_test().boxes.grabbable[idx10],
+        "HostLoop must sync Material attach without SimPatch and revoke legacy FLAGS grab"
+    );
+
+    // Subsequent legacy FLAGS write cannot re-enable grab on component-authored Box 10.
+    assert!(host
+        .physics_for_test()
+        .queue_live_set_field(
+            10,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    host.tick(t0 + Duration::from_millis(32));
+    assert!(!host.physics_for_test().boxes.grabbable[idx10]);
+
+    // 2) Detach Material: Box 10 returns to a component-less legacy Box and restores FLAGS-driven
+    //    grabbable parity with client (`store.node_flags(10)` still carries SCENE_FLAG_GRABBABLE).
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_set_field(
+                10,
+                edit_field_id::FLAGS,
+                PropValue::U32(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            )
+            .is_success());
+        assert!(led.apply_detach_component(9801).is_success());
+    }
+    host.tick(t0 + Duration::from_millis(48));
+    assert!(
+        host.physics_for_test().boxes.grabbable[idx10],
+        "Detaching last spatial component from legacy Box must restore legacy FLAGS grab parity"
+    );
+
+    // 3) Same-tick ObjectRoot attach + pending FLAGS write (mirrors EditBatch[Attach, SetField(FLAGS)]):
+    //    component_projection_rev runs sync before step_dt barrier so legacy FLAGS cannot leak grab.
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_attach_component(10, 9802, ComponentKind::ObjectRoot)
+            .is_success());
+    }
+    assert!(host
+        .physics_for_test()
+        .queue_live_set_field(
+            10,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    host.tick(t0 + Duration::from_millis(64));
+    assert!(
+        !host.physics_for_test().boxes.grabbable[idx10],
+        "Same-tick ObjectRoot attach must run sync before FLAGS barrier"
+    );
+}

@@ -810,16 +810,8 @@ pub fn subtree_prefab_from_edit_spawn_prefab(
                 .iter()
                 .find(|f| f.field_id == k)
             {
-                if !(spec.validate)(&v) {
+                if !(spec.validate)(&v) || !super::legacy_compat::validate_legacy_node_prop(k, &v) {
                     return None;
-                }
-                if k == alchemy_protocol::edit_field_id::HALF_EXTENT {
-                    let PropValue::F32(he) = v else {
-                        return None;
-                    };
-                    if !(0.05..=20.0).contains(&he) {
-                        return None;
-                    }
                 }
             } else if !matches!(v, PropValue::EntityRef(_) | PropValue::ComponentRef(_)) {
                 return None;

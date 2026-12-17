@@ -1,17 +1,22 @@
-//! Demo content ids + layout mirror of Elixir `World.DemoScene` (x0030 / x0079).
+//! Legacy Manifest seed mirror of Elixir `World.DemoScene` (x0030 / x0079 / s-773).
 //!
-//! Production layout SSoT is Elixir `World.DemoScene`
-//! (`world-server/lib/world/demo_scene.ex`). Rust mirror is checked by the
-//! shared ManifestSeal blake3 vector in [`alchemy_protocol::demo_scene_vector`].
+//! # Compatibility boundary
+//! This module sits explicitly on the **legacy Manifest seed compatibility boundary**
+//! (see [`crate::scene_store::legacy_compat`]): it emits `SceneEntry` seeds whose
+//! `half_extent` and `flags` match Elixir `World.DemoScene`
+//! (`world-server/lib/world/demo_scene.ex`) so the shared ManifestSeal BLAKE3 vector
+//! in [`alchemy_protocol::demo_scene_vector`] remains bit-identical.
+//! Component-authored content in live rooms does **not** use this seed format.
 //!
 //! Color / half_extent literals use `f32` (not `f64 as f32`) so they match the
 //! JSON → `manifest-seal-hash` path that world uses for the shared vector.
 
 use alchemy_protocol::{
     normalize_scene_entry_trs, SceneEntry, ENTITY_QUAT_IDENTITY, ENTITY_SCALE_ONE,
-    SCENE_FLAG_GRABBABLE, USER_ROOT_ENTITY_FIRST,
+    USER_ROOT_ENTITY_FIRST,
 };
 
+use crate::scene_store::legacy_compat::demo_grabbable_compat_flags;
 use crate::DEFAULT_BOX_HALF_EXTENT;
 
 /// Coin / primary mesh entity id in DemoScene.
@@ -133,7 +138,7 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
             y: f64::from(DEFAULT_BOX_HALF_EXTENT),
             z: 3.5 + (row - 1.0) * 0.8,
             half_extent: DEFAULT_BOX_HALF_EXTENT,
-            flags: SCENE_FLAG_GRABBABLE,
+            flags: demo_grabbable_compat_flags(),
             r,
             g,
             b,

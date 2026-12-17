@@ -41,9 +41,9 @@ use std::time::Instant;
 #[cfg(test)]
 use alchemy_protocol::Message;
 use alchemy_protocol::{
-    entity_holder_from_slot, entity_holder_slot, scene_entry_grabbable, scene_entry_quat_xyzw,
-    scene_entry_scale, user_root_slots_from_entries, LocomotionMode, SceneEntry, SimEntity,
-    SimState, DEFAULT_MOVE_SPEED, ENTITY_HOLDER_NONE, PROTOCOL_PIN,
+    entity_holder_from_slot, entity_holder_slot, scene_entry_quat_xyzw, scene_entry_scale,
+    user_root_slots_from_entries, LocomotionMode, SceneEntry, SimEntity, SimState,
+    DEFAULT_MOVE_SPEED, ENTITY_HOLDER_NONE, PROTOCOL_PIN,
 };
 use alchemy_shared_sim::delta_codec::{
     extract_dirty_records_into, unpack_quaternion_smallest_three, EntityDeltaRecord,
@@ -180,6 +180,7 @@ enum TrashedBodyKind {
         half_extent: f32,
         grabbable: bool,
         is_sphere: bool,
+        component_projected: bool,
     },
     Empty,
 }
@@ -192,6 +193,7 @@ struct TrashedPhysicsEntry {
     scale: [f32; 3],
     color: (f32, f32, f32, f32),
     flags: u32,
+    component_authored: bool,
     kind: TrashedBodyKind,
 }
 
@@ -206,9 +208,14 @@ pub struct PhysicsWorld {
     meshes: Vec<u32>,
     /// Empty / non-collider transform nodes created via `EditCreateNode` / `EditSpawnPrefab` (S13).
     empty_nodes: HashSet<u32>,
-    /// Entities promoted empty→[`CuboidBoxes`] solely by s-715 BoxCollider projection (demote on loss).
-    /// Session-local only (not restored across PhysicsWorld rebuild / resume · S12 adjacent).
+    /// Entities promoted empty→[`CuboidBoxes`] by `Collider`-role projection (`BoxCollider` /
+    /// `SphereCollider`; demoted back to Empty on collider loss · s-715 / s-770 / s-772 / s-773).
+    /// Preserved across Trash backup/restore, Duplicate, and Handover resume.
     component_projected_boxes: HashSet<u32>,
+    /// Live entities carrying any spatial object-authoring component role (or acting as a
+    /// component-authored ObjectRoot/Collider target · s-773). Legacy `FLAGS` writes never
+    /// drive `boxes.grabbable` or leak `SCENE_FLAG_GRABBABLE` on these entities.
+    component_authored_entities: HashSet<u32>,
     /// Physics backups for canonical entities moved to Trash (for Despawn Undo; S13).
     trashed_backups: HashMap<u32, TrashedPhysicsEntry>,
     user_root_rows: [Option<NodeHandle>; USER_ROOT_SLOTS_MAX],

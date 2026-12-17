@@ -117,6 +117,8 @@ pub(crate) struct HostLoop {
     stale_grab_leases_scratch: Vec<(u32, u64)>,
     /// Deterministic sandboxed Dual-AST reactive logic kernel (S15).
     dual_ast: alchemy_shared_sim::DualAstKernel,
+    /// Last `SceneStore::component_projection_rev` reflected in `physics` (s-773).
+    last_synced_component_projection_rev: u64,
     /// Reused scratch buffers for Dual-AST Ring 1 / Ring 2 effect dispatch (zero-alloc · S15).
     logic_r1_scratch: Vec<alchemy_shared_sim::LogicEffect>,
     logic_r2_scratch: Vec<(u32, Option<f32>, Option<f32>)>,
@@ -217,6 +219,7 @@ impl HostLoop {
                 }
                 k
             },
+            last_synced_component_projection_rev: 0,
             logic_r1_scratch: Vec::new(),
             logic_r2_scratch: Vec::new(),
             logic_visual_overrides_scratch: Vec::new(),

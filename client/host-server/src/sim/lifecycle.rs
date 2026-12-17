@@ -35,6 +35,7 @@ impl PhysicsWorld {
                 half_extent: self.boxes.half_extents[pos],
                 grabbable: self.boxes.grabbable[pos],
                 is_sphere,
+                component_projected: self.component_projected_boxes.contains(&entity_id),
             }
         } else if self.empty_nodes.contains(&entity_id) {
             TrashedBodyKind::Empty
@@ -47,6 +48,7 @@ impl PhysicsWorld {
             scale: self.scale_for(entity_id),
             color: self.color_for(entity_id),
             flags: self.scene_flags.get(&entity_id).copied().unwrap_or(0),
+            component_authored: self.component_authored_entities.contains(&entity_id),
             kind,
         })
     }
@@ -93,6 +95,7 @@ impl PhysicsWorld {
                 half_extent,
                 grabbable,
                 is_sphere,
+                component_projected,
             } => {
                 let h = self.world.curr.alloc_row();
                 let inv_mass = if grabbable { 1.0 } else { 0.0 };
@@ -117,6 +120,9 @@ impl PhysicsWorld {
                 self.boxes.entity_ids.push(entity_id);
                 self.boxes.grabbable.push(grabbable);
                 self.boxes.half_extents.push(half_extent);
+                if component_projected {
+                    self.component_projected_boxes.insert(entity_id);
+                }
                 h
             }
             TrashedBodyKind::Empty => {
@@ -140,6 +146,9 @@ impl PhysicsWorld {
         self.colors.insert(entity_id, backup.color);
         self.scene_flags.insert(entity_id, backup.flags);
         self.scales.insert(entity_id, backup.scale);
+        if backup.component_authored {
+            self.component_authored_entities.insert(entity_id);
+        }
         self.entity_rows.insert(entity_id, handle);
         self.ensure_topo_len();
         if row < self.local_transforms.len() {
@@ -191,7 +200,7 @@ impl PhysicsWorld {
             pose[6] as f32,
         ];
         let scale = [pose[7] as f32, pose[8] as f32, pose[9] as f32];
-        let can_grab = alchemy_protocol::scene_entry_grabbable(flags);
+        let can_grab = alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags);
 
         let handle =
             if primitive_kind == alchemy_protocol::primitive_kind::EMPTY || half_extent <= 0.0 {
@@ -439,6 +448,7 @@ impl PhysicsWorld {
                 return false;
             }
             self.meshes.remove(pos);
+            self.component_authored_entities.remove(&entity_id);
             self.colors.remove(&entity_id);
             self.scene_flags.remove(&entity_id);
             self.scales.remove(&entity_id);
@@ -467,6 +477,7 @@ impl PhysicsWorld {
             self.boxes.grabbable.remove(pos);
             self.boxes.half_extents.remove(pos);
             self.component_projected_boxes.remove(&entity_id);
+            self.component_authored_entities.remove(&entity_id);
             for slot_grab in &mut self.grabs {
                 if let Some(g) = slot_grab.as_mut() {
                     if g.index > pos {
@@ -486,6 +497,7 @@ impl PhysicsWorld {
             if let Some(handle) = self.entity_rows.remove(&entity_id) {
                 let _ = self.world.curr.tombstone(handle);
             }
+            self.component_authored_entities.remove(&entity_id);
             self.colors.remove(&entity_id);
             self.scene_flags.remove(&entity_id);
             self.scales.remove(&entity_id);
@@ -637,14 +649,12 @@ impl PhysicsWorld {
             } else if let Some(b_idx) = box_idx {
                 let he = self.boxes.half_extents[b_idx];
                 let can_grab = self.boxes.grabbable[b_idx];
+                let old_collider = self.world.curr.colliders[old_handle.row_id as usize];
                 let h = self.world.curr.alloc_row();
                 let inv_mass = if can_grab { 1.0 } else { 0.0 };
                 let xf = xf_at(new_pos, rot, scale, inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
-                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
-                    shape_type: ColliderShape::BOX,
-                    extents: [he, he, he],
-                };
+                self.world.curr.colliders[h.row_id as usize] = old_collider;
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );
@@ -656,6 +666,9 @@ impl PhysicsWorld {
                 self.boxes.entity_ids.push(new_id);
                 self.boxes.grabbable.push(can_grab);
                 self.boxes.half_extents.push(he);
+                if self.component_projected_boxes.contains(&old_id) {
+                    self.component_projected_boxes.insert(new_id);
+                }
                 h
             } else {
                 let h = self.world.curr.alloc_row();
@@ -678,6 +691,9 @@ impl PhysicsWorld {
             self.colors.insert(new_id, color);
             self.scene_flags.insert(new_id, flags);
             self.scales.insert(new_id, scale);
+            if self.component_authored_entities.contains(&old_id) {
+                self.component_authored_entities.insert(new_id);
+            }
             self.entity_rows.insert(new_id, handle);
             self.ensure_topo_len();
             if row < self.local_transforms.len() {
@@ -730,6 +746,8 @@ impl PhysicsWorld {
                 }
             }
             self.empty_nodes.remove(&new_id);
+            self.component_projected_boxes.remove(&new_id);
+            self.component_authored_entities.remove(&new_id);
             if let Some(handle) = self.entity_rows.remove(&new_id) {
                 let _ = self.world.curr.tombstone(handle);
             }

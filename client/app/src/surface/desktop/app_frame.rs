@@ -1511,14 +1511,11 @@ impl App {
                 reparent_child_after_create,
             } => {
                 // s-736 procedural Box: always Empty `box` seed (size/grab from hierarchy).
+                // Legacy solid primitives delegate defaults to `legacy_compat` (s-773).
                 let (half_extent, flags, primitive_kind) = if attach_procedural_box {
                     (0.0_f32, 0u32, alchemy_protocol::primitive_kind::EMPTY)
-                } else if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
-                    (0.0_f32, 0u32, primitive_kind)
                 } else {
-                    (
-                        0.25_f32,
-                        alchemy_protocol::SCENE_FLAG_GRABBABLE,
+                    alchemy_shared_sim::legacy_compat::legacy_primitive_create_defaults(
                         primitive_kind,
                     )
                 };

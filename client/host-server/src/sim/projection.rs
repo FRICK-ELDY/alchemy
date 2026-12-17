@@ -61,12 +61,36 @@ impl PhysicsWorld {
         let mut ids: Vec<u32> = store.entity_ids().to_vec();
         ids.sort_unstable();
 
+        // Pass 0 (s-773): Refresh the authoritative set of component-authored entities so
+        // pre-promotion ObjectRoots, Material-only nodes, and legacy Boxes that gained
+        // components are all shielded from legacy `FLAGS` grab pollution. Track any entity
+        // that just left component authoring (all spatial authoring roles detached/disabled)
+        // so legacy Manifest Boxes cleanly restore their `FLAGS`-driven grab parity with client.
+        self.component_authored_entities
+            .retain(|&eid| store.is_live(eid));
+        let mut left_component_authoring: Vec<u32> = Vec::new();
+        for &eid in &ids {
+            if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) || !store.is_live(eid) {
+                continue;
+            }
+            if alchemy_shared_sim::entity_has_component_authoring_role(store, eid) {
+                self.component_authored_entities.insert(eid);
+            } else if self.component_authored_entities.remove(&eid) {
+                left_component_authoring.push(eid);
+            }
+        }
+
         // Pass 1: demote before index-based updates so remove() cannot stale a map.
         // Keep a projected eid only while some sized Collider-role component still promotes to it
         // (late ObjectRoot attach / ObjectRoot detach must not leave dual Cuboids).
         let mut valid_promote: HashSet<u32> = HashSet::new();
         for &eid in &ids {
-            if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) || !store.is_live(eid) {
+            if eid == 0
+                || alchemy_protocol::scene_entry_is_user_root(eid)
+                || !store.is_live(eid)
+                || !self.entity_rows.contains_key(&eid)
+                || self.meshes.contains(&eid)
+            {
                 continue;
             }
             let Some(collider) = alchemy_shared_sim::entity_collider_asset_view(store, eid) else {
@@ -76,9 +100,14 @@ impl PhysicsWorld {
             if !(he.is_finite() && he > 0.0) {
                 continue;
             }
-            valid_promote.insert(alchemy_shared_sim::entity_collider_promote_target(
-                store, eid,
-            ));
+            let promote_eid = alchemy_shared_sim::entity_collider_promote_target(store, eid);
+            if !store.is_live(promote_eid)
+                || !self.entity_rows.contains_key(&promote_eid)
+                || self.meshes.contains(&promote_eid)
+            {
+                continue;
+            }
+            valid_promote.insert(promote_eid);
         }
         let mut demote: Vec<u32> = Vec::new();
         for &eid in &ids {
@@ -103,7 +132,7 @@ impl PhysicsWorld {
             .enumerate()
             .map(|(i, &id)| (id, i))
             .collect();
-        for eid in ids {
+        for &eid in &ids {
             if eid == 0
                 || alchemy_protocol::scene_entry_is_user_root(eid)
                 || !store.is_live(eid)
@@ -172,7 +201,7 @@ impl PhysicsWorld {
                 self.boxes.half_extents.push(he);
                 self.component_projected_boxes.insert(promote_eid);
                 box_index.insert(promote_eid, new_idx);
-                self.write_component_grab_flags(promote_eid, can_grab);
+                self.sync_wire_compat_grabbable_flag(promote_eid, can_grab);
                 self.publish_dirty = true;
                 continue;
             }
@@ -197,20 +226,93 @@ impl PhysicsWorld {
                         }
                     }
                 }
-                self.write_component_grab_flags(promote_eid, can_grab);
+                self.sync_wire_compat_grabbable_flag(promote_eid, can_grab);
+                self.publish_dirty = true;
+            }
+        }
+
+        // Pass 3 (s-773): Deterministic, zero-alloc pass over sorted `ids` so component-authored
+        // entities NOT driven by an active Collider projection (e.g. a legacy Manifest Box that
+        // gained Material/ObjectRoot without Grabbable+Collider, or an unpromoted ObjectRoot Empty)
+        // still derive `boxes.grabbable` and compat `scene_flags` strictly from component roles.
+        for &eid in &ids {
+            if !self.component_authored_entities.contains(&eid)
+                || !store.is_live(eid)
+                || !self.entity_rows.contains_key(&eid)
+                || valid_promote.contains(&eid)
+            {
+                continue;
+            }
+            let can_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
+            if let Some(&idx) = box_index.get(&eid) {
+                self.set_box_grab_dynamic(eid, idx, can_grab);
+            }
+            let before = self.scene_flags.get(&eid).copied().unwrap_or(0);
+            self.sync_wire_compat_grabbable_flag(eid, can_grab);
+            if self.scene_flags.get(&eid).copied().unwrap_or(0) != before {
+                self.publish_dirty = true;
+            }
+        }
+
+        // Pass 4 (s-773): If a legacy Manifest/CreateNode Box had its last spatial authoring
+        // component detached/disabled (returning to a component-less legacy node), restore its
+        // legacy `FLAGS`-driven grabability and `scene_flags` so host matches client parity.
+        for eid in left_component_authoring {
+            if self.component_projected_boxes.contains(&eid)
+                || !store.is_live(eid)
+                || !self.entity_rows.contains_key(&eid)
+            {
+                continue;
+            }
+            let legacy_flags = store.node_flags(eid);
+            let legacy_can_grab =
+                alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(legacy_flags);
+            if let Some(&idx) = box_index.get(&eid) {
+                self.set_box_grab_dynamic(eid, idx, legacy_can_grab);
+            }
+            let before = self.scene_flags.get(&eid).copied().unwrap_or(0);
+            if before != legacy_flags {
+                self.scene_flags.insert(eid, legacy_flags);
                 self.publish_dirty = true;
             }
         }
     }
 
-    fn write_component_grab_flags(&mut self, eid: u32, can_grab: bool) {
-        let mut flags = self.scene_flags.get(&eid).copied().unwrap_or(0);
-        if can_grab {
-            flags |= alchemy_protocol::SCENE_FLAG_GRABBABLE;
-        } else {
-            flags &= !alchemy_protocol::SCENE_FLAG_GRABBABLE;
+    fn set_box_grab_dynamic(&mut self, eid: u32, idx: usize, can_grab: bool) {
+        if self.boxes.grabbable[idx] == can_grab {
+            return;
         }
-        self.scene_flags.insert(eid, flags);
+        self.boxes.grabbable[idx] = can_grab;
+        if let Some(&handle) = self.entity_rows.get(&eid) {
+            let row = handle.row_id as usize;
+            if row < self.world.curr.len() {
+                if can_grab {
+                    self.world.curr.readiness[row] =
+                        self.world.curr.readiness[row].with_bits(ReadinessMask::DYNAMIC);
+                    if self.world.curr.world_transforms[row].inv_mass <= 0.0 {
+                        self.world.curr.world_transforms[row].inv_mass = 1.0;
+                    }
+                } else {
+                    self.world.curr.readiness[row] =
+                        self.world.curr.readiness[row].without_bits(ReadinessMask::DYNAMIC);
+                    self.world.curr.world_transforms[row].inv_mass = 0.0;
+                }
+            }
+        }
+        self.publish_dirty = true;
+    }
+
+    /// Wire-output compatibility adapter (s-773): mirror component-canonical `can_grab` onto
+    /// `self.scene_flags` (consumed by `sim/lifecycle.rs` Trash backup and Duplicate clones for
+    /// `SceneEntry.flags` wire compatibility; canonical Save / Manifest patches read
+    /// `LiveEditLedger::flags_of` on `SceneStore`) via
+    /// [`alchemy_shared_sim::legacy_compat::wire_flags_with_grabbable_compat`], preserving
+    /// `SCENE_FLAG_LOCKED` and never driving physics/Grab input on component entities.
+    fn sync_wire_compat_grabbable_flag(&mut self, eid: u32, can_grab: bool) {
+        let existing = self.scene_flags.get(&eid).copied().unwrap_or(0);
+        let compat =
+            alchemy_shared_sim::legacy_compat::wire_flags_with_grabbable_compat(existing, can_grab);
+        self.scene_flags.insert(eid, compat);
     }
 
     /// Undo empty→box promote when no sized `Collider`-role component still promotes to this eid (s-715 / s-735 / s-770).
@@ -248,9 +350,7 @@ impl PhysicsWorld {
             }
         }
         self.empty_nodes.insert(entity_id);
-        let mut flags = self.scene_flags.get(&entity_id).copied().unwrap_or(0);
-        flags &= !alchemy_protocol::SCENE_FLAG_GRABBABLE;
-        self.scene_flags.insert(entity_id, flags);
+        self.sync_wire_compat_grabbable_flag(entity_id, false);
         self.publish_dirty = true;
     }
 }

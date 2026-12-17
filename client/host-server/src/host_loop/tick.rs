@@ -460,7 +460,9 @@ impl HostLoop {
             }
             match ready {
                 crate::live_edit::ReadyLiveEdit::CreateNode { .. }
-                | crate::live_edit::ReadyLiveEdit::SpawnPrefab { .. } => {
+                | crate::live_edit::ReadyLiveEdit::SpawnPrefab { .. }
+                | crate::live_edit::ReadyLiveEdit::Duplicate { .. }
+                | crate::live_edit::ReadyLiveEdit::RestoreFromTrash { .. } => {
                     procedural_box_resync = true;
                 }
                 // Only CreateNode materializes empties; Reparent/SetField-only batches skip.
@@ -773,39 +775,50 @@ impl HostLoop {
         if self.live_awaiting_barrier.is_empty() {
             self.step_dual_ast();
         }
-        // S26: drain any Ring 1 -> Ring 2 SimPatch diffs from SceneStore into SimArena
-        // before stepping physics so SceneStore -> SimPatch -> SimArena stays live.
-        let sim_patches = match self.live_edit.lock() {
-            Ok(mut led) => led.drain_sim_patches(),
+        // S26 / s-773: drain any Ring 1 -> Ring 2 SimPatch diffs and observe
+        // `component_projection_rev` (covers spatial-authoring components like Material /
+        // ObjectRoot whose Attach/Detach/Enabled emit no SimPatch) before stepping physics.
+        let (sim_patches, store_proj_rev) = match self.live_edit.lock() {
+            Ok(mut led) => (
+                led.drain_sim_patches(),
+                led.store().component_projection_rev(),
+            ),
             Err(_) => {
                 log::error!("LiveEditLedger poisoned before SimPatch drain; aborting host");
                 std::process::exit(78);
             }
         };
-        let mut needs_box_sync = false;
+        let mut needs_box_sync = store_proj_rev != self.last_synced_component_projection_rev;
         if !sim_patches.is_empty() {
             let _ = self.physics.apply_sim_patches(&sim_patches);
             // s-715: empty→CuboidBoxes / grab mirror after Arena summary + procedural box patches.
             // s-735: SetParent / FreeSlot change exclusive ObjectRoot scope → demote/Size.
-            needs_box_sync = sim_patches.iter().any(|p| {
-                matches!(
-                    p,
-                    alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
-                        | alchemy_shared_sim::SimPatch::SetEnabledBits { .. }
-                        | alchemy_shared_sim::SimPatch::SetProceduralBounds { .. }
-                        | alchemy_shared_sim::SimPatch::SetParent { .. }
-                        | alchemy_shared_sim::SimPatch::FreeSlot { .. }
-                )
-            });
+            if !needs_box_sync {
+                needs_box_sync = sim_patches.iter().any(|p| {
+                    matches!(
+                        p,
+                        alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
+                            | alchemy_shared_sim::SimPatch::SetEnabledBits { .. }
+                            | alchemy_shared_sim::SimPatch::SetProceduralBounds { .. }
+                            | alchemy_shared_sim::SimPatch::SetParent { .. }
+                            | alchemy_shared_sim::SimPatch::FreeSlot { .. }
+                    )
+                });
+            }
         }
-        // s-728 / s-735: also resync after Create/Prefab spawn this tick, and while
-        // Empties still await promote (Attach patches drained before entity_rows are
+        // s-728 / s-735 / s-773: also resync after Create/Prefab/Duplicate/Restore this tick,
+        // and while Empties still await promote (Attach patches drained before entity_rows are
         // discarded with no retry). Polling uses `has_pending_procedural_box_empties`
         // so transform-only children under a projected ObjectRoot do not force O(scene)
-        // every Live tick forever. Hierarchy edits still sync via SetParent/FreeSlot above.
+        // every Live tick forever. Hierarchy & spatial component edits sync via
+        // `component_projection_rev` / SetParent / FreeSlot above.
         if needs_box_sync || procedural_box_resync {
             match self.live_edit.lock() {
-                Ok(led) => self.physics.sync_procedural_box_projection(led.store()),
+                Ok(led) => {
+                    self.physics.sync_procedural_box_projection(led.store());
+                    self.last_synced_component_projection_rev =
+                        led.store().component_projection_rev();
+                }
                 Err(_) => {
                     log::error!(
                         "LiveEditLedger poisoned before procedural box sync; aborting host"
@@ -819,6 +832,8 @@ impl HostLoop {
                 Ok(led) => {
                     if self.physics.has_pending_procedural_box_empties(led.store()) {
                         self.physics.sync_procedural_box_projection(led.store());
+                        self.last_synced_component_projection_rev =
+                            led.store().component_projection_rev();
                     }
                 }
                 Err(_) => {
