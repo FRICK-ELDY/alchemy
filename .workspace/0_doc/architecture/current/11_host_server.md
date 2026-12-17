@@ -6,7 +6,7 @@
 
 ```
 host-server/src/
-├── main.rs · host_loop.rs · host_ipc.rs · host_control.rs
+├── main.rs · host_loop/ · host_ipc.rs · host_control.rs
 ├── room_token/          # JWT / JWKS / PoP / seal
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod
@@ -24,7 +24,7 @@ host-server/src/
 ```mermaid
 flowchart TB
     main["main.rs"]
-    loop["host_loop.rs"]
+    loop["host_loop/"]
     ipc["host_ipc.rs<br/>親 client 制御"]
 
     subgraph authN["room_token/"]
