@@ -6,7 +6,7 @@
 
 ```
 host-server/src/
-├── main.rs · host_loop/ · host_ipc.rs · host_control.rs
+├── main.rs · host_loop/（tick · edit_apply · gate_pose）· host_ipc.rs · host_control.rs
 ├── room_token/          # JWT / JWKS / PoP / seal
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod
@@ -24,7 +24,7 @@ host-server/src/
 ```mermaid
 flowchart TB
     main["main.rs"]
-    loop["host_loop/"]
+    loop["host_loop/<br/>tick · edit_apply · gate_pose"]
     ipc["host_ipc.rs<br/>親 client 制御"]
 
     subgraph authN["room_token/"]
@@ -47,7 +47,7 @@ flowchart TB
     end
 
     subgraph spaceOps["空間操作"]
-        edit["edit · live_edit<br/>RBAC · SoftLease · Batch · catchup"]
+        edit["edit/ · live_edit/<br/>RBAC · SoftLease · Batch · catchup"]
         inv["inventory_spawn · inventory_despawn"]
         kick["kick_evict · presence · session"]
     end
@@ -106,7 +106,7 @@ flowchart TB
 
 | 箱 | 繋がり |
 |:---|:---|
-| `edit` / `live_edit` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
+| `edit/` / `live_edit/` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
 | `snapshot_query` | `…/snapshot` tip キー `SceneSnapshot` キャッシュ（COW ロック外再構築）＋ per-`session_pub`/匿名 soft レート（P1-1） |
 | `host_loop.step_dual_ast` | shared-sim Kernel → Ring1=`EditCommit` / Ring2=`visual_overrides`（Light/Emissive）＋ transform delta |
 | Sheet sync × SimPatch（S26） | `drain_sim_patches` → `apply_sim_patches`（tick 前 remap/enqueue）→ `step_dt` 内 Carry-Over → Sheet sync → `SimArena::apply_patches`（同一列は SimPatch 勝ち）。**s-715:** Attach/Detach/Enabled/Size は `SceneStore::apply` で summary／`SetProceduralBox` を enqueue。**s-728:** `sync_procedural_box_projection` は (1) ビット／box パッチ時 (2) Create/Prefab/Batch spawn 成功時 (3) `empty_nodes` 残存中の各 tick — Attach パッチが `entity_rows` 前に discard されても empty→CuboidBoxes・Grab ミラーが収束。**s-735:** 昇格／Grab 移動対象は enclosing ObjectRoot（無ければ Collider 載体）；Size は ObjectRoot exclusive 内の先頭 sized BoxCollider；Pass1 は「sized Collider の promote_target 集合」で demote し、ObjectRoot 後付け／除去後の二重 Cuboid を防ぐ |

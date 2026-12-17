@@ -21,7 +21,7 @@ flowchart TB
 
     subgraph uiLayer["UI"]
         sysui["system_ui/ · dash/"]
-        lens["spatial_lens/"]
+        lens["spatial_lens/<br/>extract/（state · bindings · layout · inspector_fields）"]
         vk["virtual_keyboard/"]
         radial["context_radial/"]
         uiCore["alchemy-ui-core / ui-text"]
@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph renderLayer["描画・予測"]
         wgpu["render_wgpu/"]
-        scene["scene/{mod,gpu,tests}.rs<br/>動的 draw uniform（S23）"]
+        scene["scene/<br/>gpu · mesh_gpu · pose_uniforms · shared_state<br/>動的 draw uniform（S23）"]
         epoch["epoch_mirror · epoch_view · mvcc_mirror"]
         pred["owned_prediction · pending_local_ops"]
     end
@@ -84,8 +84,8 @@ flowchart LR
 ```mermaid
 flowchart TB
     mod["surface/mod.rs"]
-    desk["desktop/<br/>session_flow · inventory_flow<br/>ime_flow · hotswitch_flow · job"]
-    xr["xr/<br/>backend · input · wgpu_* · loco"]
+    desk["desktop/<br/>app_frame · winit_handler · grab_laser · gpu · run<br/>session_flow · inventory_flow · ime_flow · hotswitch_flow · tos_flow · job"]
+    xr["xr/<br/>core/（frame · grab_scale · laser · ui_sync）<br/>backend · input · wgpu_* · loco"]
     emu["xr_emu/<br/>試験用エミュ"]
     hs["hotswitch.rs"]
     ime["ime_bridge.rs"]

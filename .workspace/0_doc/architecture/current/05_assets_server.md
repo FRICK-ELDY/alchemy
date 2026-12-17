@@ -87,7 +87,7 @@ flowchart TB
     subgraph store["永続・CAS"]
         cas["cas/<br/>Backend · Local · S3"]
         blobs["blobs/<br/>CasObject · Grant · Ref"]
-        vcs["vcs/<br/>Repo · Commit · Ref · Cert · Push"]
+        vcs["vcs/<br/>Repo · Commit · Ref<br/>cert.ex（facade）+ cert/（issuance · verify）<br/>push.ex（facade）+ push/（validation · writer）"]
         drive["drive/node.ex"]
     end
 
