@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph web["world_web/"]
         router["router.ex"]:::web
-        roomCtrl["controllers/room_controller.ex"]:::web
+        roomCtrl["controllers/room_*controller.ex<br/>（room · room_host · room_scene · room_place）"]:::web
         relCtrl["controllers/relation_controller.ex"]:::web
         vrCtrl["controllers/voice_report_controller.ex<br/>（本文は voice_report_body で認証後に読む）"]:::web
         plugs["plugs/"]:::web
