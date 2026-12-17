@@ -1,3 +1,15 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use glam::{Mat4, Vec3};
+
+use crate::mesh::CpuMesh;
+
+use super::mesh_gpu::*;
+use super::pose_uniforms::*;
+use super::shared_state::*;
 use super::*;
 
 #[cfg(test)]
@@ -430,7 +442,7 @@ mod eye_display_tests {
     /// Wiring: `leave_room_local` must call the helper (behavior covered above).
     #[test]
     fn leave_room_local_calls_reset_camera_look() {
-        let src = include_str!("mod.rs");
+        let src = include_str!("shared_state.rs");
         let leave = src
             .find("pub fn leave_room_local(&self)")
             .expect("leave_room_local");
@@ -448,7 +460,7 @@ mod eye_display_tests {
     /// (`VoiceRuntime::on_room_left` behavior is covered in `voice_control` / `bus::audio`).
     #[test]
     fn leave_room_local_ends_voice() {
-        let src = include_str!("mod.rs");
+        let src = include_str!("shared_state.rs");
         let leave = src
             .find("pub fn leave_room_local(&self)")
             .expect("leave_room_local");
@@ -467,7 +479,7 @@ mod eye_display_tests {
     /// and raised by the Manifest apply.
     #[test]
     fn host_rotation_flag_is_raised_by_manifest_and_lowered_by_reset_and_leave() {
-        let scene = include_str!("mod.rs");
+        let scene = include_str!("shared_state.rs");
         for (name, marker) in [
             (
                 "reset_for_host_generation",
