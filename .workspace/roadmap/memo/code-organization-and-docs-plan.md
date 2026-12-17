@@ -51,7 +51,7 @@
 
 | 状態 | ファイル | 総行数 | 内訳目安（本体 / テスト） | 分割の切り口 |
 |:---:|:---|---:|---|---|
-| [ ] | `client/host-server/src/sim/mod.rs` | 4,790 | 本体 ~1,568 / tests ~3,220 | **パイロット**：まず `tests.rs` 外出し＋残りの実装をサブモジュール化し `mod.rs` を配線専用へ |
+| [x] | `client/host-server/src/sim/mod.rs` | 4,790 | 本体 ~1,568 / tests ~3,220 | **パイロット完了**：`tests.rs` (3,202) 外出し＋`lifecycle.rs` (743) / `projection.rs` (274) / `query.rs` (217) へ分割（`mod.rs` 367 行） |
 | [ ] | `client/host-server/src/edit.rs` | 5,215 | 本体 ~2,960 / tests ~2,255 | `edit/` 化（ACL・lock / op 別 apply / save / batch / `tests.rs`） |
 | [ ] | `client/host-server/src/live_edit.rs` | 3,551 | 本体 ~2,650 / tests ~900 | 台帳状態 / パッチ生成 / lock・lease / `tests.rs` |
 | [ ] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | ループ制御 / 入出力・ディスパッチ / `tests.rs` |
@@ -142,7 +142,7 @@ flowchart LR
 
 ### Phase 1：パイロット分割（Elixir / Rust 1 本ずつ並行）
 - [x] **Elixir パイロット**: `world-server/lib/world/rooms/scene.ex` をファサード維持のまま `Scene.Storage` / `Scene.Save` / `Scene.SavePatches` へ分割＋`@moduledoc` / `@doc` 整備＋`mix docs --warnings-as-errors`・`mix test` 481 件通過
-- [ ] **Rust パイロット**: `client/host-server/src/sim/mod.rs` の `tests.rs` 外出し＋サブモジュール化＋`//!` doc 整備＋`cargo doc --no-deps` 確認
+- [x] **Rust パイロット**: `client/host-server/src/sim/mod.rs` の `tests.rs` 外出し＋`lifecycle` / `projection` / `query` サブモジュール化＋`//!` doc 整備＋`cargo clippy`・`cargo test -p host-server` (294 passed)・`cargo doc` 確認
 - [ ] パイロットの HTML 生成物を確認し、サイドバー分類・粒度・doc 記述テンプレートを確定
 
 ### Phase 2：ドメインのペアで本丸を並行分割
