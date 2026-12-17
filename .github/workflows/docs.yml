@@ -186,7 +186,7 @@ jobs:
           <head>
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1" />
-            <title>Alchemy Developer Documentation</title>
+            <title>Alchemy 開発者ドキュメント</title>
             <style>
               :root { color-scheme: light dark; }
               body { font-family: system-ui, -apple-system, sans-serif; max-width: 900px; margin: 2.5rem auto; padding: 0 1.25rem; line-height: 1.6; }
@@ -200,10 +200,31 @@ jobs:
             </style>
           </head>
           <body>
-            <h1>Alchemy Developer Documentation</h1>
-            <p class="meta">ExDoc (Elixir) &amp; rustdoc (Rust) リファレンス一覧</p>
+            <h1>Alchemy 開発者ドキュメント</h1>
+            <p class="meta">概要・設計・運用は日本語、API リファレンス（ExDoc / rustdoc）は英語です。</p>
 
-            <h2>Elixir (ExDoc)</h2>
+            <h2>概要</h2>
+            <p>Alchemy は分散連合型 VR プラットフォームです。目標アーキテクチャと用語（Dual Representation / Dual-AST Kernel など）は次の文書で説明しています。</p>
+            <ul>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/overview.md">アーキテクチャ概要（目標設計）</a></li>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/README.md">リポジトリ README（現状・対応 OS）</a></li>
+            </ul>
+
+            <h2>設計</h2>
+            <p>現行コードのフォルダ・クレート・実行時の接続は、浅い順に次の文書で説明しています。</p>
+            <ul>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/current/README.md">現行実装のコード繋がり（読み順・地図の更新ルール）</a></li>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/trust-boundary.md">信頼境界（脅威・防御責任・非保証）</a></li>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/client.md">クライアントの保証表</a></li>
+            </ul>
+
+            <h2>運用</h2>
+            <p>手元での立ち上げ・公開の手順は次のマニュアルにまとめています。</p>
+            <ul>
+              <li><a href="https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/manual/README.md">マニュアル一覧（運用手順）</a></li>
+            </ul>
+
+            <h2>Elixir (ExDoc) — API リファレンス（英語）</h2>
             <ul>
               <li><a href="elixir/world/index.html">world-server</a> — ワールド制御プレーン・ルーム・シーン永続化</li>
               <li><a href="elixir/auth/index.html">auth-server</a> — アカウント認証・JWT 発行・JWKS</li>
@@ -213,7 +234,7 @@ jobs:
               <li><a href="elixir/shared/alchemy_rate_limit/index.html">shared/alchemy_rate_limit</a> — 共通 ETS レート制限</li>
             </ul>
 
-            <h2>Rust (rustdoc)</h2>
+            <h2>Rust (rustdoc) — API リファレンス（英語）</h2>
             <ul>
               <li><a href="rust/client/client/index.html">client</a> — デスクトップ / OpenXR クライアント（ワークスペース内クレート: <a href="rust/client/host_server/index.html">host_server</a> / <a href="rust/client/alchemy_shared_sim/index.html">alchemy_shared_sim</a>）</li>
               <li><a href="rust/protocol/alchemy_protocol/index.html">protocol</a> — ワイヤプロトコル・署名・シリアライズ</li>
@@ -227,13 +248,21 @@ jobs:
       - name: Verify all portal links exist
         run: |
           set -euo pipefail
+          # 外部リンク（GitHub 上の日本語文書など）は存在確認の対象外。相対リンクのみ検証する。
           missing=0
+          checked=0
           while IFS= read -r href; do
+            checked=$((checked + 1))
             if [ ! -f "_site/${href}" ]; then
               echo "::error::Portal link target missing: _site/${href}"
               missing=1
             fi
-          done < <(grep -oE 'href="[^"]+"' _site/index.html | sed -E 's/^href="([^"]+)"$/\1/')
+          done < <(grep -oE 'href="[^"]+"' _site/index.html | sed -E 's/^href="([^"]+)"$/\1/' | grep -vE '^https?://' || true)
+          # 相対リンクが 0 件なら抽出ロジックの破損とみなして失敗させる。
+          if [ "${checked}" -eq 0 ]; then
+            echo "::error::No relative portal links were checked (extraction broken?)"
+            exit 1
+          fi
           exit "${missing}"
 
       - name: Upload Pages artifact
