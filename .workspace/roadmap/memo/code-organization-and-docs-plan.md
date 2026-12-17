@@ -58,7 +58,7 @@
 | [x] | `client/app/src/surface/xr/core.rs` | 4,888 | 本体 ~3,305 / tests ~1,580 | **Wave 3 完了**：`core/` 化（`mod.rs` 118 / `laser.rs` 333 / `grab_scale.rs` 555 / `frame.rs` 2,205 / `ui_sync.rs` 186 / `tests.rs` 1,580） |
 | [x] | `client/app/src/surface/desktop/mod.rs` | 4,615 | 本体 ~4,154 / tests ~460 | **Wave 3 完了**：`desktop/` 分割（`mod.rs` 176 / `gpu.rs` 442 / `app_frame.rs` 1,697 / `grab_laser.rs` 646 / `winit_handler.rs` 1,123 / `run.rs` 193 / `tests.rs` 465） |
 | [x] | `client/app/src/spatial_lens/extract/mod.rs` | 3,752 | ほぼ本体（`tests.rs` 別 1,207） | **Wave 3 完了**：`extract/` 分割（`mod.rs` 43 / `state.rs` 1,590 / `bindings.rs` 496 / `layout.rs` 937 / `inspector_fields.rs` 787 / `tests.rs` 1,226） |
-| [ ] | `client/app/src/scene/mod.rs` | 3,534 | ほぼ本体（`tests.rs` 別 1,770） | シーン構築・更新・描画準備の責務分離（`mod.rs` 配線専用） |
+| [x] | `client/app/src/scene/mod.rs` | 3,534 | ほぼ本体（`tests.rs` 別 1,770） | **Wave 3 完了**：`scene/` 分割（`mod.rs` 57 / `pose_uniforms.rs` 774 / `shared_state.rs` 2,494 / `mesh_gpu.rs` 279 / `gpu.rs` 1,767 / `tests.rs` 1,782） |
 
 ※ 次点（2,000〜2,800 行台・余力または関連変更時に順次整理）：
 - [ ] `client/app/src/surface/desktop/session_flow.rs` (2,833)
@@ -152,13 +152,13 @@ flowchart LR
 - [x] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
   - [x] Elixir: `world-server/lib/world/rooms/lease.ex`（3 ファイルへ分割）, `room_key.ex`（3 ファイルへ分割）＋`mix docs`・`mix test` 481 件通過
   - [x] Rust: `client/host-server/src/live_edit.rs`（`live_edit/` 8 ファイルへ分割）, `host_loop.rs`（`host_loop/` 5 ファイルへ分割）＋`cargo clippy`・`cargo test` 294 件通過
-- [ ] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
+- [x] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
   - [x] Elixir: `assets-server/lib/assets/vcs/push.ex`（3 ファイルへ分割）, `cert.ex`（3 ファイルへ分割）＋`mix test` 261 件通過、`world-server/lib/world/moderation/voice_reports.ex`（3 ファイルへ分割＋`mix docs`・`mix test` 481 件通過）
-  - Rust:
+  - [x] Rust:
     - [x] `client/app/src/surface/xr/core.rs`（`core/` 6 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
     - [x] `client/app/src/surface/desktop/mod.rs`（`desktop/` 7 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
     - [x] `client/app/src/spatial_lens/extract/mod.rs`（`extract/` 5 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
-    - [ ] `scene/mod.rs`
+    - [x] `client/app/src/scene/mod.rs`（`scene/` 4 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
 - [ ] （任意）次点リストのファイルのうち引き続き肥大化しているものを整理
 
 ### Phase 3：ExDoc 全プロジェクト横展開 ＆ GitHub Pages 自動公開
