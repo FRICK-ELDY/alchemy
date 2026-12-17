@@ -81,8 +81,8 @@
 | [x] | `world-server/lib/world_web/controllers/room_controller.ex` | 1,421 | **Wave 1 完了**：`room_controller.ex` (586) / `room_host_controller.ex` (153) / `room_scene_controller.ex` (437) / `room_place_controller.ex` (217) / `room_auth_helpers.ex` (168) へ分割 |
 | [x] | `world-server/lib/world/rooms/lease.ex` | 1,067 | **Wave 2 完了**：ファサード維持のまま `lease.ex` (516) / `Lease.Succession` (509) / `Lease.HostGeneration` (172) へ分割 |
 | [x] | `world-server/lib/world/rooms/room_key.ex` | 991 | **Wave 2 完了**：ファサード維持のまま `room_key.ex` (308) / `RoomKey.DenyList` (475) / `RoomKey.PolicyRotate` (343) へ分割 |
-| [ ] | `assets-server/lib/assets/vcs/push.ex` | 962 | 検証 / オブジェクト取り込み / ref 更新へ分割 |
-| [ ] | `assets-server/lib/assets/vcs/cert.ex` | 914 | 証明書パース / 署名検証 / チェーン検証へ分割 |
+| [x] | `assets-server/lib/assets/vcs/push.ex` | 962 | **Wave 3 完了**：ファサード維持のまま `push.ex` (108) / `Push.Validation` (572) / `Push.Writer` (334) へ分割 |
+| [x] | `assets-server/lib/assets/vcs/cert.ex` | 914 | **Wave 3 完了**：Schema＋ファサード維持のまま `cert.ex` (321) / `Cert.Issuance` (456) / `Cert.Verify` (254) へ分割 |
 | [ ] | `world-server/lib/world/moderation/voice_reports.ex` | 783 | 受付 / 保存 / 照会・クローズへ分割 |
 
 ※ 次点（650〜750 行台・必要に応じて整理）：
@@ -153,7 +153,7 @@ flowchart LR
   - [x] Elixir: `world-server/lib/world/rooms/lease.ex`（3 ファイルへ分割）, `room_key.ex`（3 ファイルへ分割）＋`mix docs`・`mix test` 481 件通過
   - [x] Rust: `client/host-server/src/live_edit.rs`（`live_edit/` 8 ファイルへ分割）, `host_loop.rs`（`host_loop/` 5 ファイルへ分割）＋`cargo clippy`・`cargo test` 294 件通過
 - [ ] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
-  - Elixir: `assets-server/lib/assets/vcs/push.ex`, `cert.ex`, `world-server/lib/world/moderation/voice_reports.ex`
+  - [ ] Elixir: `assets-server/lib/assets/vcs/push.ex`（[x] 3 ファイルへ分割）, `cert.ex`（[x] 3 ファイルへ分割）＋`mix test` 261 件通過、`world-server/lib/world/moderation/voice_reports.ex`（次 PR）
   - Rust: `client/app/src/surface/xr/core.rs`, `surface/desktop/mod.rs`, `spatial_lens/extract/mod.rs`, `scene/mod.rs`
 - [ ] （任意）次点リストのファイルのうち引き続き肥大化しているものを整理
 
