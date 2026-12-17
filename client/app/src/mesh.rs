@@ -244,6 +244,69 @@ pub fn unit_cube_cpu_mesh() -> CpuMesh {
     }
 }
 
+/// UV sphere centered at origin with radius `0.5` (unit diameter `1.0`, matching
+/// [`unit_cube_cpu_mesh`] bounding convention so uniform scale `radius * 2.0` yields
+/// world radius `radius`), CCW outward winding, unit normals, orthogonal tangents, and UV0 (s-772).
+///
+/// `segments` is clamped to `6..=64`; latitude rings equal `(lon_segs / 2).max(4)`.
+pub fn unit_sphere_cpu_mesh(segments: u32) -> CpuMesh {
+    let lon_segs = segments.clamp(6, 64);
+    let lat_segs = (lon_segs / 2).max(4);
+    let stride = lon_segs + 1;
+    let vert_count = ((lat_segs + 1) * stride) as usize;
+    let index_count = (lat_segs * lon_segs * 6) as usize;
+
+    let mut positions = Vec::with_capacity(vert_count);
+    let mut normals = Vec::with_capacity(vert_count);
+    let mut tangents = Vec::with_capacity(vert_count);
+    let mut uv0 = Vec::with_capacity(vert_count);
+    let mut indices = Vec::with_capacity(index_count);
+
+    const RADIUS: f32 = 0.5;
+    for ring in 0..=lat_segs {
+        let v = ring as f32 / lat_segs as f32;
+        let theta = v * std::f32::consts::PI;
+        let sin_theta = theta.sin();
+        let cos_theta = theta.cos();
+        for seg in 0..=lon_segs {
+            let u = seg as f32 / lon_segs as f32;
+            let phi = u * std::f32::consts::TAU;
+            let sin_phi = phi.sin();
+            let cos_phi = phi.cos();
+            let nx = sin_theta * cos_phi;
+            let ny = cos_theta;
+            let nz = sin_theta * sin_phi;
+            positions.push([RADIUS * nx, RADIUS * ny, RADIUS * nz]);
+            normals.push([nx, ny, nz]);
+            // Tangent along +U (increasing phi) = (-sin_phi, 0, cos_phi);
+            // cross(N, T) aligns with +V (increasing theta), so handedness w = +1.0.
+            tangents.push([-sin_phi, 0.0, cos_phi, 1.0]);
+            uv0.push([u, v]);
+        }
+    }
+
+    // Outward CCW winding: (c - a) × (b - a) aligns with outward normal.
+    for ring in 0..lat_segs {
+        for seg in 0..lon_segs {
+            let a = ring * stride + seg;
+            let b = (ring + 1) * stride + seg;
+            let c = a + 1;
+            let d = b + 1;
+            indices.extend_from_slice(&[a, c, b, c, d, b]);
+        }
+    }
+
+    CpuMesh {
+        positions,
+        normals,
+        tangents,
+        uv0,
+        indices,
+        base_color: None,
+        radius: RADIUS,
+    }
+}
+
 /// Unit cube (half-extent 0.5) used when authenticated assets GET / blake3 fails (x0048).
 ///
 /// Guarantees: never the Coin fixture bytes — failure stays visually obvious.

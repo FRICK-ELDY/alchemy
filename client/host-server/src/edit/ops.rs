@@ -294,7 +294,10 @@ pub(super) fn apply_set_field(
         .lock()
         .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
     let tip = led.tip;
-    if !known_field_id(f.field_id) || alchemy_protocol::is_logic_field_id(f.field_id) {
+    if !known_field_id(f.field_id)
+        || alchemy_protocol::is_logic_field_id(f.field_id)
+        || !alchemy_protocol::edit_field_id::is_legacy_frozen(f.field_id)
+    {
         return Ok((
             Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
             None,

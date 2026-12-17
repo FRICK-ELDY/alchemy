@@ -1198,6 +1198,7 @@ impl SharedState {
             *slot = Arc::new(BoxDefs {
                 grabbable,
                 half_extents,
+                draw_shapes: HashMap::new(),
                 grab_half_extents: HashMap::new(),
             });
         }
@@ -1284,6 +1285,7 @@ impl SharedState {
         let mut next_defs = BoxDefs {
             grabbable,
             half_extents,
+            draw_shapes: HashMap::new(),
             grab_half_extents: HashMap::new(),
         };
         let mut next_meshes = scene_meshes;
@@ -1429,6 +1431,12 @@ impl SharedState {
                     next.half_extents.insert(new_id, he);
                     changed = true;
                 }
+                if let Some(&shape) = next.draw_shapes.get(&old_id) {
+                    next.draw_shapes.insert(new_id, shape);
+                    changed = true;
+                } else if next.draw_shapes.remove(&new_id).is_some() {
+                    changed = true;
+                }
                 if let Some(&he) = next.grab_half_extents.get(&old_id) {
                     next.grab_half_extents.insert(new_id, he);
                     changed = true;
@@ -1468,6 +1476,7 @@ impl SharedState {
         if let Ok(mut slot) = self.box_defs.lock() {
             let mut next = (**slot).clone();
             next.half_extents.insert(entity_id, half_extent);
+            next.draw_shapes.remove(&entity_id);
             if alchemy_protocol::scene_entry_grabbable(flags) {
                 next.grabbable.insert(entity_id);
             }
@@ -1512,6 +1521,7 @@ impl SharedState {
                 }
                 if he.is_finite() && he > 0.0 {
                     next.half_extents.insert(new_id, he);
+                    next.draw_shapes.remove(&new_id);
                     if alchemy_protocol::scene_entry_grabbable(flags) {
                         next.grabbable.insert(new_id);
                     }

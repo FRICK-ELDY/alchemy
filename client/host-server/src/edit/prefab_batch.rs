@@ -428,7 +428,9 @@ pub(super) fn apply_batch(
                         }
                         physics_ops.push(BatchPhysicsOp::SetField(f.clone()));
                     } else {
-                        if alchemy_protocol::is_logic_field_id(f.field_id) {
+                        if alchemy_protocol::is_logic_field_id(f.field_id)
+                            || !alchemy_protocol::edit_field_id::is_legacy_frozen(f.field_id)
+                        {
                             batch_err = Some(edit_reject::OP_UNSUPPORTED);
                             break;
                         }

@@ -2059,3 +2059,188 @@ fn s771_attach_browser_multi_level_navigation_mixed_order_and_breadcrumb() {
         );
     }
 }
+
+/// s-772 benchmark proof: without modifying any `spatial_lens` UI production code,
+/// `SphereMesh` and `SphereCollider` automatically appear in the hierarchical Attach browser,
+/// participate in `MeshRenderer.Mesh` role-filtered ComponentRef picking alongside `BoxMesh`,
+/// and expose editable `Radius` / `Segments` rows in the Inspector.
+#[test]
+fn s772_sphere_components_work_in_attach_browser_role_picker_and_inspector_without_ui_changes() {
+    use crate::system_ui::paint::AdaptedLayout;
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        category_path_children, ComponentKind, ComponentSpec, CrdtOp, OpTimestamp,
+    };
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    let mut lamport = 1u64;
+    let mut next_ts = || {
+        let t = OpTimestamp::new(lamport, 1);
+        lamport += 1;
+        t
+    };
+
+    assert!(store.seed_node(10, None));
+    assert!(store.seed_node(20, Some(10)));
+    for (eid, cid, kind) in [
+        (10u32, 100u64, ComponentKind::MeshRenderer),
+        (20, 201, ComponentKind::BoxMesh),
+        (20, 202, ComponentKind::SphereMesh),
+        (20, 203, ComponentKind::SphereCollider),
+    ] {
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: cid,
+                owner: eid,
+                kind,
+            })
+            .is_success());
+    }
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    // 1) Attach browser automatically surfaces SphereMesh under Assets > Procedural Meshes
+    //    and SphereCollider under Physics > Colliders.
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(20),
+        hierarchy_root_open: true,
+        attach_menu_open: true,
+        attach_browser_path: vec!["Assets", "Procedural Meshes"],
+        ..Default::default()
+    };
+    let proc_children = category_path_children(&state.attach_browser_path);
+    assert!(proc_children
+        .components
+        .iter()
+        .any(|s| s.kind == ComponentKind::SphereMesh));
+    let mut layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut layout, &mut state, &frame, &pending, &epoch);
+    assert!(
+        layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == attach_kind_binding(ComponentKind::SphereMesh.as_u16())),
+        "Assets > Procedural Meshes must render SphereMesh attach button"
+    );
+
+    state.attach_browser_path = vec!["Physics", "Colliders"];
+    let mut col_layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut col_layout, &mut state, &frame, &pending, &epoch);
+    assert!(
+        col_layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == attach_kind_binding(ComponentKind::SphereCollider.as_u16())),
+        "Physics > Colliders must render SphereCollider attach button"
+    );
+
+    // 2) Inspector extracts SphereMesh (Radius + Segments) and SphereCollider (Radius) fields
+    //    on entity 20 with no UI changes.
+    state.attach_menu_open = false;
+    state.attach_browser_path.clear();
+    let mut insp_layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut insp_layout, &mut state, &frame, &pending, &epoch);
+    let labels: Vec<&str> = insp_layout
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .collect();
+    assert!(
+        labels.iter().any(|t| t.contains("SphereMesh")),
+        "Inspector must display SphereMesh header; got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("SphereCollider")),
+        "Inspector must display SphereCollider header; got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("Radius")),
+        "Inspector must display Radius field"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("Segments")),
+        "Inspector must display Segments enum field"
+    );
+
+    // 3) MeshRenderer.Mesh role-filtered ComponentRef picker accepts both BoxMesh (ci=0) and
+    //    SphereMesh (ci=1, cid=202), and rejects SphereCollider (ci=2, cid=203).
+    state.selected_entity_id = Some(10);
+    let mr_spec = ComponentSpec::lookup(ComponentKind::MeshRenderer);
+    let mesh_fi = mr_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MESH)
+        .expect("MeshRenderer.Mesh") as u16;
+    let (consumed, act) = state.handle_click_with_frame(
+        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed && act.is_none());
+    assert!(state.is_ref_bind_pending());
+
+    // Switch Inspector to entity 20 (sorted by ComponentId: 0=BoxMesh, 1=SphereMesh, 2=SphereCollider).
+    state.select_entity(20, &epoch);
+    state.collapsed_components.extend([201u64, 202, 203]);
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(
+        prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
+        "BoxMesh (ComponentRole::Mesh) must expose [Pick]"
+    );
+    assert!(
+        prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(1)),
+        "SphereMesh (ComponentRole::Mesh) must expose [Pick]"
+    );
+    assert!(
+        !prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(2)),
+        "SphereCollider (ComponentRole::Collider) must NOT expose [Pick] for MeshRenderer.Mesh"
+    );
+
+    // Direct click on SphereCollider (ci=2) fails closed and keeps bind pending.
+    let (c_bad, a_bad) =
+        state.handle_click_with_frame(comp_pick_ref_binding(2), &frame, &pending, &epoch);
+    assert!(
+        !c_bad && a_bad.is_none(),
+        "direct click on SphereCollider must be rejected for MeshRenderer.Mesh"
+    );
+    assert!(state.is_ref_bind_pending());
+
+    // Clicking [Pick] on SphereMesh (ci=1) completes bind with cid=202.
+    let (consumed_pick, action) =
+        state.handle_click_with_frame(comp_pick_ref_binding(1), &frame, &pending, &epoch);
+    assert!(consumed_pick);
+    assert!(
+        matches!(
+            action,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 10,
+                component_id: 100,
+                field_id: edit_field_id::MESH_RENDERER_MESH,
+                value: alchemy_shared_sim::PropValue::ComponentRef(202),
+                ..
+            })
+        ),
+        "MeshRenderer.Mesh picker must bind SphereMesh (cid=202), got {action:?}"
+    );
+}

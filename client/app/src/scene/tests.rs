@@ -218,8 +218,10 @@ mod draw_safe_pose_tests {
     }
 
     #[test]
-    fn scale_mul_gate_rejects_non_finite_and_runaway() {
+    fn scale_mul_gate_rejects_non_finite_non_positive_and_runaway() {
         assert!(scale_mul_draw_safe(Vec3::splat(0.5)));
+        assert!(!scale_mul_draw_safe(Vec3::ZERO));
+        assert!(!scale_mul_draw_safe(Vec3::new(0.5, -0.5, 0.5)));
         assert!(!scale_mul_draw_safe(Vec3::splat(f32::NAN)));
         assert!(!scale_mul_draw_safe(Vec3::splat(1.0e4)));
     }
@@ -1778,5 +1780,216 @@ mod refresh_aead_tests {
         assert_eq!(staging.push(&u), None);
         assert_eq!(staging.slot_count(), 3);
         assert_eq!(staging.bytes().len(), len_at_cap);
+    }
+
+    #[test]
+    fn s772_unit_sphere_mesh_presets_have_outward_ccw_winding_unit_normals_and_orthogonal_tangents()
+    {
+        use super::unit_sphere_mesh;
+        use glam::Vec3;
+
+        for segments in alchemy_shared_sim::SPHERE_MESH_SEGMENT_COUNTS {
+            let (verts, indices) = unit_sphere_mesh(segments);
+            assert!(!verts.is_empty());
+            assert_eq!(indices.len() % 3, 0);
+
+            for v in &verts {
+                let p = Vec3::from_array(v.position);
+                let n = Vec3::from_array(v.normal);
+                let t = Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
+                assert!(
+                    (p.length() - 0.5).abs() < 1e-4,
+                    "sphere vertex must lie on radius 0.5 shell, got {}",
+                    p.length()
+                );
+                assert!(
+                    (n.length() - 1.0).abs() < 1e-4,
+                    "normal must be unit length, got {}",
+                    n.length()
+                );
+                assert!(
+                    (p.normalize() - n).length() < 1e-4,
+                    "normal must match outward radial direction"
+                );
+                assert!(
+                    (t.length() - 1.0).abs() < 1e-4,
+                    "tangent must be unit length, got {}",
+                    t.length()
+                );
+                assert!(
+                    n.dot(t).abs() < 1e-4,
+                    "tangent must be orthogonal to normal, dot={}",
+                    n.dot(t)
+                );
+                assert!((v.tangent[3] - 1.0).abs() < 1e-6);
+            }
+
+            let mut non_degenerate = 0usize;
+            for tri in indices.chunks_exact(3) {
+                let p0 = Vec3::from_array(verts[tri[0] as usize].position);
+                let p1 = Vec3::from_array(verts[tri[1] as usize].position);
+                let p2 = Vec3::from_array(verts[tri[2] as usize].position);
+                let cross = (p1 - p0).cross(p2 - p0);
+                if cross.length_squared() < 1e-10 {
+                    // Pole cap triangle is degenerate along the pole vertex; skip winding check.
+                    continue;
+                }
+                non_degenerate += 1;
+                let avg_n = (Vec3::from_array(verts[tri[0] as usize].normal)
+                    + Vec3::from_array(verts[tri[1] as usize].normal)
+                    + Vec3::from_array(verts[tri[2] as usize].normal))
+                .normalize();
+                assert!(
+                    cross.dot(avg_n) > 0.0,
+                    "triangle {tri:?} must have outward CCW winding (segs={segments})"
+                );
+            }
+            assert!(non_degenerate > 0);
+        }
+    }
+
+    #[test]
+    fn s772_project_render_defs_sphere_draw_cross_entity_box_swap_and_late_join() {
+        use super::{project_render_defs_from_scene_store, BoxDefs, ProceduralDrawShape};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            ComponentKind, CrdtOp, OpTimestamp, PropValue, RoomSnapshot, SceneStore,
+        };
+
+        let mut store = SceneStore::new();
+        let root = 300u32;
+        let render = 301u32;
+        let asset = 302u32;
+        assert!(store.seed_node(root, None));
+        assert!(store.seed_node(render, Some(root)));
+        assert!(store.seed_node(asset, Some(root)));
+
+        for (lamport, cid, owner, kind) in [
+            (1, 10u64, root, ComponentKind::ObjectRoot),
+            (2, 11, root, ComponentKind::Grabbable),
+            (3, 12, render, ComponentKind::MeshRenderer),
+            (4, 13, render, ComponentKind::Material),
+            (5, 14, asset, ComponentKind::SphereMesh),
+            (6, 15, asset, ComponentKind::SphereCollider),
+            (7, 16, asset, ComponentKind::BoxMesh),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(lamport, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+
+        for (lamport, cid, key, val) in [
+            (
+                8,
+                14u64,
+                edit_field_id::SPHERE_MESH_RADIUS,
+                PropValue::F32(0.8),
+            ),
+            (
+                9,
+                14,
+                edit_field_id::SPHERE_MESH_SEGMENTS,
+                PropValue::U32(2),
+            ), // High = 36
+            (
+                10,
+                15,
+                edit_field_id::SPHERE_COLLIDER_RADIUS,
+                PropValue::F32(0.9),
+            ),
+            (
+                11,
+                12,
+                edit_field_id::MESH_RENDERER_MESH,
+                PropValue::ComponentRef(14),
+            ),
+            (
+                12,
+                12,
+                edit_field_id::MESH_RENDERER_MATERIAL,
+                PropValue::ComponentRef(13),
+            ),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: OpTimestamp::new(lamport, 0),
+                    component_id: cid,
+                    prop_key: key,
+                    value: val,
+                })
+                .is_success());
+        }
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert!(box_defs.grabbable.contains(&root));
+        assert!(!box_defs.grabbable.contains(&render));
+        assert!(!box_defs.grabbable.contains(&asset));
+        assert_eq!(box_defs.grab_half_extent(root), 0.9);
+        assert_eq!(box_defs.draw_shape(root), None);
+        assert_eq!(
+            box_defs.draw_shape(render),
+            Some(ProceduralDrawShape::Sphere {
+                radius: 0.8,
+                segments: 36,
+            })
+        );
+        assert_eq!(box_defs.half_extents.get(&render), Some(&0.8));
+
+        // Late Join roundtrip restores identical ProceduralDrawShape::Sphere.
+        let snap = RoomSnapshot::from_scene_store(&store, 1, 1, [0u8; 32]);
+        let decoded = RoomSnapshot::from_proto(&snap.to_proto());
+        let late_store = decoded.to_scene_store();
+        let mut late_defs = BoxDefs::default();
+        let mut late_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&late_store, &mut late_defs, &mut late_meshes);
+        assert_eq!(late_defs.draw_shape(render), box_defs.draw_shape(render));
+        assert_eq!(late_defs.grab_half_extent(root), 0.9);
+        assert!(late_defs.grabbable.contains(&root));
+
+        // Swapping MeshRenderer.MESH from SphereMesh -> anisotropic BoxMesh flips draw_shape to Box.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(13, 0),
+                component_id: 16,
+                prop_key: edit_field_id::BOX_MESH_SIZE,
+                value: PropValue::F32x3([0.25, 0.5, 1.0]),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(14, 0),
+                component_id: 12,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(16),
+            })
+            .is_success());
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(
+            box_defs.draw_shape(render),
+            Some(ProceduralDrawShape::Box {
+                half_extents: [0.25, 0.5, 1.0],
+            })
+        );
+
+        // Clearing MeshRenderer.MESH to 0 (unresolved) removes stale draw_shapes and half_extents.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(15, 0),
+                component_id: 12,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(0),
+            })
+            .is_success());
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(box_defs.draw_shape(render), None);
+        assert!(!box_defs.draw_shapes.contains_key(&render));
+        assert!(!box_defs.half_extents.contains_key(&render));
     }
 }

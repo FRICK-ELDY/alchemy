@@ -33,8 +33,8 @@ use mesh_gpu::{create_srgb_texture_bind_group, world_mesh_buffers, GpuWorldMesh}
 pub use pose_uniforms::{
     desktop_camera_position, desktop_display_eye, is_user_root_entity, AssetStatusUpdate, BoxDefs,
     CameraLook, DesktopPov, EntityPose, InventorySpawnBatch, MoveIntent, PendingWorldMeshState,
-    RemountedBlake3Update, Uniforms, WorldView, ACKED_INTENT_SEQ_UNSET, DEFAULT_EYE_Y,
-    INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET, MAX_DRAW_UNIFORM_CAPACITY,
+    ProceduralDrawShape, RemountedBlake3Update, Uniforms, WorldView, ACKED_INTENT_SEQ_UNSET,
+    DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET, MAX_DRAW_UNIFORM_CAPACITY,
     MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
 use pose_uniforms::{scale_mul_draw_safe, MeshVertex, FLOOR_EXTENT};
@@ -46,7 +46,7 @@ use gpu::{
     drain_grab_release_commits_except_in, entity_holder_for_user_root, eye_cache_hit,
     presence_outline_mode, queue_grab_release_commit_into, reconcile_held_step,
     resolve_local_acked_intent_seq, resolve_user_root_display_pose, unit_cube_mesh,
-    DrawUniformStaging, PendingLocalReconcileAction,
+    unit_sphere_mesh, DrawUniformStaging, PendingLocalReconcileAction,
 };
 #[cfg(test)]
 use pose_uniforms::inherit_grab_prediction_under_parent;

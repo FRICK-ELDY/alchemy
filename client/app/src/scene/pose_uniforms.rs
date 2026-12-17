@@ -8,7 +8,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Manifest cuboid defs shared by draw / Grab (Arc swap on Manifest apply).
+/// Procedural geometry selected for an entity's draw entry in [`BoxDefs`] (s-772).
+///
+/// Absent entry in [`BoxDefs::draw_shapes`] defaults to the legacy unit cube at
+/// [`BoxDefs::half_extents`], keeping Manifest / primitive / legacy paths unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProceduralDrawShape {
+    /// Axis-aligned box scaled by `half_extents * 2.0`.
+    Box { half_extents: [f32; 3] },
+    /// UV sphere scaled uniformly by `radius * 2.0` (`segments` = canonical longitude count).
+    Sphere { radius: f32, segments: u32 },
+}
+
+/// Manifest cuboid / procedural draw defs shared by draw / Grab (Arc swap on Manifest apply).
 #[derive(Clone, Default)]
 pub struct BoxDefs {
     pub grabbable: HashSet<u32>,
@@ -17,8 +29,10 @@ pub struct BoxDefs {
     /// primitive, and intermediate kinds like BoxMesh-only). Material-only
     /// draw from `HALF_EXTENT` was removed in s-737.
     pub half_extents: HashMap<u32, f32>,
+    /// Optional explicit procedural draw geometry resolved from `MeshRenderer` → [`alchemy_shared_sim::MeshAssetView`] (s-772).
+    pub draw_shapes: HashMap<u32, ProceduralDrawShape>,
     /// Grab / client-hit half-extents when the move target lacks draw projection
-    /// (s-735 ObjectRoot; Size from subtree BoxCollider). Prefer over
+    /// (s-735 ObjectRoot; Size from subtree Collider). Prefer over
     /// [`Self::half_extents`] for pick; does **not** feed GPU box draws.
     pub grab_half_extents: HashMap<u32, f32>,
 }
@@ -32,6 +46,19 @@ impl BoxDefs {
             .or_else(|| self.half_extents.get(&id))
             .copied()
             .unwrap_or(BOX_HALF_EXTENT)
+    }
+
+    /// Resolve procedural draw geometry for `id` (`draw_shapes` override → uniform cube from `half_extents`).
+    #[inline]
+    pub fn draw_shape(&self, id: u32) -> Option<ProceduralDrawShape> {
+        if let Some(&shape) = self.draw_shapes.get(&id) {
+            return Some(shape);
+        }
+        self.half_extents
+            .get(&id)
+            .map(|&he| ProceduralDrawShape::Box {
+                half_extents: [he, he, he],
+            })
     }
 }
 
@@ -360,12 +387,15 @@ impl EntityPose {
     }
 }
 
-/// Reject non-finite / runaway `scale_mul` (Manifest half_extent, mesh visual scale, …).
+/// Reject non-finite, non-positive, or runaway `scale_mul` (Manifest half_extent, procedural shape, …).
 pub(super) fn scale_mul_draw_safe(scale_mul: Vec3) -> bool {
     scale_mul.is_finite()
-        && scale_mul.x.abs() <= DRAW_SAFE_MAX_ABS_SCALE
-        && scale_mul.y.abs() <= DRAW_SAFE_MAX_ABS_SCALE
-        && scale_mul.z.abs() <= DRAW_SAFE_MAX_ABS_SCALE
+        && scale_mul.x > 0.0
+        && scale_mul.y > 0.0
+        && scale_mul.z > 0.0
+        && scale_mul.x <= DRAW_SAFE_MAX_ABS_SCALE
+        && scale_mul.y <= DRAW_SAFE_MAX_ABS_SCALE
+        && scale_mul.z <= DRAW_SAFE_MAX_ABS_SCALE
 }
 
 /// Client-local yaw/pitch look (Desktop mouse-look; XR emulator head/hand).

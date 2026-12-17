@@ -7,4 +7,8 @@ mod materials;
 mod procedural_meshes;
 
 pub use materials::{MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
-pub use procedural_meshes::BOX_MESH_COMPONENT_SPEC;
+pub use procedural_meshes::{
+    sphere_preset_index_for_segments, sphere_segment_count_for_preset, BOX_MESH_COMPONENT_SPEC,
+    SPHERE_MESH_COMPONENT_SPEC, SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
+    SPHERE_MESH_SEGMENT_COUNTS, SPHERE_MESH_SEGMENT_PRESET_LABELS,
+};

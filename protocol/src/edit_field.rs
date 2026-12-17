@@ -267,7 +267,18 @@ pub fn is_procedural_box_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box).
+/// True when `field_id` is a procedural-sphere component property (`SphereMesh` / `SphereCollider` · s-772).
+#[inline]
+pub fn is_procedural_sphere_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::SPHERE_MESH_RADIUS
+            | edit_field_id::SPHERE_MESH_SEGMENTS
+            | edit_field_id::SPHERE_COLLIDER_RADIUS
+    )
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -286,6 +297,7 @@ pub fn known_field_id(field_id: u32) -> bool {
     ) || is_material_or_light_field_id(field_id)
         || is_logic_field_id(field_id)
         || is_procedural_box_field_id(field_id)
+        || is_procedural_sphere_field_id(field_id)
 }
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
@@ -502,13 +514,35 @@ mod tests {
             );
         }
 
-        // All currently known_field_id entries stay in 1..=99; 0 and >=100 are not yet known.
+        // Component-scoped bands introduced in s-772 (`k=9` SphereMesh, `k=10` SphereCollider).
+        let sphere_fields = [
+            (9u16, edit_field_id::SPHERE_MESH_RADIUS),
+            (9u16, edit_field_id::SPHERE_MESH_SEGMENTS),
+            (10u16, edit_field_id::SPHERE_COLLIDER_RADIUS),
+        ];
+        for (kind_disc, id) in sphere_fields {
+            assert!(
+                !edit_field_id::is_legacy_frozen(id),
+                "new sphere field {id} must not occupy legacy frozen 1..=99"
+            );
+            assert!(
+                edit_field_id::is_in_component_band(kind_disc, id),
+                "field {id} must lie in component band for kind {kind_disc}"
+            );
+            assert!(known_field_id(id), "expected known_field_id({id})");
+            assert!(is_procedural_sphere_field_id(id));
+        }
+
+        // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
+        // component band (900..=999 for SphereMesh, 1000..=1099 for SphereCollider).
         assert!(!known_field_id(0));
-        for id in 1..=1000 {
+        for id in 1..=1200 {
             if known_field_id(id) {
                 assert!(
-                    edit_field_id::is_legacy_frozen(id),
-                    "known_field_id({id}) outside frozen 1..=99 before W16"
+                    edit_field_id::is_legacy_frozen(id)
+                        || edit_field_id::is_in_component_band(9, id)
+                        || edit_field_id::is_in_component_band(10, id),
+                    "known_field_id({id}) outside frozen 1..=99 and registered component bands"
                 );
             }
         }

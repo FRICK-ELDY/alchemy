@@ -98,9 +98,9 @@ pub use edit_field::{
     encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64, field_value_hash,
     hash_blake3_hex, hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64,
     hash_flags, hash_quat_f64, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
-    is_procedural_box_field_id, is_rot_field_id, is_scale_field_id, is_transform_field_id,
-    is_valid_node_name, known_field_id, pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS,
-    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
+    is_procedural_box_field_id, is_procedural_sphere_field_id, is_rot_field_id, is_scale_field_id,
+    is_transform_field_id, is_valid_node_name, known_field_id, pos_field_axis, scale_field_axis,
+    MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
     MAX_PREFAB_SPAWN_PROPS_PER_ITEM, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
@@ -295,6 +295,29 @@ pub mod edit_field_id {
     pub const MESH_RENDERER_MATERIAL: u32 = 64;
     /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
     pub const BOX_COLLIDER_SIZE: u32 = 65;
+
+    // --- SphereMesh (ComponentKind = 9 → band 900..=999; s-772) ---
+    /// SphereMesh radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const SPHERE_MESH_RADIUS: u32 = 900;
+    /// SphereMesh tessellation preset (`u32` LE enum: `0 = Low (12)`, `1 = Medium (24)`, `2 = High (36)`).
+    pub const SPHERE_MESH_SEGMENTS: u32 = 901;
+
+    // --- SphereCollider (ComponentKind = 10 → band 1000..=1099; s-772) ---
+    /// SphereCollider radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const SPHERE_COLLIDER_RADIUS: u32 = 1000;
+
+    // Compile-time band membership guard for all post-s-769 component fields.
+    const _: () = {
+        assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
+        assert!(matches!(
+            component_field_id(9, 1),
+            Some(SPHERE_MESH_SEGMENTS)
+        ));
+        assert!(matches!(
+            component_field_id(10, 0),
+            Some(SPHERE_COLLIDER_RADIUS)
+        ));
+    };
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

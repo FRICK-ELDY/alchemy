@@ -1,7 +1,7 @@
 ---
 id: s-772
 slug: sphere-mesh-and-collider-benchmark
-status: planned
+status: done
 area: [protocol, shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-770, s-771]
@@ -27,13 +27,13 @@ depends_on: [s-770, s-771]
 
 ## 完了条件
 
-- [ ] `protocol/src/lib.rs` の新規 `edit_field_id` と `protocol/src/edit_field.rs` の `known_field_id` へ `SphereMesh` / `SphereCollider` のフィールドが番号帯規約どおり登録されている
-- [ ] `SphereMesh`（`radius`: `F32Positive`・`segments`: `U32Enum` プリセット）と `SphereCollider`（`radius`: `F32Positive`）が `components/` の個別ファイルとして追加され、Inspector 階層ブラウザおよびプロパティ編集が `spatial_lens` の UI コード変更なしで動作する
-- [ ] `MeshRenderer` から `SphereMesh` をクロス Entity 明示 `ComponentRef` で参照し、球体として描画されるテストがある（`BoxMesh` との差し替えも確認）
-- [ ] `ObjectRoot` 配下の `SphereCollider` + `Grabbable` が `SceneStore` → `SimPatch` / `SimArena` / `host-server` 側で `ColliderAssetView::Sphere` として投影され、半径変更・Grab 移動・Detach 時の demote・Late Join が自動テストで緑
-- [ ] 非有限・負数・範囲外プリセット値など不正ワイヤ値が host 検疫で拒否されるテストがある
-- [ ] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `protocol/src/lib.rs` の新規 `edit_field_id` と `protocol/src/edit_field.rs` の `known_field_id` へ `SphereMesh` / `SphereCollider` のフィールドが番号帯規約どおり登録されている
+- [x] `SphereMesh`（`radius`: `F32Positive`・`segments`: `U32Enum` プリセット）と `SphereCollider`（`radius`: `F32Positive`）が `components/` の個別ファイルとして追加され、Inspector 階層ブラウザおよびプロパティ編集が `spatial_lens` の UI コード変更なしで動作する
+- [x] `MeshRenderer` から `SphereMesh` をクロス Entity 明示 `ComponentRef` で参照し、球体として描画されるテストがある（`BoxMesh` との差し替えも確認）
+- [x] `ObjectRoot` 配下の `SphereCollider` + `Grabbable` が `SceneStore` → `SimPatch` / `SimArena` / `host-server` 側で `ColliderAssetView::Sphere` として投影され、半径変更・Grab 移動・Detach 時の demote・Late Join が自動テストで緑
+- [x] 非有限・負数・範囲外プリセット値など不正ワイヤ値が host 検疫で拒否されるテストがある
+- [x] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 
