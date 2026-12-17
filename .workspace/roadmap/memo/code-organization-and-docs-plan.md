@@ -79,8 +79,8 @@
 |:---:|:---|---:|---|
 | [x] | `world-server/lib/world/rooms/scene.ex` | 1,658 | **パイロット完了**：ファサード維持のまま `Scene.Storage` (373) / `Scene.Save` (273) / `Scene.SavePatches` (767) へ分割（`scene.ex` 453 行） |
 | [x] | `world-server/lib/world_web/controllers/room_controller.ex` | 1,421 | **Wave 1 完了**：`room_controller.ex` (586) / `room_host_controller.ex` (153) / `room_scene_controller.ex` (437) / `room_place_controller.ex` (217) / `room_auth_helpers.ex` (168) へ分割 |
-| [ ] | `world-server/lib/world/rooms/lease.ex` | 1,067 | ホストリース取得・更新・移行・失効処理の責務単位で分割 |
-| [ ] | `world-server/lib/world/rooms/room_key.ex` | 991 | 鍵生成・ローテーション / エポック管理 / 配布の責務単位で分割 |
+| [x] | `world-server/lib/world/rooms/lease.ex` | 1,067 | **Wave 2 完了**：ファサード維持のまま `lease.ex` (516) / `Lease.Succession` (509) / `Lease.HostGeneration` (172) へ分割 |
+| [x] | `world-server/lib/world/rooms/room_key.ex` | 991 | **Wave 2 完了**：ファサード維持のまま `room_key.ex` (308) / `RoomKey.DenyList` (475) / `RoomKey.PolicyRotate` (343) へ分割 |
 | [ ] | `assets-server/lib/assets/vcs/push.ex` | 962 | 検証 / オブジェクト取り込み / ref 更新へ分割 |
 | [ ] | `assets-server/lib/assets/vcs/cert.ex` | 914 | 証明書パース / 署名検証 / チェーン検証へ分割 |
 | [ ] | `world-server/lib/world/moderation/voice_reports.ex` | 783 | 受付 / 保存 / 照会・クローズへ分割 |
@@ -150,8 +150,8 @@ flowchart LR
   - [x] Elixir: `world-server/lib/world_web/controllers/room_controller.ex`（5 ファイルへドメイン別分割＋`mix docs`・`mix test` 481 件通過）
   - [x] Rust: `client/host-server/src/edit.rs`（`edit/` 6 ファイルへ分割＋`cargo clippy`・`cargo test` 294 件通過）
 - [ ] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
-  - Elixir: `world-server/lib/world/rooms/lease.ex`, `room_key.ex`
-  - Rust: `client/host-server/src/live_edit.rs`, `host_loop.rs`
+  - [x] Elixir: `world-server/lib/world/rooms/lease.ex`（3 ファイルへ分割）, `room_key.ex`（3 ファイルへ分割）＋`mix docs`・`mix test` 481 件通過
+  - [ ] Rust: `client/host-server/src/live_edit.rs`, `host_loop.rs`
 - [ ] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
   - Elixir: `assets-server/lib/assets/vcs/push.ex`, `cert.ex`, `world-server/lib/world/moderation/voice_reports.ex`
   - Rust: `client/app/src/surface/xr/core.rs`, `surface/desktop/mod.rs`, `spatial_lens/extract/mod.rs`, `scene/mod.rs`
