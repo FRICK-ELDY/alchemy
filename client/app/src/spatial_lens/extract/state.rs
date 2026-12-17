@@ -8,16 +8,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use alchemy_shared_sim::{
-    lookup_field_spec, ComponentCategory, ComponentKind, ComponentRole, ComponentSpec,
-    FieldValueKind, PropValue,
+    category_path_children, lookup_field_spec, CategoryPathChildren, ComponentKind, ComponentRole,
+    ComponentSpec, FieldValueKind, PropValue,
 };
 use glam::{Mat4, Vec3};
 
 use super::super::binding::{
-    decode_attach_kind_disc, decode_inspector_binding, InspectorSection,
-    ACTION_ATTACH_SELECT_CATEGORY, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
-    COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
-    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    decode_attach_category_slot, decode_attach_kind_disc, decode_inspector_binding,
+    InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE,
+    COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::super::frame_view::{
     flatten_scene_hierarchy, resolve_component_field, resolve_node_active, resolve_node_name,
@@ -363,10 +362,16 @@ pub struct SpatialLensState {
     pub name_editing: bool,
     /// True while the Hierarchy search field has keyboard focus (S28 / P2-2).
     pub hierarchy_filter_editing: bool,
-    /// True while the attach component browser is open (I-1 / s-716).
+    /// True while the attach component browser is open (I-1 / s-716 / s-771).
     pub attach_menu_open: bool,
-    /// When `Some`, attach browser shows kinds in that category; `None` = category list (s-716).
-    pub attach_browser_category: Option<ComponentCategory>,
+    /// Current `ComponentSpec::category_path` prefix in the Attach browser (`[]` = root · s-771).
+    pub attach_browser_path: Vec<&'static str>,
+    /// Cached `category_path_children(&attach_browser_path)` and formatted breadcrumb so
+    /// steady-state frames allocate zero heap memory during `build_lens_view` (s-771).
+    pub(super) attach_browser_cache_valid: bool,
+    pub(super) attach_browser_cache_path: Vec<&'static str>,
+    pub(super) attach_browser_cache: CategoryPathChildren,
+    pub(super) attach_browser_breadcrumb: Arc<str>,
     /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
     pub reparent_pending_child: Option<u32>,
     /// When `Some(pending)`, the next 3D laser click, Hierarchy click, or Component `[Pick]`
@@ -437,7 +442,11 @@ impl Default for SpatialLensState {
             name_editing: false,
             hierarchy_filter_editing: false,
             attach_menu_open: false,
-            attach_browser_category: None,
+            attach_browser_path: Vec::new(),
+            attach_browser_cache_valid: false,
+            attach_browser_cache_path: Vec::new(),
+            attach_browser_cache: CategoryPathChildren::default(),
+            attach_browser_breadcrumb: attach_browser_breadcrumb_text(&[]),
             reparent_pending_child: None,
             ref_bind_pending: None,
             scrub: None,
@@ -534,6 +543,7 @@ impl SpatialLensState {
         self.multi_selected.retain(|&id| scene.is_live(id));
         if let Some(primary) = self.selected_entity_id {
             if !scene.is_live(primary) {
+                self.close_attach_browser();
                 self.selected_entity_id = if self.multi_selected.is_empty() {
                     None
                 } else {
@@ -616,11 +626,28 @@ impl SpatialLensState {
         }
     }
 
-    /// Close attach component browser and reset category drill-down (s-716).
+    /// Close attach component browser and reset hierarchical `category_path` drill-down (s-716 / s-771).
     #[inline]
     pub fn close_attach_browser(&mut self) {
         self.attach_menu_open = false;
-        self.attach_browser_category = None;
+        self.attach_browser_path.clear();
+    }
+
+    /// Return cached `(CategoryPathChildren, breadcrumb)` for [`Self::attach_browser_path`],
+    /// recomputing only when the path changed (zero per-frame heap allocations · s-771).
+    pub(super) fn ensure_attach_browser_cache(&mut self) -> (&CategoryPathChildren, &Arc<str>) {
+        if !self.attach_browser_cache_valid
+            || self.attach_browser_cache_path != self.attach_browser_path
+        {
+            self.attach_browser_cache_path.clear();
+            self.attach_browser_cache_path
+                .extend_from_slice(&self.attach_browser_path);
+            self.attach_browser_cache = category_path_children(&self.attach_browser_path);
+            self.attach_browser_breadcrumb =
+                attach_browser_breadcrumb_text(&self.attach_browser_path);
+            self.attach_browser_cache_valid = true;
+        }
+        (&self.attach_browser_cache, &self.attach_browser_breadcrumb)
     }
 
     /// Begin Hierarchy search field focus (opens Root so filtered rows are visible · S28 / P2-2).
@@ -1009,6 +1036,7 @@ impl SpatialLensState {
         if self.selected_entity_id == Some(entity_id) {
             // Promote next multi_selected member to primary, or clear if none remain.
             if let Some(next_primary) = self.multi_selected.first().copied() {
+                self.close_attach_browser();
                 self.multi_selected.remove(0);
                 self.selected_entity_id = Some(next_primary);
                 epoch.set_xray_row(row_id_for_entity(epoch, next_primary));
@@ -1211,10 +1239,15 @@ impl SpatialLensState {
                 self.clear_selection(epoch);
                 return (true, None);
             }
-            INSPECT_ACTION_ATTACH_MENU_BG => return (true, None),
+            INSPECT_ACTION_ATTACH_MENU_BG => {
+                if self.attach_menu_open && selected_entity.is_some() {
+                    return (true, None);
+                }
+                return (false, None);
+            }
             INSPECT_ACTION_ATTACH_BROWSER_BACK => {
-                if self.attach_menu_open {
-                    self.attach_browser_category = None;
+                if self.attach_menu_open && selected_entity.is_some() {
+                    self.attach_browser_path.pop();
                     return (true, None);
                 }
                 return (false, None);
@@ -1456,7 +1489,7 @@ impl SpatialLensState {
                         self.close_attach_browser();
                     } else {
                         self.attach_menu_open = true;
-                        self.attach_browser_category = None;
+                        self.attach_browser_path.clear();
                     }
                     return (true, None);
                 }
@@ -1465,19 +1498,22 @@ impl SpatialLensState {
             _ => {}
         }
 
-        // s-716: category drill-down / kind Attach from registry-driven browser bindings.
-        if let Some(dec) = decode_inspector_binding(binding) {
-            if matches!(dec.section, InspectorSection::ChromeAction)
-                && dec.field_idx == ACTION_ATTACH_SELECT_CATEGORY
-            {
-                if selected_entity.is_none() || !self.attach_menu_open {
-                    return (false, None);
-                }
-                if let Some(cat) = attach_browser_listed_category(dec.sub_slot) {
-                    self.attach_browser_category = Some(cat);
-                }
-                return (true, None);
+        // s-716 / s-771: hierarchical category_path drill-down / kind Attach from registry-driven bindings.
+        if let Some(sub_slot) = decode_attach_category_slot(binding) {
+            if selected_entity.is_none() || !self.attach_menu_open {
+                return (false, None);
             }
+            let idx = usize::from(sub_slot);
+            let next_seg = {
+                let (entries, _) = self.ensure_attach_browser_cache();
+                attach_browser_subcategories_capped(entries)
+                    .get(idx)
+                    .copied()
+            };
+            if let Some(seg) = next_seg {
+                self.attach_browser_path.push(seg);
+            }
+            return (true, None);
         }
         if let Some(disc) = decode_attach_kind_disc(binding) {
             let Some(eid) = selected_entity.filter(|_| self.attach_menu_open) else {

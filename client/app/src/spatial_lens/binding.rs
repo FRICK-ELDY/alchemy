@@ -16,7 +16,8 @@
 //!
 //! Non-guarantees:
 //! - More than 4096 components per entity or more than 4096 fields per component.
-//! - Attach browser (s-716): more than 16 non-empty listed categories (`sub_slot` 4-bit);
+//! - Attach browser (s-716 / s-771): more than 16 direct child categories per hierarchy level
+//!   (`sub_slot` 4-bit = [`alchemy_shared_sim::MAX_CATEGORY_PATH_SUBCATEGORIES`]);
 //!   ChromeAction `field_idx` values `>= ACTION_ATTACH_KIND_BASE` (64) are reserved for
 //!   `ComponentKind` discriminants — do not allocate new ACTION_* IDs in that range.
 
@@ -141,9 +142,10 @@ pub const ACTION_MULTI_DELETE: u16 = 23;
 pub const ACTION_ATTACH_LOGIC: u16 = 24;
 /// Hierarchy search filter field focus (S28 / P2-2).
 pub const ACTION_HIERARCHY_FILTER: u16 = 25;
-/// Attach browser: select category (`sub_slot` = index into non-empty listed categories · s-716).
+/// Attach browser: drill down into direct child category (`sub_slot` = index into current level's
+/// `CategoryPathChildren::subcategories`, max 16 · s-716 / s-771).
 pub const ACTION_ATTACH_SELECT_CATEGORY: u16 = 26;
-/// Attach browser: return to category list (s-716).
+/// Attach browser: step up one level in `category_path` hierarchy (s-716 / s-771).
 pub const ACTION_ATTACH_BROWSER_BACK: u16 = 27;
 /// Inspector: create Empty child under selection (s-717).
 pub const ACTION_CREATE_CHILD_ENTITY: u16 = 28;
@@ -152,7 +154,8 @@ pub const ACTION_CREATE_PARENT_ENTITY: u16 = 29;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 
-/// Encode Attach-browser category row (`listed_index` into non-empty `ComponentCategory::ALL` order).
+/// Encode Attach-browser subcategory row (`listed_index` into current level's sorted direct
+/// child categories, max 16 via 4-bit `sub_slot` · s-771).
 #[inline]
 pub const fn attach_category_binding(listed_index: u16) -> u32 {
     encode_inspector_binding(
@@ -176,14 +179,34 @@ pub const fn attach_kind_binding(kind_disc: u16) -> u32 {
     )
 }
 
+/// Decode Attach-browser subcategory binding → `sub_slot` index (`0..16`), fail-closed on
+/// non-zero unused `comp_slot` bits (s-771).
+#[inline]
+pub const fn decode_attach_category_slot(binding: u32) -> Option<u8> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.field_idx != ACTION_ATTACH_SELECT_CATEGORY
+    {
+        return None;
+    }
+    Some(dec.sub_slot)
+}
+
 /// Decode Attach-browser kind binding → wire discriminant, if in kind range.
-/// `field_idx == ACTION_ATTACH_KIND_BASE` maps to discriminant `0`.
+/// `field_idx == ACTION_ATTACH_KIND_BASE` maps to discriminant `0`; non-zero unused `comp_slot`
+/// or `sub_slot` bits fail closed (`None`).
 #[inline]
 pub const fn decode_attach_kind_disc(binding: u32) -> Option<u16> {
     let Some(dec) = decode_inspector_binding(binding) else {
         return None;
     };
-    if !matches!(dec.section, InspectorSection::ChromeAction) {
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.sub_slot != 0
+    {
         return None;
     }
     if dec.field_idx < ACTION_ATTACH_KIND_BASE {
@@ -279,9 +302,40 @@ mod tests {
         assert_eq!(dec.section, InspectorSection::ChromeAction);
         assert_eq!(dec.field_idx, ACTION_ATTACH_SELECT_CATEGORY);
         assert_eq!(dec.sub_slot, 3);
+        assert_eq!(decode_attach_category_slot(cat), Some(3));
+        assert_eq!(
+            decode_attach_category_slot(encode_inspector_binding(
+                InspectorSection::ChromeAction,
+                1,
+                ACTION_ATTACH_SELECT_CATEGORY,
+                3,
+            )),
+            None,
+            "non-zero comp_slot must fail closed for category binding"
+        );
 
         let kind = attach_kind_binding(7);
         assert_eq!(decode_attach_kind_disc(kind), Some(7));
+        assert_eq!(
+            decode_attach_kind_disc(encode_inspector_binding(
+                InspectorSection::ChromeAction,
+                1,
+                ACTION_ATTACH_KIND_BASE + 7,
+                0,
+            )),
+            None,
+            "non-zero comp_slot must fail closed for kind binding"
+        );
+        assert_eq!(
+            decode_attach_kind_disc(encode_inspector_binding(
+                InspectorSection::ChromeAction,
+                0,
+                ACTION_ATTACH_KIND_BASE + 7,
+                1,
+            )),
+            None,
+            "non-zero sub_slot must fail closed for kind binding"
+        );
         assert_eq!(
             decode_attach_kind_disc(action_binding(ACTION_TOGGLE_ATTACH_MENU)),
             None

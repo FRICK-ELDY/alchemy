@@ -504,3 +504,228 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
     assert!(!bad_uv.is_valid());
     assert_eq!(bad_uv.uniform_half_extent(), 0.0);
 }
+
+#[test]
+fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_cap() {
+    fn walk(prefix: &mut Vec<&'static str>, seen_kinds: &mut Vec<ComponentKind>) {
+        let children = category_path_children(prefix);
+        assert!(
+            children.subcategories.len() <= MAX_CATEGORY_PATH_SUBCATEGORIES,
+            "direct subcategories at {prefix:?} exceeded 4-bit sub_slot cap ({}): {:?}",
+            MAX_CATEGORY_PATH_SUBCATEGORIES,
+            children.subcategories
+        );
+        // Subcategories must be strictly sorted and deduplicated.
+        for pair in children.subcategories.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "subcategories not strictly sorted at {prefix:?}: {:?}",
+                children.subcategories
+            );
+        }
+        // Components must be sorted by (title, kind.as_u16()).
+        for pair in children.components.windows(2) {
+            assert!(
+                (pair[0].title, pair[0].kind.as_u16()) < (pair[1].title, pair[1].kind.as_u16()),
+                "components not strictly sorted at {prefix:?}"
+            );
+        }
+        for spec in &children.components {
+            seen_kinds.push(spec.kind);
+        }
+        for &sub in &children.subcategories {
+            prefix.push(sub);
+            // Every listed subcategory must be non-empty (no empty categories).
+            assert!(
+                !category_path_children(prefix).is_empty(),
+                "listed subcategory {prefix:?} must not be empty"
+            );
+            walk(prefix, seen_kinds);
+            prefix.pop();
+        }
+    }
+
+    let mut prefix = Vec::new();
+    let mut seen = Vec::new();
+    walk(&mut prefix, &mut seen);
+
+    // Every registered ComponentKind must be reachable exactly once.
+    assert_eq!(seen.len(), ALL_COMPONENT_SPECS.len());
+    let unique: HashSet<_> = seen.iter().copied().collect();
+    assert_eq!(unique.len(), ALL_COMPONENT_SPECS.len());
+
+    // Spot-check multi-level Resonite paths.
+    let root = category_path_children(&[]);
+    assert!(root.components.is_empty());
+    assert!(root.subcategories.contains(&"Assets"));
+    assert!(root.subcategories.contains(&"Physics"));
+    assert!(
+        !root.subcategories.contains(&"Transform"),
+        "empty Transform category must not appear"
+    );
+
+    let assets = category_path_children(&["Assets"]);
+    assert_eq!(assets.subcategories, vec!["Materials", "Procedural Meshes"]);
+    assert!(assets.components.is_empty());
+
+    let proc_meshes = category_path_children(&["Assets", "Procedural Meshes"]);
+    assert!(proc_meshes.subcategories.is_empty());
+    assert_eq!(proc_meshes.components.len(), 1);
+    assert_eq!(proc_meshes.components[0].kind, ComponentKind::BoxMesh);
+
+    let colliders = category_path_children(&["Physics", "Colliders"]);
+    assert!(colliders.subcategories.is_empty());
+    assert_eq!(colliders.components.len(), 1);
+    assert_eq!(colliders.components[0].kind, ComponentKind::BoxCollider);
+
+    // Unknown prefix & empty-segment prefix fail closed to empty.
+    assert!(category_path_children(&["NoSuchCategory"]).is_empty());
+    assert!(category_path_children(&[""]).is_empty());
+    assert!(category_path_children(&["Assets", ""]).is_empty());
+}
+
+#[test]
+fn category_path_children_from_handles_mixed_level_ordering_empty_guards_and_cap_overflow() {
+    static DIRECT_B: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Grabbable,
+        title: "ZetaDirect",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Grab,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static DIRECT_A: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::ObjectRoot,
+        title: "AlphaDirect",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Marker,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static SUB_COLLIDER: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::BoxCollider,
+        title: "BoxCollider",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics", "Colliders"],
+        role: ComponentRole::Collider,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static SUB_JOINTS: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Logic,
+        title: "HingeJoint",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics", "Joints"],
+        role: ComponentRole::Logic,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static BROKEN_EMPTY: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Light,
+        title: "BrokenEmpty",
+        category: ComponentCategory::Physics,
+        category_path: &[],
+        role: ComponentRole::Light,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static BROKEN_SEG: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Material,
+        title: "BrokenSeg",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics", ""],
+        role: ComponentRole::Material,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+
+    static DIRECT_TIE_HI: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::MeshRenderer,
+        title: "AlphaDirect",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Renderer,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+
+    static DIRECT_DUP_KIND_DIFF_TITLE: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::ObjectRoot,
+        title: "BetaDuplicateKind",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Marker,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+
+    // Mixed level under ["Physics"]: subcategories ("Colliders", "Joints") and direct components
+    // ("AlphaDirect" tie-broken by kind.as_u16(), then "ZetaDirect") coexist; broken paths are
+    // ignored fail-closed and duplicate specs (both subcategory & direct kind, even with
+    // different titles) are deterministically deduplicated.
+    let mixed = category_path_children_from(
+        &[
+            &DIRECT_B,
+            &DIRECT_TIE_HI,
+            &DIRECT_DUP_KIND_DIFF_TITLE,
+            &SUB_JOINTS,
+            &BROKEN_EMPTY,
+            &BROKEN_SEG,
+            &SUB_COLLIDER,
+            &DIRECT_A,
+            &DIRECT_A,     // duplicate direct spec must deduplicate by kind
+            &SUB_COLLIDER, // duplicate spec must deduplicate subcategory
+        ],
+        &["Physics"],
+    );
+    assert_eq!(mixed.subcategories, vec!["Colliders", "Joints"]);
+    let direct_pairs: Vec<_> = mixed.components.iter().map(|s| (s.title, s.kind)).collect();
+    assert_eq!(
+        direct_pairs,
+        vec![
+            ("AlphaDirect", ComponentKind::ObjectRoot),
+            ("AlphaDirect", ComponentKind::MeshRenderer),
+            ("ZetaDirect", ComponentKind::Grabbable),
+        ]
+    );
+
+    // Verify overflow detection when > MAX_CATEGORY_PATH_SUBCATEGORIES (16) siblings exist.
+    macro_rules! dummy_spec {
+        ($seg:literal) => {{
+            static SPEC: ComponentSpec = ComponentSpec {
+                kind: ComponentKind::ObjectRoot,
+                title: $seg,
+                category: ComponentCategory::Data,
+                category_path: &[$seg],
+                role: ComponentRole::Marker,
+                arena_summary_bit: None,
+                fields: &[],
+            };
+            &SPEC
+        }};
+    }
+    let overflow_refs: [&'static ComponentSpec; 17] = [
+        dummy_spec!("C00"),
+        dummy_spec!("C01"),
+        dummy_spec!("C02"),
+        dummy_spec!("C03"),
+        dummy_spec!("C04"),
+        dummy_spec!("C05"),
+        dummy_spec!("C06"),
+        dummy_spec!("C07"),
+        dummy_spec!("C08"),
+        dummy_spec!("C09"),
+        dummy_spec!("C10"),
+        dummy_spec!("C11"),
+        dummy_spec!("C12"),
+        dummy_spec!("C13"),
+        dummy_spec!("C14"),
+        dummy_spec!("C15"),
+        dummy_spec!("C16"),
+    ];
+    let over = category_path_children_from(&overflow_refs, &[]);
+    assert_eq!(over.subcategories.len(), 17);
+    assert!(over.subcategories.len() > MAX_CATEGORY_PATH_SUBCATEGORIES);
+}

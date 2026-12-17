@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use alchemy_shared_sim::ALL_COMPONENT_SPECS;
+use alchemy_shared_sim::CategoryPathChildren;
 use glam::{Mat4, Vec3};
 
 use super::super::binding::{attach_category_binding, attach_kind_binding};
@@ -861,77 +861,144 @@ pub fn build_lens_view(
         Some(MSDF_ADVANCE_SCALE),
     );
 
-    // Attach component browser (category → Kind · s-716). After footer so pick is last-wins.
+    // Attach component browser (hierarchical `category_path` · s-716 / s-771). After footer so pick is last-wins.
     if state.attach_menu_open && selected_entity.is_some() {
-        let row_h = 28.0;
-        let n_rows = if let Some(cat) = state.attach_browser_category {
-            attach_browser_kind_row_count(cat)
-        } else {
-            attach_browser_category_row_count()
-        };
-        // Size to all rows (no silent truncation); short panels may overlap inspector body.
-        let menu_h = 4.0 + n_rows as f32 * row_h + 4.0;
-        let menu_w = 220.0_f32.min(right_w - 16.0);
-        let menu_x = right_x + 8.0;
-        let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
-        view.push_rect_bound(
-            INSPECT_ACTION_ATTACH_MENU_BG,
-            LayoutRect::new(menu_x, menu_y, menu_w, menu_h),
-            layout_color(CHROME_FILL),
-            Some(card_payload()),
-            Some(ACCENT.packed()),
+        let hovered = state.hovered_binding;
+        let in_sublevel = !state.attach_browser_path.is_empty();
+        let (entries, breadcrumb) = state.ensure_attach_browser_cache();
+        push_attach_browser_popup(
+            &mut view,
+            entries,
+            in_sublevel.then_some(breadcrumb),
+            hovered,
+            border,
+            right_x,
+            right_w,
+            right_body_y,
+            footer_y,
         );
-        let mut push_row = |row_i: usize, binding: u32, label: LabelText| {
-            let iy = menu_y + 4.0 + (row_i as f32) * row_h;
-            let fill = if state.hovered_binding == binding {
-                CONTROL_HOT
-            } else {
-                CONTROL_IDLE
-            };
-            view.push_rect_bound(
-                binding,
-                LayoutRect::new(menu_x + 4.0, iy, menu_w - 8.0, 24.0),
-                layout_color(fill),
-                Some(control_payload()),
-                Some(border),
-            );
-            view.push_label_bound(
-                0,
-                LayoutRect::new(menu_x + 12.0, iy + 4.0, menu_w - 24.0, 16.0),
-                label,
-                layout_color(TEXT),
-                label_scale(15.0),
-                Some(MSDF_ADVANCE_SCALE),
-            );
-        };
-        if let Some(cat) = state.attach_browser_category {
-            push_row(
-                0,
-                INSPECT_ACTION_ATTACH_BROWSER_BACK,
-                LabelText::Shared(attach_browser_back_label()),
-            );
-            for (row_i, spec) in (1usize..).zip(
-                ALL_COMPONENT_SPECS
-                    .iter()
-                    .copied()
-                    .filter(|spec| spec.category == cat),
-            ) {
-                push_row(
-                    row_i,
-                    attach_kind_binding(spec.kind.as_u16()),
-                    LabelText::Static(spec.title),
-                );
-            }
-        } else {
-            for_each_attach_browser_category(|listed_i, cat| {
-                push_row(
-                    listed_i as usize,
-                    attach_category_binding(listed_i),
-                    LabelText::Static(cat.title()),
-                );
-            });
-        }
     }
 
     row_count
+}
+
+/// Emit the hierarchical `category_path` Attach browser popup (s-771).
+///
+/// Guarantees:
+/// - When `breadcrumb` is `Some` (non-root level), emits a display-only breadcrumb row
+///   (`binding = 0`, non-clickable) followed by the single-step back button
+///   (`INSPECT_ACTION_ATTACH_BROWSER_BACK`).
+/// - Ordering for mixed levels is strictly direct subcategories first (capped to 16 via 4-bit
+///   `sub_slot`) followed by direct [`alchemy_shared_sim::ComponentSpec`] rows.
+/// - Zero per-frame heap allocations (`Arc::clone` + `LabelText::Static`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_attach_browser_popup(
+    view: &mut AdaptedViewBuilder<'_>,
+    entries: &CategoryPathChildren,
+    breadcrumb: Option<&Arc<str>>,
+    hovered_binding: u32,
+    border: u32,
+    right_x: f32,
+    right_w: f32,
+    right_body_y: f32,
+    footer_y: f32,
+) {
+    const ROW_H: f32 = 28.0;
+    const BREADCRUMB_H: f32 = 22.0;
+
+    let subcategories = attach_browser_subcategories_capped(entries);
+    let components = &entries.components;
+    let in_sublevel = breadcrumb.is_some();
+    let breadcrumb_h = if in_sublevel { BREADCRUMB_H } else { 0.0 };
+    let action_rows = usize::from(in_sublevel) + subcategories.len() + components.len();
+    // Size to all rows (no silent truncation); short panels may overlap inspector body.
+    let menu_h = 4.0 + breadcrumb_h + (action_rows as f32) * ROW_H + 4.0;
+    let menu_w = 280.0_f32.min((right_w - 16.0).max(40.0));
+    let menu_x = right_x + 8.0;
+    let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
+
+    view.push_rect_bound(
+        INSPECT_ACTION_ATTACH_MENU_BG,
+        LayoutRect::new(menu_x, menu_y, menu_w, menu_h),
+        layout_color(CHROME_FILL),
+        Some(card_payload()),
+        Some(ACCENT.packed()),
+    );
+
+    let mut cur_y = menu_y + 4.0;
+    if let Some(crumb) = breadcrumb {
+        // Display-only breadcrumb row (binding = 0 -> clicks fall onto ATTACH_MENU_BG and keep popup open).
+        view.push_label_bound(
+            0,
+            LayoutRect::new(menu_x + 10.0, cur_y + 3.0, (menu_w - 20.0).max(20.0), 16.0),
+            LabelText::Shared(Arc::clone(crumb)),
+            layout_color(MUTED),
+            label_scale(13.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        cur_y += BREADCRUMB_H;
+    }
+
+    let mut push_row = |binding: u32, label: LabelText, is_folder: bool| {
+        let iy = cur_y;
+        cur_y += ROW_H;
+        let fill = if hovered_binding == binding {
+            CONTROL_HOT
+        } else {
+            CONTROL_IDLE
+        };
+        view.push_rect_bound(
+            binding,
+            LayoutRect::new(menu_x + 4.0, iy, (menu_w - 8.0).max(20.0), 24.0),
+            layout_color(fill),
+            Some(control_payload()),
+            Some(border),
+        );
+        let text_w = if is_folder {
+            (menu_w - 40.0).max(20.0)
+        } else {
+            (menu_w - 24.0).max(20.0)
+        };
+        view.push_label_bound(
+            0,
+            LayoutRect::new(menu_x + 12.0, iy + 4.0, text_w, 16.0),
+            label,
+            layout_color(TEXT),
+            label_scale(15.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        if is_folder {
+            view.push_label_bound(
+                0,
+                LayoutRect::new(menu_x + menu_w - 22.0, iy + 4.0, 12.0, 16.0),
+                LabelText::Static(">"),
+                layout_color(MUTED),
+                label_scale(14.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        }
+    };
+
+    if in_sublevel {
+        push_row(
+            INSPECT_ACTION_ATTACH_BROWSER_BACK,
+            LabelText::Shared(attach_browser_back_label()),
+            false,
+        );
+    }
+    // Mixed-level order: direct subcategories first, then direct ComponentSpec rows.
+    for (sub_i, &seg) in subcategories.iter().enumerate() {
+        push_row(
+            attach_category_binding(sub_i as u16),
+            LabelText::Static(seg),
+            true,
+        );
+    }
+    for &spec in components {
+        push_row(
+            attach_kind_binding(spec.kind.as_u16()),
+            LabelText::Static(spec.title),
+            false,
+        );
+    }
 }
