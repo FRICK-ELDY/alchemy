@@ -1,0 +1,373 @@
+use std::collections::HashSet;
+
+use alchemy_protocol::{
+    edit_field_id, encode_color_rgba, encode_f32, encode_f32x3, encode_flags, known_field_id,
+};
+
+use super::super::PropValue;
+use super::*;
+
+#[test]
+fn component_kind_u16_roundtrip_and_unique_dense_indices() {
+    let kinds = [
+        ComponentKind::Material,
+        ComponentKind::Light,
+        ComponentKind::Logic,
+        ComponentKind::ObjectRoot,
+        ComponentKind::Grabbable,
+        ComponentKind::BoxMesh,
+        ComponentKind::MeshRenderer,
+        ComponentKind::BoxCollider,
+    ];
+    assert_eq!(kinds.len(), ComponentKind::COUNT);
+    assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
+
+    let mut seen_discs = HashSet::new();
+    let mut seen_indices = HashSet::new();
+    for (pos, &spec) in ALL_COMPONENT_SPECS.iter().enumerate() {
+        let kind = spec.kind;
+        assert_eq!(ComponentKind::from_u16(kind.as_u16()), Some(kind));
+        assert_eq!(kind.index(), pos);
+        assert!(kind.index() < ComponentKind::COUNT);
+        assert!(
+            seen_discs.insert(kind.as_u16()),
+            "duplicate discriminant {}",
+            kind.as_u16()
+        );
+        assert!(
+            seen_indices.insert(kind.index()),
+            "duplicate dense index {}",
+            kind.index()
+        );
+        assert_eq!(ComponentSpec::lookup(kind).kind, kind);
+        assert_eq!(
+            kind.arena_summary_bit(),
+            ComponentSpec::lookup(kind).arena_summary_bit
+        );
+    }
+    for kind in kinds {
+        assert!(seen_discs.contains(&kind.as_u16()));
+    }
+    assert_eq!(ComponentKind::from_u16(0), None);
+    assert_eq!(ComponentKind::from_u16(9), None);
+    assert_eq!(ComponentKind::from_u16(99), None);
+}
+
+#[test]
+fn host_quarantine_accepts_new_kinds_rejects_unknown() {
+    // Mirrors host `ComponentKind::from_u16` fail-closed gate (edit AttachComponent).
+    for kind in [
+        ComponentKind::ObjectRoot,
+        ComponentKind::Grabbable,
+        ComponentKind::BoxMesh,
+        ComponentKind::MeshRenderer,
+        ComponentKind::BoxCollider,
+    ] {
+        assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
+    }
+    assert!(ComponentKind::from_u16(0).is_none());
+    assert!(ComponentKind::from_u16(u16::MAX).is_none());
+}
+
+#[test]
+fn w1_mesh_renderer_owns_mesh_render_summary_bits() {
+    assert_eq!(ComponentKind::Material.arena_summary_bit(), None);
+    assert_eq!(
+        ComponentSpec::lookup(ComponentKind::Material).arena_summary_bit,
+        None
+    );
+    assert_eq!(
+        ComponentKind::MeshRenderer.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_MESH_RENDER)
+    );
+    assert_eq!(
+        ComponentKind::BoxCollider.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_COLLIDER)
+    );
+    assert_eq!(
+        ComponentKind::Grabbable.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_GRABBABLE)
+    );
+    assert_eq!(ComponentKind::ObjectRoot.arena_summary_bit(), None);
+    assert_eq!(ComponentKind::BoxMesh.arena_summary_bit(), None);
+    assert_eq!(
+        ComponentSpec::lookup(ComponentKind::MeshRenderer).arena_summary_bit,
+        Some(crate::sim_arena::COMP_MESH_RENDER)
+    );
+    assert_eq!(
+        ComponentSpec::lookup(ComponentKind::BoxCollider).arena_summary_bit,
+        Some(crate::sim_arena::COMP_COLLIDER)
+    );
+    assert_eq!(
+        ComponentSpec::lookup(ComponentKind::Grabbable).arena_summary_bit,
+        Some(crate::sim_arena::COMP_GRABBABLE)
+    );
+}
+
+#[test]
+fn category_lists_kinds_including_legacy() {
+    let listed = categories_with_component_specs();
+    let titles: Vec<&str> = listed.iter().map(|(c, _)| c.title()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Assets",
+            "Rendering",
+            "Physics",
+            "Interaction",
+            "Data",
+            "World",
+            "Uncategorized",
+        ]
+    );
+
+    let assets: Vec<_> = component_specs_in_category(ComponentCategory::Assets)
+        .iter()
+        .map(|s| (s.kind, s.title))
+        .collect();
+    assert_eq!(
+        assets,
+        vec![
+            (ComponentKind::Material, "PBS Metallic"),
+            (ComponentKind::BoxMesh, "BoxMesh"),
+        ]
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::World)[0].kind,
+        ComponentKind::Light
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::Uncategorized)[0].kind,
+        ComponentKind::Logic
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::Rendering)[0].kind,
+        ComponentKind::MeshRenderer
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::Physics)[0].kind,
+        ComponentKind::BoxCollider
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::Interaction)[0].kind,
+        ComponentKind::Grabbable
+    );
+    assert_eq!(
+        component_specs_in_category(ComponentCategory::Data)[0].kind,
+        ComponentKind::ObjectRoot
+    );
+    assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
+}
+
+#[test]
+fn category_paths_are_non_empty_and_aligned_with_legacy_category() {
+    for &spec in ALL_COMPONENT_SPECS {
+        assert!(
+            !spec.category_path.is_empty(),
+            "empty category_path on {:?}",
+            spec.kind
+        );
+        for &seg in spec.category_path {
+            assert!(
+                !seg.is_empty(),
+                "empty category_path segment on {:?}",
+                spec.kind
+            );
+        }
+        assert_eq!(
+            spec.category_path[0],
+            spec.category.title(),
+            "category_path root mismatch on {:?}",
+            spec.kind
+        );
+    }
+
+    assert_eq!(
+        MATERIAL_COMPONENT_SPEC.category_path,
+        &["Assets", "Materials"]
+    );
+    assert_eq!(
+        BOX_MESH_COMPONENT_SPEC.category_path,
+        &["Assets", "Procedural Meshes"]
+    );
+    assert_eq!(MESH_RENDERER_COMPONENT_SPEC.category_path, &["Rendering"]);
+    assert_eq!(
+        BOX_COLLIDER_COMPONENT_SPEC.category_path,
+        &["Physics", "Colliders"]
+    );
+    assert_eq!(GRABBABLE_COMPONENT_SPEC.category_path, &["Interaction"]);
+    assert_eq!(OBJECT_ROOT_COMPONENT_SPEC.category_path, &["Data"]);
+    assert_eq!(LIGHT_COMPONENT_SPEC.category_path, &["World"]);
+    assert_eq!(LOGIC_COMPONENT_SPEC.category_path, &["Uncategorized"]);
+}
+
+#[test]
+fn field_ids_are_unique_and_respect_numbering_bands() {
+    let mut seen_field_ids = HashSet::new();
+
+    for field in NODE_FIELD_SPECS {
+        assert!(
+            seen_field_ids.insert(field.field_id),
+            "duplicate node field_id {}",
+            field.field_id
+        );
+        assert!(
+            edit_field_id::is_legacy_frozen(field.field_id),
+            "node field_id {} must lie in frozen 1..=99 band",
+            field.field_id
+        );
+        // `HALF_EXTENT` / `PRIMITIVE_KIND` are definition-only sparse properties (intentionally
+        // rejected by live `EditSetField` / `known_field_id`); all other node fields must match.
+        let is_definition_only = matches!(
+            field.field_id,
+            edit_field_id::HALF_EXTENT | edit_field_id::PRIMITIVE_KIND
+        );
+        assert_eq!(
+            known_field_id(field.field_id),
+            !is_definition_only,
+            "node field_id {} known_field_id mismatch",
+            field.field_id
+        );
+    }
+
+    for &comp in ALL_COMPONENT_SPECS {
+        let disc = comp.kind.as_u16();
+        assert!(disc >= 1, "component discriminant must be >= 1");
+        for field in comp.fields {
+            assert!(
+                seen_field_ids.insert(field.field_id),
+                "duplicate field_id {} on {:?}",
+                field.field_id,
+                comp.kind
+            );
+            assert!(
+                known_field_id(field.field_id),
+                "component field_id {} on {:?} must be accepted by alchemy_protocol::known_field_id",
+                field.field_id,
+                comp.kind
+            );
+            // Frozen 1..=99 band is permitted ONLY for the initial 8 kinds (disc 1..=8).
+            // Any new component kind (disc >= 9) must allocate strictly in k*100..=k*100+99.
+            let in_frozen_legacy = disc <= 8 && edit_field_id::is_legacy_frozen(field.field_id);
+            let in_own_band = edit_field_id::is_in_component_band(disc, field.field_id);
+            assert!(
+                in_frozen_legacy || in_own_band,
+                "field_id {} on {:?} (disc={disc}) violates numbering band (own band {}..={})",
+                field.field_id,
+                comp.kind,
+                (disc as u32) * edit_field_id::COMPONENT_FIELD_STRIDE,
+                (disc as u32) * edit_field_id::COMPONENT_FIELD_STRIDE
+                    + edit_field_id::COMPONENT_FIELD_LOCAL_MAX
+            );
+        }
+    }
+}
+
+#[test]
+fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
+    let ids = [
+        edit_field_id::FLAGS,
+        edit_field_id::COLOR_RGBA,
+        edit_field_id::MATERIAL_SHADER,
+        edit_field_id::MATERIAL_METALLIC,
+        edit_field_id::MATERIAL_ROUGHNESS,
+        edit_field_id::MATERIAL_EMISSIVE_RGBA,
+        edit_field_id::LIGHT_KIND,
+        edit_field_id::LIGHT_COLOR_RGBA,
+        edit_field_id::LIGHT_RANGE,
+        edit_field_id::LIGHT_SPOT_ANGLES,
+        edit_field_id::LOGIC_KIND,
+        edit_field_id::LOGIC_SOURCE_ENTITY,
+        edit_field_id::LOGIC_SOURCE_COMPONENT,
+        edit_field_id::LOGIC_TARGET_ENTITY,
+        edit_field_id::LOGIC_TARGET_COMPONENT,
+        edit_field_id::LOGIC_TARGET_OP,
+        edit_field_id::LOGIC_COMPARE_OP,
+        edit_field_id::LOGIC_VALUE_A,
+        edit_field_id::LOGIC_VALUE_B,
+        edit_field_id::LOGIC_PULSE,
+        edit_field_id::GRABBABLE_SCALABLE,
+        edit_field_id::BOX_MESH_SIZE,
+        edit_field_id::BOX_MESH_UV_SCALE,
+        edit_field_id::MESH_RENDERER_MESH,
+        edit_field_id::MESH_RENDERER_MATERIAL,
+        edit_field_id::BOX_COLLIDER_SIZE,
+    ];
+    for id in ids {
+        let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
+        let def = spec.default_prop();
+        assert!((spec.validate)(&def), "default must validate for {id}");
+        let enc = spec
+            .encode(&def)
+            .unwrap_or_else(|| panic!("default encode failed for {id}"));
+        let dec = spec
+            .decode_and_validate(&enc)
+            .unwrap_or_else(|| panic!("default roundtrip failed for {id}"));
+        assert_eq!(dec, def);
+    }
+    // BLAKE3 is registered; empty default is intentionally not a valid 64-hex hash.
+    let b3 = lookup_field_spec(edit_field_id::BLAKE3).expect("BLAKE3 spec");
+    let hex = "a".repeat(64);
+    assert_eq!(
+        b3.decode_and_validate(hex.as_bytes()),
+        Some(PropValue::Bytes(hex.into_bytes()))
+    );
+    assert_eq!(b3.decode_and_validate(b"not-a-hash"), None);
+
+    // HALF_EXTENT is registered; 0.0 default is intentionally not a box (>0.0 required; S12).
+    let he = lookup_field_spec(edit_field_id::HALF_EXTENT).expect("HALF_EXTENT spec");
+    assert_eq!(
+        he.decode_and_validate(&encode_f32(0.25)),
+        Some(PropValue::F32(0.25))
+    );
+    assert_eq!(he.decode_and_validate(&encode_f32(0.0)), None);
+    assert_eq!(he.decode_and_validate(&encode_f32(-0.5)), None);
+}
+
+#[test]
+fn range_validation_rejects_out_of_bounds() {
+    let shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER).unwrap();
+    assert!(shader.decode_and_validate(&encode_flags(1)).is_some());
+    assert!(shader.decode_and_validate(&encode_flags(2)).is_none());
+
+    let metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC).unwrap();
+    assert!(metallic.decode_and_validate(&encode_f32(0.5)).is_some());
+    assert!(metallic.decode_and_validate(&encode_f32(-0.01)).is_none());
+    assert!(metallic.decode_and_validate(&encode_f32(1.01)).is_none());
+
+    let roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS).unwrap();
+    assert!(roughness.decode_and_validate(&encode_f32(0.04)).is_some());
+    assert!(roughness.decode_and_validate(&encode_f32(0.03)).is_none());
+
+    let range = lookup_field_spec(edit_field_id::LIGHT_RANGE).unwrap();
+    assert!(range.decode_and_validate(&encode_f32(0.1)).is_some());
+    assert!(range.decode_and_validate(&encode_f32(0.0)).is_none());
+    assert!(range.decode_and_validate(&encode_f32(-5.0)).is_none());
+
+    let spot = lookup_field_spec(edit_field_id::LIGHT_SPOT_ANGLES).unwrap();
+    assert!(spot
+        .decode_and_validate(&encode_color_rgba([0.9, 0.8, 0.0, 0.0]))
+        .is_some());
+    assert!(spot
+        .decode_and_validate(&encode_color_rgba([0.7, 0.8, 0.0, 0.0]))
+        .is_none());
+
+    let size = lookup_field_spec(edit_field_id::BOX_MESH_SIZE).unwrap();
+    assert!(size
+        .decode_and_validate(&encode_f32x3([0.5, 0.5, 0.5]))
+        .is_some());
+    assert!(size
+        .decode_and_validate(&encode_f32x3([0.0, 0.5, 0.5]))
+        .is_none());
+    assert!(size
+        .decode_and_validate(&encode_f32x3([-1.0, 0.5, 0.5]))
+        .is_none());
+
+    let collider = lookup_field_spec(edit_field_id::BOX_COLLIDER_SIZE).unwrap();
+    assert!(collider
+        .decode_and_validate(&encode_f32x3([1.0, 2.0, 3.0]))
+        .is_some());
+    assert!(collider
+        .decode_and_validate(&encode_f32x3([1.0, 0.0, 3.0]))
+        .is_none());
+}

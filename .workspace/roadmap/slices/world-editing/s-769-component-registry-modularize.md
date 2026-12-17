@@ -1,7 +1,7 @@
 ---
 id: s-769
 slug: component-registry-modularize
-status: planned
+status: done
 area: [shared-sim, protocol]
 depends_on: [s-738]
 ---
@@ -27,12 +27,12 @@ depends_on: [s-738]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/scene_store/components/` 配下へ既存 8 Kind の `ComponentSpec` / `FieldSpec`、`components/node_fields.rs`（`NODE_FIELD_SPECS`）、`components/catalog.rs`（`lookup_field_spec` と登録マクロ）が分割され、非リーフ `mod.rs` は配線専用、`registry.rs` は re-export のみの薄い公開ファサードを維持する
-- [ ] `components/catalog.rs` の単一宣言的マクロで `ComponentKind` の変換・テーブルが生成され、discriminant 重複・`COUNT` 不一致・`field_id` 衝突を検出する単体テストが通る
-- [ ] 全登録 `ComponentSpec` が空でない `category_path` を持ち、既存 `category` との整合がテストで固定されている
-- [ ] 番号帯検証の責務分担が実装・テストされている: `protocol` 側（`lib.rs` / `edit_field.rs`）で既存定数と `known_field_id` の凍結帯（`1..=99`）整合および番号帯ヘルパの境界（`k >= 1`・`k == 0` 拒否・`local_idx <= 99`）を検証し、`shared-sim` 側で各 `ComponentSpec` の全 `field_id` が所属 Kind の帯域または `1..=99` 凍結帯に収まり衝突しないことを検証する
-- [ ] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md) と [12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `client/shared-sim/src/scene_store/components/` 配下へ既存 8 Kind の `ComponentSpec` / `FieldSpec`、`components/node_fields.rs`（`NODE_FIELD_SPECS`）、`components/catalog.rs`（`lookup_field_spec` と登録マクロ）が分割され、非リーフ `mod.rs` は配線専用、`registry.rs` は re-export のみの薄い公開ファサードを維持する
+- [x] `components/catalog.rs` の単一宣言的マクロで `ComponentKind` の変換・テーブルが生成され、discriminant 重複・`COUNT` 不一致・`field_id` 衝突を検出する単体テストが通る
+- [x] 全登録 `ComponentSpec` が空でない `category_path` を持ち、既存 `category` との整合がテストで固定されている
+- [x] 番号帯検証の責務分担が実装・テストされている: `protocol` 側（`lib.rs` / `edit_field.rs`）で既存定数と `known_field_id` の凍結帯（`1..=99`）整合および番号帯ヘルパの境界（`k >= 1`・`k == 0` 拒否・`local_idx <= 99`）を検証し、`shared-sim` 側で各 `ComponentSpec` の全 `field_id` が所属 Kind の帯域または `1..=99` 凍結帯に収まり衝突しないことを検証する
+- [x] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md) と [12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

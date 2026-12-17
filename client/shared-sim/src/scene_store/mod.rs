@@ -54,6 +54,7 @@
 
 #![forbid(unsafe_code)]
 
+mod components;
 mod cow_tables;
 mod duplicate;
 mod op;
