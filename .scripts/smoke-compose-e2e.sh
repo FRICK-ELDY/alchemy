@@ -122,6 +122,7 @@ while (( SECONDS < host_deadline )); do
     exit 1
   fi
   if [[ -f "${HOST_READY_FILE}" ]]; then
+    HOST_LOGIN_TS="${SECONDS}"
     echo "smoke-compose-e2e: host-server ready (ready file)"
     break
   fi
@@ -150,6 +151,17 @@ export AUTH_URL ASSETS_URL ROOM_ID AUTH_USER AUTH_PASSWORD COMPOSE_FILE
 if ! bash "${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"; then
   echo "smoke-compose-e2e: FAILED — SpawnTicket double-claim" >&2
   exit 1
+fi
+
+# x010f: auth-server login identifier short window defaults to 3 requests / 10s.
+# host-server + e2e-probe + smoke-spawn-ticket-double-claim already consume 3 logins
+# for AUTH_USER; wait for the short window to roll over before trust-probe's 4th login.
+LOGIN_SHORT_WINDOW_WAIT_SECS="${LOGIN_SHORT_WINDOW_WAIT_SECS:-11}"
+elapsed_since_host_login=$((SECONDS - HOST_LOGIN_TS))
+if (( elapsed_since_host_login < LOGIN_SHORT_WINDOW_WAIT_SECS )); then
+  wait_secs=$((LOGIN_SHORT_WINDOW_WAIT_SECS - elapsed_since_host_login))
+  echo "smoke-compose-e2e: waiting ${wait_secs}s for auth login short window (x010f) …"
+  sleep "${wait_secs}"
 fi
 
 echo "smoke-compose-e2e: running trust-probe (x0070 hermetic) …"
