@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_f32x3_prop, encode_f32x3_prop, validate_positive_f32x3, ComponentCategory,
     ComponentSpec, FieldSpec, FieldValueKind,
@@ -31,6 +32,7 @@ static BOX_COLLIDER_FIELD_SPECS: &[FieldSpec] = &[FieldSpec {
 pub static BOX_COLLIDER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::BoxCollider,
     title: "BoxCollider",
+    role: ComponentRole::Collider,
     category: ComponentCategory::Physics,
     category_path: &["Physics", "Colliders"],
     arena_summary_bit: Some(crate::sim_arena::COMP_COLLIDER),

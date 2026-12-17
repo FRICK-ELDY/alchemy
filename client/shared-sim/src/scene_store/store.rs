@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::cow_tables::{CowChildrenIndex, CowComponentTable, CowNodeTable};
-use super::registry::ComponentKind;
+use super::registry::{ComponentKind, ComponentRole};
 use super::trash::{is_trash_entity_id, TRASH_ENTITY_ID};
 use super::{ComponentId, CrdtOp, EntityId, OpTimestamp, PropValue, SimPatch};
 use crate::ids::LocalSlotId;
@@ -1149,8 +1149,8 @@ impl SceneStore {
         }
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
-            if matches!(kind, ComponentKind::BoxMesh | ComponentKind::BoxCollider) {
-                self.enqueue_procedural_box_projection(owner);
+            if matches!(kind.role(), ComponentRole::Mesh | ComponentRole::Collider) {
+                self.enqueue_procedural_bounds_projection(owner);
             }
         }
         self.note_lamport(ts);
@@ -1193,8 +1193,8 @@ impl SceneStore {
         self.kind_index_remove(kind, component_id);
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
-            if matches!(kind, ComponentKind::BoxMesh | ComponentKind::BoxCollider) {
-                self.enqueue_procedural_box_projection(owner);
+            if matches!(kind.role(), ComponentRole::Mesh | ComponentRole::Collider) {
+                self.enqueue_procedural_bounds_projection(owner);
             }
         }
         self.note_lamport(ts);
@@ -1238,11 +1238,10 @@ impl SceneStore {
         }
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
-            if matches!(
-                kind,
-                Some(ComponentKind::BoxMesh | ComponentKind::BoxCollider)
-            ) {
-                self.enqueue_procedural_box_projection(owner);
+            if kind
+                .is_some_and(|k| matches!(k.role(), ComponentRole::Mesh | ComponentRole::Collider))
+            {
+                self.enqueue_procedural_bounds_projection(owner);
             }
         }
         self.note_lamport(ts);
@@ -1274,37 +1273,34 @@ impl SceneStore {
             }
             (record.owner, record.kind)
         };
+        let track_bounds =
+            enqueue_patches && matches!(kind.role(), ComponentRole::Mesh | ComponentRole::Collider);
+        let before_bounds = track_bounds
+            .then(|| super::projection::entity_procedural_bounds_projection(self, owner));
         if let Some(record) = self.components.get_mut(&component_id) {
             record.props.insert(prop_key, LwwValue { ts, value });
         }
-        if enqueue_patches
-            && matches!(
-                (kind, prop_key),
-                (
-                    ComponentKind::BoxMesh,
-                    alchemy_protocol::edit_field_id::BOX_MESH_SIZE
-                ) | (
-                    ComponentKind::BoxCollider,
-                    alchemy_protocol::edit_field_id::BOX_COLLIDER_SIZE
-                )
-            )
-        {
-            self.enqueue_procedural_box_projection(owner);
+        if let Some(before) = before_bounds {
+            let after = super::projection::entity_procedural_bounds_projection(self, owner);
+            if after != before {
+                self.enqueue_procedural_bounds_projection(owner);
+            }
         }
         self.note_lamport(ts);
         ApplyOutcome::Applied
     }
 
-    /// Enqueue [`SimPatch::SetProceduralBox`] from enabled BoxCollider / BoxMesh Size (s-715).
+    /// Enqueue [`SimPatch::SetProceduralBounds`] from enabled `Collider` / `Mesh` roles (s-715 / s-770).
     ///
-    /// When both size sources are absent, clears Arena procedural columns to zero.
-    fn enqueue_procedural_box_projection(&mut self, owner: EntityId) {
-        let half_extents = super::projection::entity_procedural_box_half_extents(self, owner)
-            .unwrap_or([0.0, 0.0, 0.0]);
-        self.patches.push(SimPatch::SetProceduralBox {
+    /// When no enabled `Collider` or `Mesh` role provides bounds, clears Arena bounds columns to zero.
+    fn enqueue_procedural_bounds_projection(&mut self, owner: EntityId) {
+        let (half_extents, corner_radius) =
+            super::projection::entity_procedural_bounds_projection(self, owner)
+                .unwrap_or(([0.0, 0.0, 0.0], 0.0));
+        self.patches.push(SimPatch::SetProceduralBounds {
             slot: owner,
             half_extents,
-            corner_radius: 0.0,
+            corner_radius,
         });
     }
 

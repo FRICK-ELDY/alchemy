@@ -9,6 +9,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_bool_prop, encode_bool_prop, validate_any_bool, ComponentCategory, ComponentSpec,
     FieldSpec, FieldValueKind,
@@ -30,6 +31,7 @@ static GRABBABLE_FIELD_SPECS: &[FieldSpec] = &[FieldSpec {
 pub static GRABBABLE_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Grabbable,
     title: "Grabbable",
+    role: ComponentRole::Grab,
     category: ComponentCategory::Interaction,
     category_path: &["Interaction"],
     arena_summary_bit: Some(crate::sim_arena::COMP_GRABBABLE),

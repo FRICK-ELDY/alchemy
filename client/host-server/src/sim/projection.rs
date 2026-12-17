@@ -1,8 +1,9 @@
-//! SceneStore component projection into [`PhysicsWorld`] (procedural Box / ObjectRoot promotion).
+//! SceneStore role-based component projection into [`PhysicsWorld`] (Collider / ObjectRoot promotion · s-770).
 //!
 //! Guarantees: [`PhysicsWorld::sync_procedural_box_projection`] promotes eligible
-//! ObjectRoot / BoxCollider targets into [`CuboidBoxes`] without leaving dual Cuboids,
-//! and demotes targets tracked in `component_projected_boxes` when colliders are detached.
+//! ObjectRoot / `Collider`-role targets into [`CuboidBoxes`] via [`alchemy_shared_sim::ColliderAssetView`]
+//! without leaving dual Cuboids, and demotes targets tracked in `component_projected_boxes`
+//! when all valid colliders are detached or disabled.
 //! Non-guarantees: rendering mesh material/shader selection or client-side prediction.
 
 use super::*;
@@ -46,45 +47,36 @@ impl PhysicsWorld {
         false
     }
 
-    /// Promote empty transform nodes / refresh cuboid grab+size from SceneStore components (s-715 / s-735).
+    /// Promote empty transform nodes / refresh cuboid grab+size from SceneStore component roles (s-715 / s-735 / s-770).
     ///
-    /// When an enabled `BoxCollider` appears under a live ObjectRoot (or on the collider
-    /// entity itself when no ObjectRoot), promote the **ObjectRoot / promote target** into
-    /// [`CuboidBoxes`] so Grab moves the whole object. Size comes from the first sized
-    /// BoxCollider in the ObjectRoot **exclusive** scope
-    /// ([`alchemy_shared_sim::entity_object_root_collider_half_extent`]; nested child
-    /// ObjectRoots are cut). Grab requires exclusive-scope (or Phase1 same-entity)
-    /// `Grabbable` + `BoxCollider`. Losing all sized colliders that promote to this
+    /// When an enabled `Collider`-role component appears under a live `ObjectRoot` (or on the
+    /// collider entity itself when no `ObjectRoot`), promote the target
+    /// ([`alchemy_shared_sim::entity_collider_promote_target`]) into [`CuboidBoxes`] so Grab moves
+    /// the whole object. Shape & size come from the first valid [`alchemy_shared_sim::ColliderAssetView`]
+    /// in the ObjectRoot **exclusive** scope ([`alchemy_shared_sim::entity_object_root_collider_view`];
+    /// nested child ObjectRoots are cut). Grab requires exclusive-scope (or Phase1 same-entity)
+    /// `Grab` + valid `Collider` roles. Losing all sized colliders that promote to this
     /// target demotes entities tracked in [`Self::component_projected_boxes`] back to empty.
     pub fn sync_procedural_box_projection(&mut self, store: &alchemy_shared_sim::SceneStore) {
         let mut ids: Vec<u32> = store.entity_ids().to_vec();
         ids.sort_unstable();
 
         // Pass 1: demote before index-based updates so remove() cannot stale a map.
-        // Keep a projected eid only while some sized BoxCollider still promotes to it
+        // Keep a projected eid only while some sized Collider-role component still promotes to it
         // (late ObjectRoot attach / ObjectRoot detach must not leave dual Cuboids).
         let mut valid_promote: HashSet<u32> = HashSet::new();
         for &eid in &ids {
             if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) || !store.is_live(eid) {
                 continue;
             }
-            if !alchemy_shared_sim::entity_has_enabled_kind(
-                store,
-                eid,
-                alchemy_shared_sim::ComponentKind::BoxCollider,
-            ) {
-                continue;
-            }
-            let Some(half_extents) =
-                alchemy_shared_sim::entity_procedural_box_half_extents(store, eid)
-            else {
+            let Some(collider) = alchemy_shared_sim::entity_collider_asset_view(store, eid) else {
                 continue;
             };
-            let he = alchemy_shared_sim::uniform_half_extent(half_extents);
+            let he = collider.uniform_half_extent();
             if !(he.is_finite() && he > 0.0) {
                 continue;
             }
-            valid_promote.insert(alchemy_shared_sim::entity_procedural_box_promote_target(
+            valid_promote.insert(alchemy_shared_sim::entity_collider_promote_target(
                 store, eid,
             ));
         }
@@ -124,38 +116,31 @@ impl PhysicsWorld {
                 // Collider owner that is already a mesh asset cannot drive promote.
                 continue;
             }
-            let has_collider = alchemy_shared_sim::entity_has_enabled_kind(
-                store,
-                eid,
-                alchemy_shared_sim::ComponentKind::BoxCollider,
-            );
-            if !has_collider {
-                continue;
-            }
-            // Collider owner must itself have a readable Size (gate before promote).
-            let Some(owner_half) =
-                alchemy_shared_sim::entity_procedural_box_half_extents(store, eid)
+            // Collider owner must itself have a readable Collider-role view (gate before promote).
+            let Some(owner_collider) = alchemy_shared_sim::entity_collider_asset_view(store, eid)
             else {
                 continue;
             };
-            let owner_he = alchemy_shared_sim::uniform_half_extent(owner_half);
+            let owner_he = owner_collider.uniform_half_extent();
             if !(owner_he.is_finite() && owner_he > 0.0) {
                 continue;
             }
-            // s-735: Cuboid / Grab move target is ObjectRoot when present.
-            // Cuboid Size uses exclusive-scope BFS (same helper as client hit).
-            let promote_eid = alchemy_shared_sim::entity_procedural_box_promote_target(store, eid);
+            // s-735 / s-770: Cuboid / Grab move target is ObjectRoot when present.
+            // Collider view uses exclusive-scope BFS (same helper as client hit).
+            let promote_eid = alchemy_shared_sim::entity_collider_promote_target(store, eid);
             if !store.is_live(promote_eid)
                 || !self.entity_rows.contains_key(&promote_eid)
                 || self.meshes.contains(&promote_eid)
             {
                 continue;
             }
-            let Some(he) =
-                alchemy_shared_sim::entity_object_root_collider_half_extent(store, promote_eid)
+            let Some(scope_collider) =
+                alchemy_shared_sim::entity_object_root_collider_view(store, promote_eid)
             else {
                 continue;
             };
+            let he = scope_collider.uniform_half_extent();
+            let tape_collider = scope_collider.to_uniform_tape_collider_shape();
             let can_grab = alchemy_shared_sim::entity_component_grabbable(store, promote_eid);
 
             if self.empty_nodes.contains(&promote_eid) {
@@ -167,10 +152,7 @@ impl PhysicsWorld {
                     continue;
                 }
                 self.empty_nodes.remove(&promote_eid);
-                self.world.curr.colliders[row] = ColliderShape {
-                    shape_type: ColliderShape::BOX,
-                    extents: [he, he, he],
-                };
+                self.world.curr.colliders[row] = tape_collider;
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );
@@ -201,7 +183,7 @@ impl PhysicsWorld {
                 if let Some(&handle) = self.entity_rows.get(&promote_eid) {
                     let row = handle.row_id as usize;
                     if row < self.world.curr.len() {
-                        self.world.curr.colliders[row].extents = [he, he, he];
+                        self.world.curr.colliders[row] = tape_collider;
                         if can_grab {
                             self.world.curr.readiness[row] =
                                 self.world.curr.readiness[row].with_bits(ReadinessMask::DYNAMIC);
@@ -231,7 +213,7 @@ impl PhysicsWorld {
         self.scene_flags.insert(eid, flags);
     }
 
-    /// Undo empty→box promote when no sized BoxCollider still promotes to this eid (s-715 / s-735).
+    /// Undo empty→box promote when no sized `Collider`-role component still promotes to this eid (s-715 / s-735 / s-770).
     fn demote_component_projected_box(&mut self, entity_id: u32) {
         if !self.component_projected_boxes.remove(&entity_id) {
             return;

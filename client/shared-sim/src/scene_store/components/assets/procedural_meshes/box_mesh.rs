@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_f32x3_prop, encode_f32x3_prop, validate_positive_f32x3, ComponentCategory,
     ComponentSpec, FieldSpec, FieldValueKind,
@@ -42,6 +43,7 @@ static BOX_MESH_FIELD_SPECS: &[FieldSpec] = &[
 pub static BOX_MESH_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::BoxMesh,
     title: "BoxMesh",
+    role: ComponentRole::Mesh,
     category: ComponentCategory::Assets,
     category_path: &["Assets", "Procedural Meshes"],
     arena_summary_bit: None,

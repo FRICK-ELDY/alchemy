@@ -11,8 +11,8 @@
 //! [`SceneStore::enqueue_patch`]) for Arena Step 0 Drain;
 //! host boot / physics-ok seed via [`SceneStore::seed_node`] (no patch);
 //! host facade node ops via [`SceneStore::apply_sparse`] (LWW, no patch enqueue);
-//! s-715 component Attach/Detach/Enabled/SetField via [`SceneStore::apply`] (summary +
-//! [`SimPatch::SetProceduralBox`] enqueue);
+//! s-715 / s-770 component Attach/Detach/Enabled/SetField via [`SceneStore::apply`]
+//! (summary + role-projected [`SimPatch::SetProceduralBounds`] enqueue);
 //! [`SceneStore::remove_node`] clears orphan parents + enqueues [`SimPatch::FreeSlot`];
 //! logical delete = [`CrdtOp::MoveNode`] to [`TRASH_ENTITY_ID`] + [`TrashStore`]
 //! count/TTL GC (hard remove via [`SceneStore::remove_node_sparse`]; host Save
@@ -85,21 +85,29 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use projection::{
-    entity_box_collider_half_extents, entity_box_mesh_half_extents, entity_component_grabbable,
-    entity_enclosing_object_root, entity_grab_hit_half_extent, entity_has_enabled_kind,
-    entity_material_only_fallback_half_extent, entity_mesh_renderer_draw_half_extent,
-    entity_object_root_collider_half_extent, entity_procedural_box_half_extents,
-    entity_procedural_box_promote_target, entity_projected_draw_half_extent, resolve_component_ref,
-    resolve_same_entity_component_ref, uniform_half_extent, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+    collider_asset_view, entity_box_collider_half_extents, entity_box_mesh_half_extents,
+    entity_collider_asset_view, entity_collider_promote_target, entity_component_grabbable,
+    entity_enclosing_object_root, entity_first_enabled_component_by_role,
+    entity_grab_hit_half_extent, entity_has_component_authoring_role, entity_has_enabled_kind,
+    entity_has_enabled_role, entity_material_asset_view, entity_material_only_fallback_half_extent,
+    entity_mesh_asset_view, entity_mesh_renderer_draw_half_extent,
+    entity_object_root_collider_half_extent, entity_object_root_collider_view,
+    entity_procedural_bounds_half_extents, entity_procedural_bounds_projection,
+    entity_procedural_box_half_extents, entity_procedural_box_promote_target,
+    entity_projected_draw_half_extent, entity_renderer_view, material_asset_view, mesh_asset_view,
+    resolve_component_ref, resolve_component_ref_by_role, resolve_same_entity_component_ref,
+    resolve_same_entity_component_ref_by_role, uniform_half_extent,
+    MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
 };
 pub use registry::{
-    categories_with_component_specs, component_specs_in_category, decode_component_ref_prop,
-    decode_entity_ref_prop, encode_component_ref_prop, encode_entity_ref_prop, lookup_field_spec,
-    ComponentCategory, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind,
-    ALL_COMPONENT_SPECS, BOX_COLLIDER_COMPONENT_SPEC, BOX_MESH_COMPONENT_SPEC,
-    GRABBABLE_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, LOGIC_COMPONENT_SPEC,
-    LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, MESH_RENDERER_COMPONENT_SPEC,
-    NODE_FIELD_SPECS, OBJECT_ROOT_COMPONENT_SPEC,
+    categories_with_component_specs, component_specs_in_category, component_specs_with_role,
+    decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
+    encode_entity_ref_prop, lookup_field_spec, ColliderAssetView, ComponentCategory, ComponentKind,
+    ComponentRole, ComponentSpec, FieldSpec, FieldValueKind, MaterialAssetView, MeshAssetView,
+    ResolvedRendererView, ALL_COMPONENT_SPECS, BOX_COLLIDER_COMPONENT_SPEC,
+    BOX_MESH_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS,
+    LOGIC_COMPONENT_SPEC, LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS,
+    MESH_RENDERER_COMPONENT_SPEC, NODE_FIELD_SPECS, OBJECT_ROOT_COMPONENT_SPEC,
 };
 pub use room_snapshot::{RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose};
 pub use snapshot::SceneStoreSnapshot;

@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use alchemy_shared_sim::{
-    ComponentCategory, ComponentKind, ComponentSpec, FieldValueKind, PropValue,
+    lookup_field_spec, ComponentCategory, ComponentKind, ComponentRole, ComponentSpec,
+    FieldValueKind, PropValue,
 };
 use glam::{Mat4, Vec3};
 
@@ -140,17 +141,80 @@ pub(super) fn component_kind_title(kind: ComponentKind) -> &'static str {
     alchemy_shared_sim::ComponentSpec::lookup(kind).title
 }
 
-/// Active laser / Hierarchy / Component-row reference bind request (S15).
+/// Target kind for a pending reference bind in Spatial Lens (S15 / s-770).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefBindTarget {
+    /// Binding an `EntityRef` field.
+    Entity,
+    /// Binding a `ComponentRef` field; `accepts = Some(role)` filters candidates to `role`.
+    Component { accepts: Option<ComponentRole> },
+}
+
+/// Active laser / Hierarchy / Component-row reference bind request (S15 / s-770).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefBindPending {
     pub owner_entity_id: u32,
     pub component_id: u64,
     pub field_id: u32,
-    pub is_component_ref: bool,
+    pub target: RefBindTarget,
+}
+
+impl RefBindPending {
+    /// True when binding a `ComponentRef` field (as opposed to `EntityRef`).
+    #[inline]
+    pub const fn is_component_ref(self) -> bool {
+        matches!(self.target, RefBindTarget::Component { .. })
+    }
+
+    /// Resolve the single-source-of-truth accepted [`ComponentRole`] filter from
+    /// [`lookup_field_spec`], failing closed if `self.target` disagrees with the field spec.
+    #[inline]
+    pub fn validated_component_accepts(self) -> Option<Option<ComponentRole>> {
+        let RefBindTarget::Component { accepts } = self.target else {
+            return None;
+        };
+        let spec_accepts =
+            lookup_field_spec(self.field_id).and_then(|s| s.kind.component_ref_accepts())?;
+        (accepts == spec_accepts).then_some(spec_accepts)
+    }
+
+    /// True iff a live entity's component record `(kind, attached, enabled)` is eligible for
+    /// `[Pick]` or 3D-pick binding under this pending request (S15 / s-770).
+    ///
+    /// - Role-constrained `ComponentRef { accepts: Some(role) }` (e.g. `MeshRenderer.Mesh` /
+    ///   `Material`): requires `attached && enabled && kind.role() == role` to stay aligned with
+    ///   [`alchemy_shared_sim::resolve_component_ref_by_role`].
+    /// - Unconstrained `ComponentRef { accepts: None }` (e.g. `Logic.SOURCE/TARGET_COMPONENT`):
+    ///   requires `attached`, intentionally allowing `enabled == false` targets so S15 gimmicks
+    ///   can bind an initially-OFF `Light` and toggle it on via pulse.
+    #[inline]
+    pub fn accepts_component_candidate(
+        self,
+        kind: ComponentKind,
+        attached: bool,
+        enabled: bool,
+    ) -> bool {
+        if !attached {
+            return false;
+        }
+        let Some(accepts) = self.validated_component_accepts() else {
+            return false;
+        };
+        match accepts {
+            Some(role) => enabled && kind.role() == role,
+            None => true,
+        }
+    }
 }
 
 /// Choose the most appropriate live component on `target_entity_id` when binding a
-/// `ComponentRef` field via a 3D laser pick or Hierarchy row click (S15).
+/// `ComponentRef` field via a 3D laser pick or Hierarchy row click (S15 / s-770).
+///
+/// - Role-constrained `ComponentRef { accepts: Some(role) }`: fail-closed on both role and
+///   `enabled` (mirrors [`alchemy_shared_sim::resolve_component_ref_by_role`]).
+/// - Unconstrained `ComponentRef { accepts: None }` (Logic): preserves S15 preference order,
+///   preferring enabled components first and allowing initially-disabled targets (e.g. an OFF
+///   `Light` driven by a `Logic` toggle).
 pub(super) fn resolve_preferred_component_ref_for_field(
     scene: &alchemy_shared_sim::SceneStore,
     target_entity_id: u32,
@@ -159,6 +223,18 @@ pub(super) fn resolve_preferred_component_ref_for_field(
     if !scene.is_live(target_entity_id) {
         return None;
     }
+    let accepts = lookup_field_spec(field_id).and_then(|s| s.kind.component_ref_accepts())?;
+    if let Some(required_role) = accepts {
+        // Role-constrained field (e.g. MeshRenderer.Mesh / Material): delegate to shared-sim SSoT
+        // for deterministic minimum ComponentId selection among live enabled matching-role comps.
+        return alchemy_shared_sim::entity_first_enabled_component_by_role(
+            scene,
+            target_entity_id,
+            Some(required_role),
+        );
+    }
+    // Unconstrained ComponentRef (e.g. Logic SOURCE/TARGET_COMPONENT): enabled-first S15 order,
+    // allowing disabled targets (e.g. initially-OFF Light toggled by Logic).
     let preferred: &[ComponentKind] = match field_id {
         alchemy_protocol::edit_field_id::LOGIC_SOURCE_COMPONENT => &[ComponentKind::Logic],
         alchemy_protocol::edit_field_id::LOGIC_TARGET_COMPONENT => &[
@@ -171,14 +247,27 @@ pub(super) fn resolve_preferred_component_ref_for_field(
     for &wanted in preferred {
         if let Some(comp) = scene
             .entity_components(target_entity_id)
-            .find(|c| c.kind == wanted)
+            .find(|c| c.attached && c.enabled && c.kind == wanted)
+        {
+            return Some(comp.id);
+        }
+    }
+    for &wanted in preferred {
+        if let Some(comp) = scene
+            .entity_components(target_entity_id)
+            .find(|c| c.attached && c.kind == wanted)
         {
             return Some(comp.id);
         }
     }
     scene
         .entity_components(target_entity_id)
-        .next()
+        .find(|c| c.attached && c.enabled)
+        .or_else(|| {
+            scene
+                .entity_components(target_entity_id)
+                .find(|c| c.attached)
+        })
         .map(|c| c.id)
 }
 
@@ -880,7 +969,7 @@ impl SpatialLensState {
     /// Preserves an active `ComponentRef` [`Self::ref_bind_pending`] request so the user can
     /// click another entity in Hierarchy and then click `[Pick]` on any of its component headers (S15).
     pub fn select_entity(&mut self, entity_id: u32, epoch: &EpochViewState) {
-        let keep_ref_bind = self.ref_bind_pending.filter(|p| p.is_component_ref);
+        let keep_ref_bind = self.ref_bind_pending.filter(|p| p.is_component_ref());
         self.selected_entity_id = Some(entity_id);
         self.multi_selected.clear();
         self.inspector_scroll = 0.0;
@@ -977,12 +1066,21 @@ impl SpatialLensState {
         if target_entity_id == 0 || !frame.scene.is_live(target_entity_id) {
             return None;
         }
-        if pending.is_component_ref {
+        if pending.is_component_ref() {
+            pending.validated_component_accepts()?;
             let cid = resolve_preferred_component_ref_for_field(
                 &frame.scene,
                 target_entity_id,
                 pending.field_id,
             )?;
+            let target_comp = frame.scene.component(cid)?;
+            if !pending.accepts_component_candidate(
+                target_comp.kind,
+                target_comp.attached,
+                target_comp.enabled,
+            ) {
+                return None;
+            }
             self.ref_bind_pending = None;
             Some(InspectorAction::SetComponentField {
                 entity_id: pending.owner_entity_id,
@@ -1050,7 +1148,7 @@ impl SpatialLensState {
             self.ensure_hierarchy_cache(frame);
             if let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() {
                 if let Some(pending) = self.ref_bind_pending {
-                    if !pending.is_component_ref {
+                    if !pending.is_component_ref() {
                         if let Some(act) = self.try_complete_world_ref_bind(row.entity_id, frame) {
                             return (true, Some(act));
                         }
@@ -1439,7 +1537,13 @@ impl SpatialLensState {
                     ),
                     COMP_HEADER_PICK_REF => {
                         if let Some(pending) = self.ref_bind_pending {
-                            if pending.is_component_ref {
+                            if frame.scene.is_live(eid)
+                                && pending.accepts_component_candidate(
+                                    comp.kind,
+                                    comp.attached,
+                                    comp.enabled,
+                                )
+                            {
                                 self.ref_bind_pending = None;
                                 return (
                                     true,
@@ -1517,7 +1621,7 @@ impl SpatialLensState {
                                 owner_entity_id: eid,
                                 component_id: comp.id,
                                 field_id: spec.field_id,
-                                is_component_ref: false,
+                                target: RefBindTarget::Entity,
                             };
                             if self.ref_bind_pending == Some(req) {
                                 self.ref_bind_pending = None;
@@ -1528,7 +1632,7 @@ impl SpatialLensState {
                             return (true, None);
                         }
                     }
-                    FieldValueKind::ComponentRef => {
+                    FieldValueKind::ComponentRef { accepts } => {
                         if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
                             self.ref_bind_pending = None;
                             return (
@@ -1546,7 +1650,7 @@ impl SpatialLensState {
                                 owner_entity_id: eid,
                                 component_id: comp.id,
                                 field_id: spec.field_id,
-                                is_component_ref: true,
+                                target: RefBindTarget::Component { accepts },
                             };
                             if self.ref_bind_pending == Some(req) {
                                 self.ref_bind_pending = None;

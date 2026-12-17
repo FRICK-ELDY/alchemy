@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_component_ref_prop, encode_component_ref_prop, validate_component_ref,
     ComponentCategory, ComponentSpec, FieldSpec, FieldValueKind,
@@ -22,7 +23,9 @@ static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::MESH_RENDERER_MESH,
         label: "Mesh",
-        kind: FieldValueKind::ComponentRef,
+        kind: FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Mesh),
+        },
         // Unset sentinel (not an implicit same-entity pick).
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
@@ -32,7 +35,9 @@ static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::MESH_RENDERER_MATERIAL,
         label: "Material",
-        kind: FieldValueKind::ComponentRef,
+        kind: FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Material),
+        },
         // Unset sentinel (not an implicit same-entity pick).
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
@@ -45,6 +50,7 @@ static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
 pub static MESH_RENDERER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::MeshRenderer,
     title: "MeshRenderer",
+    role: ComponentRole::Renderer,
     category: ComponentCategory::Rendering,
     category_path: &["Rendering"],
     arena_summary_bit: Some(crate::sim_arena::COMP_MESH_RENDER),

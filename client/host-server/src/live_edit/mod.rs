@@ -37,7 +37,7 @@
 //! [`SceneStore::apply_sparse`] (no `SimPatch` enqueue): FrameBridge owns dense
 //! Reparent/SetField until a sparse→dense cutover. **s-715:** component
 //! Attach / Detach / Enabled / component SetField use [`SceneStore::apply`] so
-//! summary bits and `SetProceduralBox` enqueue. [`Self::drain_sim_patches`] is
+//! summary bits and `SetProceduralBounds` enqueue. [`Self::drain_sim_patches`] is
 //! **wired in production**: `host_loop` →
 //! [`crate::sim::PhysicsWorld::apply_sim_patches`] (tick-前 remap/enqueue) →
 //! optional `sync_procedural_box_projection` → `step_dt` 内で Carry-Over + Sheet

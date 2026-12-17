@@ -792,7 +792,7 @@ impl HostLoop {
                     p,
                     alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
                         | alchemy_shared_sim::SimPatch::SetEnabledBits { .. }
-                        | alchemy_shared_sim::SimPatch::SetProceduralBox { .. }
+                        | alchemy_shared_sim::SimPatch::SetProceduralBounds { .. }
                         | alchemy_shared_sim::SimPatch::SetParent { .. }
                         | alchemy_shared_sim::SimPatch::FreeSlot { .. }
                 )

@@ -242,10 +242,10 @@ pub struct SimArena {
     scale_x: Vec<f32>,
     scale_y: Vec<f32>,
     scale_z: Vec<f32>,
-    box_half_x: Vec<f32>,
-    box_half_y: Vec<f32>,
-    box_half_z: Vec<f32>,
-    box_corner_radius: Vec<f32>,
+    bounds_half_x: Vec<f32>,
+    bounds_half_y: Vec<f32>,
+    bounds_half_z: Vec<f32>,
+    bounds_corner_radius: Vec<f32>,
 }
 
 impl SimArena {
@@ -275,10 +275,10 @@ impl SimArena {
             scale_x: vec![1.0; slot_count],
             scale_y: vec![1.0; slot_count],
             scale_z: vec![1.0; slot_count],
-            box_half_x: vec![0.0; slot_count],
-            box_half_y: vec![0.0; slot_count],
-            box_half_z: vec![0.0; slot_count],
-            box_corner_radius: vec![0.0; slot_count],
+            bounds_half_x: vec![0.0; slot_count],
+            bounds_half_y: vec![0.0; slot_count],
+            bounds_half_z: vec![0.0; slot_count],
+            bounds_corner_radius: vec![0.0; slot_count],
         }
     }
 
@@ -300,10 +300,10 @@ impl SimArena {
         self.scale_x.resize(slot_count, 1.0);
         self.scale_y.resize(slot_count, 1.0);
         self.scale_z.resize(slot_count, 1.0);
-        self.box_half_x.resize(slot_count, 0.0);
-        self.box_half_y.resize(slot_count, 0.0);
-        self.box_half_z.resize(slot_count, 0.0);
-        self.box_corner_radius.resize(slot_count, 0.0);
+        self.bounds_half_x.resize(slot_count, 0.0);
+        self.bounds_half_y.resize(slot_count, 0.0);
+        self.bounds_half_z.resize(slot_count, 0.0);
+        self.bounds_corner_radius.resize(slot_count, 0.0);
         self.this_tick_dirty.retain(|&s| (s as usize) < slot_count);
         self.prev_dirty_slots.retain(|&s| (s as usize) < slot_count);
         self.prev2_dirty_slots
@@ -531,16 +531,22 @@ impl SimArena {
         }
     }
 
-    /// Durable procedural box params. Work-update-side only (see [`Self::parent`]).
+    /// Durable role-projected procedural bounds (`half_extents`, `corner_radius`).
+    ///
+    /// Work-update-side only (see [`Self::parent`]).
     #[inline]
-    pub fn procedural_box(&self, slot: LocalSlotId) -> ([f32; 3], f32) {
+    pub fn procedural_bounds(&self, slot: LocalSlotId) -> ([f32; 3], f32) {
         let i = slot as usize;
-        if i >= self.box_half_x.len() {
+        if i >= self.bounds_half_x.len() {
             ([0.0, 0.0, 0.0], 0.0)
         } else {
             (
-                [self.box_half_x[i], self.box_half_y[i], self.box_half_z[i]],
-                self.box_corner_radius[i],
+                [
+                    self.bounds_half_x[i],
+                    self.bounds_half_y[i],
+                    self.bounds_half_z[i],
+                ],
+                self.bounds_corner_radius[i],
             )
         }
     }
@@ -648,7 +654,7 @@ impl SimArena {
                 self.mark_dirty(slot);
                 self.masks_dirty_epoch = self.work_epoch();
             }
-            SimPatch::SetProceduralBox {
+            SimPatch::SetProceduralBounds {
                 slot,
                 half_extents,
                 corner_radius,
@@ -657,11 +663,11 @@ impl SimArena {
                     return;
                 }
                 let i = slot as usize;
-                self.box_half_x[i] = half_extents[0];
-                self.box_half_y[i] = half_extents[1];
-                self.box_half_z[i] = half_extents[2];
-                self.box_corner_radius[i] = corner_radius;
-                // No dedicated box dirty_epoch yet (roadmap §4.1 low-freq defer).
+                self.bounds_half_x[i] = half_extents[0];
+                self.bounds_half_y[i] = half_extents[1];
+                self.bounds_half_z[i] = half_extents[2];
+                self.bounds_corner_radius[i] = corner_radius;
+                // No dedicated bounds dirty_epoch yet (roadmap §4.1 low-freq defer).
                 self.mark_dirty(slot);
             }
         }
@@ -693,10 +699,10 @@ impl SimArena {
         self.scale_x[i] = 1.0;
         self.scale_y[i] = 1.0;
         self.scale_z[i] = 1.0;
-        self.box_half_x[i] = 0.0;
-        self.box_half_y[i] = 0.0;
-        self.box_half_z[i] = 0.0;
-        self.box_corner_radius[i] = 0.0;
+        self.bounds_half_x[i] = 0.0;
+        self.bounds_half_y[i] = 0.0;
+        self.bounds_half_z[i] = 0.0;
+        self.bounds_corner_radius[i] = 0.0;
         self.write_pos(slot, 0.0, 0.0, 0.0);
         self.write_rot(slot, 0.0, 0.0, 0.0, 1.0);
     }
@@ -721,10 +727,10 @@ impl SimArena {
             && self.scale_x.len() == n
             && self.scale_y.len() == n
             && self.scale_z.len() == n
-            && self.box_half_x.len() == n
-            && self.box_half_y.len() == n
-            && self.box_half_z.len() == n
-            && self.box_corner_radius.len() == n
+            && self.bounds_half_x.len() == n
+            && self.bounds_half_y.len() == n
+            && self.bounds_half_z.len() == n
+            && self.bounds_corner_radius.len() == n
             && self.this_tick_marked.len() == n
             && self.carry_seen.len() == n
     }
@@ -1237,7 +1243,7 @@ mod tests {
                 scale: [4.0, 4.0, 4.0],
                 teleport: false,
             },
-            SimPatch::SetProceduralBox {
+            SimPatch::SetProceduralBounds {
                 slot: 0,
                 half_extents: [1.0, 1.0, 1.0],
                 corner_radius: 0.2,
@@ -1256,7 +1262,7 @@ mod tests {
         }]);
         assert_eq!(arena.attached_bits(0), 0);
         assert_eq!(arena.scale(0), [1.0, 1.0, 1.0]);
-        assert_eq!(arena.procedural_box(0), ([0.0, 0.0, 0.0], 0.0));
+        assert_eq!(arena.procedural_bounds(0), ([0.0, 0.0, 0.0], 0.0));
         assert_eq!(arena.work().pos(0), [0.0, 0.0, 0.0]);
         assert!(arena.work().is_teleport(0));
         assert_eq!(arena.work_epoch(), work_before);
@@ -1410,7 +1416,7 @@ mod tests {
                 add: 0b0001,
                 remove: 0b1000,
             },
-            SimPatch::SetProceduralBox {
+            SimPatch::SetProceduralBounds {
                 slot: 0,
                 half_extents: [0.5, 0.25, 0.125],
                 corner_radius: 0.05,
@@ -1418,7 +1424,7 @@ mod tests {
         ]);
         assert_eq!(arena.attached_bits(0), 0b0011);
         assert_eq!(arena.enabled_bits(0), 0b0100);
-        assert_eq!(arena.procedural_box(0), ([0.5, 0.25, 0.125], 0.05));
+        assert_eq!(arena.procedural_bounds(0), ([0.5, 0.25, 0.125], 0.05));
 
         arena.apply_patches(&[SimPatch::FreeSlot { slot: 0 }]);
         assert_eq!(arena.parent(0), None);

@@ -10,6 +10,7 @@
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
+use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
     decode_f32_prop, decode_f32x4_prop, decode_u32_prop, encode_f32_prop, encode_f32x4_prop,
     encode_u32_prop, validate_non_neg_rgba, validate_positive_f32, ComponentCategory,
@@ -80,6 +81,7 @@ pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
 pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Light,
     title: "Light",
+    role: ComponentRole::Light,
     category: ComponentCategory::World,
     category_path: &["World"],
     arena_summary_bit: Some(crate::sim_arena::COMP_LIGHT),

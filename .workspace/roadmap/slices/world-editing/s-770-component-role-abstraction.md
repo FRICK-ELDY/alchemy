@@ -1,7 +1,7 @@
 ---
 id: s-770
 slug: component-role-abstraction
-status: planned
+status: done
 area: [shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-769]
@@ -28,12 +28,12 @@ depends_on: [s-769]
 
 ## 完了条件
 
-- [ ] `shared-sim` に `ComponentRole`（既存 8 Kind 全割り当て）・`MeshAssetView`・`ColliderAssetView`（既存 `tape::ColliderShape` と名前衝突しない）・`MaterialAssetView` およびロール単位の解決 API（`resolve_component_ref_by_role` 等）が実装され、fail-closed テスト（`Some(role)` の異ロール未解決・`None` の Logic 参照維持）が緑
-- [ ] `projection.rs`・`store.rs`・`patch.rs`・`sim_arena/arena.rs` の解決・投影（`SimPatch::SetProceduralBox` の汎用化または `SimArena` 側 AABB / half-extent 列へのロール駆動投影）が `BoxMesh` / `BoxCollider` 固定ではなくロール抽象経由に置換されている
-- [ ] `host-server/src/sim/projection.rs` と `client/app/src/scene/` がロール抽象 API を利用し、既存の +B 階層・Phase1 互換テストがすべて通る
-- [ ] `client/app/src/spatial_lens/` の Ref ピッカー／バインド検証が `FieldValueKind::ComponentRef` の受け入れロールに従い、不正ロールの割り当てを抑止するテストがある
-- [ ] [client.md](../../../0_doc/architecture/client.md) および [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `shared-sim` に `ComponentRole`（既存 8 Kind 全割り当て）・`MeshAssetView`・`ColliderAssetView`（既存 `tape::ColliderShape` と名前衝突しない）・`MaterialAssetView` およびロール単位の解決 API（`resolve_component_ref_by_role` 等）が実装され、fail-closed テスト（`Some(role)` の異ロール未解決・`None` の Logic 参照維持）が緑
+- [x] `projection.rs`・`store.rs`・`patch.rs`・`sim_arena/arena.rs` の解決・投影（`SimPatch::SetProceduralBox` の汎用化または `SimArena` 側 AABB / half-extent 列へのロール駆動投影）が `BoxMesh` / `BoxCollider` 固定ではなくロール抽象経由に置換されている
+- [x] `host-server/src/sim/projection.rs` と `client/app/src/scene/` がロール抽象 API を利用し、既存の +B 階層・Phase1 互換テストがすべて通る
+- [x] `client/app/src/spatial_lens/` の Ref ピッカー／バインド検証が `FieldValueKind::ComponentRef` の受け入れロールに従い、不正ロールの割り当てを抑止するテストがある
+- [x] [client.md](../../../0_doc/architecture/client.md) および [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

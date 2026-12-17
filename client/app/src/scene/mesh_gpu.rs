@@ -169,18 +169,19 @@ pub(super) struct GpuWorldMesh {
 }
 
 /// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes
-/// (S12 / s-715 / s-735 / s-737).
+/// (S12 / s-715 / s-735 / s-737 / s-770).
 ///
-/// Priority: valid 64-hex `BLAKE3` mesh wins over procedural box. Procedural draw uses
-/// MeshRenderer + resolved BoxMesh/Material. Material-only `HALF_EXTENT` draw is
-/// **removed** ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] = `"removed"`).
-/// Manifest / primitive nodes without enabled Material or MeshRenderer may still
+/// Priority: valid 64-hex `BLAKE3` mesh wins over procedural shapes. Procedural draw uses
+/// enabled `Renderer`-role + explicit resolved `Mesh` / `Material`-role views. Material-only
+/// `HALF_EXTENT` draw is **removed**
+/// ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] = `"removed"`).
+/// Manifest / primitive nodes without enabled `Material` or `Renderer` roles may still
 /// project node `HALF_EXTENT` (draw gate is narrower than Grab FLAGS gate; s-737
 /// only removes Material-only draw).
-/// Grab: ObjectRoot-subtree (or Phase1 same-entity) Grabbable + BoxCollider; hit Size from
-/// BoxCollider via [`alchemy_shared_sim::entity_grab_hit_half_extent`] (kept out of draw map
-/// so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` is suppressed when any
-/// of Material / MeshRenderer / BoxMesh / BoxCollider / ObjectRoot / Grabbable is enabled
+/// Grab: ObjectRoot-subtree (or Phase1 same-entity) `Grab` + valid `Collider` roles; hit Size
+/// from `ColliderAssetView` via [`alchemy_shared_sim::entity_grab_hit_half_extent`] (kept out
+/// of draw map so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` is suppressed
+/// whenever [`alchemy_shared_sim::entity_has_component_authoring_role`] is true
 /// (component authoring path; FLAGS are not Grab SSoT there).
 /// When `store` is non-empty, trashed / missing entities are removed from both projections.
 /// Returns the first live mesh entity id if any.
@@ -230,35 +231,12 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.half_extents.remove(&eid);
         }
 
-        // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grabbable + BoxCollider.
-        // Legacy FLAGS only when none of the procedural-box authoring kinds below are
-        // enabled (wider than the Material/MeshRenderer draw gate; s-737).
+        // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grab + Collider roles.
+        // Legacy FLAGS only when no spatial object-authoring role is enabled (wider than the
+        // Renderer/Material draw gate; s-737 / s-770).
         let component_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
-        let on_component_authoring = alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::MeshRenderer,
-        ) || alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::Material,
-        ) || alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::BoxCollider,
-        ) || alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::BoxMesh,
-        ) || alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::ObjectRoot,
-        ) || alchemy_shared_sim::entity_has_enabled_kind(
-            store,
-            eid,
-            alchemy_shared_sim::ComponentKind::Grabbable,
-        );
+        let on_component_authoring =
+            alchemy_shared_sim::entity_has_component_authoring_role(store, eid);
         let legacy_grab = !component_grab
             && !on_component_authoring
             && box_defs.half_extents.contains_key(&eid)
