@@ -1,10 +1,26 @@
+use std::sync::Arc;
+
+use super::bindings::*;
+use super::inspector_fields::*;
+use super::layout::*;
+use super::state::*;
 use super::*;
-use crate::epoch_view::sync_topology_flat_roots;
+use crate::epoch_view::{sync_topology_flat_roots, EpochViewState};
 use crate::lighting::FrameLightsPacker;
-use crate::spatial_lens::binding::{attach_category_binding, attach_kind_binding};
+use crate::pending_edits::PendingEditOverlay;
+use crate::scene::{CameraLook, EntityPose};
+use crate::spatial_lens::binding::{
+    attach_category_binding, attach_kind_binding, comp_field_binding, encode_hierarchy_binding,
+    COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
+};
+use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft, NODE_PROP_NAME};
+use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim, UiPrimKind};
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
-use alchemy_shared_sim::{ComponentCategory, CrdtOp, OpTimestamp, SceneStore, ALL_COMPONENT_SPECS};
+use alchemy_shared_sim::{
+    ComponentCategory, ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue, SceneStore,
+    ALL_COMPONENT_SPECS,
+};
 
 fn epoch_with_one_row() -> EpochViewState {
     let state = EpochViewState::new();
@@ -1006,7 +1022,7 @@ fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories
     // UI listing path (same helper as paint / click · DoD: empty categories hidden).
     let mut listed = Vec::new();
     for i in 0u8..16 {
-        match super::attach_browser_listed_category(i) {
+        match attach_browser_listed_category(i) {
             Some(cat) => {
                 assert!(
                     ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat),
