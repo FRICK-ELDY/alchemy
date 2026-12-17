@@ -1,0 +1,195 @@
+//! Desktop event-loop entrypoint (`run`) and frame-pacing env parser.
+//!
+//! Guarantees: initializes `App` with `SharedState` / `DesktopRole` and drives the winit
+//! `EventLoop` until exit.
+//! Non-guarantees: OpenXR runtime lifecycle or Zenoh transport setup outside `session_flow`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use anyhow::Result;
+use winit::event_loop::{ControlFlow, EventLoop};
+use winit::keyboard::ModifiersState;
+
+use crate::context_radial::ContextRadialState;
+use crate::host_supervisor;
+use crate::mesh::CpuMesh;
+use crate::operator_prefs;
+use crate::scene::{DesktopPov, SharedState};
+use crate::spatial_lens::SpatialLensController;
+use crate::surface::hotswitch::DesktopRole;
+use crate::system_ui::dash_panel::DashPanelPack;
+use crate::system_ui::paint::AdaptedLayout;
+use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
+
+use super::{hud_help, hud_toast, session_flow, App};
+
+/// Parse optional `ALCHEMY_MAX_FPS` env value into a per-frame pacing interval (#574).
+///
+/// Unset, empty, `0`, or non-numeric returns `None` (default uncapped `ControlFlow::Poll`).
+pub(super) fn parse_max_fps_interval(raw: Option<&str>) -> Option<std::time::Duration> {
+    let fps: u32 = raw?.trim().parse().ok()?;
+    if fps == 0 {
+        return None;
+    }
+    let clamped = fps.min(1000);
+    Some(std::time::Duration::from_nanos(
+        1_000_000_000 / u64::from(clamped),
+    ))
+}
+
+pub fn run(
+    mesh: CpuMesh,
+    shared: Arc<SharedState>,
+    zenoh: Option<zenoh::Session>,
+    role: DesktopRole,
+    #[cfg(feature = "xr-emulator")] emu: Option<Arc<crate::surface::xr_emu::EmuShared>>,
+) -> Result<()> {
+    // Dev target/: build missing sibling host-server off the UI/Auth path (#433).
+    host_supervisor::spawn_warm_dev_host_bin();
+    let frame_interval = parse_max_fps_interval(std::env::var("ALCHEMY_MAX_FPS").ok().as_deref());
+    if let Some(iv) = frame_interval {
+        log::info!(
+            "desktop frame pacing enabled: ALCHEMY_MAX_FPS (~{:.1} ms/frame)",
+            iv.as_secs_f64() * 1000.0
+        );
+    }
+    let event_loop = EventLoop::new()?;
+    if let Some(iv) = frame_interval {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + iv));
+    } else {
+        event_loop.set_control_flow(ControlFlow::Poll);
+    }
+    let mut ui = SystemUi::new();
+    ui.state.room.home_room_id = shared.get_room_id().to_string();
+    let prefs = operator_prefs::load();
+    ui.state.connection.operator = prefs.operator;
+    ui.state.connection.custom_host = prefs.custom_host.clone();
+    // Restore Advanced individual mode only for Custom; otherwise re-expand from host.
+    ui.state.connection.custom_endpoints_manual =
+        prefs.custom_endpoints_manual && prefs.operator == operator_prefs::OperatorKind::Custom;
+    if ui.state.connection.custom_endpoints_manual {
+        ui.state.set_custom_endpoints(&prefs.endpoints());
+    } else {
+        ui.state.refresh_custom_endpoints_from_host();
+    }
+    ui.state.server_operator = prefs.server_operator;
+    ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
+    ui.state.connection.connection_profiles = prefs.recent_profiles();
+    let laser_cfg = crate::laser_prefs::load();
+    ui.state.laser = laser_cfg;
+    ui.state.hotswitch_available = role == DesktopRole::Companion;
+    ui.state.hotswitch_auto = shared
+        .presentation
+        .hotswitch_auto
+        .load(std::sync::atomic::Ordering::SeqCst);
+    ui.state.hotswitch_suppressed = shared
+        .presentation
+        .auto_suppressed
+        .load(std::sync::atomic::Ordering::SeqCst);
+    ui.state.refresh_hotswitch_label();
+    let (joined, authenticated, username) = shared
+        .auth
+        .lock()
+        .ok()
+        .map(|g| (g.is_joined(), g.is_authenticated(), g.username.clone()))
+        .unwrap_or((false, false, None));
+    // x0148: tier from the restored token (fail-closed → minor when none).
+    session_flow::sync_viewer_age_tier(&mut ui, &shared);
+    // Boot never auto-joins; `joined` is defensive only (should be false at surface start).
+    if joined {
+        ui.state.connection.home_logged_in_as = username;
+        ui.state.connection.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.room.worlds_in_room = true;
+        ui.state.connection.home_status = "In room - use Session for Leave / Host Rescue".into();
+        ui.state.room.worlds_status = "In room - Leave or Host Rescue from Session".into();
+    } else {
+        ui.state.open = true;
+        ui.state.tab = DashTab::Home;
+        if authenticated {
+            ui.state.connection.home_logged_in_as = username;
+            ui.state.connection.shell = OnboardingShell::MainHub;
+            ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
+            // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
+            ui.state.connection.home_status = "Signed in - join a public session".into();
+        } else if !prefs.operator_chosen {
+            ui.state.connection.shell = OnboardingShell::Step1Operator;
+            ui.state.connection.home_status = "Choose where to connect".into();
+        } else {
+            ui.state.connection.shell = OnboardingShell::Step2Auth;
+            ui.state.connection.home_status = "Sign in to continue".into();
+        }
+    }
+    // x0048: sticky asset failure → Home status (not Coin fixture).
+    if shared.overlay_asset_home_status(&mut ui.state.connection.home_status) {
+        ui.state.open = true;
+        ui.state.tab = DashTab::Home;
+        if ui.state.connection.shell == OnboardingShell::MainHub {
+            ui.state.connection.shell = OnboardingShell::Dash;
+        }
+    }
+    // Seed SharedState so XR can pull the same logical shell before first redraw.
+    ui.mark_dash_logic_dirty();
+    ui.push_dash_logic(&shared);
+    let last_owns_input = role.owns_input(&shared.presentation);
+    let boot_catalog = ui.state.connection.shell == OnboardingShell::MainHub
+        && ui.state.connection.home_logged_in_as.is_some()
+        && !joined;
+    let mut app = App {
+        mesh,
+        shared,
+        window: None,
+        gpu: None,
+        ui,
+        zenoh,
+        role,
+        #[cfg(feature = "xr-emulator")]
+        emu,
+        cursor: (0.0, 0.0),
+        primary_down: false,
+        keys_down: HashSet::new(),
+        modifiers: ModifiersState::default(),
+        half_speed: false,
+        desktop_pov: DesktopPov::FirstPerson,
+        look_captured: false,
+        device_look_active: false,
+        pending_cursor_look: (0.0, 0.0),
+        skip_cursor_warp: false,
+        last_cursor: None,
+        blank_cursor: None,
+        held_grab: None,
+        grab_needs_release: false,
+        grab_down: false,
+        context_radial: ContextRadialState::default(),
+        context_view: AdaptedLayout::default(),
+        context_board: None,
+        context_pointer: (480.0, 270.0),
+        context_leave_miss: 0,
+        dash_pack: DashPanelPack::default(),
+        ui_upload_headers: Vec::new(),
+        ui_upload_prims: Vec::new(),
+        last_grab_miss_log: None,
+        last_grab_scale_scrub: None,
+        hud_toast: hud_toast::HudToastState::default(),
+        hud_help: hud_help::HudHelpState::default(),
+        auth_job: None,
+        waiting_session_job: None,
+        last_owns_input,
+        mesh_epoch: 0,
+        pending_room_bind: None,
+        room_bind_progress_painted: false,
+        ime_allowed_latched: false,
+        ime_suppress_key_text: None,
+        lens: SpatialLensController::new(),
+        gizmo_mesh_visible: false,
+        frame_interval,
+        next_redraw_at: None,
+    };
+    // silent / remember-me MainHub entry — same catalog load as LoginOk / RegisterOk.
+    if boot_catalog {
+        session_flow::start_worlds_catalog_refresh(&mut app.ui, &app.shared, &mut app.auth_job);
+    }
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}

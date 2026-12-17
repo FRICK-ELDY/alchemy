@@ -56,7 +56,7 @@
 | [x] | `client/host-server/src/live_edit.rs` | 3,551 | 本体 ~2,650 / tests ~900 | **Wave 2 完了**：`live_edit/` 化（`mod.rs` 431 / `commit_log.rs` 173 / `leases.rs` 228 / `snapshot.rs` 471 / `ops.rs` 520 / `mirrors.rs` 780 / `transport.rs` 155 / `tests.rs` 900） |
 | [x] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | **Wave 2 完了**：`host_loop/` 化（`mod.rs` 285 / `gate_pose.rs` 251 / `tick.rs` 1,127 / `edit_apply.rs` 453 / `tests.rs` 846） |
 | [x] | `client/app/src/surface/xr/core.rs` | 4,888 | 本体 ~3,305 / tests ~1,580 | **Wave 3 完了**：`core/` 化（`mod.rs` 118 / `laser.rs` 333 / `grab_scale.rs` 555 / `frame.rs` 2,205 / `ui_sync.rs` 186 / `tests.rs` 1,580） |
-| [ ] | `client/app/src/surface/desktop/mod.rs` | 4,615 | 本体 ~4,154 / tests ~460 | `DesktopGpu` および `App` の `impl` 群を責務別サブモジュールへ分散し `mod.rs` を配線専用へ |
+| [x] | `client/app/src/surface/desktop/mod.rs` | 4,615 | 本体 ~4,154 / tests ~460 | **Wave 3 完了**：`desktop/` 分割（`mod.rs` 176 / `gpu.rs` 442 / `app_frame.rs` 1,697 / `grab_laser.rs` 646 / `winit_handler.rs` 1,123 / `run.rs` 193 / `tests.rs` 465） |
 | [ ] | `client/app/src/spatial_lens/extract/mod.rs` | 3,752 | ほぼ本体（`tests.rs` 別 1,207） | 抽出対象カテゴリごとのサブモジュール化（`mod.rs` 配線専用） |
 | [ ] | `client/app/src/scene/mod.rs` | 3,534 | ほぼ本体（`tests.rs` 別 1,770） | シーン構築・更新・描画準備の責務分離（`mod.rs` 配線専用） |
 
@@ -156,7 +156,8 @@ flowchart LR
   - [x] Elixir: `assets-server/lib/assets/vcs/push.ex`（3 ファイルへ分割）, `cert.ex`（3 ファイルへ分割）＋`mix test` 261 件通過、`world-server/lib/world/moderation/voice_reports.ex`（3 ファイルへ分割＋`mix docs`・`mix test` 481 件通過）
   - Rust:
     - [x] `client/app/src/surface/xr/core.rs`（`core/` 6 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
-    - [ ] `surface/desktop/mod.rs`, `spatial_lens/extract/mod.rs`, `scene/mod.rs`
+    - [x] `client/app/src/surface/desktop/mod.rs`（`desktop/` 7 ファイルへ分割＋`cargo clippy`・`cargo test -p client` 1,040 件通過）
+    - [ ] `spatial_lens/extract/mod.rs`, `scene/mod.rs`
 - [ ] （任意）次点リストのファイルのうち引き続き肥大化しているものを整理
 
 ### Phase 3：ExDoc 全プロジェクト横展開 ＆ GitHub Pages 自動公開
