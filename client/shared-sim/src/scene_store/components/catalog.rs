@@ -130,6 +130,107 @@ define_component_registry! {
     BoxCollider = 8 => BOX_COLLIDER_COMPONENT_SPEC,
 }
 
+/// Maximum number of direct child categories per level in the Spatial Lens Attach browser
+/// (matches the 4-bit `sub_slot` capacity of `ACTION_ATTACH_SELECT_CATEGORY` · s-771).
+pub const MAX_CATEGORY_PATH_SUBCATEGORIES: usize = 16;
+
+/// Deterministic listing of direct child categories and direct components under a
+/// [`ComponentSpec::category_path`] prefix (s-771).
+///
+/// Guarantees:
+/// - `subcategories` contains unique non-empty child segment names directly below `prefix`,
+///   sorted lexicographically ascending.
+/// - `components` contains unique specs (deduplicated by `ComponentKind`) whose `category_path`
+///   equals `prefix`, sorted by `(spec.title, spec.kind.as_u16())`.
+/// - Empty categories (no registered component under that subtree) never appear.
+/// - Display ordering for mixed levels is `subcategories` first, then `components`.
+#[derive(Clone, Default)]
+pub struct CategoryPathChildren {
+    pub subcategories: Vec<&'static str>,
+    pub components: Vec<&'static ComponentSpec>,
+}
+
+impl std::fmt::Debug for CategoryPathChildren {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CategoryPathChildren")
+            .field("subcategories", &self.subcategories)
+            .field(
+                "components",
+                &self
+                    .components
+                    .iter()
+                    .map(|s| (s.kind, s.title))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl CategoryPathChildren {
+    /// True when neither direct subcategories nor direct components exist under this prefix.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.subcategories.is_empty() && self.components.is_empty()
+    }
+}
+
+/// Derive direct child categories and direct [`ComponentSpec`] entries under `prefix` from an
+/// arbitrary spec slice (s-771).
+///
+/// Fail-closed: specs with empty `category_path` or any empty segment are ignored, and a `prefix`
+/// containing an empty segment yields an empty listing.
+pub fn category_path_children_from(
+    specs: &[&'static ComponentSpec],
+    prefix: &[&str],
+) -> CategoryPathChildren {
+    if prefix.iter().any(|seg| seg.is_empty()) {
+        return CategoryPathChildren::default();
+    }
+    let mut subcategories = Vec::new();
+    let mut components = Vec::new();
+    for &spec in specs {
+        let path = spec.category_path;
+        if path.is_empty() || path.iter().any(|seg| seg.is_empty()) {
+            continue;
+        }
+        if path.len() < prefix.len() || &path[..prefix.len()] != prefix {
+            continue;
+        }
+        if path.len() == prefix.len() {
+            components.push(spec);
+        } else {
+            subcategories.push(path[prefix.len()]);
+        }
+    }
+    subcategories.sort_unstable();
+    subcategories.dedup();
+    // Deduplicate by ComponentKind using a deterministic `(kind, title)` order before sorting
+    // by display `(title, kind.as_u16())`, preventing duplicate UI rows on redundant spec input.
+    components.sort_unstable_by(|a, b| {
+        a.kind
+            .as_u16()
+            .cmp(&b.kind.as_u16())
+            .then_with(|| a.title.cmp(b.title))
+    });
+    components.dedup_by_key(|s| s.kind.as_u16());
+    components.sort_unstable_by(|a, b| {
+        a.title
+            .cmp(b.title)
+            .then_with(|| a.kind.as_u16().cmp(&b.kind.as_u16()))
+    });
+    CategoryPathChildren {
+        subcategories,
+        components,
+    }
+}
+
+/// Derive direct child categories and direct [`ComponentSpec`] entries under `prefix` from
+/// [`ALL_COMPONENT_SPECS`] (s-771).
+#[inline]
+pub fn category_path_children(prefix: &[&str]) -> CategoryPathChildren {
+    category_path_children_from(ALL_COMPONENT_SPECS, prefix)
+}
+
 /// Specs in `category` (deterministic [`ALL_COMPONENT_SPECS`] order). Empty categories yield empty.
 #[inline]
 pub fn component_specs_in_category(category: ComponentCategory) -> Vec<&'static ComponentSpec> {

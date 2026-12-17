@@ -1009,6 +1009,8 @@ fn p2_2_hierarchy_filter_field_accepts_keyboard_and_filters_rows() {
 
 #[test]
 fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories() {
+    use alchemy_shared_sim::category_path_children;
+
     let epoch = epoch_with_one_row();
     let pending = PendingEditOverlay::default();
     let frame = frame_with_entity(42);
@@ -1019,49 +1021,80 @@ fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories
         ..Default::default()
     };
 
-    // UI listing path (same helper as paint / click · DoD: empty categories hidden).
-    let mut listed = Vec::new();
-    for i in 0u8..16 {
-        match attach_browser_listed_category(i) {
-            Some(cat) => {
-                assert!(
-                    ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat),
-                    "listed category {cat:?} must have at least one spec"
-                );
-                listed.push(cat);
-            }
-            None => break,
-        }
+    // UI listing path (same cache + 4-bit cap helper as paint / click · DoD: empty categories hidden).
+    let listed: Vec<&'static str> = {
+        let (entries, _) = state.ensure_attach_browser_cache();
+        attach_browser_subcategories_capped(entries).to_vec()
+    };
+    for &seg in &listed {
+        assert!(
+            ALL_COMPONENT_SPECS
+                .iter()
+                .any(|spec| spec.category_path.first() == Some(&seg)),
+            "listed root category {seg:?} must have at least one spec"
+        );
     }
     assert!(
         !listed.is_empty(),
-        "browser must list at least one category"
+        "browser must list at least one root category"
     );
     for &cat in ComponentCategory::ALL {
-        let nonempty = ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat);
+        let nonempty = ALL_COMPONENT_SPECS
+            .iter()
+            .any(|spec| spec.category_path.first() == Some(&cat.title()));
         assert_eq!(
-            listed.contains(&cat),
+            listed.contains(&cat.title()),
             nonempty,
             "empty categories must not appear in browser listing ({cat:?})"
         );
     }
 
-    // Category drill-down → Back returns to category list.
+    // Category drill-down → Back returns to root list.
     let (consumed, act) =
         state.handle_click_with_frame(attach_category_binding(0), &frame, &pending, &epoch);
     assert!(consumed && act.is_none());
-    assert_eq!(state.attach_browser_category, Some(listed[0]));
+    assert_eq!(state.attach_browser_path, vec![listed[0]]);
     assert!(state.attach_menu_open);
     let (consumed, act) =
         state.handle_click_with_frame(INSPECT_ACTION_ATTACH_BROWSER_BACK, &frame, &pending, &epoch);
     assert!(consumed && act.is_none());
-    assert_eq!(state.attach_browser_category, None);
+    assert!(state.attach_browser_path.is_empty());
     assert!(state.attach_menu_open);
 
-    // Every registered MVP kind fires AttachComponent through the browser binding.
+    // Every registered MVP kind is reachable via category_path drill-down and fires AttachComponent.
     for spec in ALL_COMPONENT_SPECS {
         state.attach_menu_open = true;
-        state.attach_browser_category = Some(spec.category);
+        state.attach_browser_path.clear();
+        for &seg in spec.category_path {
+            let children = category_path_children(&state.attach_browser_path);
+            let idx = children
+                .subcategories
+                .iter()
+                .position(|&s| s == seg)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "segment {seg:?} missing under {:?}",
+                        state.attach_browser_path
+                    )
+                });
+            let (c, a) = state.handle_click_with_frame(
+                attach_category_binding(idx as u16),
+                &frame,
+                &pending,
+                &epoch,
+            );
+            assert!(c && a.is_none());
+        }
+        assert_eq!(state.attach_browser_path.as_slice(), spec.category_path);
+        {
+            let (entries, _) = state.ensure_attach_browser_cache();
+            assert!(
+                entries.components.iter().any(|s| s.kind == spec.kind),
+                "reached category_path {:?} must list kind {:?}",
+                spec.category_path,
+                spec.kind
+            );
+        }
         let (consumed, act) = state.handle_click_with_frame(
             attach_kind_binding(spec.kind.as_u16()),
             &frame,
@@ -1081,7 +1114,7 @@ fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories
             other => panic!("expected AttachComponent({:?}), got {other:?}", spec.kind),
         }
         assert!(!state.attach_menu_open);
-        assert_eq!(state.attach_browser_category, None);
+        assert!(state.attach_browser_path.is_empty());
     }
 }
 
@@ -1120,7 +1153,7 @@ fn s718_authoring_ui_attach_six_kinds_on_selected_empty() {
             .find(|s| s.kind == kind)
             .unwrap_or_else(|| panic!("missing registry spec for {kind:?}"));
         state.attach_menu_open = true;
-        state.attach_browser_category = Some(spec.category);
+        state.attach_browser_path = spec.category_path.to_vec();
         state.selected_entity_id = Some(created);
         let (consumed, act) = state.handle_click_with_frame(
             attach_kind_binding(spec.kind.as_u16()),
@@ -1580,4 +1613,449 @@ fn s770_component_ref_picker_rejects_disabled_trashed_and_mismatched_target() {
     assert_eq!(wrong_role.validated_component_accepts(), None);
     assert!(!wrong_role.accepts_component_candidate(ComponentKind::Material, true, true));
     assert!(!wrong_role.accepts_component_candidate(ComponentKind::BoxMesh, true, true));
+}
+
+/// s-771: hierarchical `category_path` Attach browser navigation (root -> Assets ->
+/// Procedural Meshes -> BoxMesh Attach -> 1-step Back), display-only breadcrumb, mixed-level
+/// display order (subcategories before direct components), and fail-closed edge cases.
+#[test]
+fn s771_attach_browser_multi_level_navigation_mixed_order_and_breadcrumb() {
+    use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
+    use alchemy_shared_sim::{
+        category_path_children, category_path_children_from, ComponentCategory, ComponentKind,
+        ComponentRole, ComponentSpec,
+    };
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let frame = frame_with_entity(42);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    // Open Attach browser from footer button -> starts at root (`[]`).
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert!(state.attach_menu_open);
+    assert!(state.attach_browser_path.is_empty());
+
+    // Pack view at root (`[]`): neither breadcrumb nor Back button may be emitted, while root
+    // subcategories are present.
+    let mut layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut layout, &mut state, &frame, &pending, &epoch);
+    assert!(
+        !layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == INSPECT_ACTION_ATTACH_BROWSER_BACK),
+        "root attach browser must not emit Back button"
+    );
+    assert!(
+        layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == attach_category_binding(0)),
+        "root attach browser must emit subcategory rows"
+    );
+    assert!(
+        !layout.meta.iter().any(|m| m
+            .label
+            .as_ref()
+            .is_some_and(|l| l.text.as_str().contains(" > "))),
+        "root attach browser must not emit a breadcrumb trail"
+    );
+
+    // Drill down: [] -> ["Assets"] -> ["Assets", "Procedural Meshes"].
+    let root = category_path_children(&[]);
+    let assets_idx = root
+        .subcategories
+        .iter()
+        .position(|&s| s == "Assets")
+        .expect("Assets root category");
+    let (c, a) = state.handle_click_with_frame(
+        attach_category_binding(assets_idx as u16),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(c && a.is_none());
+    assert_eq!(state.attach_browser_path, vec!["Assets"]);
+
+    let assets = category_path_children(&["Assets"]);
+    let proc_idx = assets
+        .subcategories
+        .iter()
+        .position(|&s| s == "Procedural Meshes")
+        .expect("Procedural Meshes subcategory");
+    let (c, a) = state.handle_click_with_frame(
+        attach_category_binding(proc_idx as u16),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(c && a.is_none());
+    assert_eq!(
+        state.attach_browser_path,
+        vec!["Assets", "Procedural Meshes"]
+    );
+
+    // Pack view at ["Assets", "Procedural Meshes"]: verify display-only breadcrumb, Back button,
+    // and BoxMesh attach binding are emitted.
+    let _ = build_lens_view(&mut layout, &mut state, &frame, &pending, &epoch);
+    let crumb_idx = layout
+        .meta
+        .iter()
+        .position(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "Assets > Procedural Meshes")
+        })
+        .expect("breadcrumb label must be emitted at sublevel");
+    assert_eq!(
+        layout.paint.prims[crumb_idx].key.0, 0,
+        "breadcrumb must be display-only (binding = 0)"
+    );
+    assert!(
+        layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == INSPECT_ACTION_ATTACH_BROWSER_BACK),
+        "sublevel must emit Back button"
+    );
+    assert!(
+        layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == attach_kind_binding(ComponentKind::BoxMesh.as_u16())),
+        "Procedural Meshes must emit BoxMesh attach row"
+    );
+
+    // Unknown ComponentKind discriminant while browser is open fails closed (consumed, keeps path & popup).
+    for bad_disc in [0u16, 999u16] {
+        let (c, a) =
+            state.handle_click_with_frame(attach_kind_binding(bad_disc), &frame, &pending, &epoch);
+        assert!(
+            c && a.is_none(),
+            "unknown discriminant {bad_disc} must consume fail-closed without action"
+        );
+        assert!(state.attach_menu_open);
+        assert_eq!(
+            state.attach_browser_path,
+            vec!["Assets", "Procedural Meshes"]
+        );
+    }
+
+    // Cache reuse check: consecutive calls at the same path return the exact same Arc<str> (0 alloc).
+    let crumb_ptr_1 = Arc::clone(state.ensure_attach_browser_cache().1);
+    let crumb_ptr_2 = Arc::clone(state.ensure_attach_browser_cache().1);
+    assert!(
+        Arc::ptr_eq(&crumb_ptr_1, &crumb_ptr_2),
+        "steady-state cache hit must reuse existing breadcrumb Arc without reallocation"
+    );
+
+    // Clicking popup background (where display-only breadcrumb sits) keeps popup open and path intact.
+    let (c, a) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_MENU_BG, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert!(state.attach_menu_open);
+    assert_eq!(
+        state.attach_browser_path,
+        vec!["Assets", "Procedural Meshes"]
+    );
+
+    // Single-step Back: ["Assets", "Procedural Meshes"] -> ["Assets"] -> [].
+    let (c, a) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_BROWSER_BACK, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert_eq!(state.attach_browser_path, vec!["Assets"]);
+    assert!(state.attach_menu_open);
+
+    let (c, a) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_BROWSER_BACK, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert!(state.attach_browser_path.is_empty());
+    assert!(state.attach_menu_open);
+
+    // Back at root is a safe no-op keeping browser open.
+    let (c, a) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_BROWSER_BACK, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert!(state.attach_browser_path.is_empty());
+
+    // Out-of-range sub_slot index fails closed (path unchanged, browser stays open).
+    let (c, a) =
+        state.handle_click_with_frame(attach_category_binding(15), &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert!(state.attach_browser_path.is_empty());
+    assert!(state.attach_menu_open);
+
+    // Re-enter Assets -> Procedural Meshes -> Attach BoxMesh closes browser & resets path.
+    let (c, _) = state.handle_click_with_frame(
+        attach_category_binding(assets_idx as u16),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(c);
+    let (c, _) = state.handle_click_with_frame(
+        attach_category_binding(proc_idx as u16),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(c);
+    let (c, act) = state.handle_click_with_frame(
+        attach_kind_binding(ComponentKind::BoxMesh.as_u16()),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(c);
+    assert!(matches!(
+        act,
+        Some(InspectorAction::AttachComponent {
+            entity_id: 42,
+            kind: ComponentKind::BoxMesh,
+            ..
+        })
+    ));
+    assert!(!state.attach_menu_open);
+    assert!(state.attach_browser_path.is_empty());
+
+    // Closed browser rejects BG / Back / Category / Kind clicks fail-closed.
+    for b in [
+        INSPECT_ACTION_ATTACH_MENU_BG,
+        INSPECT_ACTION_ATTACH_BROWSER_BACK,
+        attach_category_binding(0),
+        attach_kind_binding(ComponentKind::BoxMesh.as_u16()),
+    ] {
+        let (c, a) = state.handle_click_with_frame(b, &frame, &pending, &epoch);
+        assert!(
+            !c && a.is_none(),
+            "closed browser must reject binding {b:#x}"
+        );
+    }
+
+    // No selected entity: even if attach_menu_open were true, all browser bindings fail closed.
+    state.selected_entity_id = None;
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets"];
+    for b in [
+        INSPECT_ACTION_ATTACH_MENU_BG,
+        INSPECT_ACTION_ATTACH_BROWSER_BACK,
+        attach_category_binding(0),
+        attach_kind_binding(ComponentKind::BoxMesh.as_u16()),
+    ] {
+        let (c, a) = state.handle_click_with_frame(b, &frame, &pending, &epoch);
+        assert!(
+            !c && a.is_none(),
+            "unselected state must reject browser binding {b:#x}"
+        );
+    }
+    state.selected_entity_id = Some(42);
+    state.close_attach_browser();
+
+    // Transient reset paths: select_entity, outside click (binding == 0), CLOSE_PANEL, and
+    // prune_dead_multi_selected all close the browser and clear attach_browser_path.
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets", "Procedural Meshes"];
+    state.select_entity(42, &epoch);
+    assert!(!state.attach_menu_open && state.attach_browser_path.is_empty());
+
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets"];
+    let _ = state.handle_click_with_frame(0, &frame, &pending, &epoch);
+    assert!(!state.attach_menu_open && state.attach_browser_path.is_empty());
+
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets"];
+    let (c, _) =
+        state.handle_click_with_frame(INSPECT_ACTION_CLOSE_PANEL, &frame, &pending, &epoch);
+    assert!(c && !state.attach_menu_open && state.attach_browser_path.is_empty());
+    state.visible = true;
+
+    // prune_dead_multi_selected must close browser when primary dies (both promote & None cases).
+    let mut prune_store = SceneStore::new();
+    assert!(prune_store.seed_node(99, None));
+    state.selected_entity_id = Some(42); // dead in prune_store
+    state.multi_selected = vec![99];
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets", "Procedural Meshes"];
+    state.prune_dead_multi_selected(&prune_store);
+    assert_eq!(state.selected_entity_id, Some(99));
+    assert!(
+        !state.attach_menu_open && state.attach_browser_path.is_empty(),
+        "primary death/promotion must reset attach browser state"
+    );
+
+    // Also verify None case (no multi_selected fallback when primary dies).
+    state.selected_entity_id = Some(42); // dead in prune_store
+    state.multi_selected.clear();
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets"];
+    state.prune_dead_multi_selected(&prune_store);
+    assert_eq!(state.selected_entity_id, None);
+    assert!(
+        !state.attach_menu_open && state.attach_browser_path.is_empty(),
+        "primary death with empty multi_selected must reset attach browser state"
+    );
+
+    // toggle_multi_select promoting next primary also resets attach browser state.
+    state.selected_entity_id = Some(42);
+    state.multi_selected = vec![99];
+    state.attach_menu_open = true;
+    state.attach_browser_path = vec!["Assets", "Procedural Meshes"];
+    state.toggle_multi_select(42, &epoch);
+    assert_eq!(state.selected_entity_id, Some(99));
+    assert!(
+        !state.attach_menu_open && state.attach_browser_path.is_empty(),
+        "toggle_multi_select promotion must reset attach browser state"
+    );
+
+    // Mixed-level rendering test: subcategories ("Colliders", "Joints") must appear strictly
+    // above direct components ("AlphaDirect", "ZetaDirect"), under display-only breadcrumb + Back.
+    static DIRECT_B: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Grabbable,
+        title: "ZetaDirect",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Grab,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static DIRECT_A: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::ObjectRoot,
+        title: "AlphaDirect",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics"],
+        role: ComponentRole::Marker,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static SUB_COLLIDER: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::BoxCollider,
+        title: "BoxCollider",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics", "Colliders"],
+        role: ComponentRole::Collider,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+    static SUB_JOINTS: ComponentSpec = ComponentSpec {
+        kind: ComponentKind::Logic,
+        title: "HingeJoint",
+        category: ComponentCategory::Physics,
+        category_path: &["Physics", "Joints"],
+        role: ComponentRole::Logic,
+        arena_summary_bit: None,
+        fields: &[],
+    };
+
+    let mixed_entries = category_path_children_from(
+        &[&DIRECT_B, &SUB_JOINTS, &SUB_COLLIDER, &DIRECT_A],
+        &["Physics"],
+    );
+    let mut mixed_layout = AdaptedLayout::default();
+    {
+        let mut view = AdaptedViewBuilder::new(&mut mixed_layout);
+        let crumb = attach_browser_breadcrumb_text(&["Physics"]);
+        push_attach_browser_popup(
+            &mut view,
+            &mixed_entries,
+            Some(&crumb),
+            0,
+            0,
+            276.0,
+            476.0,
+            40.0,
+            480.0,
+        );
+    }
+
+    let y_of_label = |text: &str| -> (f32, u32) {
+        let idx = mixed_layout
+            .meta
+            .iter()
+            .position(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == text))
+            .unwrap_or_else(|| panic!("missing label {text:?}"));
+        (
+            mixed_layout.paint.prims[idx].rect[1],
+            mixed_layout.paint.prims[idx].key.0,
+        )
+    };
+    let y_of_binding = |binding: u32| -> f32 {
+        mixed_layout
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key.0 == binding)
+            .unwrap_or_else(|| panic!("missing binding {binding:#x}"))
+            .rect[1]
+    };
+
+    let (y_crumb, crumb_binding) = y_of_label("Physics");
+    assert_eq!(crumb_binding, 0, "mixed breadcrumb must be display-only");
+    let y_back = y_of_binding(INSPECT_ACTION_ATTACH_BROWSER_BACK);
+    let y_sub0 = y_of_binding(attach_category_binding(0)); // Colliders
+    let y_sub1 = y_of_binding(attach_category_binding(1)); // Joints
+    let y_comp0 = y_of_binding(attach_kind_binding(ComponentKind::ObjectRoot.as_u16())); // AlphaDirect
+    let y_comp1 = y_of_binding(attach_kind_binding(ComponentKind::Grabbable.as_u16())); // ZetaDirect
+    assert!(
+        y_crumb < y_back && y_back < y_sub0 && y_sub0 < y_sub1 && y_sub1 < y_comp0 && y_comp0 < y_comp1,
+        "mixed level must render in strict top-to-bottom order: breadcrumb ({y_crumb}) < back ({y_back}) < sub0 ({y_sub0}) < sub1 ({y_sub1}) < comp0 ({y_comp0}) < comp1 ({y_comp1})"
+    );
+    let (y_colliders_lbl, _) = y_of_label("Colliders");
+    let (y_joints_lbl, _) = y_of_label("Joints");
+    let (y_alpha_lbl, _) = y_of_label("AlphaDirect");
+    let (y_zeta_lbl, _) = y_of_label("ZetaDirect");
+    assert!(
+        y_colliders_lbl < y_joints_lbl && y_joints_lbl < y_alpha_lbl && y_alpha_lbl < y_zeta_lbl,
+        "subcategories must precede direct components in alphabetical order"
+    );
+
+    // Panel geometry bounds check (Desktop / VR shared layout): popup stays inside right pane
+    // and never yields non-positive rect widths even when right_w is narrow.
+    let bg_rect = mixed_layout
+        .paint
+        .prims
+        .iter()
+        .find(|p| p.key.0 == INSPECT_ACTION_ATTACH_MENU_BG)
+        .expect("attach menu bg rect")
+        .rect;
+    assert!(bg_rect[0] >= 276.0);
+    assert!(bg_rect[0] + bg_rect[2] <= 276.0 + 476.0);
+    assert!(bg_rect[1] >= 40.0);
+    assert!(bg_rect[2] > 0.0 && bg_rect[3] > 0.0);
+
+    let mut narrow_layout = AdaptedLayout::default();
+    {
+        let mut view = AdaptedViewBuilder::new(&mut narrow_layout);
+        let crumb = attach_browser_breadcrumb_text(&["Physics"]);
+        push_attach_browser_popup(
+            &mut view,
+            &mixed_entries,
+            Some(&crumb),
+            0,
+            0,
+            10.0,
+            12.0,
+            40.0,
+            480.0,
+        );
+    }
+    for prim in &narrow_layout.paint.prims {
+        assert!(
+            prim.rect[2] > 0.0 && prim.rect[3] > 0.0,
+            "narrow panel must keep positive primitive dimensions: {:?}",
+            prim.rect
+        );
+    }
 }

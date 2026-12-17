@@ -6,21 +6,20 @@
 
 use std::sync::{Arc, OnceLock};
 
-use alchemy_shared_sim::{ComponentCategory, ALL_COMPONENT_SPECS};
+use alchemy_shared_sim::{CategoryPathChildren, MAX_CATEGORY_PATH_SUBCATEGORIES};
 
 use super::super::binding::{
-    action_binding, comp_field_binding, comp_header_binding, decode_attach_kind_disc,
-    decode_inspector_binding, encode_hierarchy_binding, slot_attr_binding, InspectorSection,
-    ACTION_ATTACH_BROWSER_BACK, ACTION_ATTACH_MENU_BG, ACTION_ATTACH_SELECT_CATEGORY,
-    ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX,
-    ACTION_CREATE_CHILD_ENTITY, ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT,
-    ACTION_CREATE_PARENT_ENTITY, ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE,
-    ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE,
-    ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE,
-    ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT,
-    ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE, COMP_HEADER_PICK_REF,
-    COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY,
-    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    action_binding, comp_field_binding, comp_header_binding, decode_attach_category_slot,
+    decode_attach_kind_disc, encode_hierarchy_binding, slot_attr_binding,
+    ACTION_ATTACH_BROWSER_BACK, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY,
+    ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_CHILD_ENTITY,
+    ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT, ACTION_CREATE_PARENT_ENTITY, ACTION_CREATE_SPHERE,
+    ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP,
+    ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE, ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE,
+    ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
+    ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
+    COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
+    SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::super::property_schema::{decode_schema_edit_field, PropertyDescriptor, PropertyKind};
 use crate::epoch_view::EpochViewState;
@@ -90,60 +89,38 @@ pub(super) fn create_parent_entity_label() -> Arc<str> {
         .clone()
 }
 
-/// Walk non-empty categories in registry order (max 16 · binding `sub_slot`).
-pub(super) fn for_each_attach_browser_category(mut f: impl FnMut(u16, ComponentCategory)) {
-    let mut listed_i = 0u16;
-    for &cat in ComponentCategory::ALL {
-        if listed_i >= 16 {
-            break;
-        }
-        if !ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat) {
-            continue;
-        }
-        f(listed_i, cat);
-        listed_i += 1;
+/// Format display-only breadcrumb string for the current `category_path` prefix (s-771).
+///
+/// Called only on path change (cached on `SpatialLensState` as `Arc<str>` to keep packing
+/// allocation-free).
+pub(super) fn attach_browser_breadcrumb_text(path: &[&str]) -> Arc<str> {
+    if path.is_empty() {
+        static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+        return EMPTY.get_or_init(|| Arc::from("")).clone();
     }
+    Arc::from(path.join(" > "))
 }
 
-pub(super) fn attach_browser_listed_category(listed_index: u8) -> Option<ComponentCategory> {
-    let mut found = None;
-    for_each_attach_browser_category(|i, cat| {
-        if i == u16::from(listed_index) {
-            found = Some(cat);
-        }
-    });
-    found
+/// Direct subcategories capped to the 4-bit `sub_slot` capacity
+/// ([`MAX_CATEGORY_PATH_SUBCATEGORIES`] = 16 · s-771).
+#[inline]
+pub(super) fn attach_browser_subcategories_capped(
+    entries: &CategoryPathChildren,
+) -> &[&'static str] {
+    let n = entries
+        .subcategories
+        .len()
+        .min(MAX_CATEGORY_PATH_SUBCATEGORIES);
+    &entries.subcategories[..n]
 }
 
-pub(super) fn attach_browser_category_row_count() -> usize {
-    let mut n = 0usize;
-    for_each_attach_browser_category(|_, _| n += 1);
-    n
-}
-
-pub(super) fn attach_browser_kind_row_count(cat: ComponentCategory) -> usize {
-    1 + ALL_COMPONENT_SPECS
-        .iter()
-        .filter(|spec| spec.category == cat)
-        .count()
-}
-
-/// True when `binding` belongs to the open attach browser (keep menu open · s-716).
+/// True when `binding` belongs to the open attach browser (keep menu open · s-716 / s-771).
 pub(super) fn is_attach_browser_binding(binding: u32) -> bool {
-    if binding == INSPECT_ACTION_TOGGLE_ATTACH_MENU
+    binding == INSPECT_ACTION_TOGGLE_ATTACH_MENU
         || binding == INSPECT_ACTION_ATTACH_MENU_BG
         || binding == INSPECT_ACTION_ATTACH_BROWSER_BACK
-    {
-        return true;
-    }
-    if let Some(dec) = decode_inspector_binding(binding) {
-        if matches!(dec.section, InspectorSection::ChromeAction)
-            && dec.field_idx == ACTION_ATTACH_SELECT_CATEGORY
-        {
-            return true;
-        }
-    }
-    decode_attach_kind_disc(binding).is_some()
+        || decode_attach_category_slot(binding).is_some()
+        || decode_attach_kind_disc(binding).is_some()
 }
 
 /// Node CRUD & subtree Prefab action bindings (S13).

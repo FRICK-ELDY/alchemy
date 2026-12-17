@@ -1,7 +1,7 @@
 ---
 id: s-771
 slug: inspector-hierarchical-component-browser
-status: planned
+status: done
 area: [client, shared-sim]
 surface: [desktop, vr]
 depends_on: [s-769]
@@ -28,11 +28,11 @@ depends_on: [s-769]
 
 ## 完了条件
 
-- [ ] `shared-sim` に `category_path` から指定プレフィックス直下の子カテゴリと `ComponentSpec` を決定順で返すクエリ API と単体テスト（混在階層・空カテゴリ除外・直下カテゴリ数 ≤ 16 の検証を含む）がある
-- [ ] `client/app/src/spatial_lens/` の Attach ブラウザ状態が単一 `Option<ComponentCategory>` ではなく階層パス状態へ移行し、UI 側にハードコードされた Kind／カテゴリ一覧が残らない
-- [ ] 最上位→サブカテゴリ→Attach→1 段階戻るの一連遷移と、子カテゴリ＋直下コンポーネント混在時の表示順・表示専用パンくずが自動テストで検証されている
-- [ ] [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md) と [12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] Desktop / VR 共通の Spatial Lens レイアウトテストおよび `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `shared-sim` に `category_path` から指定プレフィックス直下の子カテゴリと `ComponentSpec` を決定順で返すクエリ API と単体テスト（混在階層・空カテゴリ除外・直下カテゴリ数 ≤ 16 の検証を含む）がある
+- [x] `client/app/src/spatial_lens/` の Attach ブラウザ状態が単一 `Option<ComponentCategory>` ではなく階層パス状態へ移行し、UI 側にハードコードされた Kind／カテゴリ一覧が残らない
+- [x] 最上位→サブカテゴリ→Attach→1 段階戻るの一連遷移と、子カテゴリ＋直下コンポーネント混在時の表示順・表示専用パンくずが自動テストで検証されている
+- [x] [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md) と [12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] Desktop / VR 共通の Spatial Lens レイアウトテストおよび `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

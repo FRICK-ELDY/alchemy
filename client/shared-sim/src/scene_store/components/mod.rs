@@ -23,8 +23,9 @@ mod tests;
 
 pub use assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
 pub use catalog::{
-    categories_with_component_specs, component_specs_in_category, component_specs_with_role,
-    lookup_field_spec, ComponentKind, ALL_COMPONENT_SPECS,
+    categories_with_component_specs, category_path_children, category_path_children_from,
+    component_specs_in_category, component_specs_with_role, lookup_field_spec,
+    CategoryPathChildren, ComponentKind, ALL_COMPONENT_SPECS, MAX_CATEGORY_PATH_SUBCATEGORIES,
 };
 pub use data::OBJECT_ROOT_COMPONENT_SPEC;
 pub use interaction::GRABBABLE_COMPONENT_SPEC;
