@@ -93,9 +93,9 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph roomsPkg["rooms/"]
-        catalog["catalog · room · scene"]
-        lease["lease · HostLeaseSweeper"]
-        keys["room_key · RoomKeyRotator · grace"]
+        catalog["catalog · room<br/>scene.ex（facade）+ scene/（storage · save · save_patches）"]
+        lease["lease.ex（facade）+ lease/（host_generation · succession）<br/>HostLeaseSweeper"]
+        keys["room_key.ex（facade）+ room_key/（deny_list · policy_rotate）<br/>RoomKeyRotator · grace"]
         internalR["internal.ex"]
     end
 
@@ -169,13 +169,13 @@ flowchart TB
     end
 
     subgraph modPkg["moderation/"]
-        reports["voice_reports.ex<br/>pending → accepted・冪等"]:::dom
+        reports["voice_reports.ex（facade）+ voice_reports/（intake · purge）<br/>pending → accepted・冪等"]:::dom
         parse["voice_report_intake.ex<br/>Port の戻り値の解釈"]:::dom
         verifier["voice_report_verifier.ex<br/>発行台帳との帰属 + Ed25519"]:::dom
         intake["voice_report_port.ex<br/>voice-report-intake Port"]:::dom
         slots["verify_slots.ex<br/>検証の同時実行上限"]:::dom
         windows["issuance_windows.ex<br/>発行区間の演算"]:::dom
-        clip["clip_store.ex<br/>Local / R2 / Unconfigured"]:::store
+        clip["clip_store.ex（facade）+ clip_store/（local · r2 · unconfigured）"]:::store
         purger["voice_report_purger.ex<br/>保持期限・墓標の再試行"]:::dom
     end
 

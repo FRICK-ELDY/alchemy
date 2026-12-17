@@ -83,6 +83,6 @@ flowchart LR
 | `dual_ast/` | `ComponentKind::Logic` sandbox・Ring1/Ring2 分離・tick 予算・handover state export/import（S15–S28） | 接触/視線イベントトリガー；VR ワイヤー可視化；client 側予測評価 |
 | `sim_arena/` / `sim_pages/` | 3-face・Carry-Over・MVCC gate | クロスアーキ決定論 |
 | `avatar_rig/` / `rigid_solver/` | バッファ／境界型 | host tick 本配線・本求解 |
-| `delta_codec/` | PROTOCOL_PIN 準拠量子化 | V_ack/XOR 系 |
+| `delta_codec.rs` | PROTOCOL_PIN 準拠量子化 | V_ack/XOR 系 |
 
 Rapier 本実装は **未実装**。Dual-AST Kernel は上表どおり実装済み（host `step_dual_ast` 結線は [11_host_server.md](11_host_server.md)）。

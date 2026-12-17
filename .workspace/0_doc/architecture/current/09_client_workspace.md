@@ -19,6 +19,7 @@ client/
 ├── voice-bus/          # Zenoh 音声バス（受信ゲート・送信・ミックス）
 ├── e2e-probe/          # 試験用
 ├── voice-e2e-probe/    # 音声 WAN E2E 試験用
+├── web-guest/          # Web Guest（S0 入室シェル・wasm・static）
 └── fixtures/
 ```
 
@@ -50,8 +51,10 @@ flowchart TB
     vClip["voice-clip"]:::lib
     vBus["voice-bus"]:::lib
     vProbe["voice-e2e-probe"]:::bin
+    webGuest["web-guest"]:::lib
 
-    protocol --> app & host & sim & core & zc & trust & vcs & probe & audIo & vClip & vBus & vProbe
+    protocol --> app & host & sim & core & zc & trust & vcs & probe & audIo & vClip & vBus & vProbe & webGuest
+    core --> webGuest
     sim --> app & host & core
     core --> app
     zc --> app & host & trust & probe

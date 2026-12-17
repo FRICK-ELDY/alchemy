@@ -58,6 +58,7 @@ relay-agent/
     ├── wt_allocate.rs  # x0157 POST /v1/wt/allocate（案 A′）
     ├── main.rs
     ├── metrics.rs
+    ├── openssl_version.rs
     └── throughput.rs
 ```
 
@@ -97,6 +98,7 @@ wt-gateway/
 │   ├── ticket.rs       # claim / JWKS 検証
 │   ├── allocate.rs     # allocate ゲート（認証後のみ；lease_renew フラグ）
 │   ├── http_allocate.rs# POST /v1/wt/allocate + CSR (OpenSSL)
+│   ├── internal_http.rs# POST /internal/v1/wt/revoke（feature live-wt・x0162）
 │   ├── bind.rs         # allocate identity → Zenoh EchoBridge（1 WT = 1）
 │   ├── zenoh_open.rs   # mTLS Session open
 │   ├── room_bus.rs     # prefix ゲート + put/sub/query（InMemory / Zenoh）
@@ -106,7 +108,14 @@ wt-gateway/
 │   ├── csr.rs
 │   ├── sha256_hex.rs   # spk_hash 照合（OpenSSL CLI）
 │   ├── origin.rs
-│   └── metrics.rs
+│   ├── metrics.rs
+│   └── bin/
+│       ├── alchemy-wt-gateway.rs              # x0163 本番（JWKS + HTTP allocate + zenoh）
+│       ├── alchemy-wt-gateway-demo.rs         # x0160 ローカル確認用（Fixed JWT・loopback）
+│       ├── alchemy-wt-zenoh-push-smoke.rs     # x0161 Compose Host→Guest frame
+│       ├── alchemy-wt-jwks-serve.rs           # x0166 フィクスチャ JWKS HTTP
+│       ├── alchemy-wt-prod-gateway-smoke.rs   # x0166 agent+prod gateway 結線
+│       └── alchemy-wt-auth-world-smoke.rs     # x0167 auth+world Compose 結線スモーク
 └── tests/
     ├── auth_skeleton.rs
     ├── zenoh_echo_harness.rs
@@ -114,13 +123,7 @@ wt-gateway/
     ├── lease_renew_harness.rs
     ├── live_wt_narrow_join.rs      # feature live-wt（実ソケット往復）
     ├── live_wt_revoke_listener.rs  # x0162 internal HTTP revoke + cancel
-    ├── live_wt_jwks_lease.rs       # x0163 JWKS HTTP + ライブ入室 + リース ACK
-    └── bin/
-        ├── alchemy-wt-gateway.rs              # x0163 本番（JWKS + HTTP allocate + zenoh）
-        ├── alchemy-wt-gateway-demo.rs         # x0160 ローカル確認用（Fixed JWT・loopback）
-        ├── alchemy-wt-zenoh-push-smoke.rs     # x0161 Compose Host→Guest frame
-        ├── alchemy-wt-jwks-serve.rs           # x0166 フィクスチャ JWKS HTTP
-        └── alchemy-wt-prod-gateway-smoke.rs   # x0166 agent+prod gateway 結線
+    └── live_wt_jwks_lease.rs       # x0163 JWKS HTTP + ライブ入室 + リース ACK
 ```
 
 **保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**；T1 は 3 本目 `session_conflict` で既存 2 本を維持し、**最古置換なし**；認証済み `HeartbeatMiss` は当該 conn のスロットのみ解放（x015b）；**kick/deny revoke（x015c）** は `(sub, room_id)` SessionTable のみを `session_revoked` で閉じ、呼び出し側が当該 RoomBus/mTLS を drop（非対象キーは非巻き込み；メトリクスに revoke 理由）；**リース更新（x015d / D12）** は認証後制御 Stream の `KIND_LEASE_RENEW` + `session_sk` PoP（`spk_hash` 照合）で `now < renewable_until` のあいだ `lease_renew` allocate → [`AuthOutcome::LeaseRenewed`]（WT は閉じず呼び出し側が mTLS/RoomBus を差し替え）；access JWT は見ない。**feature `live-wt`（x015f）** で `wtransport` 待受を [`live`](../../../../wt-gateway/src/live.rs) に結線し、実ソケットで Intent / frame_delta / snapshot の狭い往復を CI（`live_wt_narrow_join`）が検証する。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join / revoke / lease renew / live WT と `HttpWtAllocate`／`bind_zenoh_echo`／[`open_zenoh_room_bus`](../../../../wt-gateway/src/bind.rs) API；**x0161** で [`ZenohRoomBus`](../../../../wt-gateway/src/room_bus.rs) の `declare_subscriber` → 有界 inbox → `poll_inbound`、live `zenoh_bus_factory`、リース `replace_bus` 再 subscribe、および Compose CI（[`.scripts/smoke-compose-wt-zenoh-push.sh`](../../../../.scripts/smoke-compose-wt-zenoh-push.sh)）Host frame put → Guest `KIND_FRAME_DELTA`。Echo 用の env 付き ignored スモークは任意併存。  
