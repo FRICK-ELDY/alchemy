@@ -11,6 +11,7 @@ defmodule Assets.MixProject do
       releases: releases(),
       aliases: aliases(),
       deps: deps(),
+      docs: docs(),
       package: [
         licenses: ["MPL-2.0"]
       ]
@@ -45,7 +46,34 @@ defmodule Assets.MixProject do
       {:sweet_xml, "~> 0.7"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_url: "https://github.com/FRICK-ELDY/alchemy",
+      source_url_pattern:
+        "https://github.com/FRICK-ELDY/alchemy/blob/main/assets-server/%{path}#L%{line}",
+      nest_modules_by_prefix: [
+        Assets.Vcs,
+        Assets.Quarantine,
+        Assets.Blobs,
+        Assets.Drive,
+        Assets.Cas,
+        AssetsWeb
+      ],
+      groups_for_modules: [
+        VCS: [~r/^Assets\.Vcs/],
+        Quarantine: [~r/^Assets\.Quarantine/],
+        "Blobs / CAS": [~r/^Assets\.(Blobs|Cas)/],
+        Drive: [~r/^Assets\.Drive/],
+        "Web / Controllers": [~r/^AssetsWeb\.[A-Za-z]+Controller$/],
+        "Web / Plugs": [~r/^AssetsWeb\.Plugs/]
+      ]
     ]
   end
 

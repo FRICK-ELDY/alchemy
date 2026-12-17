@@ -9,6 +9,8 @@ defmodule Assets.Vcs.Commit do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   @primary_key {:commit_hash, :string, autogenerate: false}
   @foreign_key_type :string
 

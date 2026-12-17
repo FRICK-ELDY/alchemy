@@ -162,7 +162,7 @@ flowchart LR
 - [ ] （任意）次点リストのファイルのうち引き続き肥大化しているものを整理
 
 ### Phase 3：ExDoc 全プロジェクト横展開 ＆ GitHub Pages 自動公開
-- [ ] 残り 5 つの Mix プロジェクトへ `:ex_doc` と `docs/0` 設定を横展開
+- [x] 残り 5 つの Mix プロジェクトへ `:ex_doc` と `docs/0` 設定を横展開
   - `auth-server/mix.exs`
   - `assets-server/mix.exs`
   - `shared/alchemy_auth_client/mix.exs`

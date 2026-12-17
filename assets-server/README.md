@@ -12,7 +12,7 @@ cd assets-server && docker compose up -d
 # http://localhost:4004/ready
 ```
 
-既定は `ASSETS_CAS_BACKEND=local`。R2: [manual/assets-cas-r2.md](../.workspace/0_doc/manual/assets-cas-r2.md) · [`.env.example`](.env.example)
+既定は `ASSETS_CAS_BACKEND=local`。R2: [manual/assets-cas-r2.md](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/manual/assets-cas-r2.md) · [`.env.example`](https://github.com/FRICK-ELDY/alchemy/blob/main/assets-server/.env.example)
 
 ## 例
 
@@ -22,4 +22,4 @@ bash ../.scripts/smoke-assets.sh
 # bash ../.scripts/smoke-assets-r2.sh
 ```
 
-設計: [`.workspace/0_doc/architecture/assets-server.md`](../.workspace/0_doc/architecture/assets-server.md) · Slice [x001c](../.workspace/roadmap/slices/x001c-assets-cas-r2.md) · [x001d](../.workspace/roadmap/slices/x001d-assets-r2-presign.md)
+設計: [`.workspace/0_doc/architecture/assets-server.md`](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/assets-server.md) · Slice [x001c](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/roadmap/slices/x001c-assets-cas-r2.md) · [x001d](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/roadmap/slices/x001d-assets-r2-presign.md)

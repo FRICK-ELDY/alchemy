@@ -209,7 +209,7 @@ HTTP/1.1 200 OK
 - **パスワード・password_hash・`birthday`・`p2p_allowed` は JWT に含めない**
 - **`age_tier` は必須クレーム**（欠落トークンは auth 側 `verify` が拒否）。値は `"minor"` | `"adult"` のみ。未知値の前方互換は保証しない
 - 年齢境界（13 / 18 歳ちょうど）の判定は **UTC 暦日**（ユーザー現地日付との±1日ずれは許容）
-- engine 等の外部 verifier 向け検証契約: alchemy-engine の `jwt-jwks-engine-contract.md`（本リポへの全文移設および `age_tier` 追記は後続・x0146 前提）。索引は [.workspace/0_doc/architecture/auth-server.md](../.workspace/0_doc/architecture/auth-server.md)
+- engine 等の外部 verifier 向け検証契約: alchemy-engine の `jwt-jwks-engine-contract.md`（本リポへの全文移設および `age_tier` 追記は後続・x0146 前提）。索引は [.workspace/0_doc/architecture/auth-server.md](https://github.com/FRICK-ELDY/alchemy/blob/main/.workspace/0_doc/architecture/auth-server.md)
 
 ## セキュリティ方針
 

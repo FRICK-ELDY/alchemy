@@ -9,6 +9,7 @@ defmodule AlchemyClientIp.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      docs: docs(),
       package: package(),
       description:
         "Trusted-proxy client IP (CF-Connecting-IP / XFF) for Alchemy auth/world/assets"
@@ -26,7 +27,18 @@ defmodule AlchemyClientIp.MixProject do
   defp deps do
     [
       {:plug, "~> 1.16"},
-      {:remote_ip, "~> 1.2"}
+      {:remote_ip, "~> 1.2"},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_url: "https://github.com/FRICK-ELDY/alchemy",
+      source_url_pattern:
+        "https://github.com/FRICK-ELDY/alchemy/blob/main/shared/alchemy_client_ip/%{path}#L%{line}"
     ]
   end
 
