@@ -12,10 +12,13 @@ defmodule World.Rooms.Lease do
 
   Non-guarantees: scene mutation semantics, Room key rotation, catalog listing.
 
-  Callers should use the `World.Rooms` facade; this module is the implementation unit.
-  """
+  Submodules:
+  - `World.Rooms.Lease.Succession` — handover nomination/accept, manual takeover, and durable lease/claim sweeper
+  - `World.Rooms.Lease.HostGeneration` — optimistic CAS `host_generation` / `attested_host_pub` claim and verification
 
-  require Logger
+  Callers should use the `World.Rooms` facade; this module coordinates live lease state and
+  delegates succession and generation claims to its submodules.
+  """
 
   import World.Rooms.Internal,
     only: [
@@ -23,7 +26,6 @@ defmodule World.Rooms.Lease do
       storage_error: 2,
       lease_valid?: 1,
       validate_room_id: 1,
-      decode_editor_subs: 1,
       cleared_overlay_sql: 0,
       overlay_clear_headroom_sql: 0,
       miss_after_overlay_clear: 1
@@ -125,7 +127,8 @@ defmodule World.Rooms.Lease do
 
   def activate_as_host(_, _), do: {:error, :invalid_room_id}
 
-  defp pending_handover_candidate?(%Room{} = room) do
+  @doc false
+  def pending_handover_candidate?(%Room{} = room) do
     is_binary(room.handover_candidate_sub) and room.handover_candidate_sub != "" and
       match?(%DateTime{}, room.handover_candidate_expires_at) and
       DateTime.compare(room.handover_candidate_expires_at, DateTime.utc_now()) == :gt
@@ -250,17 +253,7 @@ defmodule World.Rooms.Lease do
   end
 
   @doc """
-  x0080 / x00a1 / #308 / **#445**: Graceful Handover stage A. Caller must be live/claimed
-  `active_host_sub` or `owner_sub`.
-
-  `target_sub` binary → record `handover_candidate_sub` only (**keep** current
-  `active_host_sub` / `state` / live or claim lease — make-before-break; no host gap on
-  nominate). Target must be `owner_sub` or listed in `eligible_host_subs`
-  (denied → `:invalid_target`). While a candidate is already pending, another
-  `target_sub` **replaces** it (re-nominate; cancel via `nil` is not required first).
-  `nil` → dormant and clear candidate / claim. Does not change `owner_sub`.
-  Live Public lease after cutover is via host mutating proof (`activate_as_host` / renew)
-  following `accept_handover/2` claim (or owner resume / takeover claim).
+  x0080 / x00a1 / #308 / **#445**: Graceful Handover stage A. See `World.Rooms.Lease.Succession.handover/3`.
   """
   @spec handover(room_id(), owner_sub(), owner_sub() | nil) ::
           {:ok, Room.t()}
@@ -272,54 +265,9 @@ defmodule World.Rooms.Lease do
              | :conflict
              | :invalid_revision
              | storage_error()}
-  def handover(room_id, caller_sub, target_sub)
+  defdelegate handover(room_id, caller_sub, target_sub), to: World.Rooms.Lease.Succession
 
-  def handover(room_id, caller_sub, target_sub)
-      when is_binary(room_id) and is_binary(caller_sub) and caller_sub != "" and
-             (is_nil(target_sub) or (is_binary(target_sub) and target_sub != "")) do
-    with :ok <- validate_room_id(room_id),
-         {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- authorize_handover_caller(room, caller_sub),
-         :ok <- reject_denied_handover_target(room, target_sub) do
-      case target_sub do
-        nil -> cas_write_dormant(room_id, caller_sub)
-        target -> cas_handover_nominate(room_id, caller_sub, target)
-      end
-    end
-  end
-
-  def handover(_, _, _), do: {:error, :invalid_target}
-
-  # x0105: do not nominate a denied sub (accept would always fail).
-  # Nominate only owner ∪ eligible_host_subs (and never denied). Leaves default to nil.
-  defp reject_denied_handover_target(_room, nil), do: :ok
-
-  defp reject_denied_handover_target(%Room{} = room, target)
-       when is_binary(target) and target != "" do
-    cond do
-      RoomKey.denied?(room, target) ->
-        {:error, :invalid_target}
-
-      room.owner_sub == target ->
-        :ok
-
-      target in decode_editor_subs(room.eligible_host_subs) ->
-        :ok
-
-      true ->
-        {:error, :invalid_target}
-    end
-  end
-
-  @doc """
-  x00a1 / #308 / **#445**: Handover stage B — caller must equal unexpired
-  `handover_candidate_sub`.
-
-  CAS records claimed host (`active_host_sub`) while staying **dormant**, including when
-  the previous host was still **live** (cutover steal). Sets `host_lease_expires_at` as a
-  **claim TTL** (`:host_claim_ttl_seconds`, default 900; Public still requires
-  `state=active`). Expired claims are projected clear on read and swept.
-  """
+  @doc "x00a1 / #308: Handover stage B — candidate accepts nomination. See `World.Rooms.Lease.Succession.accept_handover/2`."
   @spec accept_handover(room_id(), owner_sub()) ::
           {:ok, Room.t()}
           | {:error,
@@ -329,44 +277,9 @@ defmodule World.Rooms.Lease do
              | :conflict
              | :invalid_revision
              | storage_error()}
-  def accept_handover(room_id, caller_sub)
-      when is_binary(room_id) and is_binary(caller_sub) and caller_sub != "" do
-    with :ok <- validate_room_id(room_id),
-         {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- authorize_handover_accept(room, caller_sub) do
-      cas_handover_accept(room_id, caller_sub)
-    end
-  end
+  defdelegate accept_handover(room_id, caller_sub), to: World.Rooms.Lease.Succession
 
-  def accept_handover(_, _), do: {:error, :invalid_room_id}
-
-  defp authorize_handover_accept(%Room{} = room, caller_sub) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-
-    cond do
-      # x0105: denied subs cannot accept handover (owner never denied).
-      RoomKey.denied?(room, caller_sub) ->
-        {:error, :forbidden_host}
-
-      room.handover_candidate_sub != caller_sub ->
-        {:error, :forbidden_host}
-
-      match?(%DateTime{}, room.handover_candidate_expires_at) and
-          DateTime.compare(room.handover_candidate_expires_at, now) != :gt ->
-        {:error, :forbidden_host}
-
-      true ->
-        :ok
-    end
-  end
-
-  @doc """
-  x0080 / x009e / #308: Manual Takeover CAS — unclaimed dormant or lease/claim-expired, and
-  caller is `owner_sub` or listed in `eligible_host_subs`.
-
-  Records claimed host while staying **dormant**, with `host_lease_expires_at` as claim TTL
-  (Public still requires `state=active`). Crash before first mutate → TTL / sweeper frees the claim.
-  """
+  @doc "x0080 / #308: Manual Takeover CAS while dormant / lease-expired. See `World.Rooms.Lease.Succession.takeover/2`."
   @spec takeover(room_id(), owner_sub()) ::
           {:ok, Room.t()}
           | {:error,
@@ -376,253 +289,29 @@ defmodule World.Rooms.Lease do
              | :conflict
              | :invalid_revision
              | storage_error()}
-  def takeover(room_id, caller_sub)
-      when is_binary(room_id) and is_binary(caller_sub) and caller_sub != "" do
-    with :ok <- validate_room_id(room_id),
-         {:ok, %Room{} = room} <- get_room(room_id),
-         room = lease_view(room),
-         :ok <- authorize_takeover_caller(room, caller_sub),
-         :ok <- reject_pending_handover_steal(room) do
-      now = DateTime.utc_now() |> DateTime.truncate(:second)
-      claim_expires = DateTime.add(now, host_claim_ttl_seconds(), :second)
+  defdelegate takeover(room_id, caller_sub), to: World.Rooms.Lease.Succession
 
-      # Host identity change: clear overlay (bump revision) so prior host inventory
-      # cannot leak into the new host's composed scene — even if sweeper has not run.
-      # x00a1: refuse while unexpired candidate remains (SQL also gates).
-      # #308: claim + claim TTL — Public live only after host mutating API.
-      # x010e: SQL also refuses denied callers (closes read→kick→claim race).
-      sql = """
-      UPDATE rooms
-      SET active_host_sub = ?,
-          state = 'dormant',
-          host_lease_expires_at = ?,
-          handover_candidate_sub = NULL,
-          handover_candidate_expires_at = NULL,
-          session_overlay = #{cleared_overlay_sql()},
-          updated_at = CURRENT_TIMESTAMP
-      WHERE room_id = ?
-        AND (
-          (state = 'dormant' AND active_host_sub IS NULL)
-          OR (host_lease_expires_at IS NOT NULL AND host_lease_expires_at <= ?)
-        )
-        AND (
-          handover_candidate_sub IS NULL
-          OR handover_candidate_expires_at IS NULL
-          OR handover_candidate_expires_at <= ?
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
-        )
-        AND #{overlay_clear_headroom_sql()}
-      """
-
-      case World.Repo.query(sql, [caller_sub, claim_expires, room_id, now, now, caller_sub]) do
-        {:ok, %{num_rows: 1}} -> get_room(room_id)
-        {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
-        {:error, error} -> storage_error(error, :takeover)
-      end
-    end
-  end
-
-  def takeover(_, _), do: {:error, :invalid_room_id}
-
-  defp reject_pending_handover_steal(%Room{} = room) do
-    if pending_handover_candidate?(room), do: {:error, :conflict}, else: :ok
-  end
-
-  defp authorize_takeover_caller(%Room{} = room, sub) do
-    cond do
-      # x0105: denied before owner/eligible allow (owner never denied).
-      RoomKey.denied?(room, sub) -> {:error, :forbidden_host}
-      room.owner_sub == sub -> :ok
-      sub in decode_editor_subs(room.eligible_host_subs) -> :ok
-      true -> {:error, :forbidden_host}
-    end
-  end
-
-  @doc """
-  x0080 / x009e / x00a1 / #308: sweep lease-expired **active** sessions to dormant,
-  clear expired **claimed-dormant** host claims, and clear expired handover candidates
-  (durable counterpart to `lease_view` projection).
-
-  Returns `{ok_count, err_count}`. `err_count` includes stride-ceiling skips
-  (due but cannot clear overlay without GenRev regression) so zombies are visible
-  in sweeper metrics.
-  """
+  @doc "Durable sweeper for expired host leases, claims, and handover candidates. See `World.Rooms.Lease.Succession.expire_due_host_leases/0`."
   @spec expire_due_host_leases() :: {non_neg_integer(), non_neg_integer()}
-  def expire_due_host_leases do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-    _ = expire_due_handover_candidates(now)
-    {claim_cleared, claim_blocked} = expire_due_host_claims(now)
+  defdelegate expire_due_host_leases(), to: World.Rooms.Lease.Succession
 
-    # #445: do not clear unexpired handover_candidate_* here — nominate may keep a
-    # live host; lease expiry must leave the candidate for accept. Candidate TTL is
-    # expire_due_handover_candidates/1.
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        state = 'dormant',
-        host_lease_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'active'
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND #{overlay_clear_headroom_sql()}
-    """
+  @doc "x003a: assign / reuse `host_generation` for an attested host_pub. See `World.Rooms.Lease.HostGeneration.claim_host_generation/2`."
+  @spec claim_host_generation(room_id(), binary()) ::
+          {:ok, pos_integer()}
+          | {:error, :invalid_room_id | :not_found | :invalid_host_pub | storage_error()}
+  defdelegate claim_host_generation(room_id, host_pub), to: World.Rooms.Lease.HostGeneration
 
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        blocked = count_due_overlay_stride_blocked(now) + claim_blocked
-
-        if blocked > 0 do
-          Logger.warning(
-            "host lease sweep: #{blocked} due room(s) blocked by overlay stride ceiling"
-          )
-        end
-
-        {n + claim_cleared, blocked}
-
-      {:ok, _} ->
-        {claim_cleared, count_due_overlay_stride_blocked(now) + claim_blocked}
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_leases)
-        {claim_cleared, 1 + claim_blocked}
-    end
-  end
-
-  # #308: free expired claims. Empty overlay → no revision bump; non-empty → clear+bump.
-  defp expire_due_host_claims(now) do
-    emptied = expire_due_host_claims_keep_overlay(now)
-    cleared = expire_due_host_claims_clear_overlay(now)
-    total = emptied + cleared
-
-    if total > 0 do
-      Logger.info("host claim sweep: expired=#{total}")
-    end
-
-    {total, count_due_claim_overlay_stride_blocked(now)}
-  end
-
-  defp expire_due_host_claims_keep_overlay(now) do
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        host_lease_expires_at = NULL,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) = 0
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_claims)
-        0
-    end
-  end
-
-  defp expire_due_host_claims_clear_overlay(now) do
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        host_lease_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
-      AND #{overlay_clear_headroom_sql()}
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_claims)
-        0
-    end
-  end
-
-  defp count_due_claim_overlay_stride_blocked(now) do
-    sql = """
-    SELECT COUNT(*) AS c
-    FROM rooms
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
-      AND NOT (#{overlay_clear_headroom_sql()})
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{rows: [[c]]}} when is_integer(c) -> c
-      _ -> 0
-    end
-  end
-
-  defp expire_due_handover_candidates(now) do
-    sql = """
-    UPDATE rooms
-    SET handover_candidate_sub = NULL,
-        handover_candidate_expires_at = NULL,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE handover_candidate_sub IS NOT NULL
-      AND (handover_candidate_expires_at IS NULL OR handover_candidate_expires_at <= ?)
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
-        Logger.info("handover candidate sweep: expired=#{n}")
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_handover_candidates)
-        0
-    end
-  end
-
-  defp count_due_overlay_stride_blocked(now) do
-    sql = """
-    SELECT COUNT(*) AS c
-    FROM rooms
-    WHERE state = 'active'
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND NOT (#{overlay_clear_headroom_sql()})
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{rows: [[c]]}} when is_integer(c) -> c
-      _ -> 0
-    end
-  end
-
-  defp authorize_handover_caller(%Room{} = room, caller_sub) do
-    room = lease_view(room)
-
-    cond do
-      room.state == "active" and room.active_host_sub == caller_sub -> :ok
-      # #308: claimed-not-live host may cancel / re-nominate before first mutate.
-      room.state == "dormant" and room.active_host_sub == caller_sub -> :ok
-      room.owner_sub == caller_sub -> :ok
-      true -> {:error, :forbidden_host}
-    end
-  end
+  @doc "x003a: verify `host_pub` + `host_generation` against room ledger. See `World.Rooms.Lease.HostGeneration.match_claimed_host/3`."
+  @spec match_claimed_host(room_id(), binary(), pos_integer()) ::
+          :ok
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :invalid_host_pub
+             | :stale_host_attestation
+             | storage_error()}
+  defdelegate match_claimed_host(room_id, host_pub, host_generation),
+    to: World.Rooms.Lease.HostGeneration
 
   # Read-only: expired live lease / claim TTL look unclaimed dormant; expired handover
   # candidate cleared without writing (GET / Waiting poll safe). Durable clear is sweeper.
@@ -808,106 +497,8 @@ defmodule World.Rooms.Lease do
     end
   end
 
-  # #445: nominate records candidate only — keep live/claimed host (make-before-break).
-  # Overlay stays until accept (host identity unchanged on nominate).
-  defp cas_handover_nominate(room_id, caller_sub, target_sub) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-    cand_expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
-
-    sql = """
-    UPDATE rooms
-    SET handover_candidate_sub = ?,
-        handover_candidate_expires_at = ?,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE room_id = ?
-      AND (
-        (state = 'active' AND active_host_sub = ?)
-        OR (state = 'dormant' AND active_host_sub = ?)
-        OR owner_sub = ?
-      )
-    """
-
-    case World.Repo.query(sql, [
-           target_sub,
-           cand_expires,
-           room_id,
-           caller_sub,
-           caller_sub,
-           caller_sub
-         ]) do
-      {:ok, %{num_rows: 1}} -> get_room(room_id)
-      {:ok, %{num_rows: 0}} -> {:error, :conflict}
-      {:error, error} -> storage_error(error, :handover)
-    end
-  end
-
-  # #308: accept claims host credential — dormant + claim TTL (Public stays empty).
-  # #445: may steal from a still-live previous host (cutover after nominate keep-alive).
-  # x010e: refuse if caller landed on denied_subs between authorize and CAS.
-  defp cas_handover_accept(room_id, caller_sub) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-    claim_expires = DateTime.add(now, host_claim_ttl_seconds(), :second)
-
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = ?,
-        state = 'dormant',
-        host_lease_expires_at = ?,
-        handover_candidate_sub = NULL,
-        handover_candidate_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE room_id = ?
-      AND handover_candidate_sub = ?
-      AND handover_candidate_expires_at IS NOT NULL
-      AND handover_candidate_expires_at > ?
-      AND NOT EXISTS (
-        SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
-      )
-      AND #{overlay_clear_headroom_sql()}
-    """
-
-    case World.Repo.query(sql, [
-           caller_sub,
-           claim_expires,
-           room_id,
-           caller_sub,
-           now,
-           caller_sub
-         ]) do
-      {:ok, %{num_rows: 1}} -> get_room(room_id)
-      {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
-      {:error, error} -> storage_error(error, :accept_handover)
-    end
-  end
-
-  defp cas_write_dormant(room_id, caller_sub) do
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        state = 'dormant',
-        host_lease_expires_at = NULL,
-        handover_candidate_sub = NULL,
-        handover_candidate_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE room_id = ?
-      AND (
-        (state = 'active' AND active_host_sub = ?)
-        OR (state = 'dormant' AND active_host_sub = ?)
-        OR owner_sub = ?
-      )
-      AND #{overlay_clear_headroom_sql()}
-    """
-
-    case World.Repo.query(sql, [room_id, caller_sub, caller_sub, caller_sub]) do
-      {:ok, %{num_rows: 1}} -> get_room(room_id)
-      {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
-      {:error, error} -> storage_error(error, :handover)
-    end
-  end
-
-  defp host_lease_ttl_seconds do
+  @doc false
+  def host_lease_ttl_seconds do
     case Application.get_env(:world, :host_lease_ttl_seconds, @host_lease_ttl_default_seconds) do
       n when is_integer(n) and n > 0 -> n
       _ -> @host_lease_ttl_default_seconds
@@ -915,153 +506,11 @@ defmodule World.Rooms.Lease do
   end
 
   # #308: longer than live lease by default — cold host spawn must finish before claim frees.
-  defp host_claim_ttl_seconds do
+  @doc false
+  def host_claim_ttl_seconds do
     case Application.get_env(:world, :host_claim_ttl_seconds, @host_claim_ttl_default_seconds) do
       n when is_integer(n) and n > 0 -> n
       _ -> @host_claim_ttl_default_seconds
-    end
-  end
-
-  # Concurrent host_keys (owner dual-start overlap) must not mint the same generation
-  # for two different pubs — optimistic CAS + retry (x003a).
-  @claim_host_generation_attempts 8
-
-  @doc """
-  x003a: assign / reuse `host_generation` for an attested host_pub.
-
-  Same pub → keep generation (CAS confirm). Different pub (or first claim) → bump via CAS.
-  Returns generation >= 1. Safe under concurrent `host_keys` for the same room.
-  """
-  @spec claim_host_generation(room_id(), binary()) ::
-          {:ok, pos_integer()}
-          | {:error, :invalid_room_id | :not_found | :invalid_host_pub | storage_error()}
-  def claim_host_generation(room_id, host_pub)
-      when is_binary(room_id) and is_binary(host_pub) and byte_size(host_pub) == 32 do
-    with :ok <- validate_room_id(room_id) do
-      encoded = Base.url_encode64(host_pub, padding: false)
-      claim_host_generation_cas(room_id, encoded, @claim_host_generation_attempts)
-    end
-  end
-
-  def claim_host_generation(_, host_pub) when is_binary(host_pub), do: {:error, :invalid_host_pub}
-  def claim_host_generation(_, _), do: {:error, :invalid_room_id}
-
-  @doc """
-  x003a: seal path — attestation `(host_pub, host_generation)` must match Room ledger.
-  Rejects TTL-valid but superseded attestations.
-  """
-  @spec match_claimed_host(room_id(), binary(), pos_integer()) ::
-          :ok
-          | {:error,
-             :invalid_room_id
-             | :not_found
-             | :invalid_host_pub
-             | :stale_host_attestation
-             | storage_error()}
-  def match_claimed_host(room_id, host_pub, host_generation)
-      when is_binary(room_id) and is_binary(host_pub) and byte_size(host_pub) == 32 and
-             is_integer(host_generation) and host_generation >= 1 do
-    with :ok <- validate_room_id(room_id),
-         {:ok, %Room{} = room} <- get_room(room_id) do
-      encoded = Base.url_encode64(host_pub, padding: false)
-
-      if room.attested_host_pub == encoded and room.host_generation == host_generation do
-        :ok
-      else
-        {:error, :stale_host_attestation}
-      end
-    end
-  end
-
-  def match_claimed_host(_, host_pub, _) when is_binary(host_pub), do: {:error, :invalid_host_pub}
-  def match_claimed_host(_, _, _), do: {:error, :invalid_room_id}
-
-  defp claim_host_generation_cas(_room_id, _encoded, 0) do
-    Logger.error("World.Rooms.claim_host_generation CAS exhausted")
-    {:error, :storage_error}
-  end
-
-  defp claim_host_generation_cas(room_id, encoded, attempts_left) do
-    case get_room(room_id) do
-      {:ok, %Room{} = room} ->
-        case try_claim_once(room_id, room, encoded) do
-          {:ok, gen} ->
-            {:ok, gen}
-
-          :conflict ->
-            claim_host_generation_cas(room_id, encoded, attempts_left - 1)
-
-          {:error, error} ->
-            storage_error(error, :claim_host_generation)
-        end
-
-      other ->
-        other
-    end
-  end
-
-  defp try_claim_once(room_id, %Room{} = room, encoded) do
-    gen = room.host_generation || 0
-
-    if same_claimed_host?(room, encoded, gen) do
-      map_cas_result(cas_confirm_same_host(room_id, gen, encoded), gen)
-    else
-      next = max(gen, 0) + 1
-      map_cas_result(cas_bump_host(room_id, gen, room.attested_host_pub, next, encoded), next)
-    end
-  end
-
-  defp same_claimed_host?(%Room{attested_host_pub: pub}, encoded, gen)
-       when pub == encoded and is_integer(gen) and gen >= 1,
-       do: true
-
-  defp same_claimed_host?(_, _, _), do: false
-
-  defp map_cas_result(:ok, gen), do: {:ok, gen}
-  defp map_cas_result(:conflict, _gen), do: :conflict
-  defp map_cas_result({:error, error}, _gen), do: {:error, error}
-
-  # Touch-update only succeeds while (generation, pub) still match — concurrent bump loses.
-  defp cas_confirm_same_host(room_id, expected_gen, encoded) do
-    sql = """
-    UPDATE rooms
-    SET updated_at = CURRENT_TIMESTAMP
-    WHERE room_id = ?
-      AND host_generation = ?
-      AND attested_host_pub = ?
-    """
-
-    case World.Repo.query(sql, [room_id, expected_gen, encoded]) do
-      {:ok, %{num_rows: 1}} -> :ok
-      {:ok, %{num_rows: 0}} -> :conflict
-      {:error, error} -> {:error, error}
-    end
-  end
-
-  defp cas_bump_host(room_id, expected_gen, expected_pub, next_gen, new_pub) do
-    {sql, params} =
-      if is_nil(expected_pub) do
-        {"""
-         UPDATE rooms
-         SET host_generation = ?, attested_host_pub = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE room_id = ?
-           AND host_generation = ?
-           AND attested_host_pub IS NULL
-         """, [next_gen, new_pub, room_id, expected_gen]}
-      else
-        {"""
-         UPDATE rooms
-         SET host_generation = ?, attested_host_pub = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE room_id = ?
-           AND host_generation = ?
-           AND attested_host_pub = ?
-         """, [next_gen, new_pub, room_id, expected_gen, expected_pub]}
-      end
-
-    case World.Repo.query(sql, params) do
-      {:ok, %{num_rows: 1}} -> :ok
-      {:ok, %{num_rows: 0}} -> :conflict
-      {:error, error} -> {:error, error}
     end
   end
 end
