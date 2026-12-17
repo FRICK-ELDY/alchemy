@@ -150,7 +150,11 @@ echo "smoke-compose-wan-e2e: generating WAN certs in ${E2E_TLS_DIR} …"
 bash "${ROOT}/relay-server/scripts/gen-wan-dev-certs.sh" "127.0.0.1" "${E2E_TLS_DIR}"
 
 echo "smoke-compose-wan-e2e: compose up (hermetic + WAN overlay) …"
-docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" up -d --build
+if [[ "${COMPOSE_BUILD:-1}" == "0" ]]; then
+  docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" up -d --no-build
+else
+  docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" up -d --build
+fi
 
 wait_http "${AUTH_URL}/health" "auth"
 wait_http "${WORLD_URL}/health" "world"

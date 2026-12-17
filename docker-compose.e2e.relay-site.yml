@@ -17,6 +17,7 @@ name: alchemy-e2e
 services:
   wt-jwks:
     profiles: ["fixture-jwks"]
+    image: alchemy-e2e-wt-gateway:runtime
     build:
       context: .
       dockerfile: wt-gateway/Dockerfile
@@ -28,6 +29,7 @@ services:
       ALCHEMY_JWKS_PUBLIC_URL: http://127.0.0.1:8099/.well-known/jwks.json
 
   wt-gateway:
+    image: alchemy-e2e-wt-gateway:runtime
     build:
       context: .
       dockerfile: wt-gateway/Dockerfile
@@ -54,6 +56,7 @@ services:
     # QUIC/UDP on host :24433; smoke waits on certhash + agent /health.
 
   relay-agent:
+    image: alchemy-e2e-relay-agent:runtime
     build:
       context: .
       dockerfile: relay-agent/Dockerfile

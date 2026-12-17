@@ -58,10 +58,36 @@ jobs:
           workspaces: |
             wt-gateway -> target
 
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build wt-gateway runtime image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: wt-gateway/Dockerfile
+          target: runtime
+          tags: alchemy-e2e-wt-gateway:runtime
+          load: true
+          cache-from: type=gha,scope=e2e-wt-gateway-runtime
+          # mode=max caches the multi-stage build layer (target/ is on cache mount so layer stays small).
+          cache-to: type=gha,mode=max,scope=e2e-wt-gateway-runtime
+
+      - name: Build relay-agent runtime image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: relay-agent/Dockerfile
+          target: runtime
+          tags: alchemy-e2e-relay-agent:runtime
+          load: true
+          cache-from: type=gha,scope=e2e-relay-agent-runtime
+          cache-to: type=gha,mode=max,scope=e2e-relay-agent-runtime
+
       - name: Smoke WT prod gateway (Compose site images)
         env:
           HEALTH_WAIT_SECS: "240"
           COMPOSE_DOWN: "1"
+          COMPOSE_BUILD: "0"
         run: bash .scripts/smoke-compose-wt-prod-gateway.sh
 
       - name: logs on failure

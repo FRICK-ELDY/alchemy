@@ -36,6 +36,7 @@ services:
     networks: [e2e]
 
   auth:
+    image: alchemy-e2e-auth:dev
     build:
       context: .
       dockerfile: auth-server/Dockerfile
@@ -64,8 +65,9 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_started
+    # Image build pre-populates /app/deps and /app/_build (copied into empty named volumes).
     command: >
-      sh -c "mix deps.get &&
+      sh -c "(mix deps.check >/dev/null 2>&1 || { echo '[e2e/auth] deps.check miss; running mix deps.get'; mix deps.get; }) &&
              mix ash.setup &&
              mix ecto.create &&
              mix ecto.migrate &&
@@ -85,6 +87,7 @@ services:
     networks: [e2e]
 
   world:
+    image: alchemy-e2e-world:dev
     build:
       context: .
       dockerfile: world-server/Dockerfile
@@ -113,15 +116,20 @@ services:
       - e2e_world_build:/app/_build
     depends_on:
       auth:
-        condition: service_healthy
+        condition: service_started
+    # Compile/setup in parallel with auth, then wait for auth /ready before starting
+    # phx.server so AlchemyAuthClient.Jwks initial_fetch succeeds without backoff race.
     command: >
-      sh -c "mix deps.get &&
+      sh -c "(mix deps.check >/dev/null 2>&1 || { echo '[e2e/world] deps.check miss; running mix deps.get'; mix deps.get; }) &&
              mix ash.setup &&
              mix compile &&
+             echo '[e2e/world] waiting for auth /ready...' &&
+             i=0 && until wget -qO- -T 3 http://auth:4002/ready >/dev/null 2>&1; do i=$$((i+1)); if [ $$i -ge 300 ]; then echo '[e2e/world] timed out waiting for auth /ready' >&2; exit 1; fi; sleep 1; done &&
              mix phx.server"
     networks: [e2e]
 
   assets:
+    image: alchemy-e2e-assets:dev
     build:
       context: .
       dockerfile: assets-server/Dockerfile
@@ -146,11 +154,15 @@ services:
       - e2e_assets_build:/app/_build
     depends_on:
       auth:
-        condition: service_healthy
+        condition: service_started
+    # Setup/migrate in parallel with auth, then wait for auth /ready before starting
+    # phx.server so AlchemyAuthClient.Jwks initial_fetch succeeds without backoff race.
     command: >
-      sh -c "mix deps.get &&
+      sh -c "(mix deps.check >/dev/null 2>&1 || { echo '[e2e/assets] deps.check miss; running mix deps.get'; mix deps.get; }) &&
              mix ecto.create &&
              mix ecto.migrate &&
+             echo '[e2e/assets] waiting for auth /ready...' &&
+             i=0 && until wget -qO- -T 3 http://auth:4002/ready >/dev/null 2>&1; do i=$$((i+1)); if [ $$i -ge 300 ]; then echo '[e2e/assets] timed out waiting for auth /ready' >&2; exit 1; fi; sleep 1; done &&
              mix phx.server"
     networks: [e2e]
 

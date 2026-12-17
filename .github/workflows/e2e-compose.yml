@@ -86,6 +86,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            client -> target
+
       # x0113: fail-fast if ACL×probe tags drift (also run inside smoke scripts).
       - name: ACL×E2E coverage gate
         run: bash .scripts/check-wan-acl-e2e-coverage.sh
@@ -102,8 +107,44 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
 
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build auth dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: auth-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-auth:dev
+          load: true
+          cache-from: type=gha,scope=e2e-auth-dev
+          # mode=min avoids exporting large Rust intermediate stages to stay well within GHA's 10GB cache cap.
+          cache-to: type=gha,mode=min,scope=e2e-auth-dev
+
+      - name: Build world dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: world-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-world:dev
+          load: true
+          cache-from: type=gha,scope=e2e-world-dev
+          cache-to: type=gha,mode=min,scope=e2e-world-dev
+
+      - name: Build assets dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: assets-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-assets:dev
+          load: true
+          cache-from: type=gha,scope=e2e-assets-dev
+          cache-to: type=gha,mode=min,scope=e2e-assets-dev
+
       - name: Compose up (hermetic)
-        run: docker compose -f docker-compose.e2e.yml up -d --build
+        run: docker compose -f docker-compose.e2e.yml up -d --no-build
 
       - name: Smoke E2E
         env:
@@ -129,6 +170,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            client -> target
+
       # x0113: fail-fast if ACL×probe tags drift (also run inside smoke scripts).
       - name: ACL×E2E coverage gate
         run: bash .scripts/check-wan-acl-e2e-coverage.sh
@@ -146,12 +192,45 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
 
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build auth dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: auth-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-auth:dev
+          load: true
+          cache-from: type=gha,scope=e2e-auth-dev
+
+      - name: Build world dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: world-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-world:dev
+          load: true
+          cache-from: type=gha,scope=e2e-world-dev
+
+      - name: Build assets dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: assets-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-assets:dev
+          load: true
+          cache-from: type=gha,scope=e2e-assets-dev
+
       - name: Smoke WAN host E2E
         env:
           HEALTH_WAIT_SECS: "300"
           E2E_TIMEOUT_SECS: "90"
           HOST_READY_SECS: "120"
           COMPOSE_DOWN: "1"
+          COMPOSE_BUILD: "0"
         run: bash .scripts/smoke-compose-wan-e2e.sh
 
       - name: Compose logs on failure
