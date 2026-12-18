@@ -12,13 +12,13 @@
 //!
 //! Non-guarantees: display names (Presence carries only `sub`), a stable order across peer
 //! joins (sorted by `sub`), mute / devices / TalkMode persistence (block list is written by the
-//! caller via `voice_block_prefs`), and CustomUIX / Inspector-authored nameplates (deferred).
+//! caller via `voice::block_prefs`), and CustomUIX / Inspector-authored nameplates (deferred).
 
 use std::time::Instant;
 
 use alchemy_audio_core::shield::PeerTrust;
 
-use crate::voice_control::{
+use crate::voice::control::{
     DeviceSelectRequest, DeviceSnapshot, SelfMicState, SilenceReason, TalkMode, TransmitHaltNotice,
     VoiceControl, OUTPUT_VOLUME_MAX_PCT,
 };
@@ -93,7 +93,7 @@ impl MicVoiceMode {
     }
 }
 
-/// Device rows Settings can show per direction (matches [`crate::voice_control`] snapshot cap).
+/// Device rows Settings can show per direction (matches [`crate::voice::control`] snapshot cap).
 pub const MAX_SETTINGS_DEVICE_ROWS: usize = 8;
 
 /// One listed peer.
@@ -370,7 +370,7 @@ pub fn apply_op(control: &VoiceControl, op: VoiceUiOp, selected: Option<&str>) {
 /// (hot-plug shrink must not silently jump to OS default / close the gate).
 fn device_request(
     index: usize,
-    rows: &[crate::voice_control::DeviceRow],
+    rows: &[crate::voice::control::DeviceRow],
 ) -> Option<DeviceSelectRequest> {
     if index == DEVICE_DEFAULT_INDEX {
         return Some(DeviceSelectRequest::Default);

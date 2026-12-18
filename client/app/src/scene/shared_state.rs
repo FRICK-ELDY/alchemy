@@ -164,7 +164,7 @@ pub struct SharedState {
     /// verification keeps using [`Self::presence_peer_sessions`]). Cleared on Leave.
     pub presence_peer_entities: Mutex<std::collections::HashMap<String, u32>>,
     /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
-    pub voice: crate::voice_control::VoiceRuntime,
+    pub voice: crate::voice::control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
     pub epoch: crate::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).

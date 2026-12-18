@@ -425,7 +425,7 @@ fn build_voice_view(
     // Row A: microphone (left) and output volume `[-] 70% [+]` (right).
     // Match chrome: SelfMicState (unmute ∧ gate open), not mic_muted alone.
     // Relay loss keeps MUTED + halt banner (#526); device faults stay UNAVAILABLE.
-    use crate::voice_control::{SelfMicState, TransmitHaltNotice};
+    use crate::voice::control::{SelfMicState, TransmitHaltNotice};
     let (mic_label, mic_color) = match (v.self_mic, v.transmit_halt) {
         (SelfMicState::Unavailable, _) => ("Mic: UNAVAILABLE", BTN),
         (SelfMicState::Muted, TransmitHaltNotice::RelayLost) => ("Mic: MUTED", BTN),
@@ -469,7 +469,7 @@ fn build_voice_view(
         Rect::new(vx + 194.0, y, 44.0, btn_h),
         "+",
         BTN,
-        v.volume_pct < crate::voice_control::OUTPUT_VOLUME_MAX_PCT,
+        v.volume_pct < crate::voice::control::OUTPUT_VOLUME_MAX_PCT,
     );
     y += btn_h + gap;
     if let Some(halt_msg) = v.transmit_halt.message() {
@@ -608,7 +608,7 @@ fn build_voice_view(
         Rect::new(cx + 520.0, y, 36.0, btn_h),
         "+",
         BTN,
-        has_sel && peer_vol < crate::voice_control::OUTPUT_VOLUME_MAX_PCT,
+        has_sel && peer_vol < crate::voice::control::OUTPUT_VOLUME_MAX_PCT,
     );
     y += btn_h + 4.0;
 

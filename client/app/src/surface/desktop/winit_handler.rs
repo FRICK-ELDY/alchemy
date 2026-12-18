@@ -480,7 +480,7 @@ impl ApplicationHandler for App {
                             && !self.lens.is_editing_text()
                         {
                             use crate::system_ui::voice_ui::{self, VoiceUiOp};
-                            use crate::voice_control::TalkMode;
+                            use crate::voice::control::TalkMode;
                             match self.shared.voice.control.talk_mode() {
                                 // Ignore OS key-repeat: release_ptt from focus/device loss must
                                 // not be undone by a repeat while V is still physically down.

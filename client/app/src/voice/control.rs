@@ -18,8 +18,8 @@ pub use alchemy_voice_bus::voice_control::{
 };
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
-use crate::voice_block_prefs;
-use crate::voice_report::ReportFlow;
+use super::block_prefs;
+use super::report::ReportFlow;
 
 /// Everything the voice bus keeps in [`crate::scene::SharedState`].
 pub struct VoiceRuntime {
@@ -67,7 +67,7 @@ impl VoiceRuntime {
 
     /// Load this account's persisted blocks into RAM (call on sign-in / age-tier latch).
     pub fn apply_persisted_blocks(&self, account_sub: &str) {
-        voice_block_prefs::apply_to(&self.control, account_sub);
+        block_prefs::apply_to(&self.control, account_sub);
     }
 }
 

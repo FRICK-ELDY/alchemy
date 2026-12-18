@@ -473,7 +473,7 @@ flowchart TB
   end
 
   subgraph AppVoice["音声・通報"]
-    av["voice_control.rs / voice_block_prefs.rs<br/>voice_report.rs / voice_report_api.rs"]
+    av["voice/<br/>mod.rs / control.rs / block_prefs.rs<br/>report.rs / report_api.rs"]
   end
 
   app_main --> as_sync

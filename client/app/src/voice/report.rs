@@ -17,7 +17,7 @@
 //!   audio that outlives Leave, for at most the ring's draft TTL (5 min); it is released on send
 //!   success, [`ReportFlow::discard_draft`], expiry and [`ReportFlow::reset`] (sign-out).
 //! - Memory is bounded: [`MAX_RECENT`] participants, one session, one frozen body (≤ the server
-//!   body limit is enforced by `voice_report_api`).
+//!   body limit is enforced by `report_api`).
 //!
 //! Non-guarantees: that the user actually heard or was near the target (the server checks session
 //! overlap, not hearing), persistence across restarts, notification of the review result,
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use alchemy_protocol::{Message, VoiceReportClip};
 use alchemy_voice_clip::VoiceClipRingBuffer;
 
-use crate::voice_report_api::{self, Receipt, ReportRequest, SubmitFailure};
+use super::report_api::{self, Receipt, ReportRequest, SubmitFailure};
 
 /// Remembered participants (room + `sub` metadata only). Above the 30-participant load target of
 /// x0154 so a full room does not evict anyone who has just left; a few bytes per entry.
@@ -949,7 +949,7 @@ impl SendJob {
             reason: self.request.reason,
             request_id: &self.request.request_id,
         };
-        let result = voice_report_api::submit(&req, &self.body);
+        let result = report_api::submit(&req, &self.body);
         flow.finish(self.attempt, self.used_draft, result);
     }
 

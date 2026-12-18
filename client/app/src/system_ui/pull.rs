@@ -56,7 +56,7 @@ impl SystemUi {
         true
     }
 
-    /// Voice panel + chrome mic icon: re-read [`crate::voice_control::VoiceControl`] and the room's
+    /// Voice panel + chrome mic icon: re-read [`crate::voice::control::VoiceControl`] and the room's
     /// peer list (x0152). Returns `true` when the painted snapshot changed (caller rebuilds).
     ///
     /// Both surfaces call this every frame, so it re-reads at most every [`VOICE_PULL_EVERY`]
@@ -191,7 +191,7 @@ impl SystemUi {
                     .and_then(|g| g.access_token.clone())
                     .and_then(|t| crate::jwt_sub::sub_unverified(&t).ok())
                 {
-                    crate::voice_block_prefs::set_blocked(&account, peer, blocked);
+                    crate::voice::block_prefs::set_blocked(&account, peer, blocked);
                 }
             }
         }

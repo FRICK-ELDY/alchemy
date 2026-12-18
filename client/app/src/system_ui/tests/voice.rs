@@ -507,7 +507,7 @@ fn speaking_and_muted_peers_paint_status_markers() {
 
 #[test]
 fn relay_halt_notice_paints_reason_and_restore_guidance() {
-    use crate::voice_control::TransmitHaltNotice;
+    use crate::voice::control::TransmitHaltNotice;
 
     let mut ui = voice_room_ui();
     ui.state.voice.transmit_halt = TransmitHaltNotice::RelayLost;
@@ -527,7 +527,7 @@ fn relay_halt_notice_paints_reason_and_restore_guidance() {
 
 #[test]
 fn settings_voice_rows_map_to_ops() {
-    use crate::voice_control::{DeviceRow, DeviceSnapshot, TalkMode};
+    use crate::voice::control::{DeviceRow, DeviceSnapshot, TalkMode};
 
     let mut ui = SystemUi::new();
     ui.state.open = true;

@@ -1,5 +1,5 @@
 //! Report dialog operations (x0154): what each button of the dialog does to
-//! [`crate::voice_report::ReportFlow`].
+//! [`crate::voice::report::ReportFlow`].
 //!
 //! Guarantees:
 //! - Every operation goes through `ReportFlow`, which owns the state machine; a button that is not
@@ -23,8 +23,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::voice_report::{Reason, RecentRow, ReportFlow, Target};
-use crate::voice_report_api::SubmitFailure;
+use crate::voice::report::{Reason, RecentRow, ReportFlow, Target};
+use crate::voice::report_api::SubmitFailure;
 
 /// A dialog button press (copyable so it can ride on `UiAction`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +134,7 @@ pub fn apply_op(flow: &Arc<ReportFlow>, op: ReportOp, ctx: &OpCtx<'_>, now: Inst
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice_report::{ClipSource, StepView};
+    use crate::voice::report::{ClipSource, StepView};
     use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
     use std::sync::Mutex;
 
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(v.target.unwrap().room_id, "room-z");
     }
 
-    fn step_of(v: &crate::voice_report::ReportView) -> StepView {
+    fn step_of(v: &crate::voice::report::ReportView) -> StepView {
         v.step.clone()
     }
 

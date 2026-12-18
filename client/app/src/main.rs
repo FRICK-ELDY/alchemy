@@ -59,10 +59,7 @@ mod system_ui;
 mod tos_gate;
 mod turn;
 mod virtual_keyboard;
-mod voice_block_prefs;
-mod voice_control;
-mod voice_report;
-mod voice_report_api;
+mod voice;
 mod world_api;
 mod world_hit;
 mod world_token;
@@ -286,7 +283,7 @@ fn main() -> Result<()> {
         presence_peer_subs: Mutex::new(Vec::new()),
         presence_peer_sessions: Mutex::new(std::collections::HashMap::new()),
         presence_peer_entities: Mutex::new(std::collections::HashMap::new()),
-        voice: crate::voice_control::VoiceRuntime::default(),
+        voice: crate::voice::control::VoiceRuntime::default(),
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
         has_held_grab: AtomicBool::new(false),
