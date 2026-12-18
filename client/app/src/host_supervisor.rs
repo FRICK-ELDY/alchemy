@@ -47,10 +47,10 @@ use std::time::{Duration, Instant};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Legacy no-op log (x0080 real path is `world_api::handover` from Desktop Leave/Exit).
+/// Legacy no-op log (x0080 real path is `api::world::handover` from Desktop Leave/Exit).
 #[allow(dead_code)] // retained for unit test + API stability
 pub fn request_handover_stub() {
-    log::debug!("host handover stub retained for tests; prefer world_api::handover");
+    log::debug!("host handover stub retained for tests; prefer api::world::handover");
 }
 
 /// Process-manager for a single local host-server child.
@@ -1013,7 +1013,7 @@ fn host_exit_message(status: std::process::ExitStatus) -> String {
     if status.code() == Some(host_ipc::EXIT_TOS_RECONSENT_REQUIRED) {
         return format!(
             "{} (403): host could not start - agree to the updated Terms of Service ({status})",
-            crate::tos_gate::WORLD_ERROR_CODE
+            crate::api::tos_gate::WORLD_ERROR_CODE
         );
     }
     format!("host exited before ready ({status})")
@@ -1320,12 +1320,12 @@ mod tests {
     #[test]
     fn host_exit_tos_reconsent_code_reaches_the_ui_marker() {
         let msg = host_exit_message(exit_status(host_ipc::EXIT_TOS_RECONSENT_REQUIRED));
-        assert!(crate::tos_gate::is_reconsent_error(&msg), "{msg}");
+        assert!(crate::api::tos_gate::is_reconsent_error(&msg), "{msg}");
 
         for code in [1, 78] {
             let msg = host_exit_message(exit_status(code));
             assert!(msg.starts_with("host exited before ready"), "{msg}");
-            assert!(!crate::tos_gate::is_reconsent_error(&msg));
+            assert!(!crate::api::tos_gate::is_reconsent_error(&msg));
         }
     }
 

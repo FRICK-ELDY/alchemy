@@ -5,7 +5,7 @@
 //! `World.ContentRating` (minor × `adult_social` / `nsfw` is hidden / not creatable).
 //! Non-guarantees: this is **not** the access gate — the SSoT is world AccessGate (x0146), which
 //! still returns 403 when the UI is bypassed. `age_tier` is a self-declared bucket read from an
-//! **unverified** JWT payload (same trust as `jwt_sub`); it is not proof of real age.
+//! **unverified** JWT payload (same trust as `api::jwt_sub`); it is not proof of real age.
 //!
 //! Keep wire strings in sync with world `World.ContentRating` / `World.AgeTier`.
 

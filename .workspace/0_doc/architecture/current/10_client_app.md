@@ -33,7 +33,7 @@ flowchart TB
         hostSup["host_supervisor.rs"]
         zc["zenoh-connect"]
         trust["alchemy-client-trust"]
-        wApi["world_api · world_token · auth · assets_fetch"]
+        wApi["api/ (world · world_token · auth · assets_fetch)"]
     end
 
     subgraph renderLayer["描画・予測"]
@@ -120,8 +120,8 @@ flowchart LR
 
 | app モジュール | 行き先 |
 |:---|:---|
-| `auth.rs` / `refresh_vault.rs` | `auth-server` |
-| `assets_fetch.rs` / `inventory.rs` / `place_read.rs` | `assets-server` · `world-server` place_read |
-| `world_api.rs` / `world_token.rs` / `room.rs` | `world-server` |
+| `api/auth.rs` / `api/refresh_vault.rs` | `auth-server` |
+| `api/assets_fetch.rs` / `inventory.rs` / `place_read.rs` | `assets-server` · `world-server` place_read |
+| `api/world.rs` / `api/world_token.rs` / `room.rs` | `world-server` |
 | `host_supervisor.rs` | 子 `host-server` |
 | `bus/*` | Zenoh（`relay-server`）via `zenoh-connect` |

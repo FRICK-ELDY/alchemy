@@ -4,7 +4,7 @@
 //! prompt is [`TosPhase::Ready`], so a click can never consent to a version that is not on screen.
 
 use super::*;
-use crate::tos_gate::{TosPhase, TosPrompt};
+use crate::api::tos_gate::{TosPhase, TosPrompt};
 
 /// Label for the agree button: reflects why it is (not) pressable.
 fn agree_label(prompt: &TosPrompt) -> &'static str {
@@ -117,7 +117,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tos_gate::TosInfo;
+    use crate::api::tos_gate::TosInfo;
 
     fn ready_state() -> DashState {
         let mut s = DashState {

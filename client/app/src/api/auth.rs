@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-pub use crate::tos_gate::TosInfo;
+pub use super::tos_gate::TosInfo;
 
 /// Fraction of TTL at which client re-fetches (P1-1).
 pub const TOKEN_REFRESH_FRACTION: f64 = 0.8;

@@ -73,7 +73,7 @@ pub struct GuestToken {
     pub room_key_epoch: u64,
     pub allocation_token: String,
     pub mtls: Option<WorldMtls>,
-    /// x014b: world's voice path verdict, kept in session state ([`crate::auth::AuthGate`]).
+    /// x014b: world's voice path verdict, kept in session state ([`super::auth::AuthGate`]).
     /// Informational this wave: the voice WAN is Relay-only regardless of this value.
     pub allow_p2p: bool,
 }
@@ -123,10 +123,10 @@ fn forbidden_message(role: &str, body: &str) -> String {
             "room access denied (sub_denied): you were kicked from this room; body={body}"
         );
     }
-    if body.contains(crate::tos_gate::WORLD_ERROR_CODE) {
+    if body.contains(super::tos_gate::WORLD_ERROR_CODE) {
         return format!(
             "{} (403): agree to the updated Terms of Service to enter rooms; body={body}",
-            crate::tos_gate::WORLD_ERROR_CODE
+            super::tos_gate::WORLD_ERROR_CODE
         );
     }
     format!("issue {role} Room Token failed status=403 body={body}")
@@ -308,7 +308,7 @@ pub fn fetch_room_token(
 #[cfg(test)]
 mod tests {
     use super::{forbidden_message, TokenResponse};
-    use crate::tos_gate::is_reconsent_error;
+    use crate::api::tos_gate::is_reconsent_error;
 
     #[test]
     fn allow_p2p_defaults_to_false_when_absent() {

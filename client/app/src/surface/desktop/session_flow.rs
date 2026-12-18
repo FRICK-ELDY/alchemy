@@ -12,7 +12,8 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use crate::auth;
+use crate::api::auth;
+use crate::api::world;
 use crate::prefs;
 use crate::prefs::operator::{endpoints_for, OperatorKind};
 use crate::room::install_host_inventory_token;
@@ -20,7 +21,6 @@ use crate::scene::SharedState;
 use crate::system_ui::{
     DashTab, MainHubTab, OnboardingShell, SystemUi, WorldsPeerRequest, HOST_CONNECTION_LOST_MSG,
 };
-use crate::world_api;
 use crate::{bind_room_after_join, close_zenoh, join_room_with_access, leave_room};
 
 use super::inventory_flow::{
@@ -337,7 +337,7 @@ fn create_rating_for(
     ui: &SystemUi,
     access_token: &str,
 ) -> crate::prefs::content_rating::ContentRating {
-    let tier = crate::jwt_sub::age_tier_unverified(access_token);
+    let tier = crate::api::jwt_sub::age_tier_unverified(access_token);
     let panel_open = ui.state.room.home_create_open
         && ui.state.tab == DashTab::Home
         && ui.state.connection.shell == OnboardingShell::Dash;
@@ -365,7 +365,7 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let tier = access
         .as_deref()
-        .map(crate::jwt_sub::age_tier_unverified)
+        .map(crate::api::jwt_sub::age_tier_unverified)
         .unwrap_or_default();
     ui.state.room.home_content_rating = crate::prefs::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
@@ -375,7 +375,7 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
     shared.voice.control.set_viewer_tier(tier.into());
     // Per-account persistent blocks (x0152 Phase 3): arm Fast Discard / avatar hide on sign-in.
     if let Some(token) = access.as_deref() {
-        if let Ok(account) = crate::jwt_sub::sub_unverified(token) {
+        if let Ok(account) = crate::api::jwt_sub::sub_unverified(token) {
             shared.voice.apply_persisted_blocks(&account);
         }
     }
@@ -393,7 +393,7 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
         .ok()
         .and_then(|g| g.refresh_token.clone());
     let username = username.to_string();
-    let vault = crate::refresh_vault::OsRefreshVault;
+    let vault = crate::api::refresh_vault::OsRefreshVault;
     let apply_endpoints = |prefs: &mut prefs::operator::OnboardingPrefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
@@ -735,7 +735,7 @@ pub(super) fn auth_logout(
     // Per-account voice policy and any report draft do not outlive the session (x0151).
     shared.voice.on_sign_out();
     let key = prefs::operator::clear_session_rmw();
-    prefs::operator::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+    prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
     ui.state.connection.home_logged_in_as = None;
     ui.state.room.tos_reconsent = None;
     ui.state.room.home_create_open = false;
@@ -831,7 +831,7 @@ pub(super) fn start_session(
             "PUT/create room visibility",
         );
         let world_url = shared_job.get_world_url();
-        let visibility = world_api::ensure_room_visibility(
+        let visibility = world::ensure_room_visibility(
             &world_url,
             &shared_job.get_room_id(),
             &access,
@@ -846,7 +846,7 @@ pub(super) fn start_session(
         let room_id = shared_job.get_room_id();
         let mut host_started = false;
         let join = match &visibility {
-            Ok(world_api::VisibilityEnsure::Applied) => {
+            Ok(world::VisibilityEnsure::Applied) => {
                 send_enter_progress(
                     &tx,
                     &shared_job,
@@ -892,7 +892,7 @@ pub(super) fn start_session(
                     Err(err) => Err(format!("local host-server start failed: {err:#}")),
                 }
             }
-            Ok(world_api::VisibilityEnsure::LeftExisting) => {
+            Ok(world::VisibilityEnsure::LeftExisting) => {
                 send_enter_progress(
                     &tx,
                     &shared_job,
@@ -1760,14 +1760,14 @@ fn kick_waiting_host_session_poll(
     let (tx, rx) = mpsc::channel();
     *job = Some(rx);
     std::thread::spawn(move || {
-        let Ok(summary) = world_api::get_room(&world_url, &access, room_id.as_ref()) else {
+        let Ok(summary) = world::get_room(&world_url, &access, room_id.as_ref()) else {
             return;
         };
         // x00a1 / #308: host CTA = pending nominate **or** already claimed by local.
         // Takeover only when unclaimed dormant (no candidate, no active_host_sub).
         // Never auto-accept / auto-spawn: strangers in public rooms must click Host Rescue.
-        let nominated = world_api::waiting_should_host(&summary, local_sub.as_str());
-        let can_takeover = world_api::waiting_can_takeover(&summary);
+        let nominated = world::waiting_should_host(&summary, local_sub.as_str());
+        let can_takeover = world::waiting_can_takeover(&summary);
         let _ = tx.send(WaitingSessionSnapshot {
             nominated,
             can_takeover,
@@ -1846,7 +1846,7 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
     let (tx, rx) = mpsc::channel();
     let target_job = target.clone();
     std::thread::spawn(move || {
-        let result = world_api::kick_member(&world_url, &access, room_id.as_ref(), &target_job);
+        let result = world::kick_member(&world_url, &access, room_id.as_ref(), &target_job);
         let _ = tx.send(result);
     });
     match rx.recv_timeout(std::time::Duration::from_secs(5)) {
@@ -1890,7 +1890,7 @@ pub(super) fn maybe_handover_before_leave(shared: &SharedState) {
     let world_url = shared.get_world_url();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let result = world_api::handover(&world_url, &access, room_id.as_ref(), None);
+        let result = world::handover(&world_url, &access, room_id.as_ref(), None);
         let _ = tx.send(result);
     });
     match rx.recv_timeout(std::time::Duration::from_secs(3)) {
@@ -2086,13 +2086,13 @@ fn apply_start_session_result(
     shared: &Arc<SharedState>,
     pending_room_bind: &mut Option<PendingRoomBind>,
     room_bind_progress_painted: &mut bool,
-    visibility: Result<world_api::VisibilityEnsure, String>,
+    visibility: Result<world::VisibilityEnsure, String>,
     join: Result<(), String>,
 ) {
     let wanted = ui.state.room.home_access_level.as_str();
     let name = resolve_session_name(&ui.state.room.home_session_name);
     match (&visibility, join) {
-        (Ok(world_api::VisibilityEnsure::Applied), Ok(())) => {
+        (Ok(world::VisibilityEnsure::Applied), Ok(())) => {
             schedule_binding_room_bus(
                 ui,
                 pending_room_bind,
@@ -2106,7 +2106,7 @@ fn apply_start_session_result(
                 },
             );
         }
-        (Ok(world_api::VisibilityEnsure::LeftExisting), Ok(())) => {
+        (Ok(world::VisibilityEnsure::LeftExisting), Ok(())) => {
             // Not owner (PUT 403/404) — never keep a local host, even if a job spawned by mistake.
             stop_supervised_host(shared);
             schedule_binding_room_bus(
@@ -2130,10 +2130,10 @@ fn apply_start_session_result(
                 stop_supervised_host(shared);
                 clear_worlds_session_shell(ui);
                 ui.state.connection.home_status = match vis {
-                    Ok(world_api::VisibilityEnsure::Applied) => {
+                    Ok(world::VisibilityEnsure::Applied) => {
                         format!("Access level applied ({wanted}) but join failed: {err}")
                     }
-                    Ok(world_api::VisibilityEnsure::LeftExisting) => {
+                    Ok(world::VisibilityEnsure::LeftExisting) => {
                         format!("Visibility unchanged (not owner); join failed: {err}")
                     }
                     Err(vis_err) => {
@@ -2298,14 +2298,14 @@ fn start_worlds_host(
         let world_url = shared_job.get_world_url();
         let room_id = shared_job.get_room_id();
         let visibility =
-            world_api::ensure_room_visibility(&world_url, room_id.as_ref(), &access, level, rating)
+            world::ensure_room_visibility(&world_url, room_id.as_ref(), &access, level, rating)
                 .map_err(|e| format!("{e:#}"));
         if !shared_job.auth_work_is_current(epoch) {
             return;
         }
         let claim = match kind {
             HostStartKind::Owner => match &visibility {
-                Ok(world_api::VisibilityEnsure::Applied) => {
+                Ok(world::VisibilityEnsure::Applied) => {
                     // Explicit reclaim only when another sub holds claim/candidate.
                     // Self live/claimed: keep overlay (#308) — do not wipe via handover(nil).
                     let local_sub = shared_job
@@ -2315,7 +2315,7 @@ fn start_worlds_host(
                         .and_then(|g| g.local_sub.clone());
                     // Only clear dormant claims / pending candidates. Live hosts
                     // (incl. #445 nominate-while-active) stay fail-closed — do not wipe.
-                    let need_reclaim = world_api::get_room(&world_url, &access, room_id.as_ref())
+                    let need_reclaim = world::get_room(&world_url, &access, room_id.as_ref())
                         .ok()
                         .zip(local_sub)
                         .is_some_and(|(summary, me)| {
@@ -2343,14 +2343,14 @@ fn start_worlds_host(
                             "Reclaiming host…",
                             "POST /rooms/:id/handover target_sub=null",
                         );
-                        world_api::handover(&world_url, &access, room_id.as_ref(), None)
+                        world::handover(&world_url, &access, room_id.as_ref(), None)
                             .map(|_| ())
                             .map_err(|e| format!("{e:#}"))
                     } else {
                         Ok(())
                     }
                 }
-                Ok(world_api::VisibilityEnsure::LeftExisting) => {
+                Ok(world::VisibilityEnsure::LeftExisting) => {
                     Err("cannot host: not room owner (visibility unchanged)".into())
                 }
                 Err(e) => Err(e.clone()),
@@ -2364,7 +2364,7 @@ fn start_worlds_host(
                     "Claiming host…",
                     "POST /rooms/:id/takeover",
                 );
-                world_api::takeover(&world_url, &access, room_id.as_ref())
+                world::takeover(&world_url, &access, room_id.as_ref())
                     .map(|_| ())
                     .map_err(|e| format!("{e:#}"))
             }
@@ -2384,14 +2384,14 @@ fn start_worlds_host(
                     .ok()
                     .and_then(|g| g.local_sub.clone());
                 let already_claimed = local_sub.as_ref().is_some_and(|sub| {
-                    world_api::get_room(&world_url, &access, room_id.as_ref())
+                    world::get_room(&world_url, &access, room_id.as_ref())
                         .ok()
-                        .is_some_and(|s| world_api::waiting_claimed_by_local(&s, sub))
+                        .is_some_and(|s| world::waiting_claimed_by_local(&s, sub))
                 });
                 if already_claimed {
                     Ok(())
                 } else {
-                    world_api::accept_handover(&world_url, &access, room_id.as_ref())
+                    world::accept_handover(&world_url, &access, room_id.as_ref())
                         .map(|_| ())
                         .map_err(|e| format!("{e:#}"))
                 }
@@ -2465,7 +2465,7 @@ fn start_worlds_host(
         let visibility = match kind {
             HostStartKind::Owner => visibility,
             HostStartKind::Takeover | HostStartKind::Nominated if join.is_ok() => {
-                Ok(world_api::VisibilityEnsure::Applied)
+                Ok(world::VisibilityEnsure::Applied)
             }
             HostStartKind::Takeover | HostStartKind::Nominated => visibility,
         };
@@ -2514,10 +2514,10 @@ pub(super) fn start_worlds_catalog_refresh(
     spawn_auth_http(move || {
         let world_url = shared_job.get_world_url();
         // x0148: second layer after world's catalog filter (fail-closed on missing claim).
-        let tier = crate::jwt_sub::age_tier_unverified(&access);
-        let result = world_api::list_rooms(&world_url, &access, mine)
+        let tier = crate::api::jwt_sub::age_tier_unverified(&access);
+        let result = world::list_rooms(&world_url, &access, mine)
             .map(|mut rooms| {
-                world_api::retain_rooms_for_tier(&mut rooms, tier);
+                world::retain_rooms_for_tier(&mut rooms, tier);
                 rooms
             })
             .map_err(|e| format!("{e:#}"));
@@ -2566,7 +2566,7 @@ pub(super) fn apply_operator_endpoints(
             gate.clear_session();
         }
         let key = prefs::operator::clear_session_rmw();
-        prefs::operator::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+        prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
     }
     // A different operator is a different account namespace: local voice policy and report drafts
     // do not carry over, signed in or not (x0151).

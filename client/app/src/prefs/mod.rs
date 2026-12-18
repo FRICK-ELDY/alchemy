@@ -12,7 +12,7 @@
 //!
 //! Non-guarantees:
 //! - Server-side enforcement (world AccessGate is the SSoT for visibility / content_rating / age).
-//! - OS keychain storage for refresh secrets (lives in [`crate::refresh_vault`]).
+//! - OS keychain storage for refresh secrets (lives in [`crate::api::refresh_vault`]).
 
 #![forbid(unsafe_code)]
 
