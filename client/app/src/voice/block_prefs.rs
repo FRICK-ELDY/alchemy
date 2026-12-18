@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use crate::voice_control::{SilenceReason, VoiceControl};
+use super::control::{SilenceReason, VoiceControl};
 
 /// Upper bound of blocked peers remembered per account (matches room peer scale).
 pub const MAX_BLOCKED_PER_ACCOUNT: usize = 256;

@@ -1,12 +1,12 @@
 //! Voice report dialog (x0154): picker → details → confirm → sending / failed / done.
 //!
-//! Paints [`crate::voice_report::ReportView`] (pulled from `ReportFlow`; the UI keeps no state of
+//! Paints [`crate::voice::report::ReportView`] (pulled from `ReportFlow`; the UI keeps no state of
 //! its own). The only Send hit exists on the Confirm step and on a retryable failure, so an
 //! unconfirmed report can never be submitted by a stray click. Everything stays inside the fixed
 //! page body (clipped), including on the 960x540 Dash canvas.
 
 use super::*;
-use crate::voice_report::{
+use crate::voice::report::{
     clock, frames_secs, short, ClipSource, FrozenView, Reason, ReportView, StepView,
 };
 
@@ -21,7 +21,7 @@ const REASON_IDS: [WidgetId; 4] = [
     WidgetId::ReportReason3,
 ];
 
-const PICK_IDS: [WidgetId; crate::voice_report::PICK_ROWS] = [
+const PICK_IDS: [WidgetId; crate::voice::report::PICK_ROWS] = [
     WidgetId::ReportPick0,
     WidgetId::ReportPick1,
     WidgetId::ReportPick2,
@@ -582,7 +582,7 @@ fn done_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice_report::{Avail, RecentRow, ReportEntry, ReportSnapshot, Target};
+    use crate::voice::report::{Avail, RecentRow, ReportEntry, ReportSnapshot, Target};
 
     fn target() -> Target {
         Target {
@@ -776,7 +776,7 @@ mod tests {
     fn picker_pages_only_offer_the_directions_that_exist() {
         let mut v = view_with(StepView::Pick);
         v.target = None;
-        v.rows = (0..crate::voice_report::PICK_ROWS)
+        v.rows = (0..crate::voice::report::PICK_ROWS)
             .map(|i| RecentRow {
                 room_id: "room-a".into(),
                 sub: format!("sub-{i}"),
@@ -895,7 +895,7 @@ mod tests {
                 v.target = None;
                 v.pages = 3;
                 v.page = 1;
-                v.rows = (0..crate::voice_report::PICK_ROWS)
+                v.rows = (0..crate::voice::report::PICK_ROWS)
                     .map(|i| RecentRow {
                         room_id: "room-a".into(),
                         sub: format!("sub-{i}"),

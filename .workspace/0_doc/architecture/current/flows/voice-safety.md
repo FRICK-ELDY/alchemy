@@ -23,7 +23,7 @@ flowchart TB
         jit["audio-core<br/>jitter · shield · mixer · limiter"]:::rust
         spk["audio-io<br/>スピーカー"]:::rust
         ring["voice-clip<br/>RAM 60 秒リング"]:::rust
-        flow["app/voice_report*.rs<br/>ReportFlow（2 段階確認）+ HTTP"]:::rust
+        flow["app/voice/report*.rs<br/>ReportFlow（2 段階確認）+ HTTP"]:::rust
     end
 
     subgraph worldSide["world-server"]
@@ -49,7 +49,7 @@ flowchart TB
 | 経路 | 方向 | 内容 | 出典 |
 |:---|:---|:---|:---|
 | 音声ストリーム | client ↔ zenohd ↔ client | `…/audio/{sender_sub}`（Room 鍵 AEAD・送信者の Ed25519 署名）。`session_pub` は Presence から得る | `voice-bus` · `audio_wire.rs` |
-| 通報アップロード | client → world（HTTPS） | `VoiceReportClip`（音声なし通報は空本文）。Bearer は auth JWT | `app/src/voice_report_api.rs` · `voice_report_controller.ex` |
+| 通報アップロード | client → world（HTTPS） | `VoiceReportClip`（音声なし通報は空本文）。Bearer は auth JWT | `app/src/voice/report_api.rs` · `voice_report_controller.ex` |
 | 通報の検証 | world 内（Port + OTP） | Port が境界検査と digest を作り、OTP が `ConnectionAuditLog` との帰属照合と `:crypto` Ed25519 検証を行う | `voice_report_intake` · `voice_report_verifier.ex` |
 | 通報の保管 | world → 私有ストア | 検証後に `voice_reports/<uuid>.bin` として保管。公開 CAS（assets-server）とは別系統で、HTTP の読出口は無い | `clip_store.ex` |
 | 接続メタデータ | world 内 | Room Token 発行ごとに、帰属項目と詳細項目（IP・port・証明書指紋・レーティング）を監査ログへ保存する。通常の参照と通報の検証は帰属項目だけを読む。音声・チャット本文は載らない | `audit/connection_audit_log.ex` |

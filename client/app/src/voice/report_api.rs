@@ -38,7 +38,7 @@ pub struct ReportRequest<'a> {
     pub access_token: &'a str,
     pub room_id: &'a str,
     pub target_sub: &'a str,
-    /// Wire reason string (see `crate::voice_report::Reason::wire`).
+    /// Wire reason string (see `crate::voice::report::Reason::wire`).
     pub reason: &'a str,
     /// Client-chosen idempotency key (8-64 chars `[A-Za-z0-9_.-]`).
     pub request_id: &'a str,

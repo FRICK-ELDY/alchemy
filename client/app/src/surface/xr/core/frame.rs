@@ -496,7 +496,7 @@ impl XrFrameCore {
         // right button is reserved for PTT and does not open the context radial. Edge-trigger
         // so switching into Hold while context is already down cannot start send without a
         // fresh press. Left held / panic chord suppress PTT (Safe Mode territory).
-        let hold_talk = shared.voice.control.talk_mode() == crate::voice_control::TalkMode::Hold;
+        let hold_talk = shared.voice.control.talk_mode() == crate::voice::control::TalkMode::Hold;
         if hold_talk {
             if ctx_l || safe_mode_chord {
                 shared.voice.control.release_ptt();

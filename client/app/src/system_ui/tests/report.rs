@@ -17,7 +17,7 @@ fn ui_with_report_modal() -> SystemUi {
     let ring = std::sync::Arc::new(Mutex::new(alchemy_voice_clip::VoiceClipRingBuffer::new(
         alchemy_voice_clip::VoiceClipConfig::default(),
     )));
-    let flow = crate::voice_report::ReportFlow::new(ring);
+    let flow = crate::voice::report::ReportFlow::new(ring);
     let now = std::time::Instant::now();
     flow.open(None, now);
     ui.state.report = flow.snapshot("http://w", now);

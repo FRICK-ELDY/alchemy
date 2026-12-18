@@ -44,7 +44,7 @@ flowchart LR
     world["world-server<br/>canonical_manifest 等"]
     vbus["client/voice-bus · voice-clip"]
     appInt["client/app<br/>intent_session · spatial_lens"]
-    appRep["client/app<br/>voice_report · voice_report_api · room"]
+    appRep["client/app<br/>voice/report · voice/report_api · room"]
     vprobe["client/voice-e2e-probe"]
     appCr["client/app<br/>content_rating"]
     wmod["world-server<br/>moderation（通報 intake Port）"]

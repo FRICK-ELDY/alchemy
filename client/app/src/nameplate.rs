@@ -16,7 +16,7 @@ use glam::{Mat4, Quat, Vec3};
 use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::system_ui::voice_ui::short_sub;
 use crate::system_ui::{Color, Rect};
-use crate::voice_control::VoiceControl;
+use crate::voice::control::VoiceControl;
 
 /// Canvas for one nameplate board (independent of Dash).
 pub const NP_CANVAS_W: f32 = 320.0;
@@ -419,7 +419,7 @@ impl NameplateCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice_control::SilenceReason;
+    use crate::voice::control::SilenceReason;
 
     #[test]
     fn default_provider_paints_label_and_markers() {

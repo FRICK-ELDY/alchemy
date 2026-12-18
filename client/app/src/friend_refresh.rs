@@ -1,7 +1,7 @@
 //! Background refresh of the friend cache while a room is joined (x0152).
 //!
 //! Guarantees:
-//! - One thread per voice generation: it stops when the [`crate::voice_control::VoiceControl`]
+//! - One thread per voice generation: it stops when the [`crate::voice::control::VoiceControl`]
 //!   lifecycle moves on (Leave / sign-out / a newer room bus), so it never outlives its room
 //!   (a thread started after a racing Leave stops at the next room's bus start and, with no peers
 //!   or no token, does nothing in between).

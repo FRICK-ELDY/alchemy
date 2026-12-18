@@ -23,7 +23,7 @@
 use std::time::Instant;
 
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
-use crate::voice_control::VoiceControl;
+use crate::voice::control::VoiceControl;
 
 /// Avatar opacity (`0.0..=1.0`) for a peer already resolved to `sub` (if any).
 ///
@@ -132,7 +132,7 @@ impl SharedState {
 mod tests {
     use super::*;
     use crate::friend_cache::MAX_AGE;
-    use crate::voice_control::SilenceReason;
+    use crate::voice::control::SilenceReason;
     use std::time::Duration;
 
     fn befriend(c: &VoiceControl, sub: &str, now: Instant) {

@@ -558,7 +558,7 @@ pub struct DashState {
     /// Chrome mic-mode dropdown open (Mute / Normal selectable; stubs gray).
     pub mic_mode_menu_open: bool,
     /// Report dialog + Settings entry snapshot, pulled from `ReportFlow` (x0154; per surface).
-    pub report: crate::voice_report::ReportSnapshot,
+    pub report: crate::voice::report::ReportSnapshot,
     /// Settings left-pane category (local per surface; not mirrored Desktop↔XR).
     pub settings_category: SettingsCategory,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.

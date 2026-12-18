@@ -459,7 +459,7 @@ mod eye_display_tests {
     }
 
     /// Wiring (x0151): Leave stops the voice threads and frees the report ring
-    /// (`VoiceRuntime::on_room_left` behavior is covered in `voice_control` / `bus::audio`).
+    /// (`VoiceRuntime::on_room_left` behavior is covered in `voice::control` / `bus::audio`).
     #[test]
     fn leave_room_local_ends_voice() {
         let src = include_str!("shared_state.rs");

@@ -86,7 +86,7 @@ fn paint_settings_voice(
         SETTINGS_VOICE_SECTION_LABEL_H, SETTINGS_VOICE_TITLE_H, SETTINGS_VOICE_TOGGLE_H,
     };
     use crate::system_ui::voice_ui::MAX_SETTINGS_DEVICE_ROWS;
-    use crate::voice_control::TalkMode;
+    use crate::voice::control::TalkMode;
 
     let v = &state.voice;
     let mut y = y0;
@@ -912,7 +912,7 @@ fn paint_settings_safety(
     let safety_hint = match &entry.draft {
         Some((who, secs)) => format!(
             "Kept audio of {who}: {} left (memory only).",
-            crate::voice_report::clock(*secs)
+            crate::voice::report::clock(*secs)
         ),
         None if can_report => {
             "Works after leaving a room, with or without audio. Names only are remembered."
