@@ -413,3 +413,275 @@ fn simulation_is_bitwise_deterministic() {
         );
     }
 }
+
+#[test]
+fn first_contact_tick_applies_tangential_friction() {
+    // s-799 Phase 1: ウォームスタートの無い新規接触 1 tick 目から摩擦が立ち上がること。
+    // 1) 滑り領域（高初速・着地）
+    let mut sliding = cube([0.0, 0.5, 0.0], 0.5, 1.0);
+    sliding.delta = [2.0 * DT as f32, -0.5 * DT as f32, 0.0];
+    let mut w = world(&[sliding]);
+    tick(&mut w);
+    assert!(
+        !w.solver.contacts.is_empty(),
+        "cube should establish ground contact on tick 0"
+    );
+    let vx_after = w.solver.cols.v[0].x;
+    assert!(
+        vx_after < 1.9,
+        "first contact tick must decelerate tangential velocity (was 2.0, got {vx_after})"
+    );
+
+    // 2) stick 領域（低初速・球 1 点接触）: Phase 1 ベースライン（純ペナルティ相当）でも
+    //    非ゼロの摩擦が効き、初速から明確に減速すること。
+    let mut stick_ball = ball([0.0, 0.5, 0.0], 0.5, 1.0);
+    stick_ball.delta = [0.05 * DT as f32, 0.0, 0.0];
+    let mut ws = world(&[stick_ball]);
+    tick(&mut ws);
+    let slip_after = ws.solver.cols.v[0].x + ws.solver.cols.w[0].z * 0.5;
+    assert!(
+        slip_after.abs() < 0.04,
+        "stick-regime first tick should reduce contact slip below 0.04 (was 0.05, got {slip_after}, vx={}, wz={})",
+        ws.solver.cols.v[0].x,
+        ws.solver.cols.w[0].z
+    );
+}
+
+#[test]
+fn oblique_sphere_impact_gains_spin_on_first_contact_tick() {
+    // s-799 Phase 1: 空中から斜め落下した球が、地面に初めて接触した 1 tick 目でスピンを得ること。
+    // tick 0 は空中（非接触・無回転）、tick 1 で地面に衝突する初期高さに置く。
+    let mut s = ball([0.0, 0.58, 0.0], 0.5, 1.0);
+    s.delta = [3.0 * DT as f32, -3.0 * DT as f32, 0.0];
+    let mut w = world(&[s]);
+
+    let mut impact_tick = None;
+    for t in 0..10 {
+        tick(&mut w);
+        if !w.solver.contacts.is_empty() {
+            impact_tick = Some(t);
+            break;
+        }
+        assert!(
+            w.solver.cols.w[0].length() < 1e-6,
+            "airborne sphere should not spin before impact (tick {t})"
+        );
+    }
+    let t = impact_tick.expect("sphere should impact ground within 10 ticks");
+    assert!(
+        t >= 1,
+        "sphere should spend at least 1 tick airborne before impact"
+    );
+    let vx = w.solver.cols.v[0].x;
+    let wz = w.solver.cols.w[0].z;
+    assert!(
+        wz < -1.0,
+        "first contact tick ({t}) must impart forward rolling spin (wz < -1.0), got wz={wz}, vx={vx}"
+    );
+    assert!(
+        vx < 2.8,
+        "first contact tick ({t}) must decelerate tangential velocity, got vx={vx}, wz={wz}"
+    );
+}
+
+#[test]
+fn friction_cone_is_isotropic_between_axis_and_diagonal() {
+    // s-799 Phase 1: 2D 等方クーロン円錐により、0° と 45° の滑走減速・移動距離が一致すること。
+    let speed = 6.0_f32;
+    let diag = speed * std::f32::consts::FRAC_1_SQRT_2;
+
+    let mut s_axis = ball([0.0, 0.5, 0.0], 0.5, 1.0);
+    s_axis.delta = [speed * DT as f32, 0.0, 0.0];
+    let mut w_axis = world(&[s_axis]);
+
+    let mut s_diag = ball([0.0, 0.5, 0.0], 0.5, 1.0);
+    s_diag.delta = [diag * DT as f32, 0.0, diag * DT as f32];
+    let mut w_diag = world(&[s_diag]);
+
+    // 1 tick 目（滑り領域）と 20 tick 後の両方で等方性を確認する。
+    tick(&mut w_axis);
+    tick(&mut w_diag);
+    let v1_axis = Vec3::new(w_axis.solver.cols.v[0].x, 0.0, w_axis.solver.cols.v[0].z).length();
+    let v1_diag = Vec3::new(w_diag.solver.cols.v[0].x, 0.0, w_diag.solver.cols.v[0].z).length();
+    assert!(
+        (v1_axis - v1_diag).abs() < 1e-3,
+        "tick 0 friction must be isotropic: axis={v1_axis}, diag={v1_diag}"
+    );
+
+    run(&mut w_axis, 19);
+    run(&mut w_diag, 19);
+    let p_axis = Vec3::new(pos(&w_axis, 0).x, 0.0, pos(&w_axis, 0).z).length();
+    let p_diag = Vec3::new(pos(&w_diag, 0).x, 0.0, pos(&w_diag, 0).z).length();
+    assert!(
+        (p_axis - p_diag).abs() < 1e-3,
+        "20-tick travel must be isotropic: axis={p_axis}, diag={p_diag}"
+    );
+}
+
+#[test]
+fn feature_transition_preserves_friction_without_zero_drop() {
+    // s-799 Phase 1: 既存の接地 feature から別 tick で完全に新しい feature 群へ切り替わった直後でも、
+    // `solve_body` 自身がその tick のうちに接線速度を減速させること（旧実装は λ_n = 0 で減速 0 になる）。
+    let mut b = tilted(cube([0.0, 0.9, 0.0], 0.5, 1.0), [0.0, 0.0, 1.0], 0.55);
+    b.delta = [4.0 * DT as f32, -3.0 * DT as f32, 0.0];
+    let mut w = world(&[b]);
+
+    let mut prev_features: HashSet<u32> = HashSet::new();
+    let mut seen_features: HashSet<u32> = HashSet::new();
+    let mut transition_checked = false;
+    for t in 0..120 {
+        let vx_before = w.solver.cols.v.first().map_or(4.0, |v| v.x);
+        tick(&mut w);
+        let vx_after = w.solver.cols.v[0].x;
+        let curr_features: HashSet<u32> = w
+            .solver
+            .contacts
+            .iter()
+            .filter(|c| c.lambda_n < -1e-4)
+            .map(|c| c.feature)
+            .collect();
+        // すでに別 feature で接地した履歴があり、この tick の有効接触がすべて前 tick に無かった
+        // （ウォームスタートが存在しない）新規 feature のみで構成されている瞬間を検証する。
+        let all_unwarmed_new = !curr_features.is_empty()
+            && !seen_features.is_empty()
+            && curr_features.iter().all(|f| !prev_features.contains(f))
+            && curr_features.iter().any(|f| !seen_features.contains(f));
+        if all_unwarmed_new && vx_before > 0.2 {
+            let dvx = vx_before - vx_after;
+            assert!(
+                dvx > 1e-2,
+                "tick {t}: unwarmed new-feature contact failed to decelerate in solve_body (vx_before={vx_before}, vx_after={vx_after}, curr={curr_features:?})"
+            );
+            transition_checked = true;
+            break;
+        }
+        seen_features.extend(curr_features.iter().copied());
+        prev_features = curr_features;
+    }
+    assert!(
+        transition_checked,
+        "rolling tilted box should hit a tick with only unwarmed new corner features (seen={seen_features:?})"
+    );
+}
+
+#[test]
+fn high_speed_oblique_impact_stays_finite_and_bounded() {
+    // s-799 Phase 1: 高速斜め衝突する傾いた箱・球が発散せず地面上に収まること。
+    let mut b = tilted(cube([0.0, 3.0, 0.0], 0.5, 1.0), [0.0, 0.0, 1.0], 0.5);
+    b.delta = [10.0 * DT as f32, -8.0 * DT as f32, 5.0 * DT as f32];
+    let mut s = ball([5.0, 3.0, 0.0], 0.5, 1.0);
+    s.delta = [-10.0 * DT as f32, -10.0 * DT as f32, -6.0 * DT as f32];
+    let mut w = world(&[b, s]);
+
+    for t in 0..240 {
+        tick(&mut w);
+        for row in 0..2u32 {
+            let p = pos(&w, row);
+            assert!(p.is_finite(), "tick {t} row {row} non-finite pos={p:?}");
+            assert!(
+                p.y > 0.2 && p.y < 10.0 && p.x.abs() < 60.0 && p.z.abs() < 60.0,
+                "tick {t} row {row} exploded out of range: pos={p:?}"
+            );
+        }
+    }
+    assert!(
+        pos(&w, 0).y < 0.7 && pos(&w, 1).y < 0.7,
+        "both bodies should settle near ground, box_y={}, sphere_y={}",
+        pos(&w, 0).y,
+        pos(&w, 1).y
+    );
+}
+
+#[test]
+fn project_friction_cone_handles_bounds_and_non_finite_inputs() {
+    use super::solve::project_friction_cone;
+
+    // 非正・非有限の bound および非有限の ft は fail-closed で 0・非 stick。
+    assert_eq!(
+        project_friction_cone([1.0, 0.0], 0.0),
+        ([0.0, 0.0], 0.0, false)
+    );
+    assert_eq!(
+        project_friction_cone([1.0, 0.0], -2.0),
+        ([0.0, 0.0], 0.0, false)
+    );
+    assert_eq!(
+        project_friction_cone([1.0, 0.0], f32::NAN),
+        ([0.0, 0.0], 0.0, false)
+    );
+    assert_eq!(
+        project_friction_cone([1.0, 0.0], f32::INFINITY),
+        ([0.0, 0.0], 0.0, false)
+    );
+    assert_eq!(
+        project_friction_cone([f32::NAN, 0.0], 5.0),
+        ([0.0, 0.0], 0.0, false)
+    );
+    assert_eq!(
+        project_friction_cone([f32::INFINITY, 0.0], 5.0),
+        ([0.0, 0.0], 0.0, false)
+    );
+
+    // 厳密内側（stick = true）と境界上（stick = false）。
+    assert_eq!(
+        project_friction_cone([3.0, 3.9], 5.0),
+        ([3.0, 3.9], 1.0, true)
+    );
+    assert_eq!(
+        project_friction_cone([3.0, 4.0], 5.0),
+        ([3.0, 4.0], 1.0, false)
+    );
+
+    // 外側は 2D 円錐へ射影され、scale = bound / norm。
+    let (f, scale, stick) = project_friction_cone([6.0, 8.0], 5.0);
+    assert!(!stick);
+    assert!((scale - 0.5).abs() < 1e-6);
+    assert!((f[0] - 3.0).abs() < 1e-6 && (f[1] - 4.0).abs() < 1e-6);
+
+    // 二乗がアンダーフローする極小値でも hypot フォールバックで正しくクランプされる。
+    let (f_tiny, scale_tiny, stick_tiny) = project_friction_cone([1e-20, 0.0], 1e-25);
+    assert!(!stick_tiny);
+    assert!((scale_tiny - 1e-5).abs() < 1e-7);
+    assert!((f_tiny[0] - 1e-25).abs() < 1e-30);
+}
+
+#[test]
+fn kt_only_grows_while_sticking_and_decays_while_sliding() {
+    use super::solver::{PENALTY_DECAY, PENALTY_INIT_SCALE};
+
+    // 1) 高速滑走中は stick にならず k_t が k0 のまま成長しないこと（k_n とは独立）。
+    let mut fast = ball([0.0, 0.5, 0.0], 0.5, 1.0);
+    fast.delta = [8.0 * DT as f32, 0.0, 0.0];
+    let mut wf = world(&[fast]);
+    let k0 = PENALTY_INIT_SCALE / ((DT as f32) * (DT as f32));
+    for t in 0..5 {
+        tick(&mut wf);
+        let c = wf.solver.contacts.first().expect("ground contact");
+        assert!(
+            (c.k_t - k0).abs() < 1e-2,
+            "tick {t}: sliding contact must not grow k_t (k0={k0}, k_t={}, k_n={})",
+            c.k_t,
+            c.k_n
+        );
+    }
+
+    // 2) stick 中に育った k_t は、次 tick の滑り移行で PENALTY_DECAY に従って減衰すること。
+    let mut slow = ball([0.0, 0.5, 0.0], 0.5, 1.0);
+    slow.delta = [0.05 * DT as f32, 0.0, 0.0];
+    let mut ws = world(&[slow]);
+    tick(&mut ws);
+    let kt_grown = ws.solver.contacts.first().expect("ground contact").k_t;
+    assert!(
+        kt_grown > k0,
+        "sticking contact should grow k_t above k0 (k0={k0}, kt_grown={kt_grown})"
+    );
+    // 強制的に高速滑り速度を与えて次 tick を回すと、stick 外のため k_t は成長せず γ 減衰する。
+    ws.solver.cols.v[0].x = 8.0;
+    tick(&mut ws);
+    let kt_decayed = ws.solver.contacts.first().expect("ground contact").k_t;
+    let expected = (kt_grown * PENALTY_DECAY).max(k0);
+    assert!(
+        (kt_decayed - expected).abs() < 1e-1,
+        "sliding tick should decay warm k_t by PENALTY_DECAY (expected={expected}, got={kt_decayed})"
+    );
+}
