@@ -1,10 +1,12 @@
-//! RigidSolver — Ring 2 Step 2 rigid-body boundary + Phase A Rapier bridge (x00e9 / s-787 / s-790).
+//! RigidSolver — Ring 2 Step 2 rigid-body boundary (x00e9 / s-787 / s-790).
 //!
 //! Guarantees: object-safe [`RigidSolver`] trait + [`NoopRigidSolver`];
 //! unified [`COMP_RIGID_BODY`] (`1 << 3`, re-exported from [`crate::sim_arena::COMP_RIGID_BODY`]);
-//! optional `rapier` feature provides `RapierRigidSolver` with all `rapier3d` types kept private.
-//! Non-guarantees: Phase B AVBD solver replacement; Scale / CCU KPI; replacing [`crate::xpbd`]
-//! for non-`RigidBody` legacy rows.
+//! [`AvbdRigidSolver`] (s-790 Phase B, pure `glam`, always compiled) implements the same trait;
+//! optional `rapier` feature provides `RapierRigidSolver` (Phase A bridge) with all `rapier3d`
+//! types kept private.
+//! Non-guarantees: host-server wiring of [`AvbdRigidSolver`] (PR 2); Scale / CCU KPI; replacing
+//! [`crate::xpbd`] for non-`RigidBody` legacy rows.
 //!
 //! # Ring 2 placement
 //!
@@ -16,10 +18,12 @@
 
 #![forbid(unsafe_code)]
 
+mod avbd;
 #[cfg(feature = "rapier")]
 mod rapier;
 mod solver;
 
+pub use avbd::AvbdRigidSolver;
 #[cfg(feature = "rapier")]
 pub use rapier::RapierRigidSolver;
 pub use solver::{step2_rigid, NoopRigidSolver, RigidSolver, COMP_RIGID_BODY};
@@ -44,6 +48,12 @@ mod tests {
     #[test]
     fn dyn_rigid_solver_accepts_noop() {
         let mut boxed: Box<dyn RigidSolver> = Box::new(NoopRigidSolver);
+        step2_rigid(boxed.as_mut(), 0.016);
+    }
+
+    #[test]
+    fn avbd_solver_is_usable_as_dyn_rigid_solver() {
+        let mut boxed: Box<dyn RigidSolver> = Box::new(AvbdRigidSolver::new());
         step2_rigid(boxed.as_mut(), 0.016);
     }
 }
