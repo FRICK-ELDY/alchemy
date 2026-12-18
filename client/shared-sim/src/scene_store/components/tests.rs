@@ -26,6 +26,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::UiImage,
         ComponentKind::UiText,
         ComponentKind::UiButton,
+        ComponentKind::RigidBody,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -57,7 +58,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(17), None);
+    assert_eq!(ComponentKind::from_u16(18), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -78,6 +79,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::UiImage,
         ComponentKind::UiText,
         ComponentKind::UiButton,
+        ComponentKind::RigidBody,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -110,6 +112,14 @@ fn w1_mesh_renderer_owns_mesh_render_summary_bits() {
     assert_eq!(
         ComponentKind::SphereCollider.arena_summary_bit(),
         Some(crate::sim_arena::COMP_COLLIDER)
+    );
+    assert_eq!(
+        ComponentKind::RigidBody.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_RIGID_BODY)
+    );
+    assert_eq!(
+        ComponentSpec::lookup(ComponentKind::RigidBody).arena_summary_bit,
+        Some(crate::sim_arena::COMP_RIGID_BODY)
     );
     assert_eq!(
         ComponentSpec::lookup(ComponentKind::MeshRenderer).arena_summary_bit,
@@ -173,7 +183,11 @@ fn category_lists_kinds_including_legacy() {
         .collect();
     assert_eq!(
         physics,
-        vec![ComponentKind::BoxCollider, ComponentKind::SphereCollider]
+        vec![
+            ComponentKind::BoxCollider,
+            ComponentKind::SphereCollider,
+            ComponentKind::RigidBody,
+        ]
     );
     assert_eq!(
         component_specs_in_category(ComponentCategory::Interaction)[0].kind,
@@ -229,6 +243,10 @@ fn category_paths_are_non_empty_and_aligned_with_legacy_category() {
     assert_eq!(
         SPHERE_COLLIDER_COMPONENT_SPEC.category_path,
         &["Physics", "Colliders"]
+    );
+    assert_eq!(
+        RIGID_BODY_COMPONENT_SPEC.category_path,
+        &["Physics", "Dynamics"]
     );
     assert_eq!(GRABBABLE_COMPONENT_SPEC.category_path, &["Interaction"]);
     assert_eq!(OBJECT_ROOT_COMPONENT_SPEC.category_path, &["Data"]);
@@ -330,6 +348,8 @@ fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
         edit_field_id::SPHERE_MESH_RADIUS,
         edit_field_id::SPHERE_MESH_SEGMENTS,
         edit_field_id::SPHERE_COLLIDER_RADIUS,
+        edit_field_id::RIGID_BODY_MOTION_TYPE,
+        edit_field_id::RIGID_BODY_MASS,
     ];
     for id in ids {
         let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
@@ -463,6 +483,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::UiImage, ComponentRole::Ui),
         (ComponentKind::UiText, ComponentRole::Ui),
         (ComponentKind::UiButton, ComponentRole::Ui),
+        (ComponentKind::RigidBody, ComponentRole::PhysicsBody),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -712,6 +733,15 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
     assert_eq!(colliders.components[0].kind, ComponentKind::BoxCollider);
     assert_eq!(colliders.components[1].kind, ComponentKind::SphereCollider);
 
+    let physics = category_path_children(&["Physics"]);
+    assert_eq!(physics.subcategories, vec!["Colliders", "Dynamics"]);
+    assert!(physics.components.is_empty());
+
+    let dynamics = category_path_children(&["Physics", "Dynamics"]);
+    assert!(dynamics.subcategories.is_empty());
+    assert_eq!(dynamics.components.len(), 1);
+    assert_eq!(dynamics.components[0].kind, ComponentKind::RigidBody);
+
     // Unknown prefix & empty-segment prefix fail closed to empty.
     assert!(category_path_children(&["NoSuchCategory"]).is_empty());
     assert!(category_path_children(&[""]).is_empty());
@@ -862,4 +892,93 @@ fn category_path_children_from_handles_mixed_level_ordering_empty_guards_and_cap
     let over = category_path_children_from(&overflow_refs, &[]);
     assert_eq!(over.subcategories.len(), 17);
     assert!(over.subcategories.len() > MAX_CATEGORY_PATH_SUBCATEGORIES);
+}
+
+#[test]
+fn s787_rigid_body_field_validation_role_and_view_helpers() {
+    assert!(ComponentRole::PhysicsBody.is_spatial_authoring());
+    assert_eq!(ComponentKind::RigidBody.as_u16(), 17);
+    assert_eq!(
+        ComponentKind::RigidBody.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_RIGID_BODY)
+    );
+    assert_eq!(
+        crate::rigid_solver::COMP_RIGID_BODY,
+        crate::sim_arena::COMP_RIGID_BODY
+    );
+
+    let motion = lookup_field_spec(edit_field_id::RIGID_BODY_MOTION_TYPE).unwrap();
+    assert_eq!(
+        (motion.default_value)(),
+        PropValue::U32(RIGID_BODY_DEFAULT_MOTION_TYPE)
+    );
+    for (v, expected) in [
+        (0u32, RigidBodyMotionType::Dynamic),
+        (1, RigidBodyMotionType::Kinematic),
+        (2, RigidBodyMotionType::Static),
+    ] {
+        assert_eq!(RigidBodyMotionType::from_u32(v), Some(expected));
+        assert_eq!(expected.as_u32(), v);
+        assert_eq!(
+            motion.decode_and_validate(&encode_flags(v)),
+            Some(PropValue::U32(v))
+        );
+    }
+    assert_eq!(RigidBodyMotionType::from_u32(3), None);
+    assert!(motion.decode_and_validate(&encode_flags(3)).is_none());
+    assert!(motion
+        .decode_and_validate(&encode_flags(u32::MAX))
+        .is_none());
+    assert!(motion.decode_and_validate(&[0u8; 2]).is_none());
+
+    let mass = lookup_field_spec(edit_field_id::RIGID_BODY_MASS).unwrap();
+    assert_eq!(
+        (mass.default_value)(),
+        PropValue::F32(RIGID_BODY_DEFAULT_MASS)
+    );
+    assert_eq!(
+        mass.decode_and_validate(&encode_f32(2.5)),
+        Some(PropValue::F32(2.5))
+    );
+    for bad in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            mass.decode_and_validate(&encode_f32(bad)).is_none(),
+            "expected mass {bad} to fail closed"
+        );
+    }
+    assert!(mass.decode_and_validate(&[0u8; 3]).is_none());
+
+    let dyn_view = RigidBodyView {
+        motion_type: RigidBodyMotionType::Dynamic,
+        mass: 4.0,
+    };
+    assert!(dyn_view.is_valid());
+    assert!(dyn_view.is_dynamic());
+    assert!((dyn_view.inv_mass() - 0.25).abs() < 1e-12);
+
+    let kin_view = RigidBodyView {
+        motion_type: RigidBodyMotionType::Kinematic,
+        mass: 4.0,
+    };
+    assert!(kin_view.is_valid());
+    assert!(!kin_view.is_dynamic());
+    assert_eq!(kin_view.inv_mass(), 0.0);
+
+    let static_view = RigidBodyView {
+        motion_type: RigidBodyMotionType::Static,
+        mass: 4.0,
+    };
+    assert!(static_view.is_valid());
+    assert!(!static_view.is_dynamic());
+    assert_eq!(static_view.inv_mass(), 0.0);
+
+    for bad_mass in [0.0_f32, -2.0, f32::NAN, f32::INFINITY] {
+        let bad = RigidBodyView {
+            motion_type: RigidBodyMotionType::Dynamic,
+            mass: bad_mass,
+        };
+        assert!(!bad.is_valid());
+        assert!(!bad.is_dynamic());
+        assert_eq!(bad.inv_mass(), 0.0);
+    }
 }

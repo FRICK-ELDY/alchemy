@@ -14,7 +14,9 @@ use super::assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, SPHERE_MES
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::GRABBABLE_COMPONENT_SPEC;
 use super::node_fields::NODE_FIELD_SPECS;
-use super::physics::{BOX_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC};
+use super::physics::{
+    BOX_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC,
+};
 use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
@@ -148,6 +150,8 @@ define_component_registry! {
     UiText = 15 => UI_TEXT_COMPONENT_SPEC,
     /// Interactive hover/press button emitting `UI_BUTTON_PULSE` under a `UiCanvas`.
     UiButton = 16 => UI_BUTTON_COMPONENT_SPEC,
+    /// Physics dynamics body (`MotionType` + `Mass`; Ring 2 `COMP_RIGID_BODY` · s-787).
+    RigidBody = 17 => RIGID_BODY_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

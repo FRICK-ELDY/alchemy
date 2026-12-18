@@ -2477,3 +2477,142 @@ fn utf8_text_and_node_name_one_click_focus_transitions_and_reclick_retention() {
         })
     ));
 }
+
+/// s-787: without modifying any `spatial_lens` UI production code, `RigidBody` automatically
+/// surfaces under `Physics > Dynamics` in the hierarchical Attach browser, emits
+/// `InspectorAction::AttachComponent { kind: RigidBody }` on click, and exposes editable
+/// `MotionType` (enum) and `Mass` (positive f32) rows in the Inspector.
+#[test]
+fn s787_rigid_body_works_in_attach_browser_and_inspector_without_ui_changes() {
+    use crate::system_ui::paint::AdaptedLayout;
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        category_path_children, ComponentKind, ComponentSpec, CrdtOp, OpTimestamp,
+    };
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(10, None));
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 101,
+            owner: 10,
+            kind: ComponentKind::RigidBody,
+        })
+        .is_success());
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    // 1) Attach browser surfaces Dynamics under Physics and RigidBody under Physics > Dynamics.
+    let physics = category_path_children(&["Physics"]);
+    assert_eq!(physics.subcategories, vec!["Colliders", "Dynamics"]);
+    let dynamics = category_path_children(&["Physics", "Dynamics"]);
+    assert!(dynamics
+        .components
+        .iter()
+        .any(|s| s.kind == ComponentKind::RigidBody));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        hierarchy_root_open: true,
+        attach_menu_open: true,
+        attach_browser_path: vec!["Physics", "Dynamics"],
+        ..Default::default()
+    };
+    let mut attach_layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut attach_layout, &mut state, &frame, &pending, &epoch);
+    let rb_attach_binding = attach_kind_binding(ComponentKind::RigidBody.as_u16());
+    assert!(
+        attach_layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == rb_attach_binding),
+        "Physics > Dynamics must render RigidBody attach button"
+    );
+
+    // Clicking the RigidBody attach button emits AttachComponent for RigidBody.
+    let (consumed, act) =
+        state.handle_click_with_frame(rb_attach_binding, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert!(matches!(
+        act,
+        Some(InspectorAction::AttachComponent {
+            entity_id: 10,
+            kind: ComponentKind::RigidBody,
+            ..
+        })
+    ));
+
+    // 2) Inspector renders RigidBody header, MotionType enum row, and Mass row with no UI changes.
+    state.attach_menu_open = false;
+    state.attach_browser_path.clear();
+    let mut insp_layout = AdaptedLayout::default();
+    let _ = build_lens_view(&mut insp_layout, &mut state, &frame, &pending, &epoch);
+    let labels: Vec<&str> = insp_layout
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .collect();
+    assert!(
+        labels.iter().any(|t| t.contains("RigidBody")),
+        "Inspector must display RigidBody header; got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("MotionType")),
+        "Inspector must display MotionType enum field; got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("Mass")),
+        "Inspector must display Mass field; got {labels:?}"
+    );
+
+    // 3) Clicking MotionType cycles 0 (Dynamic) -> 1 (Kinematic) via SetComponentField.
+    let rb_spec = ComponentSpec::lookup(ComponentKind::RigidBody);
+    let motion_fi = rb_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::RIGID_BODY_MOTION_TYPE)
+        .expect("RigidBody.MotionType") as u16;
+    let (consumed, motion_act) = state.handle_click_with_frame(
+        comp_field_binding(0, motion_fi, COMP_FIELD_SUB_PRIMARY),
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed);
+    assert_eq!(
+        motion_act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::RIGID_BODY_MOTION_TYPE,
+            value: PropValue::U32(1),
+        })
+    );
+
+    // 4) Dragging Mass (F32Positive) commits SetComponentField without any UI changes.
+    let mass_fi = rb_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::RIGID_BODY_MASS)
+        .expect("RigidBody.Mass") as u16;
+    let mass_binding = comp_field_binding(0, mass_fi, COMP_FIELD_SUB_PRIMARY);
+    let base_mass = state
+        .scalar_value_for_binding(mass_binding, &frame, &pending, &epoch)
+        .expect("Mass F32Positive row must support scalar drag");
+    assert!((base_mass - 1.0).abs() < 1e-6);
+    assert!(state.apply_scalar_drag_for_binding(mass_binding, &frame, base_mass, 0.0, 15.0));
+    let mass_act = state.finish_scalar_drag(&epoch);
+    assert_eq!(
+        mass_act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::RIGID_BODY_MASS,
+            value: PropValue::F32(2.5),
+        })
+    );
+}

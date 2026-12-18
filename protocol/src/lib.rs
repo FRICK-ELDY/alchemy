@@ -99,11 +99,11 @@ pub use edit_field::{
     encode_ui_text, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_component_ref,
     hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_logic_field_id,
     is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
-    is_procedural_sphere_field_id, is_rot_field_id, is_scale_field_id, is_transform_field_id,
-    is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id, pos_field_axis,
-    scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS,
-    MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH,
-    UNSET_FIELD_HASH_DOMAIN,
+    is_procedural_sphere_field_id, is_rigid_body_field_id, is_rot_field_id, is_scale_field_id,
+    is_transform_field_id, is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id,
+    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
+    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
+    MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -367,6 +367,12 @@ pub mod edit_field_id {
     /// UiButton monotonic trigger pulse counter (`u32` LE; incremented on laser click).
     pub const UI_BUTTON_PULSE: u32 = 1602;
 
+    // --- RigidBody (ComponentKind = 17 → band 1700..=1799; s-787) ---
+    /// RigidBody motion type (`u32` LE enum: `0 = Dynamic`, `1 = Kinematic`, `2 = Static`; default `0`).
+    pub const RIGID_BODY_MOTION_TYPE: u32 = 1700;
+    /// RigidBody mass in kg (`f32` LE, finite `> 0`; default `1.0`).
+    pub const RIGID_BODY_MASS: u32 = 1701;
+
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
         assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
@@ -428,6 +434,11 @@ pub mod edit_field_id {
             Some(UI_BUTTON_PRESS_COLOR)
         ));
         assert!(matches!(component_field_id(16, 2), Some(UI_BUTTON_PULSE)));
+        assert!(matches!(
+            component_field_id(17, 0),
+            Some(RIGID_BODY_MOTION_TYPE)
+        ));
+        assert!(matches!(component_field_id(17, 1), Some(RIGID_BODY_MASS)));
     };
 }
 
