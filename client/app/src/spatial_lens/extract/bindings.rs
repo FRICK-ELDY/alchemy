@@ -401,12 +401,13 @@ pub fn world_pos_xyz_for_entity(epoch: &EpochViewState, entity_id: u32) -> Optio
 pub fn world_trs_for_entities(
     epoch: &EpochViewState,
     entity_ids: &[u32],
-) -> Vec<crate::gizmo::GizmoTargetPose> {
+) -> Vec<alchemy_client_core::gizmo::GizmoTargetPose> {
     if entity_ids.is_empty() {
         return Vec::new();
     }
     let curr = epoch.snapshots.load_curr();
-    let mut slots: Vec<Option<crate::gizmo::GizmoTargetPose>> = vec![None; entity_ids.len()];
+    let mut slots: Vec<Option<alchemy_client_core::gizmo::GizmoTargetPose>> =
+        vec![None; entity_ids.len()];
     let mut remaining = entity_ids.len();
     for (idx, &eid) in curr.owner_scope.iter().enumerate() {
         if eid == 0 {
@@ -437,7 +438,7 @@ pub fn world_trs_for_entities(
         {
             continue;
         }
-        slots[pos] = Some(crate::gizmo::GizmoTargetPose {
+        slots[pos] = Some(alchemy_client_core::gizmo::GizmoTargetPose {
             entity_id: eid,
             pos: p,
             rot: q,

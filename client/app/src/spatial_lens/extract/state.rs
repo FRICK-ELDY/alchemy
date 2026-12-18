@@ -24,8 +24,8 @@ use super::super::frame_view::{
 };
 use super::super::lod::update_panel_lod;
 use crate::epoch_view::EpochViewState;
-use crate::pending_edits::PendingEditOverlay;
 use crate::system_ui::paint::{AdaptedLayout, GpuPrimSpan};
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 
 use super::bindings::*;
 use super::layout::{content_pad, row_id_for_entity};
@@ -346,11 +346,11 @@ pub struct SpatialLensState {
     /// When true, clicking Hierarchy rows toggles membership in `multi_selected` (S14).
     pub multi_select_mode: bool,
     /// Active 3D Gizmo manipulation mode (Translate / Rotate / Scale · S14).
-    pub gizmo_mode: crate::gizmo::GizmoMode,
+    pub gizmo_mode: alchemy_client_core::gizmo::GizmoMode,
     /// Active 3D Gizmo coordinate frame (World / Local · S14).
-    pub gizmo_space: crate::gizmo::GizmoSpace,
+    pub gizmo_space: alchemy_client_core::gizmo::GizmoSpace,
     /// Active 3D Gizmo & VR two-hand snap settings (S14).
-    pub gizmo_snap: crate::gizmo::SnapConfig,
+    pub gizmo_snap: alchemy_client_core::gizmo::SnapConfig,
     /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3 / S7).
     pub draft: Option<InspectorDraft>,
     /// UI-only collapsed component IDs (S3 / S7).
@@ -432,9 +432,9 @@ impl Default for SpatialLensState {
             selected_entity_id: None,
             multi_selected: Vec::new(),
             multi_select_mode: false,
-            gizmo_mode: crate::gizmo::GizmoMode::Translate,
-            gizmo_space: crate::gizmo::GizmoSpace::World,
-            gizmo_snap: crate::gizmo::SnapConfig::default(),
+            gizmo_mode: alchemy_client_core::gizmo::GizmoMode::Translate,
+            gizmo_space: alchemy_client_core::gizmo::GizmoSpace::World,
+            gizmo_snap: alchemy_client_core::gizmo::SnapConfig::default(),
             draft: None,
             collapsed_components: HashSet::new(),
             hovered_binding: 0,
@@ -1404,15 +1404,15 @@ impl SpatialLensState {
                 return (false, None);
             }
             INSPECT_ACTION_GIZMO_TRANSLATE => {
-                self.gizmo_mode = crate::gizmo::GizmoMode::Translate;
+                self.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Translate;
                 return (true, None);
             }
             INSPECT_ACTION_GIZMO_ROTATE => {
-                self.gizmo_mode = crate::gizmo::GizmoMode::Rotate;
+                self.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Rotate;
                 return (true, None);
             }
             INSPECT_ACTION_GIZMO_SCALE => {
-                self.gizmo_mode = crate::gizmo::GizmoMode::Scale;
+                self.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Scale;
                 return (true, None);
             }
             INSPECT_ACTION_GIZMO_SPACE => {

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use alchemy_shared_sim::{ComponentId, EntityId, FieldSpec, PropValue, SceneStore};
 
 use crate::epoch_view::DisplayFrame;
-use crate::pending_edits::PendingEditOverlay;
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 
 /// Wire sparse property key for node Name (`edit_field_id::NODE_NAME` · S13).
 pub const NODE_PROP_NAME: u32 = alchemy_protocol::edit_field_id::NODE_NAME;
@@ -287,7 +287,7 @@ pub fn resolve_node_active(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pending_edits::PendingEditOp;
+    use alchemy_client_core::pending_edits::PendingEditOp;
     use alchemy_shared_sim::{lookup_field_spec, ComponentKind, CrdtOp, OpTimestamp};
 
     fn ts(clock: u64) -> OpTimestamp {

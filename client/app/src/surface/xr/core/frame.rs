@@ -848,8 +848,9 @@ impl XrFrameCore {
                                         });
                                 if preview_ok {
                                     held.current_scale = next;
-                                    let min =
-                                        Duration::from_millis(crate::gizmo::GIZMO_SCRUB_PUT_MIN_MS);
+                                    let min = Duration::from_millis(
+                                        alchemy_client_core::gizmo::GIZMO_SCRUB_PUT_MIN_MS,
+                                    );
                                     let due = self
                                         .last_grab_scale_scrub
                                         .is_none_or(|t| t.elapsed() >= min);
@@ -1098,13 +1099,13 @@ impl XrFrameCore {
                     }
                     ContextEvent::Fired(ContextItemId::Undo) => {
                         if let Ok(mut q) = shared.undo_requests.lock() {
-                            q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Undo);
+                            q.push(alchemy_client_core::undo_stack::UndoFlightKind::Undo);
                         }
                         self.context_radial.set_status("Undo queued");
                     }
                     ContextEvent::Fired(ContextItemId::Redo) => {
                         if let Ok(mut q) = shared.undo_requests.lock() {
-                            q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Redo);
+                            q.push(alchemy_client_core::undo_stack::UndoFlightKind::Redo);
                         }
                         self.context_radial.set_status("Redo queued");
                     }
@@ -1246,7 +1247,8 @@ impl XrFrameCore {
         .max(if select_bool { 1.0 } else { 0.0 });
         let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
         let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
-        let mut gizmo_mesh: Option<std::sync::Arc<crate::gizmo::GizmoMeshData>> = None;
+        let mut gizmo_mesh: Option<std::sync::Arc<alchemy_client_core::gizmo::GizmoMeshData>> =
+            None;
         if lens_active {
             let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
 

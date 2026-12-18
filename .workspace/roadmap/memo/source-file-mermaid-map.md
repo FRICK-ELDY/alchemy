@@ -444,7 +444,7 @@ flowchart TB
   app_main["main.rs<br/>host_supervisor.rs / room.rs / personal_space.rs<br/>auth.rs / world_api.rs / social_api.rs / assets_fetch.rs<br/>world_token.rs / jwt_sub.rs / refresh_vault.rs / tos_gate.rs"]
 
   subgraph AppState["状態・同期・予測・編集"]
-    as_sync["epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_edits.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / gizmo.rs / inventory.rs / place_read.rs"]
+    as_sync["epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / inventory.rs / place_read.rs"]
     as_prefs["access_level.rs / content_rating.rs / friend_refresh.rs<br/>operator_prefs.rs / laser_prefs.rs / prefs_path.rs<br/>clipboard.rs / ime_candidates.rs / metrics.rs / turn.rs"]
   end
 
@@ -467,7 +467,7 @@ flowchart TB
 
   subgraph AppUI["system_ui/ & spatial_lens/"]
     ui_sys["system_ui/<br/>mod.rs / dash_panel.rs / dash_sync.rs / connection.rs<br/>dash/*.rs (chrome/home/inventory/metrics/report/room/settings/state/tos/worlds)<br/>click/*.rs (home/nav/settings/step1/voice_report/worlds)<br/>facet.rs / focus.rs / ime.rs / overlay_ime.rs / layout.rs / paint.rs<br/>pointer.rs / pull.rs / rebuild.rs / text_input.rs / keyboard_sink.rs<br/>ui_bridge.rs / inventory_peer.rs / worlds_peer.rs / report_ui.rs / voice_ui.rs"]
-    ui_sl["spatial_lens/<br/>mod.rs / controller.rs / binding.rs / frame_view.rs<br/>gpu.rs / glass.rs / hit.rs / laser.rs / lod.rs / msdf.rs / prim.rs<br/>brand.rs / inspector_edit.rs / property_schema.rs / undo_stack.rs<br/>extract/mod.rs / extract/bindings.rs / extract/inspector_fields.rs / extract/layout.rs / extract/state.rs<br/>shaders/mod.rs / shaders/instanced_prim.wgsl / shaders/lod1_plate.wgsl / shaders/mip_blit.wgsl"]
+    ui_sl["spatial_lens/<br/>mod.rs / controller.rs / binding.rs / frame_view.rs<br/>gpu.rs / glass.rs / hit.rs / laser.rs / lod.rs / msdf.rs / prim.rs<br/>brand.rs / inspector_edit.rs / property_schema.rs<br/>extract/mod.rs / extract/bindings.rs / extract/inspector_fields.rs / extract/layout.rs / extract/state.rs<br/>shaders/mod.rs / shaders/instanced_prim.wgsl / shaders/lod1_plate.wgsl / shaders/mip_blit.wgsl"]
     ui_vk["virtual_keyboard/mod.rs"]
     ui_cr["context_radial/mod.rs"]
   end

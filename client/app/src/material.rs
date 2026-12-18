@@ -94,7 +94,7 @@ struct MaterialSyncKey {
 impl MaterialSyncKey {
     fn from_inputs(
         scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
         volatile_rev: u64,
     ) -> Self {
@@ -186,7 +186,7 @@ impl MaterialTableCpu {
     pub fn sync_from_scene(
         &mut self,
         scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) -> bool {
         self.sync_from_scene_with_overrides(scene, pending, draft, None)
@@ -197,7 +197,7 @@ impl MaterialTableCpu {
     pub fn sync_from_scene_with_overrides(
         &mut self,
         scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
         emissive_overrides: Option<(u64, &std::collections::HashMap<u64, [f32; 3]>)>,
     ) -> bool {
@@ -218,7 +218,7 @@ impl MaterialTableCpu {
         self.toon_slots.push(MaterialToonUniform::default());
         self.entity_slots.clear();
 
-        let empty_pending = crate::pending_edits::PendingEditOverlay::default();
+        let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
         let pending_ref = pending.unwrap_or(&empty_pending);
 
         let spec_shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER);
@@ -406,7 +406,7 @@ impl MaterialTableGpu {
         &mut self,
         queue: &wgpu::Queue,
         scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) -> bool {
         self.upload_if_dirty_with_overrides(queue, scene, pending, draft, None)
@@ -418,7 +418,7 @@ impl MaterialTableGpu {
         &mut self,
         queue: &wgpu::Queue,
         scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
         emissive_overrides: Option<(u64, &std::collections::HashMap<u64, [f32; 3]>)>,
     ) -> bool {
@@ -692,10 +692,10 @@ mod tests {
         });
 
         let mut table = MaterialTableCpu::default();
-        let mut pending = crate::pending_edits::PendingEditOverlay::default();
+        let mut pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
         pending.push(
             99,
-            crate::pending_edits::PendingEditOp::SetComponentField {
+            alchemy_client_core::pending_edits::PendingEditOp::SetComponentField {
                 entity_id: 1,
                 component_id: 10,
                 field_id: edit_field_id::MATERIAL_METALLIC,

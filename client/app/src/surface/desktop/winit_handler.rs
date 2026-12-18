@@ -614,13 +614,16 @@ impl ApplicationHandler for App {
                     {
                         match code {
                             KeyCode::Digit1 => {
-                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Translate;
+                                self.lens.state.gizmo_mode =
+                                    alchemy_client_core::gizmo::GizmoMode::Translate;
                             }
                             KeyCode::Digit2 => {
-                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Rotate;
+                                self.lens.state.gizmo_mode =
+                                    alchemy_client_core::gizmo::GizmoMode::Rotate;
                             }
                             KeyCode::Digit3 => {
-                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Scale;
+                                self.lens.state.gizmo_mode =
+                                    alchemy_client_core::gizmo::GizmoMode::Scale;
                             }
                             KeyCode::KeyX => {
                                 self.lens.state.gizmo_space = self.lens.state.gizmo_space.toggle();

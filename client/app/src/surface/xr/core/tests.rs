@@ -140,7 +140,7 @@ fn xr_user_scale_gate_requires_mode_empty_hands_both_grips() {
 
 #[test]
 fn xr_user_scale_uniform_grows_shrinks_and_clamps() {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     assert!((xr_user_scale_uniform_from_hand_dist(1.0, 0.2, 0.4) - 2.0).abs() < 1e-5);
     assert!((xr_user_scale_uniform_from_hand_dist(2.0, 0.4, 0.2) - 1.0).abs() < 1e-5);
     assert!((xr_user_scale_uniform_from_hand_dist(50.0, 0.1, 10.0) - GIZMO_SCALE_MAX).abs() < 1e-5);
@@ -167,7 +167,7 @@ fn xr_floor_model_user_scale_compresses_world_into_stage() {
 
 #[test]
 fn xr_bimanual_uniform_scale_grows_shrinks_and_clamps() {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     let base = [1.0, 1.0, 1.0];
     let grown = xr_bimanual_uniform_scale_from_hand_dist(base, 0.2, 0.4);
     assert!((grown[0] - 2.0).abs() < 1e-4, "grown={grown:?}");
@@ -1454,7 +1454,9 @@ fn xr_lens_keyboard_routes_text_backspace_and_enter_into_shared_controller() {
 
 #[test]
 fn s14_xr_laser_ray_to_world_drives_gizmo_scrub_and_commit_converging_with_floor_model() {
-    use crate::gizmo::{GizmoCommand, GizmoMode, GizmoSpace, GizmoTargetPose, SnapConfig};
+    use alchemy_client_core::gizmo::{
+        GizmoCommand, GizmoMode, GizmoSpace, GizmoTargetPose, SnapConfig,
+    };
 
     let mut core = core_for_logic_tests();
     core.lens.state.visible = true;

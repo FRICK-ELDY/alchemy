@@ -60,7 +60,7 @@ pub struct XrFrameDraw {
     /// Primary trigger on each hand · Grab/Lens exceptions.
     pub laser_beams: [Option<LaserBeamDraw>; LASER_BEAM_SLOTS],
     /// Optional 3D Direct-Manipulation Gizmo mesh in world space (S14 · `Arc` zero-copy share).
-    pub gizmo_mesh: Option<std::sync::Arc<crate::gizmo::GizmoMeshData>>,
+    pub gizmo_mesh: Option<std::sync::Arc<alchemy_client_core::gizmo::GizmoMeshData>>,
     pub draw_ui_panels: bool,
     #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
     pub head: (Vec3, Quat),
