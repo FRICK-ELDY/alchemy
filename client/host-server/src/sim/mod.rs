@@ -202,12 +202,17 @@ struct TrashedPhysicsEntry {
     kind: TrashedBodyKind,
 }
 
+#[cfg(not(feature = "rapier"))]
+type ActiveRigidSolver = alchemy_shared_sim::rigid_solver::AvbdRigidSolver;
+#[cfg(feature = "rapier")]
+type ActiveRigidSolver = alchemy_shared_sim::rigid_solver::RapierRigidSolver;
+
 /// Authoritative host sim: EpochSheet + XPBD (x0093 / x00ad backend switch).
 pub struct PhysicsWorld {
     world: XpbdWorld,
     topo: FlatTopology,
-    /// Ring 2 Step 2 rigid-body solver (Phase A Rapier bridge behind [`alchemy_shared_sim::rigid_solver::RigidSolver`] · s-790).
-    rigid_solver: alchemy_shared_sim::rigid_solver::RapierRigidSolver,
+    /// Ring 2 Step 2 rigid-body solver (Phase B pure-glam AVBD by default; optional `rapier` feature for comparison · s-790).
+    rigid_solver: ActiveRigidSolver,
     /// Sheet row indices currently driven by an active dynamic `RigidBody` component (s-790).
     rigid_body_rows: HashSet<u32>,
     /// Reusable scratch storing `(row, inv_mass)` temporarily paused before `xpbd`/`mvcc` (s-790).

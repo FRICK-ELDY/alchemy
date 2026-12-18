@@ -2,7 +2,7 @@
 //!
 //! Guarantees: object-safe [`RigidSolver`] step hook; [`NoopRigidSolver`];
 //! single-source [`COMP_RIGID_BODY`] bit re-exported from [`crate::sim_arena::COMP_RIGID_BODY`].
-//! Non-guarantees: Phase B AVBD solver replacement.
+//! Non-guarantees: concrete solver implementation details (see `avbd` / optional `rapier`).
 
 #![forbid(unsafe_code)]
 
@@ -36,7 +36,7 @@ impl RigidSolver for NoopRigidSolver {
 ///
 /// Forwards to [`RigidSolver::step`]. Prefer this over calling `step` directly
 /// from the tick loop so the Step 2 seam stays searchable. `host-server` calls
-/// this entry with `RapierRigidSolver` for `RigidBody` rows (s-790 Phase A).
+/// this entry with `AvbdRigidSolver` by default (s-790 Phase B; optional `rapier` feature for comparison).
 #[inline]
 pub fn step2_rigid<S: RigidSolver + ?Sized>(solver: &mut S, dt: f64) {
     solver.step(dt);

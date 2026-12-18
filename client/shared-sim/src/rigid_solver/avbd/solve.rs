@@ -15,7 +15,8 @@ use glam::{Mat3, Quat, Vec3};
 
 use super::narrowphase::{Contact, GROUND};
 use super::solver::{
-    LAMBDA_EPS, RESTITUTION_MIN_SPEED, SLEEP_ANGULAR_SPEED, SLEEP_LINEAR_SPEED, SLEEP_TIME,
+    LAMBDA_EPS, MAX_STEP_DISP, MAX_STEP_ROT, RESTITUTION_MIN_SPEED, SLEEP_ANGULAR_SPEED,
+    SLEEP_LINEAR_SPEED, SLEEP_TIME,
 };
 use super::state::Columns;
 
@@ -221,8 +222,18 @@ pub(super) fn solve_body(
 
     let rhs: [f32; 6] = std::array::from_fn(|i| -g[i]);
     if let Some(dx) = solve6(hm, rhs) {
-        cols.x[row] += Vec3::new(dx[0], dx[1], dx[2]);
-        let dr = Vec3::new(dx[3], dx[4], dx[5]);
+        // 1 反復の並進・回転更新を制限し、線形化（r + dr × r）の破綻による速度・角速度爆発を防ぐ。
+        let mut dp = Vec3::new(dx[0], dx[1], dx[2]);
+        let dp_len = dp.length();
+        if dp_len > MAX_STEP_DISP {
+            dp *= MAX_STEP_DISP / dp_len;
+        }
+        cols.x[row] += dp;
+        let mut dr = Vec3::new(dx[3], dx[4], dx[5]);
+        let dr_len = dr.length();
+        if dr_len > MAX_STEP_ROT {
+            dr *= MAX_STEP_ROT / dr_len;
+        }
         cols.q[row] = (Quat::from_scaled_axis(dr) * cols.q[row]).normalize();
     }
 }

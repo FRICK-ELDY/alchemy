@@ -173,6 +173,46 @@ fn sphere_drop_bounces_up_after_impact() {
 }
 
 #[test]
+fn dropped_two_box_stack_settles_on_ground() {
+    // 空中から落下して衝突する 2 段積み（host-server s-790 統合テストと同条件、-9.81 と -2.2 の両重力）。
+    for gy in [-9.81_f32, -2.2_f32] {
+        let mut w = world(&[
+            cube([0.0, 0.6, 0.0], 0.5, 1.0),
+            cube([0.0, 1.8, 0.0], 0.5, 1.0),
+            cube([5.0, 0.55, 0.0], 0.5, 1.0),
+            cube([5.45, 1.8, 0.0], 0.5, 1.0),
+            ball([-1.5, 2.0, 4.5], 0.5, 1.0),
+        ]);
+        w.solver.set_gravity([0.0, gy, 0.0]);
+        run(&mut w, 120);
+        let y0 = pos(&w, 0).y;
+        let y1 = pos(&w, 1).y;
+        assert!(
+            (y0 - 0.5).abs() < 0.05,
+            "gy={gy}: lower box y={y0} should rest near 0.5"
+        );
+        assert!(
+            (y1 - 1.5).abs() < 0.05,
+            "gy={gy}: upper box y={y1} should rest near 1.5"
+        );
+        // オフセンター衝突ペア（row 2, 3）と球（row 4）も有限値で吹き飛ばず、row 3 は回転する。
+        for row in 2..=4u32 {
+            let p = pos(&w, row);
+            assert!(p.is_finite(), "gy={gy}: row {row} non-finite pos={p:?}");
+            assert!(
+                p.y > 0.3 && p.y < 6.0 && p.x.abs() < 15.0,
+                "gy={gy}: row {row} exploded out of range, pos={p:?}"
+            );
+        }
+        let q3 = w.sheet.world_transforms[3].rotation;
+        assert!(
+            q3[0].abs() + q3[1].abs() + q3[2].abs() > 0.05,
+            "gy={gy}: off-center box should rotate, q3={q3:?}"
+        );
+    }
+}
+
+#[test]
 fn ten_box_stack_stays_upright() {
     let mut bodies = Vec::new();
     for i in 0..10 {

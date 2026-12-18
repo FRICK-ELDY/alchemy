@@ -1,10 +1,10 @@
-//! AVBD（Augmented Vertex Block Descent）剛体ソルバー — s-790 Phase B（PR 1: `shared-sim` 実装）。
+//! AVBD（Augmented Vertex Block Descent）剛体ソルバー — s-790 Phase B（`host-server` 既定）。
 //!
 //! Guarantees:
 //! - [`AvbdRigidSolver`] は [`super::RigidSolver`]（`step(&mut self, dt)` のみ）を実装し、
-//!   Phase A の [`super::RapierRigidSolver`] と同じ同期 API（`set_gravity` / `sync_from_sheet` /
-//!   `write_back_to_sheet` / `sync_sleeping_to_sheet` / `has_active_dynamic`）を持つ。
-//!   host-server への配線は PR 2 で行う（PR 1 では未配線）。
+//!   Phase A の比較用 `RapierRigidSolver`（optional `rapier` feature）と同じ同期 API
+//!   （`set_gravity` / `sync_from_sheet` / `write_back_to_sheet` / `sync_sleeping_to_sheet` /
+//!   `has_active_dynamic`）を持つ。
 //! - 追加の外部クレートなし（`glam` のみ）。`#![forbid(unsafe_code)]`。
 //! - 形状は OBB（`BoxCollider`）・球（`SphereCollider`）・静的地面（上面 `y = 0`）。
 //!   1 ペアあたり最大 4 接触点、speculative margin 付き。

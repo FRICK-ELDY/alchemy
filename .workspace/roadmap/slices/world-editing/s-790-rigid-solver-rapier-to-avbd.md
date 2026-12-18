@@ -1,7 +1,7 @@
 ---
 id: s-790
 slug: rigid-solver-rapier-to-avbd
-status: in_progress
+status: done
 area: [shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-788, x00e9]
@@ -28,16 +28,16 @@ depends_on: [s-788, x00e9]
 ## Phase 構成
 
 - **Phase A（done）**: `RigidSolver` Step 2 配線＋Rapier バックエンド実装（境界内側へ隔離・回転/OBB/積み重ね・Grab との協調・非有限ゲート）
-- **Phase B（in_progress）**: `RigidSolver` バックエンドの自前 AVBD 実装・Rapier 依存の撤去（またはフィーチャー隔離）・性能／安定性ベンチ検証
-  - **PR 1（shared-sim の AVBD 実装）**: `client/shared-sim/src/rigid_solver/avbd/` に pure-`glam` の `AvbdRigidSolver` を実装（常時コンパイル・新規外部クレートなし）。単体テストで自由落下・接地・積み重ね（10 段）・傾いた箱の起立・棚への着地・重い箱の積載・転がり・外部編集・非有限入力・決定性を検証
-  - **PR 2（host-server 切替）**: `host-server` の既定ソルバーを AVBD へ切替、`rapier3d` を比較ベンチ用 optional feature として残す、Phase B チェックボックスを閉じる
+- **Phase B（done）**: `RigidSolver` バックエンドの自前 AVBD 実装・`host-server` 既定切替・`rapier3d` の比較用 optional feature 隔離
+  - **PR 1（done）**: `client/shared-sim/src/rigid_solver/avbd/` に pure-`glam` の `AvbdRigidSolver` を実装（常時コンパイル・新規外部クレートなし）
+  - **PR 2（done）**: `host-server` の既定ソルバーを `AvbdRigidSolver` へ切替、`rapier3d` を比較ベンチ用 optional feature として残す、Phase B チェックボックスを完了
 
 ## 完了条件
 
 - [x] Phase A 着工前に、新規依存（`rapier3d` 等）追加について人承認を取得している
 - [x] `host-server` Ring 2 Step 2 が `rigid_solver::step2_rigid` 経由で剛体ソルバーを駆動し、`SceneStore` / `host-server` 側へ Rapier 固有型が一切漏れていない
 - [x] Phase A: 同一の `RigidBody` + `BoxCollider` / `SphereCollider` 構成で、OBB 衝突・回転・箱の多段積み重ね・Grab 持ち上げ／離し・Late Join 同期が自動テストで緑
-- [ ] Phase B: `RigidSolver` 実装を自前 AVBD へ差し替えても既存の `RigidBody` コンポーネント・保存ワールド・Step 2 契約テストがすべて緑
+- [x] Phase B: `RigidSolver` 実装を自前 AVBD へ差し替えても既存の `RigidBody` コンポーネント・保存ワールド・Step 2 契約テストがすべて緑
 - [x] 各 Phase 完了時に [client.md](../../../0_doc/architecture/client.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
 - [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 

@@ -1,4 +1,4 @@
-//! [`AvbdRigidSolver`] 本体と 1 tick の手順（s-790 Phase B / PR 1）。
+//! [`AvbdRigidSolver`] 本体と 1 tick の手順（s-790 Phase B）。
 //!
 //! `step` の流れ:
 //! 1. `predict`: 動的・非スリープ行の慣性目標 `x̃ / q̃` を求め、反復の初期値にする
@@ -58,6 +58,10 @@ pub(super) const SLEEP_TIME: f32 = 0.5;
 pub(super) const WAKE_SPEED: f32 = 0.05;
 /// OBB の辺-辺軸（SAT）に与える面軸優先のペナルティ（m）。
 pub(super) const EDGE_AXIS_PENALTY: f32 = 0.002;
+/// 1 反復の並進更新上限（m）。線形化の破綻による速度爆発を防ぐ。
+pub(super) const MAX_STEP_DISP: f32 = 0.05;
+/// 1 反復の回転更新上限（rad）。線形化（`r + dr × r`）の破綻による角速度爆発を防ぐ。
+pub(super) const MAX_STEP_ROT: f32 = 0.2;
 
 /// AVBD 剛体ソルバー（s-790 Phase B）。
 ///

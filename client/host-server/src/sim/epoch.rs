@@ -379,7 +379,7 @@ impl PhysicsWorld {
         let mut host = Self {
             world,
             topo,
-            rigid_solver: alchemy_shared_sim::rigid_solver::RapierRigidSolver::new(),
+            rigid_solver: ActiveRigidSolver::new(),
             rigid_body_rows: HashSet::new(),
             paused_rigid_scratch: Vec::new(),
             frame_bridge: FrameBridge::default(),
@@ -1361,7 +1361,7 @@ impl PhysicsWorld {
                 self.world.curr.world_transforms[idx].inv_mass = saved_inv_mass;
             }
         }
-        // s-790 Phase A: Ring 2 Step 2 rigid-body solver (Rapier bridge behind RigidSolver).
+        // s-790 Phase B: Ring 2 Step 2 rigid-body solver (AVBD by default; optional `rapier` feature).
         let g = self.world.gravity;
         self.rigid_solver
             .set_gravity([g[0] as f32, g[1] as f32, g[2] as f32]);
@@ -1617,7 +1617,7 @@ impl PhysicsWorld {
         self.active_row_scratch
             .extend(self.world.curr.iter_active_rows());
         for &row in &self.active_row_scratch {
-            // s-790: RigidBody rows use Rapier's static ground collider (rotation-aware OBB).
+            // s-790: RigidBody rows use RigidSolver's static ground plane (rotation-aware OBB).
             if self.rigid_body_rows.contains(&row) {
                 continue;
             }

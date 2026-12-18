@@ -5,14 +5,14 @@
 //! [`AvbdRigidSolver`] (s-790 Phase B, pure `glam`, always compiled) implements the same trait;
 //! optional `rapier` feature provides `RapierRigidSolver` (Phase A bridge) with all `rapier3d`
 //! types kept private.
-//! Non-guarantees: host-server wiring of [`AvbdRigidSolver`] (PR 2); Scale / CCU KPI; replacing
-//! [`crate::xpbd`] for non-`RigidBody` legacy rows.
+//! Non-guarantees: Scale / CCU KPI; replacing [`crate::xpbd`] for non-`RigidBody` legacy rows.
 //!
 //! # Ring 2 placement
 //!
 //! Tick loop calls **[`step2_rigid`]** (canonical Step 2 entry).
 //! [`RigidSolver::step`] is the implementor surface only. `host-server` wires
-//! `RapierRigidSolver` at Ring 2 Step 2 for `RigidBody`-driven rows (s-790 Phase A),
+//! [`AvbdRigidSolver`] by default at Ring 2 Step 2 for `RigidBody`-driven rows (s-790 Phase B;
+//! optional `rapier` feature switches to `RapierRigidSolver` for comparison),
 //! while legacy non-`RigidBody` rows remain on [`crate::xpbd::step`]. Stable contract:
 //! state injected into `Self`; see [`RigidSolver`].
 

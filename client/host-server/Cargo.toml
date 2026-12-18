@@ -12,6 +12,8 @@ workspace = true
 # Enables key-injection helpers for cargo-fuzz only (x004c).
 # Do NOT enable on release / ZIP / pack-windows builds — injection APIs are for fuzz/tests.
 fuzzing = []
+# Optional comparison backend (s-790 Phase A Rapier bridge). Default is pure-glam AVBD (Phase B).
+rapier = ["alchemy-shared-sim/rapier"]
 
 [lib]
 name = "host_server"
@@ -23,7 +25,7 @@ path = "src/main.rs"
 
 [dependencies]
 alchemy-protocol = { workspace = true }
-alchemy-shared-sim = { workspace = true, features = ["rapier"] }
+alchemy-shared-sim = { workspace = true }
 anyhow = { workspace = true }
 env_logger = { workspace = true }
 log = { workspace = true }
