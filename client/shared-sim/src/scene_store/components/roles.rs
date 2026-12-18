@@ -2,9 +2,10 @@
 //!
 //! Guarantees:
 //! - Every registered [`super::catalog::ComponentKind`] maps to exactly one [`ComponentRole`].
-//! - [`MeshAssetView`], [`ColliderAssetView`], [`MaterialAssetView`], and [`ResolvedRendererView`]
-//!   provide zero-allocation value-type projections over Ring 1 components so rendering, physics,
-//!   and `SimArena` projection depend on roles rather than concrete kinds like `BoxMesh`/`BoxCollider`.
+//! - [`MeshAssetView`], [`ColliderAssetView`], [`MaterialAssetView`], [`ResolvedRendererView`],
+//!   and [`RigidBodyView`] provide zero-allocation value-type projections over Ring 1 components
+//!   so rendering, physics, and `SimArena` projection depend on roles rather than concrete kinds
+//!   like `BoxMesh`/`BoxCollider`.
 //! - [`ColliderAssetView`] stays distinct from [`crate::tape::ColliderShape`] (`#[repr(C, align(16))]`
 //!   Pod Ring 2 layout) and fails closed on non-finite / non-positive extents when converting via
 //!   [`ColliderAssetView::to_tape_collider_shape`] / `From<ColliderAssetView> for ColliderShape`.
@@ -13,6 +14,7 @@
 //! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
 
 use super::assets::sphere_preset_index_for_segments;
+use super::physics::RigidBodyMotionType;
 use crate::scene_store::ComponentId;
 use crate::tape::ColliderShape;
 
@@ -41,11 +43,13 @@ pub enum ComponentRole {
     Marker = 8,
     /// World-space component-driven UI element or canvas (e.g. `UiCanvas`, `UiText`, `UiButton`).
     Ui = 9,
+    /// Physics dynamics body provider (e.g. `RigidBody` · s-787).
+    PhysicsBody = 10,
 }
 
 impl ComponentRole {
     /// Total number of defined [`ComponentRole`] variants.
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
 
     /// All defined roles in deterministic order.
     pub const ALL: &'static [ComponentRole] = &[
@@ -58,6 +62,7 @@ impl ComponentRole {
         Self::Logic,
         Self::Marker,
         Self::Ui,
+        Self::PhysicsBody,
     ];
 
     /// Dense 0-based index (`0..Self::COUNT`), exhaustively covering every variant.
@@ -73,11 +78,13 @@ impl ComponentRole {
             Self::Logic => 6,
             Self::Marker => 7,
             Self::Ui => 8,
+            Self::PhysicsBody => 9,
         }
     }
 
     /// True for spatial object-authoring roles that supersede legacy node `FLAGS` Grab
-    /// (`Mesh` / `Material` / `Renderer` / `Collider` / `Grab` / `Marker`; s-737 / s-770).
+    /// (`Mesh` / `Material` / `Renderer` / `Collider` / `Grab` / `Marker` / `PhysicsBody`;
+    /// s-737 / s-770 / s-787).
     #[inline]
     pub const fn is_spatial_authoring(self) -> bool {
         matches!(
@@ -88,6 +95,7 @@ impl ComponentRole {
                 | Self::Collider
                 | Self::Grab
                 | Self::Marker
+                | Self::PhysicsBody
         )
     }
 }
@@ -328,4 +336,45 @@ pub struct ResolvedRendererView {
     pub material_id: ComponentId,
     pub mesh: MeshAssetView,
     pub material: MaterialAssetView,
+}
+
+/// Ring 1 value-type view over any enabled [`ComponentRole::PhysicsBody`] component (s-787).
+///
+/// Guarantees:
+/// - Fail-closed validation via [`Self::is_valid`] (finite strictly positive mass).
+/// - [`Self::inv_mass`] returns `1.0 / mass` only for valid [`RigidBodyMotionType::Dynamic`] bodies,
+///   and `0.0` otherwise (`Kinematic`, `Static`, or invalid mass).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidBodyView {
+    pub motion_type: RigidBodyMotionType,
+    pub mass: f32,
+}
+
+impl RigidBodyView {
+    /// True iff `mass` is finite and strictly positive.
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        self.mass.is_finite() && self.mass > 0.0
+    }
+
+    /// True iff this body participates in dynamic physics integration (`Dynamic` + valid mass).
+    #[inline]
+    pub fn is_dynamic(self) -> bool {
+        self.motion_type == RigidBodyMotionType::Dynamic && self.is_valid()
+    }
+
+    /// Inverse mass for Ring 2 dynamics (`1.0 / mass` for valid `Dynamic`; `0.0` otherwise).
+    #[inline]
+    pub fn inv_mass(self) -> f64 {
+        if self.is_dynamic() {
+            let inv = 1.0 / f64::from(self.mass);
+            if inv.is_finite() && inv > 0.0 {
+                inv
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        }
+    }
 }

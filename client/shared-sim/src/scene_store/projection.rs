@@ -21,7 +21,8 @@ use alchemy_protocol::edit_field_id;
 use super::op::PropValue;
 use super::registry::{
     sphere_segment_count_for_preset, ColliderAssetView, ComponentKind, ComponentRole,
-    MaterialAssetView, MeshAssetView, ResolvedRendererView, SPHERE_COLLIDER_DEFAULT_RADIUS,
+    MaterialAssetView, MeshAssetView, ResolvedRendererView, RigidBodyMotionType, RigidBodyView,
+    RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE, SPHERE_COLLIDER_DEFAULT_RADIUS,
     SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
 };
 use super::store::SceneStore;
@@ -317,6 +318,52 @@ pub fn entity_collider_asset_view(
 ) -> Option<ColliderAssetView> {
     let cid = entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Collider))?;
     collider_asset_view(store, cid)
+}
+
+/// Extract a [`RigidBodyView`] from a live, enabled [`ComponentRole::PhysicsBody`] component (s-787).
+///
+/// Fails closed (`None`) on missing / detached / disabled / non-`PhysicsBody` component,
+/// non-live owner, unknown `MotionType`, type mismatch, or non-finite / non-positive `Mass`.
+pub fn rigid_body_view(store: &SceneStore, component_id: ComponentId) -> Option<RigidBodyView> {
+    if component_id == 0 {
+        return None;
+    }
+    let rec = store.component(component_id)?;
+    if !(rec.attached
+        && rec.enabled
+        && store.is_live(rec.owner)
+        && rec.kind.role() == ComponentRole::PhysicsBody)
+    {
+        return None;
+    }
+    match rec.kind {
+        ComponentKind::RigidBody => {
+            let motion_raw = match store
+                .component_property(component_id, edit_field_id::RIGID_BODY_MOTION_TYPE)
+            {
+                Some(PropValue::U32(m)) => *m,
+                None => RIGID_BODY_DEFAULT_MOTION_TYPE,
+                Some(_) => return None,
+            };
+            let motion_type = RigidBodyMotionType::from_u32(motion_raw)?;
+            let mass = match store.component_property(component_id, edit_field_id::RIGID_BODY_MASS)
+            {
+                Some(PropValue::F32(m)) => *m,
+                None => RIGID_BODY_DEFAULT_MASS,
+                Some(_) => return None,
+            };
+            let view = RigidBodyView { motion_type, mass };
+            view.is_valid().then_some(view)
+        }
+        _ => None,
+    }
+}
+
+/// First enabled [`RigidBodyView`] (min `ComponentId`) owned by `owner` (s-787).
+pub fn entity_rigid_body_view(store: &SceneStore, owner: EntityId) -> Option<RigidBodyView> {
+    let cid =
+        entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::PhysicsBody))?;
+    rigid_body_view(store, cid)
 }
 
 /// First enabled [`MaterialAssetView`] (min `ComponentId`) owned by `owner` (s-770).
@@ -1672,5 +1719,172 @@ mod tests {
                 assert_eq!(entity_renderer_view(&store, 20), None);
             }
         }
+    }
+
+    #[test]
+    fn s787_rigid_body_sim_arena_summary_snapshot_and_duplicate_roundtrip() {
+        use crate::scene_store::{duplicate_subtree_in_store, ExternalRefPolicy, RoomSnapshot};
+        use crate::sim_arena::{SimArena, COMP_RIGID_BODY};
+
+        let mut store = SceneStore::new();
+        let mut arena = SimArena::with_slots(32);
+
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: ts(1),
+                node: 10,
+                parent: None,
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: ts(2),
+                component_id: 101,
+                owner: 10,
+                kind: ComponentKind::RigidBody,
+            })
+            .is_success());
+
+        // Drain patches into SimArena -> COMP_RIGID_BODY summary bits set on slot 10.
+        let patches = store.drain_patches();
+        arena.step0_carry_and_apply_patches(&patches);
+        assert_eq!(arena.attached_bits(10) & COMP_RIGID_BODY, COMP_RIGID_BODY);
+        assert_eq!(arena.enabled_bits(10) & COMP_RIGID_BODY, COMP_RIGID_BODY);
+        assert!(entity_has_component_authoring_role(&store, 10));
+
+        // Defaults: Dynamic, 1.0 kg.
+        assert_eq!(
+            entity_rigid_body_view(&store, 10),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Dynamic,
+                mass: 1.0,
+            })
+        );
+
+        // Edit MotionType = Kinematic (1) and Mass = 5.0 kg.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(3),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
+                value: PropValue::U32(RigidBodyMotionType::Kinematic.as_u32()),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(4),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(5.0),
+            })
+            .is_success());
+        assert_eq!(
+            entity_rigid_body_view(&store, 10),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Kinematic,
+                mass: 5.0,
+            })
+        );
+
+        // RoomSnapshot wire proto roundtrip preserves RigidBody + MotionType + Mass.
+        let snap = RoomSnapshot::from_scene_store(&store, 1, 4, [0u8; 32]);
+        let proto = snap.to_proto();
+        let restored = RoomSnapshot::from_proto(&proto).to_scene_store();
+        assert_eq!(
+            entity_rigid_body_view(&restored, 10),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Kinematic,
+                mass: 5.0,
+            })
+        );
+
+        // Duplicate subtree preserves RigidBody + MotionType + Mass on the cloned entity.
+        let mut next_eid = 20u32;
+        let mut next_cid = 200u64;
+        let remap = duplicate_subtree_in_store(
+            &mut store,
+            10,
+            None,
+            || {
+                let id = next_eid;
+                next_eid += 1;
+                Some(id)
+            },
+            || {
+                let id = next_cid;
+                next_cid += 1;
+                Some(id)
+            },
+            ExternalRefPolicy::Keep,
+            ts(5),
+        )
+        .expect("duplicate RigidBody subtree");
+        let dup_eid = remap.root_entity_id;
+        let dup_patches = store.drain_patches();
+        arena.step0_carry_and_apply_patches(&dup_patches);
+        assert_eq!(
+            arena.enabled_bits(dup_eid) & COMP_RIGID_BODY,
+            COMP_RIGID_BODY
+        );
+        assert_eq!(
+            entity_rigid_body_view(&store, dup_eid),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Kinematic,
+                mass: 5.0,
+            })
+        );
+
+        // Fail-closed: corrupt MotionType / Mass rejects view.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(6),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
+                value: PropValue::U32(99),
+            })
+            .is_success());
+        assert_eq!(rigid_body_view(&store, 101), None);
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(7),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
+                value: PropValue::U32(RigidBodyMotionType::Dynamic.as_u32()),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(8),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(0.0),
+            })
+            .is_success());
+        assert_eq!(rigid_body_view(&store, 101), None);
+
+        // Disable clears enabled_masks bit while keeping attached_masks bit; detach clears both.
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(9),
+                component_id: 101,
+                enabled: false,
+            })
+            .is_success());
+        let dis_patches = store.drain_patches();
+        arena.step0_carry_and_apply_patches(&dis_patches);
+        assert_eq!(arena.attached_bits(10) & COMP_RIGID_BODY, COMP_RIGID_BODY);
+        assert_eq!(arena.enabled_bits(10) & COMP_RIGID_BODY, 0);
+        assert_eq!(entity_rigid_body_view(&store, 10), None);
+
+        assert!(store
+            .apply(CrdtOp::DetachComponent {
+                ts: ts(10),
+                component_id: 101,
+            })
+            .is_success());
+        let det_patches = store.drain_patches();
+        arena.step0_carry_and_apply_patches(&det_patches);
+        assert_eq!(arena.attached_bits(10) & COMP_RIGID_BODY, 0);
+        assert_eq!(arena.enabled_bits(10) & COMP_RIGID_BODY, 0);
     }
 }

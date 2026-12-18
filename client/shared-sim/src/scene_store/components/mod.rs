@@ -37,11 +37,14 @@ pub use data::OBJECT_ROOT_COMPONENT_SPEC;
 pub use interaction::GRABBABLE_COMPONENT_SPEC;
 pub use node_fields::NODE_FIELD_SPECS;
 pub use physics::{
-    BOX_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_DEFAULT_RADIUS,
+    RigidBodyMotionType, BOX_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC,
+    RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE, RIGID_BODY_FIELD_SPECS,
+    RIGID_BODY_MOTION_TYPE_LABELS, SPHERE_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_DEFAULT_RADIUS,
 };
 pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
 pub use roles::{
     ColliderAssetView, ComponentRole, MaterialAssetView, MeshAssetView, ResolvedRendererView,
+    RigidBodyView,
 };
 pub use spec::{
     decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,

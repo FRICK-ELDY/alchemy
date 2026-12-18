@@ -1,7 +1,7 @@
 ---
 id: s-787
 slug: rigidbody-component-registry
-status: planned
+status: done
 area: [protocol, shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-773]
@@ -27,13 +27,13 @@ depends_on: [s-773]
 
 ## 完了条件
 
-- [ ] `protocol/src/lib.rs` の `edit_field_id`（`1700..=1799`）と `protocol/src/edit_field.rs` の `known_field_id` に `RigidBody` の `MotionType` / `Mass` が番号帯規約どおり登録されている
-- [ ] `client/shared-sim/src/scene_store/components/physics/dynamics/{mod.rs,rigid_body.rs}`（`foo/mod.rs` 形式、非リーフ `mod.rs` は配線専用）が追加され、`define_component_registry!` に `RigidBody = 17`、`ComponentRole::PhysicsBody`（`is_spatial_authoring() == true`）、`arena_summary_bit: Some(COMP_RIGID_BODY)` が登録されている
-- [ ] `rigid_solver::COMP_RIGID_BODY` のビット不一致（`1 << 9` vs `1 << 3`）が解消され、単一定義になっている（`rigid_solver/mod.rs` の既存テスト整合含む）
-- [ ] `RigidBody` の attach / `MotionType`・`Mass` 編集 / 不正値 fail-closed 検疫 / `SimArena::enabled_masks` への `COMP_RIGID_BODY` 投影 / `RoomSnapshot`・`Duplicate` ラウンドトリップが自動テストで緑
-- [ ] Inspector 階層コンポーネントブラウザ（`Physics / Dynamics`）で `spatial_lens` の UI コード変更なしに表示・追加・編集できることがテストで固定されている
-- [ ] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `protocol/src/lib.rs` の `edit_field_id`（`1700..=1799`）と `protocol/src/edit_field.rs` の `known_field_id` に `RigidBody` の `MotionType` / `Mass` が番号帯規約どおり登録されている
+- [x] `client/shared-sim/src/scene_store/components/physics/dynamics/{mod.rs,rigid_body.rs}`（`foo/mod.rs` 形式、非リーフ `mod.rs` は配線専用）が追加され、`define_component_registry!` に `RigidBody = 17`、`ComponentRole::PhysicsBody`（`is_spatial_authoring() == true`）、`arena_summary_bit: Some(COMP_RIGID_BODY)` が登録されている
+- [x] `rigid_solver::COMP_RIGID_BODY` のビット不一致（`1 << 9` vs `1 << 3`）が解消され、単一定義になっている（`rigid_solver/mod.rs` の既存テスト整合含む）
+- [x] `RigidBody` の attach / `MotionType`・`Mass` 編集 / 不正値 fail-closed 検疫 / `SimArena::enabled_masks` への `COMP_RIGID_BODY` 投影 / `RoomSnapshot`・`Duplicate` ラウンドトリップが自動テストで緑
+- [x] Inspector 階層コンポーネントブラウザ（`Physics / Dynamics`）で `spatial_lens` の UI コード変更なしに表示・追加・編集できることがテストで固定されている
+- [x] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

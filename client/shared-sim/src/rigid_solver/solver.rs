@@ -1,18 +1,13 @@
-//! RigidSolver trait + Noop (x00e9 Phase 3 boundary).
+//! RigidSolver trait + Noop (x00e9 Phase 3 boundary / s-787 bit unification).
 //!
 //! Guarantees: object-safe [`RigidSolver`] step hook; [`NoopRigidSolver`];
-//! [`COMP_RIGID_BODY`] bit reserved per roadmap §6.
-//! Non-guarantees: Arena / SparseSet consumption of the bit; any live solver body.
+//! single-source [`COMP_RIGID_BODY`] bit re-exported from [`crate::sim_arena::COMP_RIGID_BODY`].
+//! Non-guarantees: live host Step 2 solver wiring or any live solver body.
 
 #![forbid(unsafe_code)]
 
-/// Component mask bit reserved for rigid bodies (roadmap §6 Phase 3 枠).
-///
-/// **Placement policy:** lives here until a shared §6 `COMP_*` / `STATE_*`
-/// mask module (or `sim_arena`) adopts the full family. Do not redefine this
-/// bit elsewhere — migrate / `pub use` this constant when centralizing.
-/// Not wired into [`crate::sim_arena`] (`COMP_*` intentional defer there).
-pub const COMP_RIGID_BODY: u64 = 1 << 9;
+/// Component mask bit for rigid bodies, unified with [`crate::sim_arena::COMP_RIGID_BODY`] (`1 << 3`, s-787).
+pub use crate::sim_arena::COMP_RIGID_BODY;
 
 /// Ring 2 Step 2 rigid-body plug-in point.
 ///

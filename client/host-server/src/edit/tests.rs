@@ -2327,7 +2327,7 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
     assert!(commit.expect("attach commit").accepted);
     assert!(ready.is_none());
 
-    let p_bad_kind = mk_attach(3, 503, 17);
+    let p_bad_kind = mk_attach(3, 503, 18);
     let (commit, ready) = apply_attach_component(
         &p_bad_kind,
         match &p_bad_kind.ops[0].op {
@@ -2338,10 +2338,10 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
         1,
     )
     .unwrap();
-    let bad_commit = commit.expect("reject commit for unknown kind 17");
+    let bad_commit = commit.expect("reject commit for unknown kind 18");
     assert!(
         !bad_commit.accepted,
-        "unknown ComponentKind 17 must be rejected"
+        "unknown ComponentKind 18 must be rejected"
     );
     assert_eq!(
         bad_commit.reject_reason,
@@ -2690,4 +2690,150 @@ fn s773_scene_flag_locked_acl_intact_on_component_entities_and_subtrees() {
         component_remap: vec![],
     });
     assert!(op_blocked_by_protection_lock(&dup_child, &live).unwrap());
+}
+
+#[test]
+fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() {
+    use alchemy_protocol::{
+        edit_field_id, encode_f32, encode_flags, EditAttachComponent, EditSetField,
+    };
+    use alchemy_shared_sim::{ComponentKind, RigidBodyMotionType, RigidBodyView};
+
+    let key = generate_signing_key();
+    let live = crate::live_edit::new_shared_live_edit();
+    {
+        let mut led = live.lock().unwrap();
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+    }
+
+    let mk_attach = |op_id: u64, component_id: u64, kind: u32| {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::AttachComponent(EditAttachComponent {
+                    entity_id: 10,
+                    component_id,
+                    component_kind: kind,
+                })),
+            }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+    let mk_set = |op_id: u64, component_id: u64, field_id: u32, value: Vec<u8>| {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id,
+                    value,
+                    expected_value_hash: vec![],
+                    component_id,
+                })),
+            }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+
+    // 1) Attach RigidBody (17) -> accepted.
+    let p_attach = mk_attach(1, 601, ComponentKind::RigidBody.as_u16() as u32);
+    let (commit, ready) = apply_attach_component(
+        &p_attach,
+        match &p_attach.ops[0].op {
+            Some(Op::AttachComponent(a)) => *a,
+            _ => unreachable!(),
+        },
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(commit.expect("attach RigidBody commit").accepted);
+    assert!(ready.is_none());
+
+    // 2) Valid MotionType (0..=2) and positive finite Mass -> accepted.
+    for (op_id, fid, bytes) in [
+        (
+            2,
+            edit_field_id::RIGID_BODY_MOTION_TYPE,
+            encode_flags(1).to_vec(),
+        ),
+        (3, edit_field_id::RIGID_BODY_MASS, encode_f32(3.5).to_vec()),
+    ] {
+        let p = mk_set(op_id, 601, fid, bytes);
+        let sf = match &p.ops[0].op {
+            Some(Op::SetField(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+        let (commit, _) = apply_set_field(&p, sf, &live, 1).unwrap();
+        assert!(
+            commit.expect("valid RigidBody field").accepted,
+            "valid field {fid} must be accepted"
+        );
+    }
+
+    // 3) Invalid MotionType (3, u32::MAX, bad len) and Mass (0, -2, NaN, Inf) -> rejected fail-closed.
+    for (op_id, fid, bytes) in [
+        (
+            10,
+            edit_field_id::RIGID_BODY_MOTION_TYPE,
+            encode_flags(3).to_vec(),
+        ),
+        (
+            11,
+            edit_field_id::RIGID_BODY_MOTION_TYPE,
+            encode_flags(u32::MAX).to_vec(),
+        ),
+        (12, edit_field_id::RIGID_BODY_MOTION_TYPE, vec![0, 1]),
+        (13, edit_field_id::RIGID_BODY_MASS, encode_f32(0.0).to_vec()),
+        (
+            14,
+            edit_field_id::RIGID_BODY_MASS,
+            encode_f32(-2.0).to_vec(),
+        ),
+        (
+            15,
+            edit_field_id::RIGID_BODY_MASS,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (
+            16,
+            edit_field_id::RIGID_BODY_MASS,
+            encode_f32(f32::INFINITY).to_vec(),
+        ),
+    ] {
+        let p = mk_set(op_id, 601, fid, bytes);
+        let sf = match &p.ops[0].op {
+            Some(Op::SetField(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+        let (commit, _) = apply_set_field(&p, sf, &live, 1).unwrap();
+        let c = commit.expect("reject commit for invalid RigidBody field");
+        assert!(
+            !c.accepted,
+            "invalid RigidBody field {fid} (op {op_id}) must be rejected"
+        );
+        assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+    }
+
+    // Stored component still holds the last valid values.
+    let g = live.lock().unwrap();
+    assert_eq!(
+        alchemy_shared_sim::entity_rigid_body_view(g.store(), 10),
+        Some(RigidBodyView {
+            motion_type: RigidBodyMotionType::Kinematic,
+            mass: 3.5,
+        })
+    );
 }

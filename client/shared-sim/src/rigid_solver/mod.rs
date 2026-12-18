@@ -1,11 +1,11 @@
-//! RigidSolver — Ring 2 Step 2 rigid-body boundary only (x00e9).
+//! RigidSolver — Ring 2 Step 2 rigid-body boundary only (x00e9 / s-787).
 //!
 //! Guarantees: object-safe [`RigidSolver`] trait + [`NoopRigidSolver`];
-//! reserved [`COMP_RIGID_BODY`] (`1 << 9`, roadmap §6); document that a future
-//! solver swaps in at Step 2 without deleting Native XPBD / inequality contact
-//! in this slice.
+//! unified [`COMP_RIGID_BODY`] (`1 << 3`, re-exported from [`crate::sim_arena::COMP_RIGID_BODY`]);
+//! document that a future solver swaps in at Step 2 without deleting Native XPBD / inequality
+//! contact in this slice.
 //! Non-guarantees: rapier3d / AVBD (unadopted — human approval for new deps);
-//! host 60Hz wiring; Sim Arena / SparseSet consumption of `COMP_RIGID_BODY`;
+//! host 60Hz wiring; host-server Step 2 rigid dynamics projection (s-788+);
 //! Scale / CCU KPI; replacing [`crate::xpbd`].
 //!
 //! # Ring 2 placement
@@ -35,8 +35,9 @@ mod tests {
     }
 
     #[test]
-    fn comp_rigid_body_matches_roadmap_bit() {
-        assert_eq!(COMP_RIGID_BODY, 1 << 9);
+    fn comp_rigid_body_matches_sim_arena_bit() {
+        assert_eq!(COMP_RIGID_BODY, crate::sim_arena::COMP_RIGID_BODY);
+        assert_eq!(COMP_RIGID_BODY, 1 << 3);
     }
 
     #[test]
