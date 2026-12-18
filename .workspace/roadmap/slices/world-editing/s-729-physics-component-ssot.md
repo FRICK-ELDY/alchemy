@@ -1,7 +1,7 @@
 ---
 id: s-729
 slug: physics-component-ssot
-status: planned
+status: done
 area: [host, shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-728, s-719]
@@ -27,9 +27,9 @@ depends_on: [s-728, s-719]
 
 ## 完了条件
 
-- [ ] 新規作成の物理／Grab がコンポーネント経路のみであることをテストで固定
-- [ ] architecture（host／shared-sim）に SSoT を反映
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] 新規作成の物理／Grab がコンポーネント経路のみであることをテストで固定
+- [x] architecture（host／shared-sim）に SSoT を反映
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 
