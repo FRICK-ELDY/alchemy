@@ -120,6 +120,8 @@ impl PageXpbdAdapter {
         page.soa.inv_inertia_x[local_idx] = 0.0;
         page.soa.inv_inertia_y[local_idx] = 0.0;
         page.soa.inv_inertia_z[local_idx] = 0.0;
+        page.soa.damping[local_idx] = crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
+        page.gravity_scale[local_idx] = crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
         page.clear_holder(local_idx);
         page.clear_sleeping(local_idx);
         page.mark_dirty(local_idx);
@@ -144,6 +146,7 @@ impl PageXpbdAdapter {
         grab_targets: &[(u32, [f64; 3])],
         dt: f64,
     ) {
+        self.world.hot_grows.begin_tick();
         self.pull_page(page);
         xpbd::sync_prev_capacity(&mut self.world);
         xpbd::step(
@@ -157,6 +160,12 @@ impl PageXpbdAdapter {
         self.push_page(page);
         // Intentionally no `commit_prev_from_curr`: next `pull_page` rebuilds Prev
         // from page deltas (avoids full-sheet clone on the page path).
+    }
+
+    /// Number of tracked hot-path Vec grows during the most recent `step_page*` call (s-789).
+    #[inline]
+    pub fn last_tick_hot_grows(&self) -> u32 {
+        self.world.hot_grows.tick_grows()
     }
 
     fn pull_page(&mut self, page: &mut HotPhysicsPage) {
@@ -236,15 +245,31 @@ impl PageXpbdAdapter {
             prev_xf.inv_mass = inv_mass;
             prev_xf.rotation = curr_xf.rotation;
 
+            let gravity_scale = page.gravity_scale[idx];
+            let linear_damping = page.soa.damping[idx];
             if self
                 .world
                 .curr
-                .write_fixed_slot(row, ready, curr_xf, shape)
+                .write_fixed_slot_with_dynamics(
+                    row,
+                    ready,
+                    curr_xf,
+                    shape,
+                    gravity_scale,
+                    linear_damping,
+                )
                 .is_err()
                 || self
                     .world
                     .prev
-                    .write_fixed_slot(row, ready, prev_xf, shape)
+                    .write_fixed_slot_with_dynamics(
+                        row,
+                        ready,
+                        prev_xf,
+                        shape,
+                        gravity_scale,
+                        linear_damping,
+                    )
                     .is_err()
             {
                 // Quarantine: deactivate, scrub SoA NaN/Inf, tombstone sheet rows.
@@ -345,10 +370,13 @@ pub fn page_fingerprint(page: &HotPhysicsPage) -> u64 {
     }
     page.holder_slots().hash(&mut h);
     page.holder_since_ticks().hash(&mut h);
+    for g in &page.gravity_scale {
+        g.to_bits().hash(&mut h);
+    }
     h.finish()
 }
 
-/// True when two pages match bit-for-bit on SoA + all masks + holders (incl. dirty).
+/// True when two pages match bit-for-bit on SoA + all masks + holders + dynamics params (incl. dirty).
 pub fn pages_bit_equal(a: &HotPhysicsPage, b: &HotPhysicsPage) -> bool {
     bytemuck::bytes_of(&a.soa) == bytemuck::bytes_of(&b.soa)
         && a.cell_origin_x.to_bits() == b.cell_origin_x.to_bits()
@@ -360,6 +388,10 @@ pub fn pages_bit_equal(a: &HotPhysicsPage, b: &HotPhysicsPage) -> bool {
         && a.sleeping_mask == b.sleeping_mask
         && a.holder_slots() == b.holder_slots()
         && a.holder_since_ticks() == b.holder_since_ticks()
+        && a.gravity_scale
+            .iter()
+            .zip(&b.gravity_scale)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 #[cfg(test)]
@@ -753,5 +785,103 @@ mod tests {
             page_b.soa.pos_y[0],
             page_b.soa.delta_y[0]
         );
+    }
+
+    #[test]
+    fn s789_page_adapter_gravity_scale_linear_damping_and_zero_hot_grows() {
+        let bounds = SceneBounds::default();
+        let dt = 1.0 / 60.0;
+        let mut adapter = PageXpbdAdapter::new(bounds);
+        adapter.world.gravity = [0.0, -9.81, 0.0];
+        adapter.world.substeps = 4;
+
+        let mut page = HotPhysicsPage::zeroed_page();
+        // 0: zero-G stationary
+        adapter.seed_entity(
+            &mut page,
+            0,
+            [0.0, 5.0, 0.0],
+            1.0,
+            box_shape(0.25),
+            [0.0, 0.0, 0.0],
+        );
+        page.gravity_scale[0] = 0.0;
+        // 1: reverse gravity (floats upward)
+        adapter.seed_entity(
+            &mut page,
+            1,
+            [4.0, 2.0, 0.0],
+            1.0,
+            box_shape(0.25),
+            [0.0, 0.0, 0.0],
+        );
+        page.gravity_scale[1] = -1.0;
+        // 2 & 3: zero-G with identical horizontal velocity (distinct Z lanes so no contact with slot 0);
+        // slot 3 has linear_damping = 0.9.
+        adapter.seed_entity(
+            &mut page,
+            2,
+            [-4.0, 5.0, 4.0],
+            1.0,
+            box_shape(0.25),
+            [0.1, 0.0, 0.0],
+        );
+        page.gravity_scale[2] = 0.0;
+        page.soa.damping[2] = 0.0;
+        adapter.seed_entity(
+            &mut page,
+            3,
+            [-4.0, 9.0, -4.0],
+            1.0,
+            box_shape(0.25),
+            [0.1, 0.0, 0.0],
+        );
+        page.gravity_scale[3] = 0.0;
+        page.soa.damping[3] = 0.9;
+
+        // Warmup tick allocates sheet capacities; subsequent ticks must incur 0 hot grows.
+        adapter.step_page(&mut page, dt);
+        for _ in 0..30 {
+            adapter.step_page(&mut page, dt);
+            assert_eq!(
+                adapter.last_tick_hot_grows(),
+                0,
+                "MvccXpbd PageXpbdAdapter steady tick must not grow hot Vecs"
+            );
+        }
+
+        assert!(
+            (page.soa.pos_y[0] - 5.0).abs() < 1e-5,
+            "zero-G body must not fall: y={}",
+            page.soa.pos_y[0]
+        );
+        assert!(
+            page.soa.pos_y[1] > 2.5,
+            "negative gravity_scale body must rise: y={}",
+            page.soa.pos_y[1]
+        );
+        assert!(
+            page.soa.pos_x[3] < page.soa.pos_x[2] - 0.1,
+            "damped body must travel less than undamped: damped={} undamped={}",
+            page.soa.pos_x[3],
+            page.soa.pos_x[2]
+        );
+
+        // Fingerprint / bit equality detects gravity_scale changes.
+        let mut page_diff = page;
+        assert!(pages_bit_equal(&page, &page_diff));
+        assert_eq!(page_fingerprint(&page), page_fingerprint(&page_diff));
+        page_diff.gravity_scale[0] = 0.5;
+        assert!(!pages_bit_equal(&page, &page_diff));
+        assert_ne!(page_fingerprint(&page), page_fingerprint(&page_diff));
+
+        // Fail-closed quarantine: NaN gravity_scale or out-of-range damping quarantines slot.
+        page.gravity_scale[0] = f32::NAN;
+        page.soa.damping[1] = 1.5;
+        adapter.step_page(&mut page, dt);
+        assert!(!page.is_active(0));
+        assert_eq!(page.gravity_scale[0], 1.0);
+        assert!(!page.is_active(1));
+        assert_eq!(page.soa.damping[1], 0.0);
     }
 }

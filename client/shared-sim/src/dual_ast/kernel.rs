@@ -13,12 +13,12 @@
 
 use std::collections::BTreeMap;
 
-use alchemy_protocol::edit_field_id;
+use alchemy_protocol::{edit_field_id, known_field_id};
 
 use super::ast::{LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp};
 use crate::scene_store::{
     ComponentId, ComponentKind, EntityId, FieldValueKind, PropValue, SceneStore,
-    ALL_COMPONENT_SPECS,
+    ALL_COMPONENT_SPECS, LOGIC_SCALAR_MAX, LOGIC_VALUE_B_MAX,
 };
 
 /// Hard ceiling on node evaluations per tick.
@@ -641,7 +641,11 @@ fn emit_target_effects(
             }
         }
         LogicTargetOp::SetLightIntensity => {
-            let intensity = if active { node.value_b.max(0.0) } else { 0.0 };
+            let intensity = if active {
+                node.value_b.clamp(0.0, LOGIC_SCALAR_MAX)
+            } else {
+                0.0
+            };
             let push_light = |comp: &crate::scene_store::ComponentRecord,
                               effects: &mut Vec<LogicEffect>| {
                 if effects.len() >= MAX_LOGIC_EFFECTS_PER_TICK || comp.kind != ComponentKind::Light
@@ -672,7 +676,11 @@ fn emit_target_effects(
             }
         }
         LogicTargetOp::SetEmissive => {
-            let level = if active { node.value_b.max(0.0) } else { 0.0 };
+            let level = if active {
+                node.value_b.clamp(0.0, LOGIC_SCALAR_MAX)
+            } else {
+                0.0
+            };
             let push_mat = |comp: &crate::scene_store::ComponentRecord,
                             effects: &mut Vec<LogicEffect>| {
                 if effects.len() >= MAX_LOGIC_EFFECTS_PER_TICK
@@ -747,24 +755,28 @@ fn emit_target_effects(
         LogicTargetOp::ToggleVariable => {}
         LogicTargetOp::SetComponentFieldF32 => {
             // Target field ID is encoded in `value_b` as an exact non-negative integer within
-            // the `LOGIC_VALUE_B` scalar domain (`0..=1000`).
+            // `0..=LOGIC_VALUE_B_MAX` (covers component `k * 100` bands such as `1700..=1799`
+            // while remaining exact in `f32`; s-789).
             // Fail closed on:
             // - non-Driver source node (prevents `value_b` operand/field-id collision with Math/Branch)
             // - missing/detached/dead target or `ComponentKind::Logic` target (prevents self/cross-logic
             //   rewrites bypassing `LogicGraph` cycle detection)
-            // - non-integer / out-of-range field id, unregistered field on that ComponentKind,
-            //   non-F32 field, or domain validation failure (S28).
+            // - non-integer / out-of-range / unknown protocol field id, unregistered field on that
+            //   ComponentKind, non-F32 field (e.g. `U32Enum`), or domain validation failure (S28 / s-789).
             if node.kind != LogicNodeKind::Driver
                 || node.target_component == 0
                 || !output.is_finite()
                 || !node.value_b.is_finite()
                 || node.value_b < 0.0
-                || node.value_b > 1000.0
+                || node.value_b > LOGIC_VALUE_B_MAX
                 || node.value_b.fract() != 0.0
             {
                 return;
             }
             let field_id = node.value_b as u32;
+            if !known_field_id(field_id) {
+                return;
+            }
             let Some(comp) = store.component(node.target_component) else {
                 return;
             };

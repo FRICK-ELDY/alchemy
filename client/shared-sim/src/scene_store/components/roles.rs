@@ -338,26 +338,39 @@ pub struct ResolvedRendererView {
     pub material: MaterialAssetView,
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::PhysicsBody`] component (s-787).
+/// Ring 1 value-type view over any enabled [`ComponentRole::PhysicsBody`] component (s-787 / s-789).
 ///
 /// Guarantees:
-/// - Fail-closed validation via [`Self::is_valid`] (finite strictly positive mass).
+/// - Fail-closed validation via [`Self::is_valid`] (finite strictly positive `mass`,
+///   `gravity_scale ∈ [-10.0, 10.0]`, `linear_damping ∈ [0.0, 1.0]`).
 /// - [`Self::inv_mass`] returns `1.0 / mass` only for valid [`RigidBodyMotionType::Dynamic`] bodies,
-///   and `0.0` otherwise (`Kinematic`, `Static`, or invalid mass).
+///   and `0.0` otherwise (`Kinematic`, `Static`, or invalid parameters).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RigidBodyView {
     pub motion_type: RigidBodyMotionType,
     pub mass: f32,
+    pub gravity_scale: f32,
+    pub linear_damping: f32,
 }
 
 impl RigidBodyView {
-    /// True iff `mass` is finite and strictly positive.
+    /// True iff `mass` is finite and strictly positive and `gravity_scale` / `linear_damping`
+    /// lie in their valid finite domains.
     #[inline]
     pub fn is_valid(self) -> bool {
-        self.mass.is_finite() && self.mass > 0.0
+        self.mass.is_finite()
+            && self.mass > 0.0
+            && self.gravity_scale.is_finite()
+            && (crate::scene_store::components::physics::RIGID_BODY_GRAVITY_SCALE_MIN
+                ..=crate::scene_store::components::physics::RIGID_BODY_GRAVITY_SCALE_MAX)
+                .contains(&self.gravity_scale)
+            && self.linear_damping.is_finite()
+            && (crate::scene_store::components::physics::RIGID_BODY_LINEAR_DAMPING_MIN
+                ..=crate::scene_store::components::physics::RIGID_BODY_LINEAR_DAMPING_MAX)
+                .contains(&self.linear_damping)
     }
 
-    /// True iff this body participates in dynamic physics integration (`Dynamic` + valid mass).
+    /// True iff this body participates in dynamic physics integration (`Dynamic` + valid parameters).
     #[inline]
     pub fn is_dynamic(self) -> bool {
         self.motion_type == RigidBodyMotionType::Dynamic && self.is_valid()

@@ -102,7 +102,9 @@ fn refill_active_rows(world: &mut XpbdWorld) {
     }
 }
 
-/// Inertial predict: Curr = Curr + (Curr - sub_prev_scratch) + g * dt².
+/// Inertial predict:
+/// `Curr = Curr + (Curr - sub_prev_scratch) * clamp(1 - linear_damping * dt, 0, 1) + g * gravity_scale * dt²`
+/// (s-789: per-body `gravity_scale` and `linear_damping` [1/s]; default `(1.0, 0.0)` is bit-identical).
 ///
 /// Reads [`XpbdWorld::sub_prev_scratch`] (position at start of this substep).
 pub fn predict_integrate(world: &mut XpbdWorld, dt: f64) {
@@ -126,12 +128,43 @@ pub fn predict_integrate(world: &mut XpbdWorld, dt: f64) {
         if inv_mass == 0.0 {
             continue;
         }
+        let gravity_scale = f64::from(
+            world
+                .curr
+                .gravity_scale
+                .get(idx)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE)
+                .clamp(
+                    crate::scene_store::RIGID_BODY_GRAVITY_SCALE_MIN,
+                    crate::scene_store::RIGID_BODY_GRAVITY_SCALE_MAX,
+                ),
+        );
+        let linear_damping = f64::from(
+            world
+                .curr
+                .linear_damping
+                .get(idx)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING)
+                .clamp(
+                    crate::scene_store::RIGID_BODY_LINEAR_DAMPING_MIN,
+                    crate::scene_store::RIGID_BODY_LINEAR_DAMPING_MAX,
+                ),
+        );
+        let damp = if linear_damping > 0.0 {
+            (1.0 - linear_damping * dt).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let curr = world.curr.world_transforms[idx].position;
         let prev = world.sub_prev_scratch[idx];
         let mut next = [
-            curr[0] + (curr[0] - prev[0]) + g[0] * dt2,
-            curr[1] + (curr[1] - prev[1]) + g[1] * dt2,
-            curr[2] + (curr[2] - prev[2]) + g[2] * dt2,
+            curr[0] + (curr[0] - prev[0]) * damp + g[0] * gravity_scale * dt2,
+            curr[1] + (curr[1] - prev[1]) * damp + g[1] * gravity_scale * dt2,
+            curr[2] + (curr[2] - prev[2]) * damp + g[2] * gravity_scale * dt2,
         ];
         if !next.iter().all(|v| v.is_finite()) {
             next = curr;
@@ -1451,5 +1484,73 @@ mod tests {
         assert!((after_release[0] - 1.5).abs() < 1e-9);
         assert!((after_release[1] - 3.25).abs() < 1e-9);
         assert!((after_release[2] - (-0.75)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn s789_predict_integrate_gravity_scale_and_linear_damping() {
+        let mut world = XpbdWorld::default();
+        world.gravity = [0.0, -9.81, 0.0];
+        world.substeps = 4;
+
+        let spawn_dyn = |w: &mut XpbdWorld, pos: [f64; 3], gs: f32, ld: f32| -> u32 {
+            let row = w.curr.alloc_row().row_id;
+            let mut xf = WorldTransformf64::identity_at(pos);
+            xf.inv_mass = 1.0;
+            w.curr.set_transform(row, xf).unwrap();
+            w.curr.readiness[row as usize] = ReadinessMask(
+                ReadinessMask::ALLOCATED
+                    | ReadinessMask::TRANSFORM
+                    | ReadinessMask::COLLIDER
+                    | ReadinessMask::DYNAMIC,
+            );
+            w.curr.set_dynamics_params(row, gs, ld).unwrap();
+            row
+        };
+
+        let r_normal = spawn_dyn(&mut world, [0.0, 10.0, 0.0], 1.0, 0.0);
+        let r_zero_g = spawn_dyn(&mut world, [2.0, 10.0, 0.0], 0.0, 0.0);
+        let r_upward = spawn_dyn(&mut world, [4.0, 10.0, 0.0], -1.0, 0.0);
+        let r_undamped = spawn_dyn(&mut world, [6.0, 10.0, 0.0], 0.0, 0.0);
+        let r_damped = spawn_dyn(&mut world, [8.0, 10.0, 0.0], 0.0, 0.9);
+
+        sync_prev_capacity(&mut world);
+        world.commit_prev_from_curr();
+        // Give r_undamped and r_damped identical initial +X velocity (prev.x = curr.x - 0.1).
+        world.prev.world_transforms[r_undamped as usize].position[0] -= 0.1;
+        world.prev.world_transforms[r_damped as usize].position[0] -= 0.1;
+
+        let mut topo = FlatTopology::default();
+        let dt = 1.0 / 60.0;
+        for _ in 0..60 {
+            step(&mut world, &mut topo, &[], &[], None, dt);
+            // Carry Verlet velocity into next tick via last substep's `sub_prev_scratch`.
+            for i in 0..world.curr.len() {
+                world.prev.world_transforms[i].position = world.sub_prev_scratch[i];
+            }
+        }
+
+        let y_norm = world.curr.world_transforms[r_normal as usize].position[1];
+        let y_zero = world.curr.world_transforms[r_zero_g as usize].position[1];
+        let y_up = world.curr.world_transforms[r_upward as usize].position[1];
+        assert!(
+            y_norm < 7.0,
+            "default gravity_scale=1.0 must fall: {y_norm}"
+        );
+        assert!(
+            (y_zero - 10.0).abs() < 1e-12,
+            "gravity_scale=0.0 must stay at y=10.0: {y_zero}"
+        );
+        assert!(
+            y_up > 13.0,
+            "gravity_scale=-1.0 must float upward above y=13.0: {y_up}"
+        );
+
+        let dx_undamped = world.curr.world_transforms[r_undamped as usize].position[0] - 6.0;
+        let dx_damped = world.curr.world_transforms[r_damped as usize].position[0] - 8.0;
+        assert!(dx_undamped.is_finite() && dx_damped.is_finite());
+        assert!(
+            dx_damped > 0.0 && dx_damped < dx_undamped * 0.75,
+            "linear_damping=0.9 must damp horizontal drift: damped={dx_damped} undamped={dx_undamped}"
+        );
     }
 }

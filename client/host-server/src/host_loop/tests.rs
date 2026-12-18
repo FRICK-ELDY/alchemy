@@ -1002,3 +1002,141 @@ fn s788_host_loop_tick_syncs_rigid_body_attach_mass_and_motion_type() {
         .expect("row 10");
     assert!(!dyn3 && im3 == 0.0);
 }
+
+/// s-789: `Logic` (`Switch -> MathLerp -> Driver(SetComponentFieldF32)`) rewrites
+/// `RigidBody`'s `RIGID_BODY_GRAVITY_SCALE` (`1702`) in `SceneStore`, and `HostLoop::tick`
+/// projects the updated `gravity_scale` into `PhysicsWorld` so the box lifts off the floor
+/// without requiring any client edit op.
+#[test]
+fn s789_host_loop_logic_driver_updates_rigid_body_gravity_scale_next_tick() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ComponentKind, LogicNodeKind, LogicTargetOp, PropValue, RigidBodyMotionType, RigidBodyView,
+    };
+
+    let mut host = test_loop(true);
+    let t0 = Instant::now();
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        for entry in &demo_entries_for_test() {
+            assert!(led.note_spawn_entry(entry));
+        }
+        // Attach RigidBody (9910) on Box 10 (initial default GravityScale = 1.0).
+        assert!(led
+            .apply_attach_component(10, 9910, ComponentKind::RigidBody)
+            .is_success());
+
+        // Logic graph on Box 10:
+        //   Switch (9911, initial off -> 0.0; pulsed -> 1.0)
+        //   -> MathLerp (9912, a = 1.0, b = -2.0; outputs 1.0 when off, -2.0 when on)
+        //   -> Driver (9913, SetComponentFieldF32, target_component = 9910, value_b = 1702)
+        for (cid, kind) in [
+            (9911u64, LogicNodeKind::Switch),
+            (9912, LogicNodeKind::MathLerp),
+            (9913, LogicNodeKind::Driver),
+        ] {
+            assert!(led
+                .apply_attach_component(10, cid, ComponentKind::Logic)
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    cid,
+                    edit_field_id::LOGIC_KIND,
+                    PropValue::U32(kind as u32),
+                )
+                .is_success());
+        }
+        assert!(led
+            .apply_set_component_field(
+                9912,
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(9911),
+            )
+            .is_success());
+        assert!(led
+            .apply_set_component_field(9912, edit_field_id::LOGIC_VALUE_A, PropValue::F32(1.0))
+            .is_success());
+        assert!(led
+            .apply_set_component_field(9912, edit_field_id::LOGIC_VALUE_B, PropValue::F32(-2.0))
+            .is_success());
+
+        assert!(led
+            .apply_set_component_field(
+                9913,
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(9912),
+            )
+            .is_success());
+        assert!(led
+            .apply_set_component_field(
+                9913,
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(9910),
+            )
+            .is_success());
+        assert!(led
+            .apply_set_component_field(
+                9913,
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            )
+            .is_success());
+        assert!(led
+            .apply_set_component_field(
+                9913,
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::RIGID_BODY_GRAVITY_SCALE as f32),
+            )
+            .is_success());
+    }
+
+    // Settle on floor under normal gravity (GravityScale = 1.0).
+    for step_idx in 0..10u64 {
+        host.tick(t0 + Duration::from_millis(16 * step_idx));
+    }
+    assert_eq!(
+        host.physics_for_test().row_dynamics_params_for_test(10),
+        Some((1.0, 0.0))
+    );
+    let idx10 = host
+        .physics_for_test()
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 10)
+        .expect("box 10");
+    let y_before = host.physics_for_test().box_pose(idx10).0 .1;
+
+    // Pulse Switch (9911) -> Driver emits GravityScale = -2.0 -> same-tick projection wakes & lifts box.
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_set_component_field(9911, edit_field_id::LOGIC_PULSE, PropValue::U32(1))
+            .is_success());
+    }
+    host.tick(t0 + Duration::from_millis(160));
+    {
+        let led = host.live_edit_for_test().lock().unwrap();
+        assert_eq!(
+            alchemy_shared_sim::entity_rigid_body_view(led.store(), 10),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Dynamic,
+                mass: 1.0,
+                gravity_scale: -2.0,
+                linear_damping: 0.0,
+            })
+        );
+    }
+    assert_eq!(
+        host.physics_for_test().row_dynamics_params_for_test(10),
+        Some((-2.0, 0.0))
+    );
+    for step_idx in 11..40u64 {
+        host.tick(t0 + Duration::from_millis(16 * step_idx));
+    }
+    let y_after = host.physics_for_test().box_pose(idx10).0 .1;
+    assert!(
+        y_after > y_before + 0.25,
+        "Logic-driven GravityScale=-2.0 must lift Box 10: before={y_before}, after={y_after}"
+    );
+}

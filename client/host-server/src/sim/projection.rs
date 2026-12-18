@@ -282,11 +282,15 @@ impl PhysicsWorld {
         }
     }
 
-    /// Apply `ReadinessMask::DYNAMIC` and `inv_mass` strictly from [`alchemy_shared_sim::RigidBodyView`] (s-788).
+    /// Apply `ReadinessMask::DYNAMIC`, `inv_mass`, `gravity_scale`, and `linear_damping`
+    /// strictly from [`alchemy_shared_sim::RigidBodyView`] (s-788 / s-789).
     ///
-    /// Returns `true` when `readiness` or `inv_mass` changed. Clearing `DYNAMIC` also zeros
-    /// residual `frame_delta_xyz` and clears `SLEEPING` so switching `Dynamic -> Kinematic/Static`
-    /// or detaching/disabling `RigidBody` freezes the body immediately without drift.
+    /// Returns `true` when `readiness`, `inv_mass`, `gravity_scale`, or `linear_damping` changed.
+    /// Clearing `DYNAMIC` resets `gravity_scale` / `linear_damping` to defaults, zeros residual
+    /// `frame_delta_xyz`, and clears `SLEEPING` so switching `Dynamic -> Kinematic/Static` or
+    /// detaching/disabling `RigidBody` freezes the body immediately without drift.
+    /// Changing `gravity_scale` or `linear_damping` on a live `Dynamic` body also wakes
+    /// `SLEEPING` so e.g. `GravityScale: 1.0 -> -1.0` lifts a resting body on the next tick.
     fn apply_row_rigid_body_dynamics(
         &mut self,
         eid: u32,
@@ -299,33 +303,44 @@ impl PhysicsWorld {
         if row >= self.world.curr.len() {
             return false;
         }
-        let (want_dynamic, want_inv_mass) = match rb {
+        let default_gs = alchemy_shared_sim::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+        let default_ld = alchemy_shared_sim::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
+        let (want_dynamic, want_inv_mass, want_gs, want_ld) = match rb {
             Some(view) if view.is_dynamic() => {
                 let im = view.inv_mass();
                 if im.is_finite() && im > 0.0 {
-                    (true, im)
+                    (true, im, view.gravity_scale, view.linear_damping)
                 } else {
-                    (false, 0.0)
+                    (false, 0.0, default_gs, default_ld)
                 }
             }
-            _ => (false, 0.0),
+            _ => (false, 0.0, default_gs, default_ld),
         };
         let cur_mask = self.world.curr.readiness[row];
         let was_dynamic = cur_mask.is_ready(ReadinessMask::DYNAMIC);
         let cur_inv_mass = self.world.curr.world_transforms[row].inv_mass;
+        let cur_gs = self.world.curr.gravity_scale[row];
+        let cur_ld = self.world.curr.linear_damping[row];
+        let params_changed =
+            cur_gs.to_bits() != want_gs.to_bits() || cur_ld.to_bits() != want_ld.to_bits();
         let next_mask = if want_dynamic {
             let mut m = cur_mask.with_bits(ReadinessMask::DYNAMIC);
-            if !was_dynamic {
-                // Wake on static/kinematic -> dynamic transition so gravity starts immediately.
+            if !was_dynamic || params_changed {
+                // Wake on static/kinematic -> dynamic transition or dynamics parameter edit
+                // so new gravity/damping takes effect immediately.
                 m = m.without_bits(ReadinessMask::SLEEPING);
             }
             m
         } else {
             cur_mask.without_bits(ReadinessMask::DYNAMIC | ReadinessMask::SLEEPING)
         };
-        let changed = next_mask != cur_mask || cur_inv_mass.to_bits() != want_inv_mass.to_bits();
+        let changed = next_mask != cur_mask
+            || cur_inv_mass.to_bits() != want_inv_mass.to_bits()
+            || params_changed;
         self.world.curr.readiness[row] = next_mask;
         self.world.curr.world_transforms[row].inv_mass = want_inv_mass;
+        self.world.curr.gravity_scale[row] = want_gs;
+        self.world.curr.linear_damping[row] = want_ld;
         if !want_dynamic && was_dynamic {
             self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
         }
@@ -357,12 +372,18 @@ impl PhysicsWorld {
                 } else {
                     cur_mask.without_bits(ReadinessMask::DYNAMIC | ReadinessMask::SLEEPING)
                 };
+                let default_gs = alchemy_shared_sim::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+                let default_ld = alchemy_shared_sim::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
                 if next_mask != cur_mask
                     || self.world.curr.world_transforms[row].inv_mass.to_bits()
                         != want_inv_mass.to_bits()
+                    || self.world.curr.gravity_scale[row].to_bits() != default_gs.to_bits()
+                    || self.world.curr.linear_damping[row].to_bits() != default_ld.to_bits()
                 {
                     self.world.curr.readiness[row] = next_mask;
                     self.world.curr.world_transforms[row].inv_mass = want_inv_mass;
+                    self.world.curr.gravity_scale[row] = default_gs;
+                    self.world.curr.linear_damping[row] = default_ld;
                     if !legacy_can_grab {
                         self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
                     }
@@ -421,6 +442,10 @@ impl PhysicsWorld {
                     ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
                 self.world.curr.world_transforms[row].inv_mass = 0.0;
                 self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+                self.world.curr.gravity_scale[row] =
+                    alchemy_shared_sim::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+                self.world.curr.linear_damping[row] =
+                    alchemy_shared_sim::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
             }
         }
         self.empty_nodes.insert(entity_id);

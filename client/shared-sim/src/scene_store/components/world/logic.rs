@@ -46,8 +46,22 @@ fn validate_logic_compare_op(v: &PropValue) -> bool {
     matches!(v, PropValue::U32(k) if *k <= 4)
 }
 
+/// Lower bound of `LOGIC_VALUE_A` / `LOGIC_VALUE_B` scalars.
+pub const LOGIC_SCALAR_MIN: f32 = -1000.0;
+
+/// Upper bound of `LOGIC_VALUE_A` scalar.
+pub const LOGIC_SCALAR_MAX: f32 = 1000.0;
+
+/// Upper bound of `LOGIC_VALUE_B` scalar (`0..=100_000` covers component `k * 100` field bands
+/// such as `1700..=1799` for `SetComponentFieldF32` while remaining exact in `f32` · s-789).
+pub const LOGIC_VALUE_B_MAX: f32 = 100_000.0;
+
 fn validate_logic_scalar(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if f.is_finite() && (-1000.0..=1000.0).contains(f))
+    matches!(v, PropValue::F32(f) if f.is_finite() && (LOGIC_SCALAR_MIN..=LOGIC_SCALAR_MAX).contains(f))
+}
+
+fn validate_logic_value_b(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(f) if f.is_finite() && (LOGIC_SCALAR_MIN..=LOGIC_VALUE_B_MAX).contains(f))
 }
 
 /// Sparse field specifications for [`ComponentKind::Logic`].
@@ -134,8 +148,8 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
         field_id: edit_field_id::LOGIC_VALUE_A,
         label: "Value A",
         kind: FieldValueKind::F32Range {
-            min: -1000.0,
-            max: 1000.0,
+            min: LOGIC_SCALAR_MIN,
+            max: LOGIC_SCALAR_MAX,
         },
         default_value: || PropValue::F32(0.0),
         validate: validate_logic_scalar,
@@ -146,11 +160,11 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
         field_id: edit_field_id::LOGIC_VALUE_B,
         label: "Value B",
         kind: FieldValueKind::F32Range {
-            min: -1000.0,
-            max: 1000.0,
+            min: LOGIC_SCALAR_MIN,
+            max: LOGIC_VALUE_B_MAX,
         },
         default_value: || PropValue::F32(1.0),
-        validate: validate_logic_scalar,
+        validate: validate_logic_value_b,
         wire_encode: encode_f32_prop,
         wire_decode: decode_f32_prop,
     },

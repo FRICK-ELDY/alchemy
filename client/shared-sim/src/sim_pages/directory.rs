@@ -264,6 +264,7 @@ impl EntityDirectory {
         dest_page.soa.inv_inertia_y[dest_i] = src_page.soa.inv_inertia_y[src_i];
         dest_page.soa.inv_inertia_z[dest_i] = src_page.soa.inv_inertia_z[src_i];
         dest_page.soa.damping[dest_i] = src_page.soa.damping[src_i];
+        dest_page.gravity_scale[dest_i] = src_page.gravity_scale[src_i];
         dest_page.soa.rot_x[dest_i] = src_page.soa.rot_x[src_i];
         dest_page.soa.rot_y[dest_i] = src_page.soa.rot_y[src_i];
         dest_page.soa.rot_z[dest_i] = src_page.soa.rot_z[src_i];

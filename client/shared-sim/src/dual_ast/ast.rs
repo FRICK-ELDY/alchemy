@@ -18,7 +18,10 @@ use std::fmt::Write as _;
 
 use alchemy_protocol::edit_field_id;
 
-use crate::scene_store::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
+use crate::scene_store::{
+    ComponentId, ComponentKind, EntityId, PropValue, SceneStore, LOGIC_SCALAR_MAX,
+    LOGIC_SCALAR_MIN, LOGIC_VALUE_B_MAX,
+};
 
 /// Hard ceiling on Logic nodes evaluated in one room tick (DoS budget).
 pub const MAX_LOGIC_NODES_PER_TICK: usize = 1024;
@@ -293,11 +296,15 @@ impl LogicGraph {
                 _ => LogicCompareOp::Truthy,
             };
             let value_a = match comp.property(edit_field_id::LOGIC_VALUE_A) {
-                Some(PropValue::F32(v)) if v.is_finite() => v.clamp(-1000.0, 1000.0),
+                Some(PropValue::F32(v)) if v.is_finite() => {
+                    v.clamp(LOGIC_SCALAR_MIN, LOGIC_SCALAR_MAX)
+                }
                 _ => 0.0,
             };
             let value_b = match comp.property(edit_field_id::LOGIC_VALUE_B) {
-                Some(PropValue::F32(v)) if v.is_finite() => v.clamp(-1000.0, 1000.0),
+                Some(PropValue::F32(v)) if v.is_finite() => {
+                    v.clamp(LOGIC_SCALAR_MIN, LOGIC_VALUE_B_MAX)
+                }
                 _ => 1.0,
             };
             let pulse = match comp.property(edit_field_id::LOGIC_PULSE) {
@@ -555,7 +562,7 @@ pub fn parse_dsl_text(text: &str) -> Result<Vec<LogicGraphNode>, DslParseError> 
                     let f: f32 = v
                         .parse()
                         .map_err(|_| DslParseError::InvalidField(line_no, "a"))?;
-                    if !f.is_finite() || !(-1000.0..=1000.0).contains(&f) {
+                    if !f.is_finite() || !(LOGIC_SCALAR_MIN..=LOGIC_SCALAR_MAX).contains(&f) {
                         return Err(DslParseError::InvalidField(line_no, "a"));
                     }
                     node.value_a = f;
@@ -564,7 +571,7 @@ pub fn parse_dsl_text(text: &str) -> Result<Vec<LogicGraphNode>, DslParseError> 
                     let f: f32 = v
                         .parse()
                         .map_err(|_| DslParseError::InvalidField(line_no, "b"))?;
-                    if !f.is_finite() || !(-1000.0..=1000.0).contains(&f) {
+                    if !f.is_finite() || !(LOGIC_SCALAR_MIN..=LOGIC_VALUE_B_MAX).contains(&f) {
                         return Err(DslParseError::InvalidField(line_no, "b"));
                     }
                     node.value_b = f;

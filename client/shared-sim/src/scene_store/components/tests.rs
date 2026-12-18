@@ -350,6 +350,8 @@ fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
         edit_field_id::SPHERE_COLLIDER_RADIUS,
         edit_field_id::RIGID_BODY_MOTION_TYPE,
         edit_field_id::RIGID_BODY_MASS,
+        edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+        edit_field_id::RIGID_BODY_LINEAR_DAMPING,
     ];
     for id in ids {
         let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
@@ -951,6 +953,8 @@ fn s787_rigid_body_field_validation_role_and_view_helpers() {
     let dyn_view = RigidBodyView {
         motion_type: RigidBodyMotionType::Dynamic,
         mass: 4.0,
+        gravity_scale: RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+        linear_damping: RIGID_BODY_DEFAULT_LINEAR_DAMPING,
     };
     assert!(dyn_view.is_valid());
     assert!(dyn_view.is_dynamic());
@@ -959,6 +963,8 @@ fn s787_rigid_body_field_validation_role_and_view_helpers() {
     let kin_view = RigidBodyView {
         motion_type: RigidBodyMotionType::Kinematic,
         mass: 4.0,
+        gravity_scale: RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+        linear_damping: RIGID_BODY_DEFAULT_LINEAR_DAMPING,
     };
     assert!(kin_view.is_valid());
     assert!(!kin_view.is_dynamic());
@@ -967,6 +973,8 @@ fn s787_rigid_body_field_validation_role_and_view_helpers() {
     let static_view = RigidBodyView {
         motion_type: RigidBodyMotionType::Static,
         mass: 4.0,
+        gravity_scale: RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+        linear_damping: RIGID_BODY_DEFAULT_LINEAR_DAMPING,
     };
     assert!(static_view.is_valid());
     assert!(!static_view.is_dynamic());
@@ -976,9 +984,107 @@ fn s787_rigid_body_field_validation_role_and_view_helpers() {
         let bad = RigidBodyView {
             motion_type: RigidBodyMotionType::Dynamic,
             mass: bad_mass,
+            gravity_scale: RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+            linear_damping: RIGID_BODY_DEFAULT_LINEAR_DAMPING,
         };
         assert!(!bad.is_valid());
         assert!(!bad.is_dynamic());
         assert_eq!(bad.inv_mass(), 0.0);
+    }
+}
+
+#[test]
+fn s789_rigid_body_gravity_scale_and_linear_damping_validation() {
+    let gs = lookup_field_spec(edit_field_id::RIGID_BODY_GRAVITY_SCALE).unwrap();
+    assert_eq!(
+        (gs.default_value)(),
+        PropValue::F32(RIGID_BODY_DEFAULT_GRAVITY_SCALE)
+    );
+    for ok in [-10.0_f32, -1.0, 0.0, 1.0, 10.0] {
+        assert_eq!(
+            gs.decode_and_validate(&encode_f32(ok)),
+            Some(PropValue::F32(ok)),
+            "expected gravity_scale {ok} to pass"
+        );
+    }
+    for bad in [
+        -10.01_f32,
+        10.01,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        assert!(
+            gs.decode_and_validate(&encode_f32(bad)).is_none(),
+            "expected gravity_scale {bad} to fail closed"
+        );
+    }
+    assert!(gs.decode_and_validate(&[0u8; 3]).is_none());
+
+    let ld = lookup_field_spec(edit_field_id::RIGID_BODY_LINEAR_DAMPING).unwrap();
+    assert_eq!(
+        (ld.default_value)(),
+        PropValue::F32(RIGID_BODY_DEFAULT_LINEAR_DAMPING)
+    );
+    for ok in [0.0_f32, 0.25, 0.5, 1.0] {
+        assert_eq!(
+            ld.decode_and_validate(&encode_f32(ok)),
+            Some(PropValue::F32(ok)),
+            "expected linear_damping {ok} to pass"
+        );
+    }
+    for bad in [-0.01_f32, 1.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            ld.decode_and_validate(&encode_f32(bad)).is_none(),
+            "expected linear_damping {bad} to fail closed"
+        );
+    }
+    assert!(ld.decode_and_validate(&[0u8; 3]).is_none());
+
+    for bad_gs in [-10.5_f32, 10.5, f32::NAN, f32::INFINITY] {
+        let bad = RigidBodyView {
+            motion_type: RigidBodyMotionType::Dynamic,
+            mass: 1.0,
+            gravity_scale: bad_gs,
+            linear_damping: 0.0,
+        };
+        assert!(!bad.is_valid());
+        assert!(!bad.is_dynamic());
+        assert_eq!(bad.inv_mass(), 0.0);
+    }
+    for bad_ld in [-0.01_f32, 1.01, f32::NAN, f32::NEG_INFINITY] {
+        let bad = RigidBodyView {
+            motion_type: RigidBodyMotionType::Dynamic,
+            mass: 1.0,
+            gravity_scale: 1.0,
+            linear_damping: bad_ld,
+        };
+        assert!(!bad.is_valid());
+        assert!(!bad.is_dynamic());
+        assert_eq!(bad.inv_mass(), 0.0);
+    }
+
+    // LOGIC_VALUE_B accepts component k*100 field bands (including 1702/1703) up to LOGIC_VALUE_B_MAX.
+    let val_b = lookup_field_spec(edit_field_id::LOGIC_VALUE_B).unwrap();
+    for ok in [
+        LOGIC_SCALAR_MIN,
+        0.0,
+        12.0,
+        edit_field_id::RIGID_BODY_GRAVITY_SCALE as f32,
+        edit_field_id::RIGID_BODY_LINEAR_DAMPING as f32,
+        LOGIC_VALUE_B_MAX,
+    ] {
+        assert_eq!(
+            val_b.decode_and_validate(&encode_f32(ok)),
+            Some(PropValue::F32(ok))
+        );
+    }
+    for bad in [
+        LOGIC_SCALAR_MIN - 1.0,
+        LOGIC_VALUE_B_MAX + 1.0,
+        f32::NAN,
+        f32::INFINITY,
+    ] {
+        assert!(val_b.decode_and_validate(&encode_f32(bad)).is_none());
     }
 }

@@ -367,11 +367,15 @@ pub mod edit_field_id {
     /// UiButton monotonic trigger pulse counter (`u32` LE; incremented on laser click).
     pub const UI_BUTTON_PULSE: u32 = 1602;
 
-    // --- RigidBody (ComponentKind = 17 → band 1700..=1799; s-787) ---
+    // --- RigidBody (ComponentKind = 17 → band 1700..=1799; s-787 / s-789) ---
     /// RigidBody motion type (`u32` LE enum: `0 = Dynamic`, `1 = Kinematic`, `2 = Static`; default `0`).
     pub const RIGID_BODY_MOTION_TYPE: u32 = 1700;
     /// RigidBody mass in kg (`f32` LE, finite `> 0`; default `1.0`).
     pub const RIGID_BODY_MASS: u32 = 1701;
+    /// RigidBody per-body gravity multiplier (`f32` LE, finite in `[-10.0, 10.0]`; default `1.0`, `0.0` = zero-G, `< 0` = upward · s-789).
+    pub const RIGID_BODY_GRAVITY_SCALE: u32 = 1702;
+    /// RigidBody linear velocity damping (`f32` LE, finite in `[0.0, 1.0]` [1/s]; default `0.0` · s-789).
+    pub const RIGID_BODY_LINEAR_DAMPING: u32 = 1703;
 
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
@@ -439,6 +443,14 @@ pub mod edit_field_id {
             Some(RIGID_BODY_MOTION_TYPE)
         ));
         assert!(matches!(component_field_id(17, 1), Some(RIGID_BODY_MASS)));
+        assert!(matches!(
+            component_field_id(17, 2),
+            Some(RIGID_BODY_GRAVITY_SCALE)
+        ));
+        assert!(matches!(
+            component_field_id(17, 3),
+            Some(RIGID_BODY_LINEAR_DAMPING)
+        ));
     };
 }
 

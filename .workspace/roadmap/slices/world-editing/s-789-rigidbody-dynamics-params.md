@@ -1,7 +1,7 @@
 ---
 id: s-789
 slug: rigidbody-dynamics-params
-status: planned
+status: done
 area: [protocol, shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-788]
@@ -27,11 +27,11 @@ depends_on: [s-788]
 
 ## 完了条件
 
-- [ ] `protocol/src/lib.rs` / `protocol/src/edit_field.rs` と `RigidBody` の `FieldSpec` に `GravityScale`・`LinearDamping` が登録され、範囲外・非有限値の host 検疫拒否テストが緑
-- [ ] `EpochSheet`（`tape.rs`）・`xpbd::predict_integrate`（`xpbd.rs`）および `sim_pages/{page.rs,adapter.rs}`・`host-server/src/sim/{projection.rs,epoch.rs,mvcc.rs}` の双方（`EpochXpbd` / `MvccXpbd`）で per-row の `gravity_scale`（`0.0` で無重力・負値で浮上）と `linear_damping` が反映され、`hot_grows == 0` 契約を維持するテストが緑
-- [ ] `dual_ast/{ast.rs,kernel.rs}` と `scene_store/components/world/logic.rs` で `SetComponentFieldF32` の `field_id` 指定が `1700..=1799` 帯（既存 `0..=1000` 互換維持）を安全に扱えるよう拡張され、`Logic` 経由で `RigidBody` の `GravityScale` / `LinearDamping` を切り替えたときに次 tick の物理挙動へ反映される統合テストが緑
-- [ ] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `protocol/src/lib.rs` / `protocol/src/edit_field.rs` と `RigidBody` の `FieldSpec` に `GravityScale`・`LinearDamping` が登録され、範囲外・非有限値の host 検疫拒否テストが緑
+- [x] `EpochSheet`（`tape.rs`）・`xpbd::predict_integrate`（`xpbd.rs`）および `sim_pages/{page.rs,adapter.rs}`・`host-server/src/sim/{projection.rs,epoch.rs,mvcc.rs}` の双方（`EpochXpbd` / `MvccXpbd`）で per-row の `gravity_scale`（`0.0` で無重力・負値で浮上）と `linear_damping` が反映され、`hot_grows == 0` 契約を維持するテストが緑
+- [x] `dual_ast/{ast.rs,kernel.rs}` と `scene_store/components/world/logic.rs` で `SetComponentFieldF32` の `field_id` 指定が `1700..=1799` 帯（既存 `0..=1000` 互換維持）を安全に扱えるよう拡張され、`Logic` 経由で `RigidBody` の `GravityScale` / `LinearDamping` を切り替えたときに次 tick の物理挙動へ反映される統合テストが緑
+- [x] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

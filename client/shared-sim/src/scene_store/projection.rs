@@ -24,8 +24,9 @@ use super::op::PropValue;
 use super::registry::{
     sphere_segment_count_for_preset, ColliderAssetView, ComponentKind, ComponentRole,
     MaterialAssetView, MeshAssetView, ResolvedRendererView, RigidBodyMotionType, RigidBodyView,
-    RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE, SPHERE_COLLIDER_DEFAULT_RADIUS,
-    SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
+    RIGID_BODY_DEFAULT_GRAVITY_SCALE, RIGID_BODY_DEFAULT_LINEAR_DAMPING, RIGID_BODY_DEFAULT_MASS,
+    RIGID_BODY_DEFAULT_MOTION_TYPE, SPHERE_COLLIDER_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_RADIUS,
+    SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
 };
 use super::store::SceneStore;
 use super::{ComponentId, EntityId};
@@ -322,10 +323,11 @@ pub fn entity_collider_asset_view(
     collider_asset_view(store, cid)
 }
 
-/// Extract a [`RigidBodyView`] from a live, enabled [`ComponentRole::PhysicsBody`] component (s-787).
+/// Extract a [`RigidBodyView`] from a live, enabled [`ComponentRole::PhysicsBody`] component (s-787 / s-789).
 ///
 /// Fails closed (`None`) on missing / detached / disabled / non-`PhysicsBody` component,
-/// non-live owner, unknown `MotionType`, type mismatch, or non-finite / non-positive `Mass`.
+/// non-live owner, unknown `MotionType`, type mismatch, non-finite / non-positive `Mass`,
+/// or out-of-range `GravityScale` / `LinearDamping`.
 pub fn rigid_body_view(store: &SceneStore, component_id: ComponentId) -> Option<RigidBodyView> {
     if component_id == 0 {
         return None;
@@ -354,7 +356,26 @@ pub fn rigid_body_view(store: &SceneStore, component_id: ComponentId) -> Option<
                 None => RIGID_BODY_DEFAULT_MASS,
                 Some(_) => return None,
             };
-            let view = RigidBodyView { motion_type, mass };
+            let gravity_scale = match store
+                .component_property(component_id, edit_field_id::RIGID_BODY_GRAVITY_SCALE)
+            {
+                Some(PropValue::F32(g)) => *g,
+                None => RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+                Some(_) => return None,
+            };
+            let linear_damping = match store
+                .component_property(component_id, edit_field_id::RIGID_BODY_LINEAR_DAMPING)
+            {
+                Some(PropValue::F32(d)) => *d,
+                None => RIGID_BODY_DEFAULT_LINEAR_DAMPING,
+                Some(_) => return None,
+            };
+            let view = RigidBodyView {
+                motion_type,
+                mass,
+                gravity_scale,
+                linear_damping,
+            };
             view.is_valid().then_some(view)
         }
         _ => None,
@@ -1806,16 +1827,18 @@ mod tests {
         assert_eq!(arena.enabled_bits(10) & COMP_RIGID_BODY, COMP_RIGID_BODY);
         assert!(entity_has_component_authoring_role(&store, 10));
 
-        // Defaults: Dynamic, 1.0 kg.
+        // Defaults: Dynamic, 1.0 kg, GravityScale 1.0, LinearDamping 0.0.
         assert_eq!(
             entity_rigid_body_view(&store, 10),
             Some(RigidBodyView {
                 motion_type: RigidBodyMotionType::Dynamic,
                 mass: 1.0,
+                gravity_scale: 1.0,
+                linear_damping: 0.0,
             })
         );
 
-        // Edit MotionType = Kinematic (1) and Mass = 5.0 kg.
+        // Edit MotionType = Kinematic (1), Mass = 5.0 kg, GravityScale = -2.5, LinearDamping = 0.4.
         assert!(store
             .apply(CrdtOp::SetComponentProperty {
                 ts: ts(3),
@@ -1832,16 +1855,34 @@ mod tests {
                 value: PropValue::F32(5.0),
             })
             .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(5),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+                value: PropValue::F32(-2.5),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(6),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+                value: PropValue::F32(0.4),
+            })
+            .is_success());
         assert_eq!(
             entity_rigid_body_view(&store, 10),
             Some(RigidBodyView {
                 motion_type: RigidBodyMotionType::Kinematic,
                 mass: 5.0,
+                gravity_scale: -2.5,
+                linear_damping: 0.4,
             })
         );
 
-        // RoomSnapshot wire proto roundtrip preserves RigidBody + MotionType + Mass.
-        let snap = RoomSnapshot::from_scene_store(&store, 1, 4, [0u8; 32]);
+        // RoomSnapshot wire proto roundtrip preserves RigidBody + MotionType + Mass + GravityScale + LinearDamping.
+        let snap = RoomSnapshot::from_scene_store(&store, 1, 6, [0u8; 32]);
         let proto = snap.to_proto();
         let restored = RoomSnapshot::from_proto(&proto).to_scene_store();
         assert_eq!(
@@ -1849,10 +1890,12 @@ mod tests {
             Some(RigidBodyView {
                 motion_type: RigidBodyMotionType::Kinematic,
                 mass: 5.0,
+                gravity_scale: -2.5,
+                linear_damping: 0.4,
             })
         );
 
-        // Duplicate subtree preserves RigidBody + MotionType + Mass on the cloned entity.
+        // Duplicate subtree preserves all RigidBody dynamics parameters on the cloned entity.
         let mut next_eid = 20u32;
         let mut next_cid = 200u64;
         let remap = duplicate_subtree_in_store(
@@ -1870,7 +1913,7 @@ mod tests {
                 Some(id)
             },
             ExternalRefPolicy::Keep,
-            ts(5),
+            ts(7),
         )
         .expect("duplicate RigidBody subtree");
         let dup_eid = remap.root_entity_id;
@@ -1885,13 +1928,15 @@ mod tests {
             Some(RigidBodyView {
                 motion_type: RigidBodyMotionType::Kinematic,
                 mass: 5.0,
+                gravity_scale: -2.5,
+                linear_damping: 0.4,
             })
         );
 
-        // Fail-closed: corrupt MotionType / Mass rejects view.
+        // Fail-closed: corrupt MotionType / Mass / GravityScale / LinearDamping rejects view.
         assert!(store
             .apply(CrdtOp::SetComponentProperty {
-                ts: ts(6),
+                ts: ts(8),
                 component_id: 101,
                 prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
                 value: PropValue::U32(99),
@@ -1900,7 +1945,7 @@ mod tests {
         assert_eq!(rigid_body_view(&store, 101), None);
         assert!(store
             .apply(CrdtOp::SetComponentProperty {
-                ts: ts(7),
+                ts: ts(9),
                 component_id: 101,
                 prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
                 value: PropValue::U32(RigidBodyMotionType::Dynamic.as_u32()),
@@ -1908,10 +1953,45 @@ mod tests {
             .is_success());
         assert!(store
             .apply(CrdtOp::SetComponentProperty {
-                ts: ts(8),
+                ts: ts(10),
                 component_id: 101,
                 prop_key: edit_field_id::RIGID_BODY_MASS,
                 value: PropValue::F32(0.0),
+            })
+            .is_success());
+        assert_eq!(rigid_body_view(&store, 101), None);
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(11),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(2.0),
+            })
+            .is_success());
+        assert!(rigid_body_view(&store, 101).is_some());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(12),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+                value: PropValue::F32(99.0),
+            })
+            .is_success());
+        assert_eq!(rigid_body_view(&store, 101), None);
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(13),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+                value: PropValue::F32(1.0),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(14),
+                component_id: 101,
+                prop_key: edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+                value: PropValue::F32(1.5),
             })
             .is_success());
         assert_eq!(rigid_body_view(&store, 101), None);
@@ -1919,7 +1999,7 @@ mod tests {
         // Disable clears enabled_masks bit while keeping attached_masks bit; detach clears both.
         assert!(store
             .apply(CrdtOp::SetComponentEnabled {
-                ts: ts(9),
+                ts: ts(15),
                 component_id: 101,
                 enabled: false,
             })
@@ -1932,7 +2012,7 @@ mod tests {
 
         assert!(store
             .apply(CrdtOp::DetachComponent {
-                ts: ts(10),
+                ts: ts(16),
                 component_id: 101,
             })
             .is_success());
