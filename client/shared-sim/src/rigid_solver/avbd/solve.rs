@@ -1,8 +1,9 @@
 //! AVBD の反復計算: 接触評価・6×6 ブロック降下・双対更新・事後の反発とスリープ（s-790 Phase B）。
 //!
 //! 定式化（要約）:
-//! - 法線: 拡張ラグランジュ（不等式 `C_n ≥ 0`）。力 `f_n = min(0, λ_n + k·C_n)`、`λ_n ← f_n`。
-//! - 接線: stick 基準のペナルティ `C_t`、力 `f_t = clamp(λ_t + k·C_t, ±μ·|λ_n|)`。
+//! - 法線: 拡張ラグランジュ（不等式 `C_n ≥ 0`）。力 `f_n = min(0, λ_n + k_n·C_n)`、`λ_n ← f_n`。
+//! - 接線: stick 基準のペナルティ `C_t`、2D 等方クーロン円錐射影 `‖f_t‖ ≤ μ·|f_n|`。
+//!   滑り時の接線 Hessian は 0 にせず Stiffness Rescaling（`k_t · (bound / ‖f_t‖)`）で SPD と連続性を保つ。
 //! - ボディごと: 慣性（`m/h²`・`I_w/h²`）＋接触のヤコビアン積で 6×6 の `H Δu = −g` を解き、
 //!   位置・姿勢を更新する（ガウス・ザイデル順）。
 //!
@@ -106,6 +107,43 @@ fn add_row(g: &mut [f32; 6], hm: &mut [[f32; 6]; 6], j: &[f32; 6], f: f32, k: f3
     }
 }
 
+/// 接線力 `ft` を 2D 等方クーロン円錐（半径 `bound`）へ射影する。
+///
+/// 戻り値: `(射影後の力, Stiffness Rescaling 係数 ∈ [0, 1], クランプ境界の厳密内側か)`。
+#[inline]
+pub(super) fn project_friction_cone(ft: [f32; 2], bound: f32) -> ([f32; 2], f32, bool) {
+    if !bound.is_finite() || bound <= 0.0 {
+        return ([0.0, 0.0], 0.0, false);
+    }
+    let norm_sq = ft[0] * ft[0] + ft[1] * ft[1];
+    let bound_sq = bound * bound;
+    if norm_sq.is_finite() && bound_sq.is_normal() {
+        if norm_sq < bound_sq {
+            return (ft, 1.0, true);
+        }
+        if norm_sq == bound_sq {
+            return (ft, 1.0, false);
+        }
+        let scale = bound / norm_sq.sqrt();
+        return ([ft[0] * scale, ft[1] * scale], scale, false);
+    }
+    // 二乗がオーバーフロー・アンダーフローまたは非有限になったときだけ `hypot` へフォールバック。
+    let norm = ft[0].hypot(ft[1]);
+    if !norm.is_finite() {
+        return ([0.0, 0.0], 0.0, false);
+    }
+    if norm >= bound {
+        if norm > bound {
+            let scale = bound / norm;
+            ([ft[0] * scale, ft[1] * scale], scale, false)
+        } else {
+            (ft, 1.0, false)
+        }
+    } else {
+        (ft, 1.0, true)
+    }
+}
+
 /// 対称正定値 6×6 の `A x = b` を Cholesky（微小正則化付き）で解く。失敗は `None`。
 pub(super) fn solve6(mut a: [[f32; 6]; 6], b: [f32; 6]) -> Option<[f32; 6]> {
     let scale = (0..6).map(|i| a[i][i].abs()).fold(0.0f32, f32::max);
@@ -193,30 +231,33 @@ pub(super) fn solve_body(
 
         let (lin, ang) = side(c.n, r, is_a);
         let jn = jac(lin, ang);
-        let fr = c.lambda_n + c.k * ev.c_n;
+        let fr = c.lambda_n + c.k_n * ev.c_n;
+        let fn_clamped = fr.min(0.0);
         add_row(
             &mut g,
             &mut hm,
             &jn,
-            fr.min(0.0),
-            if fr < 0.0 { c.k } else { 0.0 },
+            fn_clamped,
+            if fr < 0.0 { c.k_n } else { 0.0 },
         );
 
-        // 摩擦上限は双対 λ_n（ウォームスタート）から取る。新規接触の初回 tick は上限 0 になる。
-        // 反復内の `fr` や step 開始時の法線力推定（`k0·sep`）を基準にすると、落下中の大きな予測侵入で
-        // 摩擦が暴れて箱の積層・傾き起立テストが発散したため採らない（実験で確認）。
-        let bound = c.mu * (-c.lambda_n).max(0.0);
-        for t in 0..2 {
-            let (lin, ang) = side(ev.t[t], r, is_a);
-            let jt = jac(lin, ang);
-            let ft = c.lambda_t[t] + c.k * ev.c_t[t];
-            add_row(
-                &mut g,
-                &mut hm,
-                &jt,
-                ft.clamp(-bound, bound),
-                if ft.abs() < bound { c.k } else { 0.0 },
-            );
+        // 摩擦上限は現在法線力 `|f_n|` から取り（新規接触の初回 tick でも即座に立ち上げる）、
+        // 2D 等方クーロン円錐 `‖f_t‖ ≤ μ|f_n|` へ射影する（AVBD 原論文 §3.2 / §3.3）。
+        // 滑り時は Hessian を 0 にせず Stiffness Rescaling（`k_t · (bound / ‖f_t‖)`）で
+        // SPD と連続性を保ち、オーバーシュート発散を防ぐ。
+        let bound = c.mu * (-fn_clamped);
+        if bound > 0.0 {
+            let ft = [
+                c.lambda_t[0] + c.k_t * ev.c_t[0],
+                c.lambda_t[1] + c.k_t * ev.c_t[1],
+            ];
+            let (fs, scale, _) = project_friction_cone(ft, bound);
+            let k_t_hess = c.k_t * scale;
+            for (t, &ft_clamped) in fs.iter().enumerate() {
+                let (lin, ang) = side(ev.t[t], r, is_a);
+                let jt = jac(lin, ang);
+                add_row(&mut g, &mut hm, &jt, ft_clamped, k_t_hess);
+            }
         }
     }
 
@@ -238,19 +279,29 @@ pub(super) fn solve_body(
     }
 }
 
-/// 双対変数（λ）とペナルティ `k` の更新（ステップごとに 1 回、反復の外で呼ぶ）。
-/// 反復ごとに更新すると λ がウィンドアップして積み重ねが発散するため、この順序を採る（実験で確認）。
+/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（Phase 1: ステップごとに 1 回、反復の外で呼ぶ）。
+/// 2D クーロン円錐へ射影し、ペナルティ成長はクランプ境界の厳密内側のみで行う（AVBD 原論文 §3.2）。
 pub(super) fn dual_update(contacts: &mut [Contact], cols: &Columns) {
     for c in contacts.iter_mut() {
         let ev = eval(c, cols);
-        let ln = (c.lambda_n + c.k * ev.c_n).min(0.0);
+        let fr = c.lambda_n + c.k_n * ev.c_n;
+        let ln = fr.min(0.0);
         c.lambda_n = ln;
         let bound = c.mu * (-ln);
-        for (t, lam) in c.lambda_t.iter_mut().enumerate() {
-            *lam = (*lam + c.k * ev.c_t[t]).clamp(-bound, bound);
+        let ft = [
+            c.lambda_t[0] + c.k_t * ev.c_t[0],
+            c.lambda_t[1] + c.k_t * ev.c_t[1],
+        ];
+        let (lt, _, stick) = project_friction_cone(ft, bound);
+        c.lambda_t = lt;
+        if fr < 0.0 && ev.c_n < 0.0 {
+            c.k_n = (c.k_n + c.beta * (-ev.c_n)).min(c.k_max);
         }
-        if ev.c_n < 0.0 {
-            c.k = (c.k + c.beta * (-ev.c_n)).min(c.k_max);
+        if stick {
+            let slip = ev.c_t[0].hypot(ev.c_t[1]);
+            if slip > 0.0 {
+                c.k_t = (c.k_t + c.beta * slip).min(c.k_max);
+            }
         }
     }
 }

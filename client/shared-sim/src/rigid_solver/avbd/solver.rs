@@ -44,6 +44,10 @@ pub(super) const PENALTY_MAX_SCALE: f32 = 1.0e4;
 pub(super) const PENALTY_GROWTH_SCALE: f32 = 1.0e3;
 /// ウォームスタート時の双対減衰係数。
 pub(super) const WARM_START_DECAY: f32 = 0.95;
+/// ウォームスタート時の接線ペナルティ減衰係数（AVBD 原論文 §3.7 Eq. 19 の `γ`）。
+/// Phase 1 は 1 step 1 dual 更新のため、高質量比（100:1）の平衡剛性を保つよう `k_t` のみ減衰し、
+/// `k_n` の減衰は反復内 `dual_update` を導入する Phase 2 で適用する。
+pub(super) const PENALTY_DECAY: f32 = 0.99;
 /// この接近速度（m/s）未満の衝突には反発を与えない。
 pub(super) const RESTITUTION_MIN_SPEED: f32 = 0.5;
 /// 双対が「力として効いている」とみなす下限（N）。
@@ -202,7 +206,8 @@ impl AvbdRigidSolver {
                 WarmStart {
                     lambda_n: c.lambda_n,
                     lambda_t: c.lambda_t,
-                    k: c.k,
+                    k_n: c.k_n,
+                    k_t: c.k_t,
                 },
             );
         }
@@ -239,8 +244,8 @@ impl RigidSolver for AvbdRigidSolver {
                 solve_body(&mut self.cols, &self.contacts, adj, i, h);
             }
         }
-        // 双対（λ）とペナルティ k は反復の外で 1 回だけ更新する。反復ごとに更新すると
-        // 積み重ねで λ がウィンドアップし、スタックが発散したため（実験で確認）。
+        // Phase 1: 双対（λ）とペナルティ（k_n, k_t）は反復の外で 1 回だけ更新する
+        // （反復内更新は誤差安定化・回転対角幾何剛性と合わせて s-799 Phase 2 で導入予定）。
         dual_update(&mut self.contacts, &self.cols);
 
         self.finish_step(h);

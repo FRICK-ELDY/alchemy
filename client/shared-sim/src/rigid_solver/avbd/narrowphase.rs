@@ -19,7 +19,7 @@ use glam::{Mat3, Quat, Vec3};
 use super::solve::tangent_basis;
 use super::solver::{
     BODY_FRICTION, BODY_RESTITUTION, CONTACT_MARGIN, EDGE_AXIS_PENALTY, GROUND_FRICTION,
-    GROUND_RESTITUTION, MAX_PAIR_CONTACTS, PENALTY_GROWTH_SCALE, PENALTY_INIT_SCALE,
+    GROUND_RESTITUTION, MAX_PAIR_CONTACTS, PENALTY_DECAY, PENALTY_GROWTH_SCALE, PENALTY_INIT_SCALE,
     PENALTY_MAX_SCALE, WAKE_SPEED, WARM_START_DECAY,
 };
 use super::state::{Columns, Shape};
@@ -35,7 +35,8 @@ pub(super) type ContactKey = (u32, u32, u32);
 pub(super) struct WarmStart {
     pub lambda_n: f32,
     pub lambda_t: [f32; 2],
-    pub k: f32,
+    pub k_n: f32,
+    pub k_t: f32,
 }
 
 /// 接触 1 点（法線は `a` から `b` へ）。
@@ -63,7 +64,10 @@ pub(super) struct Contact {
     pub pair_count: u32,
     pub lambda_n: f32,
     pub lambda_t: [f32; 2],
-    pub k: f32,
+    /// 法線ペナルティ剛性。
+    pub k_n: f32,
+    /// 接線（摩擦）ペナルティ剛性。
+    pub k_t: f32,
     pub k_max: f32,
     pub beta: f32,
 }
@@ -239,16 +243,17 @@ fn make_contact(
     let beta = PENALTY_GROWTH_SCALE * scale;
 
     let key = (a, b, cand.feature);
-    let (lambda_n, lambda_t, k) = match warm.get(&key) {
+    let (lambda_n, lambda_t, k_n, k_t) = match warm.get(&key) {
         Some(w) => (
             w.lambda_n * WARM_START_DECAY,
             [
                 w.lambda_t[0] * WARM_START_DECAY,
                 w.lambda_t[1] * WARM_START_DECAY,
             ],
-            w.k.clamp(k0, k_max),
+            w.k_n.clamp(k0, k_max),
+            (w.k_t * PENALTY_DECAY).clamp(k0, k_max),
         ),
-        None => (0.0, [0.0, 0.0], k0),
+        None => (0.0, [0.0, 0.0], k0, k0),
     };
 
     Contact {
@@ -269,7 +274,8 @@ fn make_contact(
         pair_count,
         lambda_n,
         lambda_t,
-        k,
+        k_n,
+        k_t,
         k_max,
         beta,
     }
