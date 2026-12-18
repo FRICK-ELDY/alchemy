@@ -1,6 +1,6 @@
 //! PlaceRead JWT client (x006c / x006b).
 //!
-//! **Wired when remounting:** `POST …/place_read` via [`crate::assets_fetch::try_place_read_for_mesh`]
+//! **Wired when remounting:** `POST …/place_read` via [`crate::api::assets_fetch::try_place_read_for_mesh`]
 //! (x007d). Returns short-lived PlaceRead for assets GET (`x-alchemy-place-read`).
 //! Non-guarantees: proactive TTL refresh UI; `extra_blake3` take-out path.
 

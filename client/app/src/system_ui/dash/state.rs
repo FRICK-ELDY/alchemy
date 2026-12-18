@@ -427,7 +427,7 @@ pub struct RoomSession {
     pub session_enter_active: bool,
     /// Terms re-consent prompt (x014a). Surface-local (never mirrored): only the Desktop
     /// auth flow opens it, after world answered `tos_reconsent_required`.
-    pub tos_reconsent: Option<crate::tos_gate::TosPrompt>,
+    pub tos_reconsent: Option<crate::api::tos_gate::TosPrompt>,
     /// Enter opened the dash; first Live Frame may auto-close it. Cleared when the
     /// user changes `open` (local Esc/Menu `toggle`, or peer chrome snap) so Live
     /// must not clobber an intentional open (#446).

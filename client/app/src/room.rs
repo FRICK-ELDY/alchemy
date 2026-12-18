@@ -48,8 +48,10 @@ use alchemy_protocol::{
 use anyhow::{Context, Result};
 use zenoh::Wait;
 
-use crate::assets_fetch::{load_auth_mesh, try_place_read_for_mesh, AuthMeshLoad};
-use crate::auth;
+use crate::api::assets_fetch::{load_auth_mesh, try_place_read_for_mesh, AuthMeshLoad};
+use crate::api::auth;
+use crate::api::jwt_sub;
+use crate::api::world_token;
 use crate::bus::audio::spawn_audio_bus;
 use crate::bus::edit::spawn_edit_commit_subscriber;
 use crate::bus::frame::{spawn_cell_interest_subscriber, spawn_frame_subscriber};
@@ -59,10 +61,8 @@ use crate::bus::manifest::spawn_manifest_subscriber;
 use crate::bus::presence::spawn_presence_subscriber;
 use crate::bus::wire::{client_time_ms, seal_zenoh_payload};
 use crate::intent_session;
-use crate::jwt_sub;
 use crate::mesh::placeholder_error_mesh;
 use crate::scene::{AssetStatusUpdate, RemountedBlake3Update, SharedState};
-use crate::world_token;
 
 const TOKEN_REFRESH_POLL: Duration = Duration::from_secs(5);
 
@@ -365,7 +365,7 @@ pub fn join_room_with_access(
     Ok(())
 }
 
-/// Fetch compute-host `role=host` JWT into [`crate::auth::AuthGate::host_room_token`].
+/// Fetch compute-host `role=host` JWT into [`crate::api::auth::AuthGate::host_room_token`].
 ///
 /// Does **not** change live guest Token / mTLS (no CSR). Used so Intent can re-bind
 /// as `role=host` for non-owner compute hosts (x0081 Dual path). Owner take-out no
@@ -696,7 +696,7 @@ pub(crate) fn spawn_token_refresh(shared: Arc<SharedState>) -> Result<()> {
                                 if let Some(new_rt) = rotated {
                                     crate::prefs::operator::sync_rotated_refresh(
                                         &new_rt,
-                                        &crate::refresh_vault::OsRefreshVault,
+                                        &crate::api::refresh_vault::OsRefreshVault,
                                     );
                                 }
                                 log::info!("access token refreshed");

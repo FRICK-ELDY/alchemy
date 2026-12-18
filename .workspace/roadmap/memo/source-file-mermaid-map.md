@@ -441,7 +441,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  app_main["main.rs<br/>host_supervisor.rs / room.rs / personal_space.rs<br/>auth.rs / world_api.rs / social_api.rs / assets_fetch.rs<br/>world_token.rs / jwt_sub.rs / refresh_vault.rs / tos_gate.rs"]
+  app_main["main.rs<br/>host_supervisor.rs / room.rs / personal_space.rs<br/>api/<br/>mod.rs / auth.rs / world.rs / social.rs / assets_fetch.rs<br/>world_token.rs / jwt_sub.rs / refresh_vault.rs / tos_gate.rs"]
 
   subgraph AppState["状態・同期・予測・編集"]
     as_sync["epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / inventory.rs / place_read.rs"]

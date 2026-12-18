@@ -17,10 +17,10 @@
 //! inventing auth./world. subdomains (Official-only layout).
 //!
 //! Security note (x00cf / P1-6): refresh token body lives in the OS vault via
-//! `refresh_vault`. Legacy plaintext `refresh_token` is deserialize-only and stripped
+//! `api::refresh_vault`. Legacy plaintext `refresh_token` is deserialize-only and stripped
 //! on load/migrate. Vault failure → session-only (no plaintext left on disk).
 
-use crate::refresh_vault::{self, RefreshVault};
+use crate::api::refresh_vault::{self, RefreshVault};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

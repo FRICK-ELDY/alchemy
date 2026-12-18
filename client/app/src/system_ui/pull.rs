@@ -189,7 +189,7 @@ impl SystemUi {
                     .lock()
                     .ok()
                     .and_then(|g| g.access_token.clone())
-                    .and_then(|t| crate::jwt_sub::sub_unverified(&t).ok())
+                    .and_then(|t| crate::api::jwt_sub::sub_unverified(&t).ok())
                 {
                     crate::voice::block_prefs::set_blocked(&account, peer, blocked);
                 }

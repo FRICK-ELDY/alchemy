@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::auth::AuthGate;
+use crate::api::auth::AuthGate;
 use crate::mesh::CpuMesh;
 
 use super::gpu::{
@@ -2138,7 +2138,7 @@ impl SharedState {
             .lock()
             .ok()
             .is_some_and(|g| g.host_room_token.is_some());
-        match crate::world_token::fetch_room_token(
+        match crate::api::world_token::fetch_room_token(
             &world_url,
             room_id.as_ref(),
             &access,
@@ -2171,7 +2171,7 @@ impl SharedState {
                     Ok(None) => {}
                     Err(err) => log::warn!("host generation mTLS update failed: {err:#}"),
                 }
-                let local_sub = match crate::jwt_sub::sub_unverified(&guest.token) {
+                let local_sub = match crate::api::jwt_sub::sub_unverified(&guest.token) {
                     Ok(s) => s,
                     Err(err) => {
                         log::warn!(
@@ -2370,7 +2370,7 @@ impl SharedState {
     pub fn commit_pending_session_with_token(
         &self,
         expected_pub_b64: &str,
-        guest: crate::world_token::GuestToken,
+        guest: crate::api::world_token::GuestToken,
         local_sub: String,
     ) -> bool {
         let Ok(mut auth) = self.auth.lock() else {
@@ -2421,7 +2421,7 @@ impl SharedState {
     pub fn apply_room_token_if_session_matches(
         &self,
         expected_pub_b64: &str,
-        guest: crate::world_token::GuestToken,
+        guest: crate::api::world_token::GuestToken,
         local_sub: String,
     ) -> bool {
         let Ok(mut auth) = self.auth.lock() else {

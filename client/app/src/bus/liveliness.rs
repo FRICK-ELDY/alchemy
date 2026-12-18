@@ -16,7 +16,7 @@ use alchemy_protocol::liveliness_key;
 use anyhow::{Context, Result};
 use zenoh::Wait;
 
-use crate::jwt_sub;
+use crate::api::jwt_sub;
 use crate::scene::SharedState;
 
 /// Declare Zenoh liveliness for current Room Token `sub`+`jti` (x0022). No-op if not joined.

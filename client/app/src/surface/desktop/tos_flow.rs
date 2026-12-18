@@ -11,10 +11,10 @@
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use crate::auth::{self, TosAccept};
+use crate::api::auth::{self, TosAccept};
+use crate::api::tos_gate::{self, TosInfo, TosPrompt};
 use crate::scene::SharedState;
 use crate::system_ui::SystemUi;
-use crate::tos_gate::{self, TosInfo, TosPrompt};
 
 use super::job::{arm_auth_job, spawn_auth_http, AuthJobOutcome, TosAcceptOutcome};
 

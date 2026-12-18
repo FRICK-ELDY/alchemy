@@ -12,9 +12,9 @@
 use std::sync::mpsc::Receiver;
 use std::thread;
 
+use crate::api::world;
 use crate::scene::SharedState;
 use crate::system_ui::SystemUi;
-use crate::world_api;
 
 use super::support::{publish_inventory_mirror_from_ui, stop_supervised_host};
 
@@ -43,7 +43,7 @@ pub(super) enum AuthJobOutcome {
     },
     /// visibility ensure + guest join (`visibility` says whether the chosen level was applied).
     StartSession {
-        visibility: Result<world_api::VisibilityEnsure, String>,
+        visibility: Result<world::VisibilityEnsure, String>,
         join: Result<(), String>,
     },
     JoinRoom {
@@ -54,7 +54,7 @@ pub(super) enum AuthJobOutcome {
         can_host_rescue_on_ok: bool,
     },
     WorldsList {
-        result: Result<Vec<world_api::RoomSummary>, String>,
+        result: Result<Vec<world::RoomSummary>, String>,
         /// Request used `?mine=1` (Organizing). Must match the tab still showing when applied.
         mine_only: bool,
     },
@@ -67,7 +67,7 @@ pub(super) enum AuthJobOutcome {
         status: String,
     },
     /// `GET /auth/tos` finished (x014a re-consent prompt).
-    TosInfo(Result<crate::tos_gate::TosInfo, String>),
+    TosInfo(Result<crate::api::tos_gate::TosInfo, String>),
     /// `POST /auth/tos` finished (x014a). The worker already swapped the access token on
     /// `Accepted`; `Stale` means nothing was recorded and carries the latest Terms to re-show.
     TosAccepted(Result<TosAcceptOutcome, String>),
@@ -76,7 +76,7 @@ pub(super) enum AuthJobOutcome {
 /// What the consent POST changed (session side effects are already applied by the worker).
 pub(super) enum TosAcceptOutcome {
     Accepted,
-    Stale(crate::tos_gate::TosInfo),
+    Stale(crate::api::tos_gate::TosInfo),
 }
 
 pub(super) fn send_enter_progress(

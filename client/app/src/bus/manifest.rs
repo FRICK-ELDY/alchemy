@@ -22,7 +22,7 @@
 //!   stay empty so AOI-pruned entities do not resurrect at author TRS on Manifest republish (#356).
 //!   Occupied entries still take tint only (x002c).
 //!
-//! Non-guarantees: assets download / GPU upload (see `assets_fetch` / `SceneGpu::apply_world_mesh_state`);
+//! Non-guarantees: assets download / GPU upload (see `api::assets_fetch` / `SceneGpu::apply_world_mesh_state`);
 //! reliable delivery of Manifest puts alone; remount channel Full eventually recovers on a later put
 //! (unsent hexes retry because they were not inserted into `last_sent_blake3s`);
 //! GET success while host credential-gated or queryable not yet declared; GET retries;
@@ -161,7 +161,7 @@ fn ingest_manifest_envelope(
                             .ok()
                             .and_then(|g| g.room_token.clone())
                             .and_then(|tok| {
-                                crate::jwt_sub::sub_jti_unverified(&tok)
+                                crate::api::jwt_sub::sub_jti_unverified(&tok)
                                     .ok()
                                     .map(|(_, j)| j)
                             });

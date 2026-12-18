@@ -12,14 +12,13 @@
 //! Per-unit guarantees live in the owning module:
 //! - `room` — join / leave / liveliness / token refresh / bus start / mesh remount worker
 //! - `bus::{wire, manifest, frame, presence, input, liveliness}` — Zenoh payload gates and threads
-//! - `mesh::empty_shell_mesh` — MainHub boot / Leave; `assets_fetch` — authenticated GET on remount
+//! - `mesh::empty_shell_mesh` — MainHub boot / Leave; `api::assets_fetch` — authenticated GET on remount
 //!
 //! Non-guarantees: Steal; email verify UI; Quest standalone; WSL HMD;
 //! Quest/WebXR hotswitch; Virtual Desktop presence parity; macOS/Linux XR IME
 
+mod api;
 mod asset_decode_budget;
-mod assets_fetch;
-mod auth;
 mod bus;
 mod clipboard;
 mod context_radial;
@@ -30,7 +29,6 @@ mod host_supervisor;
 mod ime_candidates;
 mod intent_session;
 mod inventory;
-mod jwt_sub;
 mod lighting;
 mod material;
 mod mesh;
@@ -42,23 +40,18 @@ mod pending_local_ops;
 mod personal_space;
 mod place_read;
 mod prefs;
-mod refresh_vault;
 mod render_wgpu;
 mod room;
 mod scene;
 mod sim_jitter;
-mod social_api;
 mod soft_lease_hint;
 mod spatial_lens;
 mod surface;
 mod system_ui;
-mod tos_gate;
 mod turn;
 mod virtual_keyboard;
 mod voice;
-mod world_api;
 mod world_hit;
-mod world_token;
 
 use alchemy_voice_bus::{friend_cache, peer_presence};
 
@@ -68,7 +61,7 @@ use std::sync::{Arc, Mutex};
 use alchemy_client_trust::{HostAttestationVerifier, ManifestSealVerifier, WorldJwks};
 use alchemy_protocol::{validate_room_id, PROTOCOL_PIN};
 use anyhow::{Context, Result};
-use auth::AuthGate;
+use api::auth::AuthGate;
 use mesh::empty_shell_mesh;
 use scene::{SharedState, LOCAL_USER_ROOT_UNSET};
 
@@ -155,12 +148,12 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid ROOM_ID={room_id_raw:?}: {e}"))?
         .to_string();
 
-    let silent = auth::try_silent_session(&auth_url).context("silent auth")?;
+    let silent = api::auth::try_silent_session(&auth_url).context("silent auth")?;
     let auth_mode = if silent.is_some() { "silent" } else { "ui" };
 
     // x00cf: strip legacy plaintext refresh from prefs (migrate into OS vault when possible).
     let mut prefs = prefs;
-    let vault = refresh_vault::OsRefreshVault;
+    let vault = api::refresh_vault::OsRefreshVault;
     if prefs::operator::migrate_legacy_refresh(&mut prefs, &vault) {
         prefs::operator::save(&prefs);
     }
@@ -174,7 +167,7 @@ fn main() -> Result<()> {
     {
         // Restore remember-me session (≤7 days) from OS vault; failure → UI Step2.
         match prefs::operator::load_refresh_secret(&prefs, &vault) {
-            Some(rt) => match auth::refresh(&auth_url, &rt) {
+            Some(rt) => match api::auth::refresh(&auth_url, &rt) {
                 Ok(session) => {
                     log::info!("onboarding: restored session via refresh vault");
                     let username = session.user.username.clone();

@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use crate::api::social;
 use crate::friend_cache::FetchToken;
 use crate::scene::SharedState;
-use crate::social_api;
 
 /// How often a still-current answer is renewed (well inside [`crate::friend_cache::MAX_AGE`]).
 pub const REFRESH_EVERY: Duration = Duration::from_secs(20);
@@ -151,7 +151,7 @@ fn refresh_once(
     peers: &BTreeSet<String>,
 ) -> Result<()> {
     let ids: Vec<String> = peers.iter().cloned().collect();
-    let friends = social_api::friends_among(&shared.get_auth_url(), token, &ids)?;
+    let friends = social::friends_among(&shared.get_auth_url(), token, &ids)?;
     // `false` = Leave / sign-out ran meanwhile: the answer belongs to a finished room.
     let _ = shared
         .voice
