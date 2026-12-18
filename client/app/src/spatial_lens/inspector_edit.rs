@@ -2577,6 +2577,12 @@ mod tests {
         flat.extend_from_slice(PROCEDURAL_BOX_MATERIAL_KINDS);
         flat.extend_from_slice(PROCEDURAL_BOX_RENDER_KINDS);
         assert_eq!(flat.as_slice(), PROCEDURAL_BOX_ATTACH_KINDS);
+        // s-788: Create Box macro must NOT attach RigidBody so freshly spawned boxes stay
+        // airborne and can be placed freely in space until a user explicitly adds RigidBody.
+        assert!(
+            !PROCEDURAL_BOX_ATTACH_KINDS.contains(&ComponentKind::RigidBody),
+            "Create Box macro must keep RigidBody unattached by default (s-788)"
+        );
     }
 
     /// s-736: empty-child Create payloads wire the parent links of the target tree.

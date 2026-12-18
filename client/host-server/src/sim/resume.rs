@@ -395,10 +395,22 @@ impl PhysicsWorld {
             }
             let _ = self.world.curr.set_transform(handle.row_id, xf);
             // Planned: restore low-32 readiness (GRABBED re-applied below).
-            // CrashPoseOnly: keep Manifest/cold readiness even if wire flags are non-zero.
+            // s-788: On component-authored / component-projected entities, keep `DYNAMIC`
+            // consistent with the `RigidBody`-derived `inv_mass` so stale wire flags cannot
+            // diverge from the authoritative `SceneSnapshot` `RigidBody` component.
+            // CrashPoseOnly: keep Manifest/cold/projected readiness even if wire flags are non-zero.
             if restore_readiness {
                 let mut mask = ReadinessMask(u64::from(e.flags));
                 mask = mask.without_bits(ReadinessMask::GRABBED);
+                if self.component_projected_boxes.contains(&e.id)
+                    || self.component_authored_entities.contains(&e.id)
+                {
+                    if inv_mass.is_finite() && inv_mass > 0.0 {
+                        mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                    } else {
+                        mask = mask.without_bits(ReadinessMask::DYNAMIC | ReadinessMask::SLEEPING);
+                    }
+                }
                 self.world.curr.readiness[idx] = mask;
                 if idx < self.world.prev.len() {
                     self.world.prev.readiness[idx] = mask;

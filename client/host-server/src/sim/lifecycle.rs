@@ -31,9 +31,12 @@ impl PhysicsWorld {
             TrashedBodyKind::Mesh
         } else if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
             let is_sphere = self.world.curr.colliders[idx].shape_type == ColliderShape::SPHERE;
+            let dynamic = self.world.curr.readiness[idx].is_ready(ReadinessMask::DYNAMIC);
             TrashedBodyKind::Box {
                 half_extent: self.boxes.half_extents[pos],
                 grabbable: self.boxes.grabbable[pos],
+                dynamic,
+                inv_mass: xf.inv_mass,
                 is_sphere,
                 component_projected: self.component_projected_boxes.contains(&entity_id),
             }
@@ -94,12 +97,18 @@ impl PhysicsWorld {
             TrashedBodyKind::Box {
                 half_extent,
                 grabbable,
+                dynamic,
+                inv_mass,
                 is_sphere,
                 component_projected,
             } => {
                 let h = self.world.curr.alloc_row();
-                let inv_mass = if grabbable { 1.0 } else { 0.0 };
-                let xf = xf_at(backup.pos, backup.rot, backup.scale, inv_mass);
+                let restored_inv_mass = if dynamic && inv_mass.is_finite() && inv_mass > 0.0 {
+                    inv_mass
+                } else {
+                    0.0
+                };
+                let xf = xf_at(backup.pos, backup.rot, backup.scale, restored_inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
                 self.world.curr.colliders[h.row_id as usize] = ColliderShape {
                     shape_type: if is_sphere {
@@ -112,7 +121,7 @@ impl PhysicsWorld {
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );
-                if grabbable {
+                if dynamic && restored_inv_mass > 0.0 {
                     mask = mask.with_bits(ReadinessMask::DYNAMIC);
                 }
                 self.world.curr.readiness[h.row_id as usize] = mask;
@@ -649,16 +658,24 @@ impl PhysicsWorld {
             } else if let Some(b_idx) = box_idx {
                 let he = self.boxes.half_extents[b_idx];
                 let can_grab = self.boxes.grabbable[b_idx];
-                let old_collider = self.world.curr.colliders[old_handle.row_id as usize];
+                let old_idx = old_handle.row_id as usize;
+                let old_collider = self.world.curr.colliders[old_idx];
+                let old_dynamic =
+                    self.world.curr.readiness[old_idx].is_ready(ReadinessMask::DYNAMIC);
+                let cloned_inv_mass =
+                    if old_dynamic && old_xf.inv_mass.is_finite() && old_xf.inv_mass > 0.0 {
+                        old_xf.inv_mass
+                    } else {
+                        0.0
+                    };
                 let h = self.world.curr.alloc_row();
-                let inv_mass = if can_grab { 1.0 } else { 0.0 };
-                let xf = xf_at(new_pos, rot, scale, inv_mass);
+                let xf = xf_at(new_pos, rot, scale, cloned_inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
                 self.world.curr.colliders[h.row_id as usize] = old_collider;
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );
-                if can_grab {
+                if old_dynamic && cloned_inv_mass > 0.0 {
                     mask = mask.with_bits(ReadinessMask::DYNAMIC);
                 }
                 self.world.curr.readiness[h.row_id as usize] = mask;

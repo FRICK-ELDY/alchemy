@@ -938,3 +938,67 @@ fn s773_host_loop_syncs_material_and_object_root_without_sim_patch_and_restores_
         "Same-tick ObjectRoot attach must run sync before FLAGS barrier"
     );
 }
+
+/// s-788: `HostLoop::tick` automatically syncs `RigidBody` Attach / `Mass` / `MotionType`
+/// edits into `PhysicsWorld` via `SceneStore::component_projection_rev`.
+#[test]
+fn s788_host_loop_tick_syncs_rigid_body_attach_mass_and_motion_type() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, PropValue, RigidBodyMotionType};
+
+    let mut host = test_loop(true);
+    let t0 = Instant::now();
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        for entry in &demo_entries_for_test() {
+            assert!(led.note_spawn_entry(entry));
+        }
+    }
+    host.tick(t0);
+
+    // Attach RigidBody (default Dynamic, mass = 1.0) on Box 10.
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_attach_component(10, 9901, ComponentKind::RigidBody)
+            .is_success());
+    }
+    host.tick(t0 + Duration::from_millis(16));
+    let (dyn1, im1) = host
+        .physics_for_test()
+        .row_dynamics_for_test(10)
+        .expect("row 10");
+    assert!(dyn1 && (im1 - 1.0).abs() < 1e-9);
+
+    // Edit Mass = 4.0 (no SimPatch emitted; driven purely by component_projection_rev).
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_set_component_field(9901, edit_field_id::RIGID_BODY_MASS, PropValue::F32(4.0))
+            .is_success());
+    }
+    host.tick(t0 + Duration::from_millis(32));
+    let (dyn2, im2) = host
+        .physics_for_test()
+        .row_dynamics_for_test(10)
+        .expect("row 10");
+    assert!(dyn2 && (im2 - 0.25).abs() < 1e-9);
+
+    // Edit MotionType = Kinematic -> DYNAMIC cleared and inv_mass becomes 0.0.
+    {
+        let mut led = host.live_edit_for_test().lock().unwrap();
+        assert!(led
+            .apply_set_component_field(
+                9901,
+                edit_field_id::RIGID_BODY_MOTION_TYPE,
+                PropValue::U32(RigidBodyMotionType::Kinematic.as_u32()),
+            )
+            .is_success());
+    }
+    host.tick(t0 + Duration::from_millis(48));
+    let (dyn3, im3) = host
+        .physics_for_test()
+        .row_dynamics_for_test(10)
+        .expect("row 10");
+    assert!(!dyn3 && im3 == 0.0);
+}

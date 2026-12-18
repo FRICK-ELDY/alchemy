@@ -3985,3 +3985,663 @@ fn s773_handover_resume_projects_components_restores_grab_and_isolates_legacy_fl
         .expect("box 11 present");
     assert!(resumed.boxes.grabbable[r_idx_11]);
 }
+
+/// s-788: Four combinations of (`Collider`, `Grabbable`, `RigidBody`) behave independently
+/// across both `EpochXpbd` and `MvccXpbd` backends:
+/// 1) `Collider` only → static, not grabbable, never falls.
+/// 2) `Collider + Grabbable` → static, grabbable, follows Grab and stays airborne on release.
+/// 3) `Collider + RigidBody` → dynamic (`inv_mass = 1/mass`), not grabbable, falls under gravity.
+/// 4) `Collider + Grabbable + RigidBody` → dynamic, grabbable, follows Grab and falls on release.
+#[test]
+fn s788_four_combinations_decouple_collider_grabbable_and_rigid_body() {
+    use alchemy_protocol::{edit_field_id, primitive_kind};
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+    let entries = demo_entries_for_test();
+    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+        let mut world = PhysicsWorld::from_entries_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+            backend,
+        )
+        .expect("world init");
+        let mut store = SceneStore::new();
+        let ts = |l: u64| OpTimestamp::new(l, 1);
+
+        let (e_static, e_float, e_fall_only, e_fall_grab) = (100u32, 101u32, 102u32, 103u32);
+        for (idx, &eid) in [e_static, e_float, e_fall_only, e_fall_grab]
+            .iter()
+            .enumerate()
+        {
+            let x = (idx as f64) * 4.0 - 6.0;
+            assert!(world
+                .spawn_created_node(
+                    eid,
+                    0,
+                    [x, 3.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    0,
+                    0.0,
+                    primitive_kind::EMPTY,
+                )
+                .is_ok());
+            assert!(store
+                .apply(CrdtOp::SpawnNode {
+                    ts: ts(1 + idx as u64),
+                    node: eid,
+                    parent: None,
+                })
+                .is_success());
+        }
+
+        // Attach Collider on all 4; Grabbable on e_float & e_fall_grab; RigidBody on e_fall_only & e_fall_grab.
+        for (cid, owner, kind, l) in [
+            (1001, e_static, ComponentKind::BoxCollider, 10),
+            (1002, e_float, ComponentKind::BoxCollider, 11),
+            (1003, e_float, ComponentKind::Grabbable, 12),
+            (1004, e_fall_only, ComponentKind::BoxCollider, 13),
+            (1005, e_fall_only, ComponentKind::RigidBody, 14),
+            (1006, e_fall_grab, ComponentKind::BoxCollider, 15),
+            (1007, e_fall_grab, ComponentKind::Grabbable, 16),
+            (1008, e_fall_grab, ComponentKind::RigidBody, 17),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: ts(l),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(18),
+                component_id: 1005,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(2.0),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(19),
+                component_id: 1008,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(4.0),
+            })
+            .is_success());
+
+        world.sync_procedural_box_projection(&store);
+
+        let inspect = |w: &PhysicsWorld, eid: u32| -> (bool, bool, f64, f64) {
+            let b_idx = w
+                .boxes
+                .entity_ids
+                .iter()
+                .position(|&id| id == eid)
+                .expect("promoted box");
+            let row = w.entity_rows[&eid].row_id as usize;
+            (
+                w.boxes.grabbable[b_idx],
+                w.world.curr.readiness[row].is_ready(ReadinessMask::DYNAMIC),
+                w.world.curr.world_transforms[row].inv_mass,
+                w.world.curr.world_transforms[row].position[1],
+            )
+        };
+
+        assert_eq!(inspect(&world, e_static), (false, false, 0.0, 3.0));
+        assert_eq!(inspect(&world, e_float), (true, false, 0.0, 3.0));
+        assert_eq!(inspect(&world, e_fall_only), (false, true, 0.5, 3.0));
+        assert_eq!(inspect(&world, e_fall_grab), (true, true, 0.25, 3.0));
+
+        // Refuse grabbing e_static and e_fall_only.
+        world.apply_grab(0, true, e_static, (-6.0, 3.0, 4.0));
+        assert_eq!(world.grab_entity_id(0), None);
+        world.apply_grab(0, true, e_fall_only, (2.0, 3.0, 4.0));
+        assert_eq!(world.grab_entity_id(0), None);
+
+        // Step 40 ticks: static & float stay at y=3.0; fall_only & fall_grab drop under gravity.
+        for _ in 0..40 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        assert!((inspect(&world, e_static).3 - 3.0).abs() < 1e-5);
+        assert!((inspect(&world, e_float).3 - 3.0).abs() < 1e-5);
+        assert!(
+            inspect(&world, e_fall_only).3 < 2.8,
+            "{backend:?}: Collider+RigidBody must fall"
+        );
+        assert!(
+            inspect(&world, e_fall_grab).3 < 2.8,
+            "{backend:?}: Collider+Grabbable+RigidBody must fall"
+        );
+
+        // Grab e_float (Collider + Grabbable, no RigidBody), move it upward, then release:
+        // it must follow the Grab target and stay suspended in mid-air after release.
+        world.apply_grab(0, true, e_float, (-2.0, 3.0, 4.0));
+        assert_eq!(world.grab_entity_id(0), Some(e_float));
+        world.apply_grab(0, true, e_float, (-1.0, 4.2, 4.0));
+        for _ in 0..4 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let held_y = inspect(&world, e_float).3;
+        assert!(
+            (held_y - 4.2).abs() < 0.05,
+            "{backend:?}: static grabbable must follow Grab target; got y={held_y}"
+        );
+        world.apply_grab(0, false, e_float, (-1.0, 4.2, 4.0));
+        assert_eq!(world.grab_entity_id(0), None);
+        for _ in 0..40 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let after_float_y = inspect(&world, e_float).3;
+        assert!(
+            (after_float_y - held_y).abs() < 1e-4,
+            "{backend:?}: Collider+Grabbable must stay airborne after release; held={held_y} after={after_float_y}"
+        );
+
+        // Grab e_fall_grab, lift it to y=3.5, then release: it must fall again.
+        let (_, _, _, cur_y) = inspect(&world, e_fall_grab);
+        world.apply_grab(0, true, e_fall_grab, (6.0, cur_y as f32, 4.0));
+        assert_eq!(world.grab_entity_id(0), Some(e_fall_grab));
+        world.apply_grab(0, true, e_fall_grab, (6.0, 3.5, 4.0));
+        for _ in 0..4 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let lifted_y = inspect(&world, e_fall_grab).3;
+        assert!(lifted_y > 3.3, "{backend:?}: lifted y={lifted_y}");
+        world.apply_grab(0, false, e_fall_grab, (6.0, 3.5, 4.0));
+        for _ in 0..40 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        assert!(
+            inspect(&world, e_fall_grab).3 < lifted_y - 0.15,
+            "{backend:?}: Collider+Grabbable+RigidBody must fall after release"
+        );
+    }
+}
+
+/// s-788: `MotionType` transitions (`Dynamic` <-> `Kinematic` <-> `Static`), `Mass` updates,
+/// `SetComponentEnabled(false)`, `DetachComponent`, Trash Despawn -> Restore (Undo), Duplicate,
+/// Late Join (`RoomSnapshot`), and Planned / CrashPoseOnly Handover all preserve `RigidBody`
+/// as the sole dynamics authority independent of `Grabbable`.
+#[test]
+fn s788_motion_type_mass_enable_detach_undo_duplicate_and_handover_roundtrip() {
+    use alchemy_protocol::{edit_field_id, primitive_kind};
+    use alchemy_shared_sim::{
+        ComponentKind, CrdtOp, OpTimestamp, PropValue, RigidBodyMotionType, RoomSnapshot,
+    };
+
+    let entries = demo_entries_for_test();
+    let mut world = PhysicsWorld::from_entries_with_backend(
+        &entries,
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+        SimBackendKind::EpochXpbd,
+    )
+    .expect("world init");
+    let mut led = crate::live_edit::LiveEditLedger::default();
+    for entry in &entries {
+        assert!(led.note_spawn_entry(entry));
+    }
+
+    let (e_dyn, e_float) = (200u32, 201u32);
+    for (eid, x) in [(e_dyn, -2.0f64), (e_float, 2.0f64)] {
+        assert!(world
+            .spawn_created_node(
+                eid,
+                0,
+                [x, 3.5, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                primitive_kind::EMPTY,
+            )
+            .is_ok());
+        assert!(led.note_spawn_with_parent(eid, 0, 0, [0.85, 0.85, 0.9, 1.0], String::new()));
+    }
+    assert!(led
+        .apply_attach_component(e_dyn, 2001, ComponentKind::BoxCollider)
+        .is_success());
+    assert!(led
+        .apply_attach_component(e_dyn, 2002, ComponentKind::RigidBody)
+        .is_success());
+    assert!(led
+        .apply_attach_component(e_float, 2003, ComponentKind::BoxCollider)
+        .is_success());
+    assert!(led
+        .apply_attach_component(e_float, 2004, ComponentKind::Grabbable)
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+
+    let row_state = |w: &PhysicsWorld, eid: u32| -> (bool, bool, f64, f64) {
+        let b_idx = w
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("box");
+        let row = w.entity_rows[&eid].row_id as usize;
+        (
+            w.boxes.grabbable[b_idx],
+            w.world.curr.readiness[row].is_ready(ReadinessMask::DYNAMIC),
+            w.world.curr.world_transforms[row].inv_mass,
+            w.world.curr.world_transforms[row].position[1],
+        )
+    };
+
+    // 1) Mass edit updates inv_mass = 1 / mass while DYNAMIC stays true.
+    assert_eq!(row_state(&world, e_dyn), (false, true, 1.0, 3.5));
+    assert!(led
+        .apply_set_component_field(2002, edit_field_id::RIGID_BODY_MASS, PropValue::F32(4.0))
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert_eq!(row_state(&world, e_dyn), (false, true, 0.25, 3.5));
+
+    // Step 10 ticks so e_dyn starts falling, then switch Dynamic -> Kinematic -> Static -> Dynamic.
+    for _ in 0..10 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    let y_after_fall = row_state(&world, e_dyn).3;
+    assert!(y_after_fall < 3.5);
+
+    for motion in [RigidBodyMotionType::Kinematic, RigidBodyMotionType::Static] {
+        assert!(led
+            .apply_set_component_field(
+                2002,
+                edit_field_id::RIGID_BODY_MOTION_TYPE,
+                PropValue::U32(motion.as_u32()),
+            )
+            .is_success());
+        world.sync_procedural_box_projection(led.store());
+        let (grab, dyn_on, inv_m, y0) = row_state(&world, e_dyn);
+        assert!(!grab && !dyn_on && inv_m == 0.0);
+        for _ in 0..20 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        assert!(
+            (row_state(&world, e_dyn).3 - y0).abs() < 1e-6,
+            "{motion:?} must freeze position immediately without residual Verlet drift"
+        );
+    }
+
+    // Back to Dynamic with Mass = 2.0 → falls again.
+    assert!(led
+        .apply_set_component_field(
+            2002,
+            edit_field_id::RIGID_BODY_MOTION_TYPE,
+            PropValue::U32(RigidBodyMotionType::Dynamic.as_u32()),
+        )
+        .is_success());
+    assert!(led
+        .apply_set_component_field(2002, edit_field_id::RIGID_BODY_MASS, PropValue::F32(2.0))
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+    let (_, dyn_on, inv_m, y_before_resume) = row_state(&world, e_dyn);
+    assert!(dyn_on && (inv_m - 0.5).abs() < 1e-9);
+    for _ in 0..20 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    assert!(row_state(&world, e_dyn).3 < y_before_resume - 0.05);
+
+    // 2) SetComponentEnabled(false) / (true) toggles DYNAMIC cleanly without affecting Grabbable.
+    assert!(led.apply_set_component_enabled(2002, false).is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(!row_state(&world, e_dyn).1 && row_state(&world, e_dyn).2 == 0.0);
+    assert!(led.apply_set_component_enabled(2002, true).is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(row_state(&world, e_dyn).1 && (row_state(&world, e_dyn).2 - 0.5).abs() < 1e-9);
+
+    // 3) Trash Despawn -> Restore (Undo) preserves dynamic/inv_mass independent of grabbable,
+    //    even before calling sync_procedural_box_projection again.
+    assert!(world.despawn_entity_to_trash(e_dyn));
+    assert!(world.despawn_entity_to_trash(e_float));
+    assert!(world.restore_trashed_entity(e_dyn, 0).is_ok());
+    assert!(world.restore_trashed_entity(e_float, 0).is_ok());
+    let (d_grab, d_dyn, d_im, _) = row_state(&world, e_dyn);
+    let (f_grab, f_dyn, f_im, _) = row_state(&world, e_float);
+    assert!(!d_grab && d_dyn && (d_im - 0.5).abs() < 1e-9);
+    assert!(f_grab && !f_dyn && f_im == 0.0);
+
+    // 4) Duplicate clones dynamic/inv_mass independent of grabbable.
+    let dup_dyn_plan = led
+        .prepare_duplicate_subtree(e_dyn, 0)
+        .expect("dup plan for e_dyn");
+    let dup_dyn = dup_dyn_plan.remap.root_entity_id;
+    assert!(world
+        .spawn_duplicate_subtree(&dup_dyn_plan, [0.0, 0.0, -2.0])
+        .is_ok());
+    let (dd_grab, dd_dyn, dd_im, _) = row_state(&world, dup_dyn);
+    assert!(!dd_grab && dd_dyn && (dd_im - 0.5).abs() < 1e-9);
+
+    let dup_float_plan = led
+        .prepare_duplicate_subtree(e_float, 0)
+        .expect("dup plan for e_float");
+    let dup_float = dup_float_plan.remap.root_entity_id;
+    assert!(world
+        .spawn_duplicate_subtree(&dup_float_plan, [0.0, 0.0, -2.0])
+        .is_ok());
+    let (df_grab, df_dyn, df_im, _) = row_state(&world, dup_float);
+    assert!(df_grab && !df_dyn && df_im == 0.0);
+
+    world.sync_procedural_box_projection(led.store());
+    assert!(!row_state(&world, dup_dyn).0 && row_state(&world, dup_dyn).1);
+    assert!(row_state(&world, dup_float).0 && !row_state(&world, dup_float).1);
+
+    // 5) Late Join (RoomSnapshot) & Handover (Planned + CrashPoseOnly) roundtrip.
+    let snap = RoomSnapshot::from_scene_store(led.store(), 1, 1, [0u8; 32]);
+    let snap_proto = snap.to_proto();
+    let late_store = RoomSnapshot::from_proto(&snap_proto).to_scene_store();
+    assert_eq!(
+        alchemy_shared_sim::entity_rigid_body_view(&late_store, e_dyn),
+        Some(alchemy_shared_sim::RigidBodyView {
+            motion_type: RigidBodyMotionType::Dynamic,
+            mass: 2.0,
+        })
+    );
+    assert_eq!(
+        alchemy_shared_sim::entity_rigid_body_view(&late_store, e_float),
+        None
+    );
+
+    let mut exported = world.export_sim_state("r-s788", 1, 1, 100, 50);
+    exported.scene_snapshot = Some(snap_proto);
+    for import_kind in [
+        SimStateImportKind::Planned,
+        SimStateImportKind::CrashPoseOnly,
+    ] {
+        let resumed = PhysicsWorld::from_sim_state_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+            SimBackendKind::EpochXpbd,
+            &exported,
+            import_kind,
+        )
+        .expect("handover resume");
+        let (rd_g, rd_d, rd_im, _) = row_state(&resumed, e_dyn);
+        let (rf_g, rf_d, rf_im, _) = row_state(&resumed, e_float);
+        assert!(
+            !rd_g && rd_d && (rd_im - 0.5).abs() < 1e-9,
+            "{import_kind:?}: e_dyn mismatch"
+        );
+        assert!(
+            rf_g && !rf_d && rf_im == 0.0,
+            "{import_kind:?}: e_float mismatch"
+        );
+    }
+
+    // 6) DetachComponent(RigidBody) returns e_dyn to static (inv_mass = 0) while leaving BoxCollider intact.
+    assert!(led
+        .store_mut_for_test()
+        .apply(CrdtOp::DetachComponent {
+            ts: OpTimestamp::new(999, 1),
+            component_id: 2002,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(!row_state(&world, e_dyn).1);
+    assert_eq!(row_state(&world, e_dyn).2, 0.0);
+}
+
+/// s-788: `RigidBody` attached on a child Slot under an `ObjectRoot` and nested `RigidBody`
+/// subtrees mediate cleanly without dual `CuboidBoxes` and keep Grab aligned with body root.
+#[test]
+fn s788_nested_rigid_body_and_object_root_mediation_prevents_dual_cuboids() {
+    use alchemy_protocol::{edit_field_id, primitive_kind};
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+    let entries: Vec<SceneEntry> = demo_entries_for_test()
+        .into_iter()
+        .filter(|e| alchemy_protocol::scene_entry_is_user_root(e.entity_id))
+        .collect();
+    let mut world = PhysicsWorld::from_entries_with_backend(
+        &entries,
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+        SimBackendKind::EpochXpbd,
+    )
+    .expect("world init");
+    let mut store = SceneStore::new();
+    let ts = |l: u64| OpTimestamp::new(l, 1);
+
+    let (root, child, grandchild) = (300u32, 301u32, 302u32);
+    for (eid, parent, l) in [(root, 0u32, 1u64), (child, root, 2), (grandchild, child, 3)] {
+        assert!(world
+            .spawn_created_node(
+                eid,
+                parent,
+                [0.0, 2.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                primitive_kind::EMPTY,
+            )
+            .is_ok());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: ts(l),
+                node: eid,
+                parent: (parent != 0).then_some(parent),
+            })
+            .is_success());
+    }
+    // Start with ObjectRoot(300, Grabbable) -> child(301, BoxCollider): root(300) promotes as static.
+    for (cid, owner, kind, l) in [
+        (3001, root, ComponentKind::ObjectRoot, 4),
+        (3002, root, ComponentKind::Grabbable, 5),
+        (3003, child, ComponentKind::BoxCollider, 6),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: ts(l),
+                component_id: cid,
+                owner,
+                kind,
+            })
+            .is_success());
+    }
+    world.sync_procedural_box_projection(&store);
+    assert_eq!(world.boxes.entity_ids, vec![root]);
+    assert!(world.boxes.grabbable[0]);
+    let row_root = world.entity_rows[&root].row_id as usize;
+    assert!(!world.world.curr.readiness[row_root].is_ready(ReadinessMask::DYNAMIC));
+
+    // Attach RigidBody(mass=2.0) on child(301): root(300) demotes, child(301) promotes — no dual Cuboids!
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(7),
+            component_id: 3004,
+            owner: child,
+            kind: ComponentKind::RigidBody,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(8),
+            component_id: 3004,
+            prop_key: edit_field_id::RIGID_BODY_MASS,
+            value: PropValue::F32(2.0),
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert_eq!(
+        world.boxes.entity_ids,
+        vec![child],
+        "attaching child RigidBody must demote outer ObjectRoot so dual CuboidBoxes never occur"
+    );
+    assert!(world.empty_nodes.contains(&root));
+    assert!(!world.boxes.grabbable[0]);
+    let row_child = world.entity_rows[&child].row_id as usize;
+    assert!(world.world.curr.readiness[row_child].is_ready(ReadinessMask::DYNAMIC));
+    assert!((world.world.curr.world_transforms[row_child].inv_mass - 0.5).abs() < 1e-9);
+
+    // Attach Grabbable on child(301) + nested RigidBody+SphereCollider on grandchild(302):
+    // both 301 and 302 coexist as independent bodies; root(300) stays empty.
+    for (cid, owner, kind, l) in [
+        (3005, child, ComponentKind::Grabbable, 9),
+        (3006, grandchild, ComponentKind::RigidBody, 10),
+        (3007, grandchild, ComponentKind::SphereCollider, 11),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: ts(l),
+                component_id: cid,
+                owner,
+                kind,
+            })
+            .is_success());
+    }
+    world.sync_procedural_box_projection(&store);
+    let mut ids = world.boxes.entity_ids.clone();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![child, grandchild]);
+    let idx_child = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == child)
+        .unwrap();
+    let idx_gc = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == grandchild)
+        .unwrap();
+    assert!(world.boxes.grabbable[idx_child]);
+    assert!(!world.boxes.grabbable[idx_gc]);
+
+    // Disabling child's RigidBody demotes child(301) back to empty and falls back to ObjectRoot(300),
+    // while grandchild(302) keeps its own independent RigidBody.
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(12),
+            component_id: 3004,
+            enabled: false,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    let mut ids2 = world.boxes.entity_ids.clone();
+    ids2.sort_unstable();
+    assert_eq!(ids2, vec![root, grandchild]);
+    assert!(world.empty_nodes.contains(&child));
+}
+
+/// s-788: Create Box macro hierarchy (`box(ObjectRoot+Grabbable)` -> `assets{mesh,material}` +
+/// `view{render(MeshRenderer+BoxCollider)}`, no `RigidBody`) stays airborne across ticks and
+/// after Grab placement, and begins falling only once `RigidBody` is explicitly attached.
+#[test]
+fn s788_create_box_macro_hierarchy_stays_airborne_without_rigid_body() {
+    use alchemy_protocol::primitive_kind;
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+    let entries: Vec<SceneEntry> = demo_entries_for_test()
+        .into_iter()
+        .filter(|e| alchemy_protocol::scene_entry_is_user_root(e.entity_id))
+        .collect();
+    let mut world = PhysicsWorld::from_entries_with_backend(
+        &entries,
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+        SimBackendKind::EpochXpbd,
+    )
+    .expect("world init");
+    let mut store = SceneStore::new();
+    let ts = |l: u64| OpTimestamp::new(l, 1);
+
+    let (box_e, assets, view, mesh, mat, render) = (400u32, 401, 402, 403, 404, 405);
+    for (eid, parent, l) in [
+        (box_e, 0u32, 1u64),
+        (assets, box_e, 2),
+        (view, box_e, 3),
+        (mesh, assets, 4),
+        (mat, assets, 5),
+        (render, view, 6),
+    ] {
+        assert!(world
+            .spawn_created_node(
+                eid,
+                parent,
+                [0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                primitive_kind::EMPTY,
+            )
+            .is_ok());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: ts(l),
+                node: eid,
+                parent: (parent != 0).then_some(parent),
+            })
+            .is_success());
+    }
+    for (cid, owner, kind, l) in [
+        (4001, box_e, ComponentKind::ObjectRoot, 7),
+        (4002, box_e, ComponentKind::Grabbable, 8),
+        (4003, mesh, ComponentKind::BoxMesh, 9),
+        (4004, mat, ComponentKind::Material, 10),
+        (4005, render, ComponentKind::MeshRenderer, 11),
+        (4006, render, ComponentKind::BoxCollider, 12),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: ts(l),
+                component_id: cid,
+                owner,
+                kind,
+            })
+            .is_success());
+    }
+    world.sync_procedural_box_projection(&store);
+
+    let row_box = world.entity_rows[&box_e].row_id as usize;
+    assert_eq!(world.boxes.entity_ids, vec![box_e]);
+    assert!(world.boxes.grabbable[0]);
+    assert!(!world.world.curr.readiness[row_box].is_ready(ReadinessMask::DYNAMIC));
+    assert_eq!(world.world.curr.world_transforms[row_box].inv_mass, 0.0);
+
+    // 60 ticks elapsed right after Create Box: must not drop from y = 3.0.
+    for _ in 0..60 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    assert!(
+        (world.world.curr.world_transforms[row_box].position[1] - 3.0).abs() < 1e-6,
+        "Create Box without RigidBody must stay airborne at y=3.0"
+    );
+
+    // Grab and place higher in air (y = 4.5), release, tick 60 frames: still stays at y = 4.5.
+    world.apply_grab(0, true, box_e, (0.0, 3.0, 4.0));
+    assert_eq!(world.grab_entity_id(0), Some(box_e));
+    world.apply_grab(0, true, box_e, (0.5, 4.5, 4.0));
+    for _ in 0..4 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    world.apply_grab(0, false, box_e, (0.5, 4.5, 4.0));
+    let placed_y = world.world.curr.world_transforms[row_box].position[1];
+    assert!((placed_y - 4.5).abs() < 0.05);
+    for _ in 0..60 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    assert!(
+        (world.world.curr.world_transforms[row_box].position[1] - placed_y).abs() < 1e-5,
+        "Create Box placed in mid-air must remain suspended after Grab release"
+    );
+
+    // Attaching RigidBody to box_e immediately opts it into gravity.
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(13),
+            component_id: 4007,
+            owner: box_e,
+            kind: ComponentKind::RigidBody,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert!(world.world.curr.readiness[row_box].is_ready(ReadinessMask::DYNAMIC));
+    assert_eq!(world.world.curr.world_transforms[row_box].inv_mass, 1.0);
+    for _ in 0..30 {
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    assert!(
+        world.world.curr.world_transforms[row_box].position[1] < placed_y - 0.1,
+        "Create Box must fall once RigidBody is attached"
+    );
+}

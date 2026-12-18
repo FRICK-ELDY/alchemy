@@ -1992,4 +1992,110 @@ mod refresh_aead_tests {
         assert!(!box_defs.draw_shapes.contains_key(&render));
         assert!(!box_defs.half_extents.contains_key(&render));
     }
+
+    /// s-788: When a child Slot under an `ObjectRoot` carries `RigidBody + Grabbable`,
+    /// client hit resolution (`collect_grabbable_display_poses`) and hover highlight
+    /// (`grab_highlight_matches_drawn_in_store`) align on the child `RigidBody` root rather
+    /// than the outer `ObjectRoot`, matching host physics projection.
+    #[test]
+    fn s788_client_hit_and_highlight_align_with_child_rigid_body_under_object_root() {
+        use std::collections::HashMap;
+
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue};
+
+        use crate::scene::mesh_gpu::project_render_defs_from_scene_store;
+        use crate::scene::shared_state::{
+            collect_grabbable_display_poses, grab_highlight_matches_drawn_in_store,
+        };
+        use crate::scene::{BoxDefs, EntityPose};
+
+        let (root, body, mesh_slot, mat_slot, render) = (10u32, 20u32, 30u32, 31u32, 32u32);
+        let mut store = alchemy_shared_sim::SceneStore::new();
+        let ts = |l: u64| OpTimestamp::new(l, 1);
+
+        for (node, parent, l) in [
+            (root, None, 1),
+            (body, Some(root), 2),
+            (mesh_slot, Some(body), 3),
+            (mat_slot, Some(body), 4),
+            (render, Some(body), 5),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SpawnNode {
+                    ts: ts(l),
+                    node,
+                    parent,
+                })
+                .is_success());
+        }
+        for (cid, owner, kind, l) in [
+            (101, root, ComponentKind::ObjectRoot, 6),
+            (102, root, ComponentKind::Grabbable, 7),
+            (103, body, ComponentKind::RigidBody, 8),
+            (104, body, ComponentKind::Grabbable, 9),
+            (105, mesh_slot, ComponentKind::BoxMesh, 10),
+            (106, mat_slot, ComponentKind::Material, 11),
+            (107, render, ComponentKind::MeshRenderer, 12),
+            (108, render, ComponentKind::BoxCollider, 13),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: ts(l),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        for (prop_key, target, l) in [
+            (edit_field_id::MESH_RENDERER_MESH, 105u64, 14),
+            (edit_field_id::MESH_RENDERER_MATERIAL, 106u64, 15),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(l),
+                    component_id: 107,
+                    prop_key,
+                    value: PropValue::ComponentRef(target),
+                })
+                .is_success());
+        }
+
+        let mut defs = BoxDefs::default();
+        let mut meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut defs, &mut meshes);
+        assert!(
+            defs.grabbable.contains(&body),
+            "child RigidBody+Grabbable must be grabbable"
+        );
+        assert!(
+            !defs.grabbable.contains(&root),
+            "outer ObjectRoot must not duplicate grab authority over child RigidBody"
+        );
+        assert!(defs.half_extents.contains_key(&render));
+
+        let mut wires = HashMap::new();
+        for (eid, x) in [(root, 0.0), (body, 1.0), (render, 1.5)] {
+            wires.insert(
+                eid,
+                EntityPose {
+                    x,
+                    y: 1.0,
+                    z: 0.0,
+                    ..Default::default()
+                },
+            );
+        }
+
+        let hit_boxes = collect_grabbable_display_poses(&store, &defs, &wires, |_eid, wire| wire);
+        assert_eq!(hit_boxes.len(), 1);
+        assert_eq!(
+            hit_boxes[0].0, body,
+            "drawn descendant render(32) must resolve Grab target to child RigidBody(20)"
+        );
+        assert!((hit_boxes[0].1.x - 1.5).abs() < 1e-6);
+        assert!(grab_highlight_matches_drawn_in_store(&store, body, render));
+        assert!(!grab_highlight_matches_drawn_in_store(&store, root, render));
+    }
 }

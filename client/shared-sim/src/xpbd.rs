@@ -281,7 +281,12 @@ fn solve_one(
             target[2] - off_a[2],
         ];
         let mut xf = sheet.world_transforms[a];
-        if xf.inv_mass == 0.0 {
+        // Static / Kinematic grabbable bodies (s-788: `Collider + Grabbable` without `Dynamic`
+        // `RigidBody`) have `inv_mass == 0.0` so gravity never pulls them, yet must still follow
+        // an active `GRABBED` anchor while held. Non-grabbed world pin constraints keep `inv_mass == 0.0`
+        // immovable.
+        let is_grabbed = sheet.readiness[a].contains(ReadinessMask::GRABBED);
+        if xf.inv_mass == 0.0 && !is_grabbed {
             return;
         }
         let compliance = c.compliance as f64;
@@ -1373,5 +1378,78 @@ mod tests {
                 "n={n} mean_ms={ms} (pathological ceiling 500ms; aspirational p95 16.6ms)"
             );
         }
+    }
+
+    /// s-788: A static (`!DYNAMIC`, `inv_mass == 0.0`) grabbable body follows an active `GRABBED`
+    /// target while held and remains suspended in mid-air after release; non-grabbed world pin
+    /// constraints with `inv_mass == 0.0` stay immovable.
+    #[test]
+    fn s788_grabbed_static_body_follows_target_and_stays_in_air_after_release() {
+        let mut world = XpbdWorld::new(4);
+        world.gravity = [0.0, -9.81, 0.0];
+        world.substeps = 4;
+
+        let grabbed_row = world.curr.alloc_row().row_id;
+        let mut xf = WorldTransformf64::identity_at([0.0, 2.0, 0.0]);
+        xf.inv_mass = 0.0;
+        let _ = world.curr.set_transform(grabbed_row, xf);
+        world.curr.colliders[grabbed_row as usize] = ColliderShape {
+            shape_type: ColliderShape::BOX,
+            extents: [0.5, 0.5, 0.5],
+        };
+        world.curr.readiness[grabbed_row as usize] = ReadinessMask(
+            ReadinessMask::ALLOCATED
+                | ReadinessMask::TRANSFORM
+                | ReadinessMask::COLLIDER
+                | ReadinessMask::GRABBED,
+        );
+
+        let pinned_row = world.curr.alloc_row().row_id;
+        let mut pinned_xf = WorldTransformf64::identity_at([3.0, 2.0, 0.0]);
+        pinned_xf.inv_mass = 0.0;
+        let _ = world.curr.set_transform(pinned_row, pinned_xf);
+        world.curr.readiness[pinned_row as usize] = ReadinessMask(
+            ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+        );
+
+        sync_prev_capacity(&mut world);
+        world.commit_prev_from_curr();
+        let mut topo = FlatTopology::default();
+        let dt = 1.0 / 60.0;
+
+        let user_pin = [XpbdConstraintRow {
+            node_a: pinned_row,
+            node_b: u32::MAX,
+            ..Default::default()
+        }];
+        let targets = [
+            (grabbed_row, [1.5, 3.25, -0.75]),
+            (pinned_row, [9.0, 9.0, 9.0]),
+        ];
+        step(&mut world, &mut topo, &user_pin, &targets, None, dt);
+        world.commit_prev_from_curr();
+
+        let moved = world.curr.world_transforms[grabbed_row as usize].position;
+        assert!((moved[0] - 1.5).abs() < 1e-6);
+        assert!((moved[1] - 3.25).abs() < 1e-6);
+        assert!((moved[2] - (-0.75)).abs() < 1e-6);
+
+        let stayed = world.curr.world_transforms[pinned_row as usize].position;
+        assert!(
+            (stayed[0] - 3.0).abs() < 1e-9 && (stayed[1] - 2.0).abs() < 1e-9,
+            "non-grabbed inv_mass==0 row must stay immovable under world pin constraint"
+        );
+
+        // Release GRABBED and run 60 ticks under gravity: static body remains suspended at y=3.25.
+        world.curr.readiness[grabbed_row as usize] =
+            world.curr.readiness[grabbed_row as usize].without_bits(ReadinessMask::GRABBED);
+        for _ in 0..60 {
+            step(&mut world, &mut topo, &[], &[], None, dt);
+            world.commit_prev_from_curr();
+        }
+        let after_release = world.curr.world_transforms[grabbed_row as usize].position;
+        assert!((after_release[0] - 1.5).abs() < 1e-9);
+        assert!((after_release[1] - 3.25).abs() < 1e-9);
+        assert!((after_release[2] - (-0.75)).abs() < 1e-9);
     }
 }

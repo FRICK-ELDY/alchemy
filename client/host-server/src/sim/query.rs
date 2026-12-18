@@ -214,4 +214,17 @@ impl PhysicsWorld {
     pub fn user_root_translation(&self, slot: usize) -> (f32, f32, f32) {
         self.user_root_pose(slot).0
     }
+
+    #[cfg(test)]
+    pub fn row_dynamics_for_test(&self, entity_id: u32) -> Option<(bool, f64)> {
+        let &handle = self.entity_rows.get(&entity_id)?;
+        let row = handle.row_id as usize;
+        if row >= self.world.curr.len() {
+            return None;
+        }
+        Some((
+            self.world.curr.readiness[row].is_ready(ReadinessMask::DYNAMIC),
+            self.world.curr.world_transforms[row].inv_mass,
+        ))
+    }
 }

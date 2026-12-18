@@ -911,7 +911,12 @@ impl SceneStore {
                         || (matches!(kind, Some(ComponentKind::UiButton))
                             && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE),
                     kind.is_some_and(|k| {
-                        matches!(k.role(), ComponentRole::Mesh | ComponentRole::Collider)
+                        matches!(
+                            k.role(),
+                            ComponentRole::Mesh
+                                | ComponentRole::Collider
+                                | ComponentRole::PhysicsBody
+                        )
                     }),
                 )
             }
