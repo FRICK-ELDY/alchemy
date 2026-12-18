@@ -268,14 +268,17 @@ fn make_contact(
     };
     let closing = n.dot(vel_of(cols, b) - vel_of(cols, a));
 
-    // 有効質量（覚醒動的体の最小）でペナルティを正規化する。
-    let mut m_eff = f32::INFINITY;
+    // 有効質量（覚醒動的体の最大）でペナルティを正規化する。
+    // 最小質量に合わせると高質量比（重い箱が軽い箱の上に乗る場合）で重い側の慣性 M/h² に対して
+    // ペナルティが不足し、偏心配置で初期沈み込みによる転倒が起きるため。
+    // 軽い側の 6×6 ブロック降下は陰的解法であり、k が大きくても SPD を保って安定する。
+    let mut m_eff = 0.0_f32;
     for row in [a, b] {
         if row != GROUND && cols.is_awake(row as usize) {
-            m_eff = m_eff.min(1.0 / cols.inv_mass[row as usize]);
+            m_eff = m_eff.max(1.0 / cols.inv_mass[row as usize]);
         }
     }
-    if !m_eff.is_finite() {
+    if !(m_eff > 0.0 && m_eff.is_finite()) {
         m_eff = 1.0;
     }
     let scale = m_eff * inv_h2;

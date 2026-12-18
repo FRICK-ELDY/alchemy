@@ -350,6 +350,146 @@ fn yawed_box_on_box_uses_clipped_face_contacts_within_cap() {
 }
 
 #[test]
+fn multi_tier_staircase_and_twisted_stacks_stay_upright() {
+    // s-801: 多段の階段積み（重心が下段の支持域内に収まる配置）とねじり積みが直立・支持されること。
+    // 1) 4 段・各段 +0.20 ずらし（上 3 段の合成重心 x = 0.40 <= 0.50）
+    let mut w4 = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        cube([0.20, 1.5, 0.0], 0.5, 1.0),
+        cube([0.40, 2.5, 0.0], 0.5, 1.0),
+        cube([0.60, 3.5, 0.0], 0.5, 1.0),
+    ]);
+    run(&mut w4, 300);
+    for r in 0..4u32 {
+        let p = pos(&w4, r);
+        let up = up_axis(&w4, r);
+        assert!(
+            (p.y - (0.5 + r as f32)).abs() < 0.05 && up.y > 0.99,
+            "4-tier stairs row {r}: pos={p:?}, up_y={}",
+            up.y
+        );
+    }
+
+    // 2) 5 段・各段 +0.15 ずらし（上 4 段の合成重心 x = 0.375 <= 0.50）
+    let mut w5 = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        cube([0.15, 1.5, 0.0], 0.5, 1.0),
+        cube([0.30, 2.5, 0.0], 0.5, 1.0),
+        cube([0.45, 3.5, 0.0], 0.5, 1.0),
+        cube([0.60, 4.5, 0.0], 0.5, 1.0),
+    ]);
+    run(&mut w5, 300);
+    for r in 0..5u32 {
+        let p = pos(&w5, r);
+        let up = up_axis(&w5, r);
+        assert!(
+            (p.y - (0.5 + r as f32)).abs() < 0.05 && up.y > 0.99,
+            "5-tier stairs row {r}: pos={p:?}, up_y={}",
+            up.y
+        );
+    }
+
+    // 3) 4 段・各段 15° ずつヨー回転したねじり積み
+    let mut wt = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        tilted(
+            cube([0.0, 1.5, 0.0], 0.5, 1.0),
+            [0.0, 1.0, 0.0],
+            15.0_f32.to_radians(),
+        ),
+        tilted(
+            cube([0.0, 2.5, 0.0], 0.5, 1.0),
+            [0.0, 1.0, 0.0],
+            30.0_f32.to_radians(),
+        ),
+        tilted(
+            cube([0.0, 3.5, 0.0], 0.5, 1.0),
+            [0.0, 1.0, 0.0],
+            45.0_f32.to_radians(),
+        ),
+    ]);
+    run(&mut wt, 300);
+    for r in 0..4u32 {
+        let p = pos(&wt, r);
+        let up = up_axis(&wt, r);
+        assert!(
+            (p.y - (0.5 + r as f32)).abs() < 0.05 && up.y > 0.99,
+            "4-tier twist row {r}: pos={p:?}, up_y={}",
+            up.y
+        );
+    }
+}
+
+#[test]
+fn overhanging_box_beyond_support_tips_and_settles_on_ground() {
+    // s-801: 重心が下箱の支持域（x <= 0.5）の外に出る配置は、吹き飛ばずに倒れて地面へ静止すること。
+    for dx in [0.55_f64, 0.65, 0.80] {
+        let mut w = world(&[
+            cube([0.0, 0.5, 0.0], 0.5, 1.0),
+            cube([dx, 1.505, 0.0], 0.5, 1.0),
+        ]);
+        run(&mut w, 240);
+        let p0 = pos(&w, 0);
+        let p1 = pos(&w, 1);
+        let up1 = up_axis(&w, 1);
+        let v1 = w.solver.cols.v[1].length();
+        assert!(
+            p0.x.abs() < 0.05 && (p0.y - 0.5).abs() < 0.05,
+            "dx={dx}: lower box should stay put, got {p0:?}"
+        );
+        assert!(
+            (p1.y - 0.5).abs() < 0.05 && p1.x > 0.9 && p1.x < 3.0,
+            "dx={dx}: upper box should tip onto ground near +x, got {p1:?}"
+        );
+        assert!(
+            up1.y.abs() < 0.05 && v1 < 0.05,
+            "dx={dx}: upper box should settle flat on its side, up_y={}, v={v1}",
+            up1.y
+        );
+    }
+}
+
+#[test]
+fn offset_box_supports_high_mass_ratio_and_fast_drop() {
+    // s-801: 最大質量正規化（m_eff = max(m_a, m_b)）により、偏心 0.35 で質量比 50:1 の重い箱も直立・支持される。
+    let mut wh = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        cube([0.35, 1.5, 0.0], 0.5, 1.0 / 50.0),
+    ]);
+    run(&mut wh, 300);
+    let p0 = pos(&wh, 0);
+    let p1 = pos(&wh, 1);
+    let up1 = up_axis(&wh, 1);
+    assert!(
+        p0.x.abs() < 0.05 && (p0.y - 0.5).abs() < 0.05,
+        "50:1 lower box drifted: {p0:?}"
+    );
+    assert!(
+        (p1.y - 1.5).abs() < 0.05 && up1.y > 0.99,
+        "50:1 offset upper box should stay upright, pos={p1:?}, up_y={}",
+        up1.y
+    );
+
+    // 高速落下（vy = -8 m/s）で偏心 0.35 着地しても吹き飛ばず直立・支持される。
+    let mut top = cube([0.35, 1.65, 0.0], 0.5, 1.0);
+    top.delta = [0.0, -8.0 * DT as f32, 0.0];
+    let mut wf = world(&[cube([0.0, 0.5, 0.0], 0.5, 1.0), top]);
+    run(&mut wf, 240);
+    let pf0 = pos(&wf, 0);
+    let pf = pos(&wf, 1);
+    let upf = up_axis(&wf, 1);
+    assert!(
+        pf0.x.abs() < 0.05 && (pf0.y - 0.5).abs() < 0.05,
+        "fast-drop lower box drifted: {pf0:?}"
+    );
+    assert!(
+        (pf.x - 0.35).abs() < 0.1 && (pf.y - 1.5).abs() < 0.05 && upf.y > 0.99,
+        "fast-drop offset box should stay upright, pos={pf:?}, up_y={}",
+        upf.y
+    );
+}
+
+#[test]
 fn tilted_box_rotates_flat_when_dropped() {
     let b = tilted(cube([0.0, 3.0, 0.0], 0.5, 1.0), [0.0, 0.0, 1.0], 0.5);
     let mut w = world(&[b]);
