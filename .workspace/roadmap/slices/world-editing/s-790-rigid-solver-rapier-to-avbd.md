@@ -28,7 +28,9 @@ depends_on: [s-788, x00e9]
 ## Phase 構成
 
 - **Phase A（done）**: `RigidSolver` Step 2 配線＋Rapier バックエンド実装（境界内側へ隔離・回転/OBB/積み重ね・Grab との協調・非有限ゲート）
-- **Phase B（planned）**: `RigidSolver` バックエンドの自前 AVBD 実装・Rapier 依存の撤去（またはフィーチャー隔離）・性能／安定性ベンチ検証
+- **Phase B（in_progress）**: `RigidSolver` バックエンドの自前 AVBD 実装・Rapier 依存の撤去（またはフィーチャー隔離）・性能／安定性ベンチ検証
+  - **PR 1（shared-sim の AVBD 実装）**: `client/shared-sim/src/rigid_solver/avbd/` に pure-`glam` の `AvbdRigidSolver` を実装（常時コンパイル・新規外部クレートなし）。単体テストで自由落下・接地・積み重ね（10 段）・傾いた箱の起立・棚への着地・重い箱の積載・転がり・外部編集・非有限入力・決定性を検証
+  - **PR 2（host-server 切替）**: `host-server` の既定ソルバーを AVBD へ切替、`rapier3d` を比較ベンチ用 optional feature として残す、Phase B チェックボックスを閉じる
 
 ## 完了条件
 

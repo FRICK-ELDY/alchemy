@@ -1,0 +1,38 @@
+//! AVBD（Augmented Vertex Block Descent）剛体ソルバー — s-790 Phase B（PR 1: `shared-sim` 実装）。
+//!
+//! Guarantees:
+//! - [`AvbdRigidSolver`] は [`super::RigidSolver`]（`step(&mut self, dt)` のみ）を実装し、
+//!   Phase A の [`super::RapierRigidSolver`] と同じ同期 API（`set_gravity` / `sync_from_sheet` /
+//!   `write_back_to_sheet` / `sync_sleeping_to_sheet` / `has_active_dynamic`）を持つ。
+//!   host-server への配線は PR 2 で行う（PR 1 では未配線）。
+//! - 追加の外部クレートなし（`glam` のみ）。`#![forbid(unsafe_code)]`。
+//! - 形状は OBB（`BoxCollider`）・球（`SphereCollider`）・静的地面（上面 `y = 0`）。
+//!   1 ペアあたり最大 4 接触点、speculative margin 付き。
+//! - 接触ごとの法線力（AL 双対 + 線形ペナルティ）と、stick 基準＋クーロン上限の摩擦を解く。
+//!   双対 λ とペナルティ k は **ステップごとに 1 回**（反復の外で）更新する。論文の反復内更新から
+//!   外しているのは、反復内更新だと積み重ねで λ がウィンドアップし発散したため（テストで確認）。
+//! - 反発は接触の事後インパルスで近似する（閾値未満の接近速度には付与しない）。
+//! - 非有限入力の行は追跡から外し（evict）、非有限出力は直前の安全姿勢へ戻す（fail-closed）。
+//! - 行ごとの SoA 状態・接触バッファは再利用し、定常状態でのヒープ確保を避ける。
+//!
+//! Non-guarantees:
+//! - Rapier（PGS/TGS）との数値・跳ね方の一致（データ互換のみ保証）。
+//! - エッジ-エッジ接触の厳密解（箱同士はコーナー由来の接触点で近似する）。
+//! - 箱同士の接触点の重複排除: 同じ隅が両側の候補として重複し得る（点数上限 4 で切るため、姿勢が偏る場合がある）。
+//! - 反発は接触点数での按分による近似（完全反発の厳密値ではない）。
+//! - 十字に交差する細長い箱など、どちらの頂点も相手の内部に入らない配置は接触 0 件となりすり抜け得る。
+//! - 凹形状・複合子孫コライダ・連続衝突検出（CCD）。高速体の貫通は保証しない。
+//! - 大規模スタック（数十段以上）の収束保証。反復回数は固定値。
+//! - クロスアーキテクチャのビット一致（決定論）。
+
+#![forbid(unsafe_code)]
+
+mod narrowphase;
+mod solve;
+mod solver;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use solver::AvbdRigidSolver;
