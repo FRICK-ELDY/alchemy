@@ -3,7 +3,9 @@
 //! 定式化（要約）:
 //! - 法線: 拡張ラグランジュ（不等式 `C_n ≥ 0`）。力 `f_n = min(0, λ_n + k_n·C_n)`、`λ_n ← f_n`。
 //! - 接線: stick 基準のペナルティ `C_t`、2D 等方クーロン円錐射影 `‖f_t‖ ≤ μ·|f_n|`。
-//!   滑り時の接線 Hessian は 0 にせず Stiffness Rescaling（`k_t · (bound / ‖f_t‖)`）で SPD と連続性を保つ。
+//!   滑り時の接線 Hessian は 0 にせず `k_t` をそのまま使う（参照実装と同じ。Stiffness Rescaling は採用しない）。
+//! - 双対（λ）とペナルティ（k）は各反復のブロック降下の後に更新する（AVBD 原論文 Algorithm 1）。
+//! - 接触は一次（線形化）拘束として扱い、二次の幾何剛性（G̃）は入れない（参照実装と同じ）。
 //! - ボディごと: 慣性（`m/h²`・`I_w/h²`）＋接触のヤコビアン積で 6×6 の `H Δu = −g` を解き、
 //!   位置・姿勢を更新する（ガウス・ザイデル順）。
 //!
@@ -17,13 +19,13 @@ use glam::{Mat3, Quat, Vec3};
 use super::narrowphase::{Contact, GROUND};
 use super::solver::{
     LAMBDA_EPS, MAX_STEP_DISP, MAX_STEP_ROT, RESTITUTION_MIN_SPEED, SLEEP_ANGULAR_SPEED,
-    SLEEP_LINEAR_SPEED, SLEEP_TIME,
+    SLEEP_LINEAR_SPEED, SLEEP_TIME, STAB_ALPHA,
 };
 use super::state::Columns;
 
 /// 接触 1 点の評価結果（現在姿勢）。
 pub(super) struct Eval {
-    /// 法線方向の分離 `n·(p_b − p_a)`。
+    /// 法線方向の安定化済み分離 `n·(p_b − p_a) − α·c0_n`（`c0_n` は step 開始時の既存貫通 `min(0, n·d0)`）。
     pub c_n: f32,
     /// 接線方向の stick 基準ずれ。
     pub c_t: [f32; 2],
@@ -84,7 +86,7 @@ pub(super) fn eval(c: &Contact, cols: &Columns) -> Eval {
     let d = pb - pa;
     let dd = d - c.d0;
     Eval {
-        c_n: c.n.dot(d),
+        c_n: c.n.dot(d) - STAB_ALPHA * c.c0_n,
         c_t: [c.t[0].dot(dd), c.t[1].dot(dd)],
         t: c.t,
         ra,
@@ -104,21 +106,6 @@ fn jac(lin: Vec3, ang: Vec3) -> [f32; 6] {
     [lin.x, lin.y, lin.z, ang.x, ang.y, ang.z]
 }
 
-/// 方向 `dir` の拘束（力 1 単位）の回転 2 次微分 `H(dir, r)` の列ノルム（回転 3 軸の対角近似）。
-///
-/// 回転は世界座標の左乗算増分 `exp([θ]×)` で与えるため、レバーアーム `r` の 2 次項は
-/// `H_ij = ½(d_i r_j + d_j r_i) − δ_ij (d·r)`。AVBD 原論文 §3.5（Eq. 17）の対角近似 `G̃` の列ノルムに用いる。
-#[inline]
-pub(super) fn geom_diag(dir: Vec3, r: Vec3) -> Vec3 {
-    let dr = dir.dot(r);
-    let col = |j: usize| {
-        let mut c = (dir * r[j] + r * dir[j]) * 0.5;
-        c[j] -= dr;
-        c.length()
-    };
-    Vec3::new(col(0), col(1), col(2))
-}
-
 /// `g += f·J`、`H += k·J Jᵀ`（`k == 0` なら H は更新しない）。
 #[inline]
 fn add_row(g: &mut [f32; 6], hm: &mut [[f32; 6]; 6], j: &[f32; 6], f: f32, k: f32) {
@@ -136,7 +123,7 @@ fn add_row(g: &mut [f32; 6], hm: &mut [[f32; 6]; 6], j: &[f32; 6], f: f32, k: f3
 
 /// 接線力 `ft` を 2D 等方クーロン円錐（半径 `bound`）へ射影する。
 ///
-/// 戻り値: `(射影後の力, Stiffness Rescaling 係数 ∈ [0, 1], クランプ境界の厳密内側か)`。
+/// 戻り値: `(射影後の力, 円錐への縮小係数 ∈ [0, 1]（診断用。ソルバーの Hessian には使わない）, クランプ境界の厳密内側か)`。
 #[inline]
 pub(super) fn project_friction_cone(ft: [f32; 2], bound: f32) -> ([f32; 2], f32, bool) {
     if !bound.is_finite() || bound <= 0.0 {
@@ -250,8 +237,7 @@ pub(super) fn solve_body(
         }
     }
 
-    // 回転対角幾何剛性 G̃（力 × レバーアームの 2 次項の列ノルム。並進には寄与しない）。
-    let mut geo = Vec3::ZERO;
+    // 接触は一次（線形化）拘束として扱い、二次項（幾何剛性）は入れない（AVBD 参照実装と同じ）。
     for &ci in adj {
         let c = &contacts[ci as usize];
         let ev = eval(c, cols);
@@ -269,34 +255,22 @@ pub(super) fn solve_body(
             fn_clamped,
             if fr < 0.0 { c.k_n } else { 0.0 },
         );
-        if fn_clamped < 0.0 {
-            geo += fn_clamped.abs() * geom_diag(c.n, r);
-        }
-
         // 摩擦上限は現在法線力 `|f_n|` から取り（新規接触の初回 tick でも即座に立ち上げる）、
         // 2D 等方クーロン円錐 `‖f_t‖ ≤ μ|f_n|` へ射影する（AVBD 原論文 §3.2 / §3.3）。
-        // 滑り時は Hessian を 0 にせず Stiffness Rescaling（`k_t · (bound / ‖f_t‖)`）で
-        // SPD と連続性を保ち、オーバーシュート発散を防ぐ。
+        // 滑り時の Hessian はクランプせず `k_t` をそのまま使う（参照実装と同じ単純解）。
         let bound = c.mu * (-fn_clamped);
         if bound > 0.0 {
             let ft = [
                 c.lambda_t[0] + c.k_t * ev.c_t[0],
                 c.lambda_t[1] + c.k_t * ev.c_t[1],
             ];
-            let (fs, scale, _) = project_friction_cone(ft, bound);
-            let k_t_hess = c.k_t * scale;
+            let (fs, _, _) = project_friction_cone(ft, bound);
             for (t, &ft_clamped) in fs.iter().enumerate() {
                 let (lin, ang) = side(ev.t[t], r, is_a);
                 let jt = jac(lin, ang);
-                add_row(&mut g, &mut hm, &jt, ft_clamped, k_t_hess);
-                if ft_clamped != 0.0 {
-                    geo += ft_clamped.abs() * geom_diag(ev.t[t], r);
-                }
+                add_row(&mut g, &mut hm, &jt, ft_clamped, c.k_t);
             }
         }
-    }
-    for (p, hrow) in hm.iter_mut().enumerate().skip(3) {
-        hrow[p] += geo[p - 3];
     }
 
     let rhs: [f32; 6] = std::array::from_fn(|i| -g[i]);
@@ -317,7 +291,7 @@ pub(super) fn solve_body(
     }
 }
 
-/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（ステップごとに 1 回、反復の外で呼ぶ）。
+/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（各反復のブロック降下の後に呼ぶ。AVBD 原論文 Algorithm 1）。
 /// 2D クーロン円錐へ射影し、ペナルティ成長はクランプ境界の厳密内側のみで行う（AVBD 原論文 §3.2）。
 pub(super) fn dual_update(contacts: &mut [Contact], cols: &Columns) {
     for c in contacts.iter_mut() {

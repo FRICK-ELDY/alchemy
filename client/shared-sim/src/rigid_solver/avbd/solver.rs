@@ -3,7 +3,7 @@
 //! `step` の流れ:
 //! 1. `predict`: 動的・非スリープ行の慣性目標 `x̃ / q̃` を求め、反復の初期値にする
 //! 2. `build_contacts`: 予測姿勢で AABB → SAP → 形状別ナローフェーズ（ウォームスタート付き）
-//! 3. `ITERATIONS` 回: 覚醒ボディごとに 6×6 ブロック降下（反復の外で双対・ペナルティを 1 回更新）
+//! 3. `ITERATIONS` 回: 覚醒ボディごとに 6×6 ブロック降下の後、双対 λ とペナルティ `k` を更新（AVBD 原論文 Algorithm 1）
 //! 4. `finish_step`: 速度導出 → 反発（事後インパルス）→ スリープ判定 → ウォームスタート更新
 //!
 //! Guarantees: 状態はすべて `Self` 内に保持し（x00e9 安定契約）、`step(dt)` 以外の入口を増やさない。
@@ -32,24 +32,27 @@ pub(super) const BODY_FRICTION: f32 = 0.5;
 pub(super) const GROUND_RESTITUTION: f32 = 0.1;
 /// 動的ボディ同士の反発係数（Phase A と同値）。
 pub(super) const BODY_RESTITUTION: f32 = 0.15;
-/// AVBD のブロック降下反復回数（固定。双対・ペナルティはステップごとに 1 回更新）。
+/// AVBD のブロック降下反復回数（固定。双対・ペナルティは各反復の後に更新）。
 pub(super) const ITERATIONS: usize = 10;
 /// speculative margin（m）。これより離れた候補は接触にしない。
 pub(super) const CONTACT_MARGIN: f32 = 0.005;
 /// 1 ペアあたりの接触点上限。
 pub(super) const MAX_PAIR_CONTACTS: usize = 4;
 /// 初期ペナルティ `k0 = scale · m_eff / h²`。
-pub(super) const PENALTY_INIT_SCALE: f32 = 1.0;
+pub(super) const PENALTY_INIT_SCALE: f32 = 0.3;
 /// ペナルティ上限 `k_max = scale · m_eff / h²`。
 pub(super) const PENALTY_MAX_SCALE: f32 = 1.0e4;
-/// 違反量に比例したペナルティ増分 `β = scale · m_eff / h²`（1 m あたり）。
-pub(super) const PENALTY_GROWTH_SCALE: f32 = 1.0e3;
-/// ウォームスタート時の双対減衰係数。
-pub(super) const WARM_START_DECAY: f32 = 0.95;
-/// ウォームスタート時の接線ペナルティ減衰係数（AVBD 原論文 §3.7 Eq. 19 の `γ`）。
-/// 双対更新はステップ末尾 1 回のため、高質量比（100:1）の平衡剛性を保つよう `k_t` のみ減衰し、
-/// `k_n` は減衰させない（反復内双対は不採用、後続 #802）。
-pub(super) const PENALTY_DECAY: f32 = 0.99;
+/// 違反量に比例したペナルティ増分 `β = scale · m_eff / h²`（1 m あたり。反復ごとに加算）。
+pub(super) const PENALTY_GROWTH_SCALE: f32 = 3.0;
+/// ウォームスタート時の双対（λ）減衰係数（AVBD 参照実装の `α·γ` = 0.99·0.999 相当）。
+/// 誤差安定化の `α`（[`STAB_ALPHA`]、0.95）とは別の係数。
+pub(super) const WARM_START_DECAY: f32 = 0.98901;
+/// ウォームスタート時のペナルティ（`k_n`・`k_t` の両方）減衰係数（AVBD 参照実装の `γ` = 0.999）。
+pub(super) const PENALTY_DECAY: f32 = 0.999;
+
+/// 誤差安定化 `α`（AVBD 原論文 §3.6・既定 0.95）。ステップ開始時の既存の貫通（負の分離）のうち `α` 倍を
+/// 無視する。投機的接触（正の分離）には掛けない（[`narrowphase`] の `c0_n` を負側に制限）。
+pub(super) const STAB_ALPHA: f32 = 0.95;
 /// この接近速度（m/s）未満の衝突には反発を与えない。
 pub(super) const RESTITUTION_MIN_SPEED: f32 = 0.5;
 /// 双対が「力として効いている」とみなす下限（N）。
@@ -245,10 +248,9 @@ impl RigidSolver for AvbdRigidSolver {
                 let adj = &list[start[i] as usize..start[i + 1] as usize];
                 solve_body(&mut self.cols, &self.contacts, adj, i, h);
             }
+            // 双対（λ）とペナルティ（k_n, k_t）は反復ごとに更新する（AVBD 原論文 Algorithm 1）。
+            dual_update(&mut self.contacts, &self.cols);
         }
-        // 双対（λ）とペナルティ（k_n, k_t）は反復の外で 1 回だけ更新する
-        // （反復内更新は積層を振動・発散させるため不採用、後続 #802）。
-        dual_update(&mut self.contacts, &self.cols);
 
         self.finish_step(h);
     }

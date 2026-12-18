@@ -5074,7 +5074,7 @@ fn s790_rigid_solver_obb_stacking_rotation_grab_and_late_join() {
         spawn_empty(&mut world, &mut led, 7902, [0.0, 1.8, 0.0]);
         // 2) Off-center box that hits the edge of a lower box and rotates.
         spawn_empty(&mut world, &mut led, 7903, [5.0, 0.55, 0.0]);
-        spawn_empty(&mut world, &mut led, 7904, [5.45, 1.8, 0.0]);
+        spawn_empty(&mut world, &mut led, 7904, [5.8, 1.8, 0.0]);
         // 3) SphereCollider + RigidBody + Grabbable (within Grab reach of user root at (0, 1.6, 6.0)).
         spawn_empty(&mut world, &mut led, 7905, [-1.5, 2.0, 4.5]);
 
