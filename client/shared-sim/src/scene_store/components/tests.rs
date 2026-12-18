@@ -20,6 +20,12 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::BoxCollider,
         ComponentKind::SphereMesh,
         ComponentKind::SphereCollider,
+        ComponentKind::UiCanvas,
+        ComponentKind::UiRect,
+        ComponentKind::UiLayout,
+        ComponentKind::UiImage,
+        ComponentKind::UiText,
+        ComponentKind::UiButton,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -51,7 +57,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(11), None);
+    assert_eq!(ComponentKind::from_u16(17), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -66,6 +72,12 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::BoxCollider,
         ComponentKind::SphereMesh,
         ComponentKind::SphereCollider,
+        ComponentKind::UiCanvas,
+        ComponentKind::UiRect,
+        ComponentKind::UiLayout,
+        ComponentKind::UiImage,
+        ComponentKind::UiText,
+        ComponentKind::UiButton,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -126,6 +138,7 @@ fn category_lists_kinds_including_legacy() {
             "Interaction",
             "Data",
             "World",
+            "UI",
             "Uncategorized",
         ]
     );
@@ -444,6 +457,12 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::Light, ComponentRole::Light),
         (ComponentKind::Logic, ComponentRole::Logic),
         (ComponentKind::ObjectRoot, ComponentRole::Marker),
+        (ComponentKind::UiCanvas, ComponentRole::Ui),
+        (ComponentKind::UiRect, ComponentRole::Ui),
+        (ComponentKind::UiLayout, ComponentRole::Ui),
+        (ComponentKind::UiImage, ComponentRole::Ui),
+        (ComponentKind::UiText, ComponentRole::Ui),
+        (ComponentKind::UiButton, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {

@@ -1288,6 +1288,19 @@ impl App {
     pub(super) fn dispatch_spatial_lens_command(&mut self, cmd: SpatialLensCommand) {
         match cmd {
             SpatialLensCommand::Action(action) => self.dispatch_inspector_action(action),
+            SpatialLensCommand::WorldUiButtonPulse(hit) => {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    let scene = self.shared.scene_store.load();
+                    if let Err(err) = crate::world_ui::publish_world_ui_button_click(
+                        &self.shared,
+                        zenoh,
+                        &scene,
+                        hit,
+                    ) {
+                        log::warn!("world_ui xr button click edit failed: {err:#}");
+                    }
+                }
+            }
             SpatialLensCommand::VolatilePosScrub { scrub, preview_xyz } => {
                 if let Some(zenoh) = self.zenoh.as_ref() {
                     if let Err(err) =

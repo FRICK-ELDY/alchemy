@@ -39,11 +39,13 @@ pub enum ComponentRole {
     Logic = 7,
     /// Structural / scope marker (e.g. `ObjectRoot`).
     Marker = 8,
+    /// World-space component-driven UI element or canvas (e.g. `UiCanvas`, `UiText`, `UiButton`).
+    Ui = 9,
 }
 
 impl ComponentRole {
     /// Total number of defined [`ComponentRole`] variants.
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
 
     /// All defined roles in deterministic order.
     pub const ALL: &'static [ComponentRole] = &[
@@ -55,6 +57,7 @@ impl ComponentRole {
         Self::Light,
         Self::Logic,
         Self::Marker,
+        Self::Ui,
     ];
 
     /// Dense 0-based index (`0..Self::COUNT`), exhaustively covering every variant.
@@ -69,6 +72,7 @@ impl ComponentRole {
             Self::Light => 5,
             Self::Logic => 6,
             Self::Marker => 7,
+            Self::Ui => 8,
         }
     }
 

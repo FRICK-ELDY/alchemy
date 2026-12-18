@@ -5,6 +5,9 @@ use crate::edit_field_id;
 /// Maximum UTF-8 byte length for a node name (`edit_field_id::NODE_NAME` · S13).
 pub const MAX_NODE_NAME_BYTES: usize = 64;
 
+/// Maximum UTF-8 byte length for a World UI text label (`edit_field_id::UI_TEXT_CONTENT`).
+pub const MAX_UI_TEXT_BYTES: usize = 256;
+
 /// Maximum ops allowed in one atomic multi-op `EditProposal` batch (S13).
 pub const MAX_EDIT_BATCH_OPS: usize = 32;
 
@@ -30,6 +33,25 @@ pub fn decode_node_name(value: &[u8]) -> Option<&str> {
     }
     let s = std::str::from_utf8(value).ok()?;
     is_valid_node_name(s).then_some(s)
+}
+
+/// Validate a World UI text string (UTF-8, ≤ [`MAX_UI_TEXT_BYTES`], no ASCII control characters).
+pub fn is_valid_ui_text(text: &str) -> bool {
+    text.len() <= MAX_UI_TEXT_BYTES && !text.bytes().any(|b| b < 0x20 || b == 0x7F)
+}
+
+/// Encode World UI text as UTF-8 bytes; `None` if invalid.
+pub fn encode_ui_text(text: &str) -> Option<Vec<u8>> {
+    is_valid_ui_text(text).then(|| text.as_bytes().to_vec())
+}
+
+/// Decode World UI text from UTF-8 bytes; `None` if invalid.
+pub fn decode_ui_text(value: &[u8]) -> Option<&str> {
+    if value.len() > MAX_UI_TEXT_BYTES {
+        return None;
+    }
+    let s = std::str::from_utf8(value).ok()?;
+    is_valid_ui_text(s).then_some(s)
 }
 
 /// Encode boolean field as 1 byte (`0` / `1`; S13).
@@ -278,7 +300,38 @@ pub fn is_procedural_sphere_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere).
+/// True when `field_id` is a World UI component property (`UiCanvas`..`UiButton`, bands `1100..=1699`).
+#[inline]
+pub fn is_ui_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::UI_CANVAS_WIDTH_M
+            | edit_field_id::UI_CANVAS_HEIGHT_M
+            | edit_field_id::UI_CANVAS_RES_X
+            | edit_field_id::UI_CANVAS_RES_Y
+            | edit_field_id::UI_CANVAS_BG_COLOR
+            | edit_field_id::UI_CANVAS_INTERACTABLE
+            | edit_field_id::UI_RECT_ANCHORS
+            | edit_field_id::UI_RECT_OFFSETS
+            | edit_field_id::UI_LAYOUT_DIRECTION
+            | edit_field_id::UI_LAYOUT_SPACING
+            | edit_field_id::UI_LAYOUT_PADDING
+            | edit_field_id::UI_LAYOUT_ALIGN
+            | edit_field_id::UI_IMAGE_COLOR
+            | edit_field_id::UI_IMAGE_BORDER_COLOR
+            | edit_field_id::UI_IMAGE_CORNER_RADIUS
+            | edit_field_id::UI_IMAGE_BORDER_WIDTH
+            | edit_field_id::UI_TEXT_CONTENT
+            | edit_field_id::UI_TEXT_COLOR
+            | edit_field_id::UI_TEXT_SIZE
+            | edit_field_id::UI_TEXT_ALIGN
+            | edit_field_id::UI_BUTTON_HOVER_COLOR
+            | edit_field_id::UI_BUTTON_PRESS_COLOR
+            | edit_field_id::UI_BUTTON_PULSE
+    )
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere + World UI).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -298,6 +351,7 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_logic_field_id(field_id)
         || is_procedural_box_field_id(field_id)
         || is_procedural_sphere_field_id(field_id)
+        || is_ui_field_id(field_id)
 }
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
@@ -533,15 +587,47 @@ mod tests {
             assert!(is_procedural_sphere_field_id(id));
         }
 
+        // World UI component bands (`k=11..=16` → `1100..=1699`).
+        let ui_fields = [
+            (11u16, edit_field_id::UI_CANVAS_WIDTH_M),
+            (11u16, edit_field_id::UI_CANVAS_HEIGHT_M),
+            (11u16, edit_field_id::UI_CANVAS_RES_X),
+            (11u16, edit_field_id::UI_CANVAS_RES_Y),
+            (11u16, edit_field_id::UI_CANVAS_BG_COLOR),
+            (11u16, edit_field_id::UI_CANVAS_INTERACTABLE),
+            (12u16, edit_field_id::UI_RECT_ANCHORS),
+            (12u16, edit_field_id::UI_RECT_OFFSETS),
+            (13u16, edit_field_id::UI_LAYOUT_DIRECTION),
+            (13u16, edit_field_id::UI_LAYOUT_SPACING),
+            (13u16, edit_field_id::UI_LAYOUT_PADDING),
+            (13u16, edit_field_id::UI_LAYOUT_ALIGN),
+            (14u16, edit_field_id::UI_IMAGE_COLOR),
+            (14u16, edit_field_id::UI_IMAGE_BORDER_COLOR),
+            (14u16, edit_field_id::UI_IMAGE_CORNER_RADIUS),
+            (14u16, edit_field_id::UI_IMAGE_BORDER_WIDTH),
+            (15u16, edit_field_id::UI_TEXT_CONTENT),
+            (15u16, edit_field_id::UI_TEXT_COLOR),
+            (15u16, edit_field_id::UI_TEXT_SIZE),
+            (15u16, edit_field_id::UI_TEXT_ALIGN),
+            (16u16, edit_field_id::UI_BUTTON_HOVER_COLOR),
+            (16u16, edit_field_id::UI_BUTTON_PRESS_COLOR),
+            (16u16, edit_field_id::UI_BUTTON_PULSE),
+        ];
+        for (kind_disc, id) in ui_fields {
+            assert!(!edit_field_id::is_legacy_frozen(id));
+            assert!(edit_field_id::is_in_component_band(kind_disc, id));
+            assert!(known_field_id(id));
+            assert!(is_ui_field_id(id));
+        }
+
         // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-        // component band (900..=999 for SphereMesh, 1000..=1099 for SphereCollider).
+        // component band (900..=1699).
         assert!(!known_field_id(0));
-        for id in 1..=1200 {
+        for id in 1..=1800 {
             if known_field_id(id) {
                 assert!(
                     edit_field_id::is_legacy_frozen(id)
-                        || edit_field_id::is_in_component_band(9, id)
-                        || edit_field_id::is_in_component_band(10, id),
+                        || (9u16..=16u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                     "known_field_id({id}) outside frozen 1..=99 and registered component bands"
                 );
             }
@@ -580,5 +666,29 @@ mod tests {
         assert!(edit_field_id::is_in_component_band(9, 900));
         assert!(edit_field_id::is_in_component_band(9, 999));
         assert!(!edit_field_id::is_in_component_band(9, 1000));
+    }
+
+    #[test]
+    fn ui_text_codec_enforces_utf8_max_len_and_no_control_chars() {
+        assert_eq!(
+            encode_ui_text("Hello UIX").as_deref(),
+            Some(b"Hello UIX".as_slice())
+        );
+        assert_eq!(decode_ui_text(b"Hello UIX"), Some("Hello UIX"));
+        assert_eq!(
+            decode_ui_text("日本語ラベル".as_bytes()),
+            Some("日本語ラベル")
+        );
+        let max_ok = "a".repeat(MAX_UI_TEXT_BYTES);
+        assert!(is_valid_ui_text(&max_ok));
+        assert_eq!(decode_ui_text(max_ok.as_bytes()), Some(max_ok.as_str()));
+        let too_long = "a".repeat(MAX_UI_TEXT_BYTES + 1);
+        assert!(!is_valid_ui_text(&too_long));
+        assert!(encode_ui_text(&too_long).is_none());
+        assert!(decode_ui_text(too_long.as_bytes()).is_none());
+        assert!(encode_ui_text("bad\nline").is_none());
+        assert!(encode_ui_text("bad\x00null").is_none());
+        assert!(encode_ui_text("bad\x7fdel").is_none());
+        assert!(decode_ui_text(&[0xFF, 0xFE]).is_none());
     }
 }

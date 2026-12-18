@@ -544,6 +544,7 @@ mod tests {
             NodeRuntimeState {
                 output: f32::NAN,
                 prev_pulse: 0,
+                prev_button_pulse: None,
                 timer_accum_sec: f32::NAN,
                 initialized: true,
                 last_applied_output: Some(f32::INFINITY),
@@ -1031,6 +1032,109 @@ mod tests {
         assert!(
             (metallic - 0.375).abs() < 1e-4,
             "expected 0.375, got {metallic}"
+        );
+    }
+
+    #[test]
+    fn ui_button_pulse_triggers_logic_switch_toggle_light() {
+        let mut store = SceneStore::new();
+        let _ = store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(1, 1),
+            node: 10,
+            parent: None,
+        });
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(2, 1),
+            owner: 10,
+            component_id: 100,
+            kind: ComponentKind::UiButton,
+        });
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(3, 1),
+            owner: 10,
+            component_id: 200,
+            kind: ComponentKind::Light,
+        });
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(4, 1),
+            owner: 10,
+            component_id: 300,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Switch as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(100),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(200),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::ToggleLight as u32),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(5, 1),
+                component_id: 300,
+                prop_key: k,
+                value: v,
+            });
+        }
+
+        let mut kernel = DualAstKernel::new();
+        assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+        // Clicking UiButton increments UI_BUTTON_PULSE -> Logic Switch toggles Light ON.
+        let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(6, 1),
+            component_id: 100,
+            prop_key: edit_field_id::UI_BUTTON_PULSE,
+            value: PropValue::U32(1),
+        });
+        let effects = kernel.step(&store, 1.0 / 60.0);
+        assert_eq!(
+            effects,
+            &[LogicEffect::SetComponentEnabled {
+                component_id: 200,
+                enabled: true,
+            }]
+        );
+
+        // Disabling and re-enabling the UiButton must NOT spuriously toggle Switch.
+        let _ = store.apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(7, 1),
+            component_id: 100,
+            enabled: false,
+        });
+        assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+        let _ = store.apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(8, 1),
+            component_id: 100,
+            enabled: true,
+        });
+        assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+        // Subsequent click after re-enable toggles Light OFF as expected.
+        let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(9, 1),
+            component_id: 100,
+            prop_key: edit_field_id::UI_BUTTON_PULSE,
+            value: PropValue::U32(2),
+        });
+        let effects = kernel.step(&store, 1.0 / 60.0);
+        assert_eq!(
+            effects,
+            &[LogicEffect::SetComponentEnabled {
+                component_id: 200,
+                enabled: false,
+            }]
         );
     }
 }

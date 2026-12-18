@@ -45,6 +45,7 @@ mod turn;
 mod virtual_keyboard;
 mod voice;
 mod world_hit;
+mod world_ui;
 
 use alchemy_voice_bus::{friend_cache, peer_presence};
 

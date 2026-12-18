@@ -147,6 +147,8 @@ pub struct NodeRuntimeState {
     pub output: f32,
     /// Last observed `LOGIC_PULSE` counter for rising-edge Switch detection.
     pub prev_pulse: u32,
+    /// Last observed `UI_BUTTON_PULSE` counter from a connected live `UiButton`.
+    pub prev_button_pulse: Option<u32>,
     /// Accumulated timer seconds for `LogicNodeKind::Timer`.
     pub timer_accum_sec: f32,
     /// True after first initialization from `SceneStore`.
@@ -423,13 +425,32 @@ impl DualAstKernel {
                     if !state.initialized {
                         state.output = if node.value_a > 0.5 { 1.0 } else { 0.0 };
                         state.prev_pulse = node.pulse;
+                        state.prev_button_pulse = node.source_button_pulse;
                         state.initialized = true;
                         // Record initial state without mutating unrelated world defaults until pressed.
                         state.last_applied_output = Some(state.output);
-                    } else if node.pulse != state.prev_pulse {
-                        state.prev_pulse = node.pulse;
-                        state.output = if state.output > 0.5 { 0.0 } else { 1.0 };
-                        should_emit_target = true;
+                    } else {
+                        let logic_pulsed = node.pulse != state.prev_pulse;
+                        if logic_pulsed {
+                            state.prev_pulse = node.pulse;
+                        }
+                        let button_pulsed =
+                            match (state.prev_button_pulse, node.source_button_pulse) {
+                                (Some(prev), Some(curr)) => {
+                                    state.prev_button_pulse = Some(curr);
+                                    curr != prev
+                                }
+                                // Attaching, detaching, enabling, or disabling a UiButton resyncs
+                                // the baseline without triggering a spurious toggle.
+                                (_, next) => {
+                                    state.prev_button_pulse = next;
+                                    false
+                                }
+                            };
+                        if logic_pulsed || button_pulsed {
+                            state.output = if state.output > 0.5 { 0.0 } else { 1.0 };
+                            should_emit_target = true;
+                        }
                     }
                 }
                 LogicNodeKind::Timer => {

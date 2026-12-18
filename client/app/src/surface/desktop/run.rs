@@ -167,6 +167,8 @@ pub fn run(
         context_pointer: (480.0, 270.0),
         context_leave_miss: 0,
         dash_pack: DashPanelPack::default(),
+        world_ui: crate::world_ui::WorldUiCache::new(),
+        world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,

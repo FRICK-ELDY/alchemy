@@ -72,6 +72,8 @@ pub enum SpatialLensCommand {
     },
     /// Final atomic Transform commit on 3D Gizmo / VR two-hand release (S14).
     CommitGizmoEntries(Vec<alchemy_client_core::gizmo::GizmoCommitEntry>),
+    /// World UI `UiButton` laser click (CAS-protected `UI_BUTTON_PULSE` increment, non-undoable).
+    WorldUiButtonPulse(crate::world_ui::WorldUiButtonHit),
 }
 
 /// Device-agnostic pointer snapshot for one Spatial Lens tick.

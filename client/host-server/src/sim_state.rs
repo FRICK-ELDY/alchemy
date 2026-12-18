@@ -427,6 +427,7 @@ pub fn dual_ast_state_from_proto(
             alchemy_shared_sim::NodeRuntimeState {
                 output: n.output,
                 prev_pulse: n.prev_pulse,
+                prev_button_pulse: None,
                 timer_accum_sec: n.timer_accum_sec,
                 initialized: n.initialized,
                 last_applied_output: n.has_last_applied_output.then_some(n.last_applied_output),
@@ -1135,6 +1136,7 @@ mod tests {
             alchemy_shared_sim::NodeRuntimeState {
                 output: 1.0,
                 prev_pulse: 3,
+                prev_button_pulse: None,
                 timer_accum_sec: 0.42,
                 initialized: true,
                 last_applied_output: Some(1.0),
@@ -1239,6 +1241,7 @@ mod tests {
                 alchemy_shared_sim::NodeRuntimeState {
                     output: 0.75,
                     prev_pulse: 2,
+                    prev_button_pulse: None,
                     timer_accum_sec: 1.5,
                     initialized: true,
                     last_applied_output: Some(0.5),
