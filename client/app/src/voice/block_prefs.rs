@@ -69,7 +69,7 @@ pub fn prefs_path() -> PathBuf {
             return path;
         }
     }
-    crate::prefs_path::file("voice_blocks.json", "alchemy_voice_blocks.json")
+    crate::prefs::path::file("voice_blocks.json", "alchemy_voice_blocks.json")
 }
 
 enum LoadOutcome {

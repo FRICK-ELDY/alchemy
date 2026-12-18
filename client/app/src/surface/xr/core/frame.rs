@@ -74,12 +74,12 @@ impl XrFrameCore {
             .load(std::sync::atomic::Ordering::SeqCst);
         ui.state.refresh_hotswitch_label();
         {
-            let prefs = crate::operator_prefs::load();
+            let prefs = crate::prefs::operator::load();
             ui.state.server_operator = prefs.server_operator;
             ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
             ui.state.connection.connection_profiles = prefs.recent_profiles();
         }
-        ui.state.laser = crate::laser_prefs::load();
+        ui.state.laser = crate::prefs::laser::load();
         if shared.overlay_asset_home_status(&mut ui.state.connection.home_status) {
             ui.state.open = true;
             ui.state.tab = crate::system_ui::DashTab::Home;
@@ -2180,18 +2180,18 @@ impl XrFrameCore {
             }
             UiAction::ServerOperatorChanged => {
                 let server_operator = self.ui.state.server_operator;
-                crate::operator_prefs::update_prefs(|prefs| {
+                crate::prefs::operator::update_prefs(|prefs| {
                     prefs.server_operator = server_operator;
                 });
             }
             UiAction::DesktopHudHelpChanged => {
                 let show_desktop_hud_help = self.ui.state.show_desktop_hud_help;
-                crate::operator_prefs::update_prefs(|prefs| {
+                crate::prefs::operator::update_prefs(|prefs| {
                     prefs.show_desktop_hud_help = show_desktop_hud_help;
                 });
             }
             UiAction::LaserConfigChanged => {
-                crate::laser_prefs::save(&self.ui.state.laser);
+                crate::prefs::laser::save(&self.ui.state.laser);
             }
             UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
             UiAction::Report(op) => {

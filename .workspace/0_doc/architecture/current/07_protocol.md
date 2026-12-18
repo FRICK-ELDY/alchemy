@@ -46,7 +46,7 @@ flowchart LR
     appInt["client/app<br/>intent_session · spatial_lens"]
     appRep["client/app<br/>voice/report · voice/report_api · room"]
     vprobe["client/voice-e2e-probe"]
-    appCr["client/app<br/>content_rating"]
+    appCr["client/app<br/>prefs/content_rating"]
     wmod["world-server<br/>moderation（通報 intake Port）"]
 
     rf --> host & bus

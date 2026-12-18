@@ -6,7 +6,7 @@ use super::metrics::{
     SETTINGS_LASER_ROW_H,
 };
 use super::*;
-use crate::operator_prefs::{
+use crate::prefs::operator::{
     expand_custom, FRICK_PUBLIC_DISPLAY_HOST, FRICK_PUBLIC_DISPLAY_NAME, RECENT_PROFILE_UI_SLOTS,
 };
 

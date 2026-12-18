@@ -89,7 +89,7 @@ impl SystemUi {
         else {
             return UiAction::None;
         };
-        crate::operator_prefs::update_prefs(|prefs| {
+        crate::prefs::operator::update_prefs(|prefs| {
             prefs.remove_profile_by_id(&id);
         });
         self.state.reload_connection_profiles();

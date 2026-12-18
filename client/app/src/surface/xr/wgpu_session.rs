@@ -548,7 +548,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     drop(session);
     drop(bridge);
     let _ = entry;
-    crate::laser_prefs::flush_blocking();
+    crate::prefs::laser::flush_blocking();
     Ok(())
 }
 

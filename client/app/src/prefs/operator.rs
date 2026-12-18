@@ -922,7 +922,7 @@ pub fn now_unix_secs() -> u64 {
 }
 
 pub fn prefs_path() -> PathBuf {
-    crate::prefs_path::file("onboarding.json", "alchemy_onboarding.json")
+    super::path::file("onboarding.json", "alchemy_onboarding.json")
 }
 
 fn load_unlocked() -> OnboardingPrefs {

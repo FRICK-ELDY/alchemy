@@ -14,7 +14,7 @@ mod sync;
 mod voice;
 
 use super::*;
-use crate::content_rating::AgeTier;
+use crate::prefs::content_rating::AgeTier;
 use crate::spatial_lens::InteractionLaserConfig;
 use crate::system_ui::layout::Rect;
 use crate::system_ui::paint::AdaptedLayout;

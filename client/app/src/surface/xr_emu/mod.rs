@@ -364,7 +364,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
     }
 
     backend.request_exit();
-    crate::laser_prefs::flush_blocking();
+    crate::prefs::laser::flush_blocking();
     Ok(())
 }
 

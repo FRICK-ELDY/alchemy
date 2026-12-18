@@ -9,9 +9,9 @@
 use super::super::layout::{Color, Rect, WidgetId};
 use super::home::{home_split_rects, HOME_PANE_PAD};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
-use crate::access_level::AccessLevel;
-use crate::content_rating::{AgeTier, ContentRating};
-use crate::operator_prefs::{
+use crate::prefs::access_level::AccessLevel;
+use crate::prefs::content_rating::{AgeTier, ContentRating};
+use crate::prefs::operator::{
     expand_custom, ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
 };
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
@@ -1428,7 +1428,7 @@ impl DashState {
 
     /// Reload Step1 / Settings Recent rows from disk prefs (x0128 / x0129).
     pub fn reload_connection_profiles(&mut self) {
-        self.connection.connection_profiles = crate::operator_prefs::load().recent_profiles();
+        self.connection.connection_profiles = crate::prefs::operator::load().recent_profiles();
     }
 
     /// True when easy/Advanced connection fields accept text (Step1 or Settings Connection · x0129).
@@ -1442,14 +1442,14 @@ impl DashState {
     /// Display name for the currently selected connection (Settings Current · x0129).
     pub fn current_connection_display_name(&self) -> String {
         match self.connection.operator {
-            OperatorKind::Official => crate::operator_prefs::FRICK_PUBLIC_DISPLAY_NAME.to_string(),
+            OperatorKind::Official => crate::prefs::operator::FRICK_PUBLIC_DISPLAY_NAME.to_string(),
             OperatorKind::Custom => {
                 let ep = if self.connection.custom_endpoints_manual {
                     self.custom_endpoints()
                 } else {
                     expand_custom(&self.connection.custom_host)
                 };
-                crate::operator_prefs::display_name_for_connection(
+                crate::prefs::operator::display_name_for_connection(
                     &self.connection.custom_host,
                     &ep,
                 )
@@ -1461,7 +1461,7 @@ impl DashState {
     /// Resolved 4 endpoints for Current summary / Apply preview (x0129).
     pub fn current_connection_endpoints(&self) -> Endpoints {
         let manual = self.custom_endpoints();
-        crate::operator_prefs::endpoints_for(
+        crate::prefs::operator::endpoints_for(
             self.connection.operator,
             &self.connection.custom_host,
             self.connection.custom_endpoints_manual,
@@ -1473,7 +1473,7 @@ impl DashState {
     ///
     /// **Mutates state** (records / consumes [`Self::cleartext_remote_pending`]). Returns
     /// `true` when the action must **stop** here: the first attempt with remote cleartext
-    /// endpoints ([`crate::operator_prefs::endpoint_is_cleartext_remote`]) is recorded and the
+    /// endpoints ([`crate::prefs::operator::endpoint_is_cleartext_remote`]) is recorded and the
     /// page shows [`CLEARTEXT_REMOTE_WARNING`] (see [`Self::cleartext_remote_warning`]).
     /// Repeating on the **same screen** with the identical resolved endpoints proceeds (and
     /// consumes the confirmation). A confirmation is not shared across screens, and any edit
@@ -1481,7 +1481,7 @@ impl DashState {
     /// flagged never block and clear any pending confirmation.
     pub fn block_unconfirmed_cleartext_remote(&mut self) -> bool {
         let endpoints = self.current_connection_endpoints();
-        if !crate::operator_prefs::endpoint_is_cleartext_remote(&endpoints) {
+        if !crate::prefs::operator::endpoint_is_cleartext_remote(&endpoints) {
             self.connection.cleartext_remote_pending = None;
             return false;
         }

@@ -14,7 +14,7 @@ use winit::keyboard::ModifiersState;
 use crate::context_radial::ContextRadialState;
 use crate::host_supervisor;
 use crate::mesh::CpuMesh;
-use crate::operator_prefs;
+use crate::prefs;
 use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::surface::hotswitch::DesktopRole;
@@ -62,12 +62,12 @@ pub fn run(
     }
     let mut ui = SystemUi::new();
     ui.state.room.home_room_id = shared.get_room_id().to_string();
-    let prefs = operator_prefs::load();
+    let prefs = prefs::operator::load();
     ui.state.connection.operator = prefs.operator;
     ui.state.connection.custom_host = prefs.custom_host.clone();
     // Restore Advanced individual mode only for Custom; otherwise re-expand from host.
     ui.state.connection.custom_endpoints_manual =
-        prefs.custom_endpoints_manual && prefs.operator == operator_prefs::OperatorKind::Custom;
+        prefs.custom_endpoints_manual && prefs.operator == prefs::operator::OperatorKind::Custom;
     if ui.state.connection.custom_endpoints_manual {
         ui.state.set_custom_endpoints(&prefs.endpoints());
     } else {
@@ -76,7 +76,7 @@ pub fn run(
     ui.state.server_operator = prefs.server_operator;
     ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
     ui.state.connection.connection_profiles = prefs.recent_profiles();
-    let laser_cfg = crate::laser_prefs::load();
+    let laser_cfg = crate::prefs::laser::load();
     ui.state.laser = laser_cfg;
     ui.state.hotswitch_available = role == DesktopRole::Companion;
     ui.state.hotswitch_auto = shared

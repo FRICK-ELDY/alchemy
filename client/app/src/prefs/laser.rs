@@ -44,7 +44,7 @@ pub fn prefs_path() -> PathBuf {
             return path;
         }
     }
-    crate::prefs_path::file("laser.json", "alchemy_laser.json")
+    super::path::file("laser.json", "alchemy_laser.json")
 }
 
 fn load_from_path(path: &Path) -> InteractionLaserConfig {

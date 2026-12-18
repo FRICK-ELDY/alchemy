@@ -13,7 +13,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use crate::auth;
-use crate::operator_prefs::{self, endpoints_for, OperatorKind};
+use crate::prefs;
+use crate::prefs::operator::{endpoints_for, OperatorKind};
 use crate::room::install_host_inventory_token;
 use crate::scene::SharedState;
 use crate::system_ui::{
@@ -332,7 +333,10 @@ fn apply_auth_outcome(
 /// The picker selection counts only while the Home create panel is actually open; every other
 /// route (Settings Advanced Start, Worlds Host) creates `all_ages`. The value is then clamped
 /// to what the **token's** age tier may hold (minor → `all_ages`). World still gates (x0146).
-fn create_rating_for(ui: &SystemUi, access_token: &str) -> crate::content_rating::ContentRating {
+fn create_rating_for(
+    ui: &SystemUi,
+    access_token: &str,
+) -> crate::prefs::content_rating::ContentRating {
     let tier = crate::jwt_sub::age_tier_unverified(access_token);
     let panel_open = ui.state.room.home_create_open
         && ui.state.tab == DashTab::Home
@@ -343,13 +347,13 @@ fn create_rating_for(ui: &SystemUi, access_token: &str) -> crate::content_rating
 /// Pure core of [`create_rating_for`] (unit-tested).
 fn resolve_create_rating(
     panel_open: bool,
-    selected: crate::content_rating::ContentRating,
-    tier: crate::content_rating::AgeTier,
-) -> crate::content_rating::ContentRating {
+    selected: crate::prefs::content_rating::ContentRating,
+    tier: crate::prefs::content_rating::AgeTier,
+) -> crate::prefs::content_rating::ContentRating {
     if panel_open {
         selected.clamp_for(tier)
     } else {
-        crate::content_rating::ContentRating::AllAges
+        crate::prefs::content_rating::ContentRating::AllAges
     }
 }
 
@@ -363,7 +367,7 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
         .as_deref()
         .map(crate::jwt_sub::age_tier_unverified)
         .unwrap_or_default();
-    ui.state.room.home_content_rating = crate::content_rating::ContentRating::AllAges;
+    ui.state.room.home_content_rating = crate::prefs::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
     // Same claim drives the personal-space shield's minor lock (x0152). Unverified here, which
     // is acceptable: a wrong claim can only change this client's own protection preference; the
@@ -390,7 +394,7 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
         .and_then(|g| g.refresh_token.clone());
     let username = username.to_string();
     let vault = crate::refresh_vault::OsRefreshVault;
-    let apply_endpoints = |prefs: &mut operator_prefs::OnboardingPrefs| {
+    let apply_endpoints = |prefs: &mut prefs::operator::OnboardingPrefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
@@ -408,26 +412,27 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
         match refresh.as_deref() {
             Some(rt) if !rt.is_empty() => {
                 // Vault I/O outside prefs lock; disk RMW afterward.
-                let _ = operator_prefs::persist_remember_me(&username, rt, &vault, apply_endpoints);
+                let _ =
+                    prefs::operator::persist_remember_me(&username, rt, &vault, apply_endpoints);
             }
             _ => {
-                let key = operator_prefs::update_prefs(|prefs| {
+                let key = prefs::operator::update_prefs(|prefs| {
                     apply_endpoints(prefs);
-                    let key = operator_prefs::clear_remember_me_fields(prefs);
+                    let key = prefs::operator::clear_remember_me_fields(prefs);
                     prefs.username = Some(username.clone());
                     key
                 });
-                operator_prefs::delete_refresh_vault_key(key, &vault);
+                prefs::operator::delete_refresh_vault_key(key, &vault);
             }
         }
     } else {
-        let key = operator_prefs::update_prefs(|prefs| {
+        let key = prefs::operator::update_prefs(|prefs| {
             apply_endpoints(prefs);
-            let key = operator_prefs::clear_remember_me_fields(prefs);
+            let key = prefs::operator::clear_remember_me_fields(prefs);
             prefs.username = Some(username.clone());
             key
         });
-        operator_prefs::delete_refresh_vault_key(key, &vault);
+        prefs::operator::delete_refresh_vault_key(key, &vault);
     }
 }
 
@@ -729,8 +734,8 @@ pub(super) fn auth_logout(
     }
     // Per-account voice policy and any report draft do not outlive the session (x0151).
     shared.voice.on_sign_out();
-    let key = operator_prefs::clear_session_rmw();
-    operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+    let key = prefs::operator::clear_session_rmw();
+    prefs::operator::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     ui.state.connection.home_logged_in_as = None;
     ui.state.room.tos_reconsent = None;
     ui.state.room.home_create_open = false;
@@ -2264,7 +2269,7 @@ fn start_worlds_host(
     let level = ui.state.room.home_access_level;
     // Host / Rescue / Takeover never intend to create a room; if the row is gone and the POST
     // creates it anyway, it is `all_ages` regardless of any stale picker state (x0148).
-    let rating = crate::content_rating::ContentRating::AllAges;
+    let rating = crate::prefs::content_rating::ContentRating::AllAges;
     // MVP vs slice: leave → spawn → rejoin (not stay-joined rescue).
     leave_room(shared, zenoh);
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
@@ -2560,8 +2565,8 @@ pub(super) fn apply_operator_endpoints(
         if let Ok(mut gate) = shared.auth.lock() {
             gate.clear_session();
         }
-        let key = operator_prefs::clear_session_rmw();
-        operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+        let key = prefs::operator::clear_session_rmw();
+        prefs::operator::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     }
     // A different operator is a different account namespace: local voice policy and report drafts
     // do not carry over, signed in or not (x0151).
@@ -2570,7 +2575,7 @@ pub(super) fn apply_operator_endpoints(
     let custom_host = ui.state.connection.custom_host.clone();
     let custom_manual = ui.state.connection.custom_endpoints_manual;
     // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
-    operator_prefs::update_prefs(|prefs| {
+    prefs::operator::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
@@ -2579,7 +2584,7 @@ pub(super) fn apply_operator_endpoints(
         prefs.apply_endpoints(&ep);
         // Recent history (x0128): Custom only; FRICK public stays a preset row.
         if operator == OperatorKind::Custom {
-            let name = operator_prefs::display_name_for_connection(&custom_host, &ep);
+            let name = prefs::operator::display_name_for_connection(&custom_host, &ep);
             prefs.upsert_recent_profile(name, &ep);
         }
     });
@@ -2638,7 +2643,7 @@ mod tests {
         create_rating_for, prepare_worlds_peer_ui, resolve_create_rating,
         worlds_list_matches_hub_tab,
     };
-    use crate::content_rating::{AgeTier, ContentRating};
+    use crate::prefs::content_rating::{AgeTier, ContentRating};
     use crate::system_ui::{
         DashTab, MainHubTab, OnboardingShell, SystemUi, UiAction, WorldsPeerRequest,
     };

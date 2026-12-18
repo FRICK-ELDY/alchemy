@@ -5,7 +5,7 @@
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-use crate::content_rating::AgeTier;
+use crate::prefs::content_rating::AgeTier;
 
 #[derive(Debug, Deserialize)]
 struct ClaimsSub {

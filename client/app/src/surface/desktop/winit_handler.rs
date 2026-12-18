@@ -14,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CustomCursor, Window, WindowId};
 
-use crate::operator_prefs;
+use crate::prefs;
 use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::FrameViewPair;
 use crate::surface::hotswitch::DesktopRole;
@@ -125,7 +125,7 @@ impl ApplicationHandler for App {
                 log::info!("window close: handover stub + stop supervised host if any");
                 session_flow::exit_stop_supervised_host(&self.shared);
                 crate::leave_room(&self.shared, &mut self.zenoh);
-                crate::laser_prefs::flush_blocking();
+                crate::prefs::laser::flush_blocking();
                 event_loop.exit();
             }
             WindowEvent::Focused(false) => {
@@ -925,7 +925,7 @@ impl ApplicationHandler for App {
         self.poll_ime_bridge();
         self.poll_presentation_requests();
         if self.shared.presentation.exit_requested() {
-            crate::laser_prefs::flush_blocking();
+            crate::prefs::laser::flush_blocking();
             event_loop.exit();
             return;
         }
@@ -1037,20 +1037,20 @@ pub(super) fn handle_ui_action(
         UiAction::HotswitchAutoChanged => hotswitch_flow::apply_hotswitch_auto_changed(ui, shared),
         UiAction::ServerOperatorChanged => {
             let server_operator = ui.state.server_operator;
-            operator_prefs::update_prefs(|prefs| {
+            prefs::operator::update_prefs(|prefs| {
                 prefs.server_operator = server_operator;
             });
             log::info!("server operator prefs → {server_operator}");
         }
         UiAction::DesktopHudHelpChanged => {
             let show_desktop_hud_help = ui.state.show_desktop_hud_help;
-            operator_prefs::update_prefs(|prefs| {
+            prefs::operator::update_prefs(|prefs| {
                 prefs.show_desktop_hud_help = show_desktop_hud_help;
             });
             log::info!("desktop hud help prefs → {show_desktop_hud_help}");
         }
         UiAction::LaserConfigChanged => {
-            crate::laser_prefs::save(&ui.state.laser);
+            crate::prefs::laser::save(&ui.state.laser);
             log::info!(
                 "laser prefs → primary_min={:.2} stick={:.2} show_desktop={}",
                 ui.state.laser.laser_show_primary_min,
@@ -1069,7 +1069,7 @@ pub(super) fn handle_ui_action(
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
             session_flow::exit_stop_supervised_host(shared);
             crate::leave_room(shared, zenoh);
-            crate::laser_prefs::flush_blocking();
+            crate::prefs::laser::flush_blocking();
             event_loop.exit();
         }
         UiAction::ApplyOperatorEndpoints => {

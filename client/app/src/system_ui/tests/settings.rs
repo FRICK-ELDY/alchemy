@@ -15,7 +15,7 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
     ui.state.refresh_custom_endpoints_from_host();
     // Recent rows push Apply well below the section header.
     ui.state.connection.connection_profiles = (0..3)
-        .map(|i| crate::operator_prefs::ConnectionProfile {
+        .map(|i| crate::prefs::operator::ConnectionProfile {
             id: format!("auth:https://r{i}.example"),
             display_name: format!("R{i}"),
             auth_url: format!("https://r{i}.example"),
@@ -80,7 +80,7 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
     ui.state.settings_category = SettingsCategory::Connection;
     ui.state.room.home_session_actions_enabled = true;
     ui.state.connection.operator = OperatorKind::Official;
-    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+    ui.state.connection.connection_profiles = vec![crate::prefs::operator::ConnectionProfile {
         id: "auth:http://plain.example:4002".into(),
         display_name: "Plain".into(),
         auth_url: "http://plain.example:4002".into(),
@@ -171,7 +171,7 @@ fn settings_connection_profile_switch_frick_applies_and_resigns() {
     ui.state.connection.custom_host = "https://lab.example".into();
     ui.state.connection.custom_endpoints_manual = true;
     ui.state
-        .set_custom_endpoints(&crate::operator_prefs::Endpoints {
+        .set_custom_endpoints(&crate::prefs::operator::Endpoints {
             auth_url: "https://lab.example".into(),
             world_url: "https://lab.example".into(),
             assets_url: "https://lab.example".into(),
@@ -263,7 +263,7 @@ fn settings_connection_profile_switch_frick_applies_and_resigns() {
 
 #[test]
 fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
-    let _g = crate::operator_prefs::prefs_env_lock_for_tests();
+    let _g = crate::prefs::operator::prefs_env_lock_for_tests();
     let dir = std::env::temp_dir().join(format!("alchemy-x0129-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -272,13 +272,13 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     std::env::set_var("APPDATA", &dir);
     std::env::set_var("HOME", &dir);
 
-    let ep = crate::operator_prefs::Endpoints {
+    let ep = crate::prefs::operator::Endpoints {
         auth_url: "https://edit.example".into(),
         world_url: "https://edit.example".into(),
         assets_url: "https://edit.example".into(),
         zenoh_connect: "tls/relay.other:7447".into(),
     };
-    crate::operator_prefs::update_prefs(|prefs| {
+    crate::prefs::operator::update_prefs(|prefs| {
         prefs.upsert_recent_profile("edit.example".into(), &ep);
     });
 
@@ -325,14 +325,14 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     let custom_manual = ui.state.connection.custom_endpoints_manual;
     let operator = ui.state.connection.operator;
     let applied = ui.state.current_connection_endpoints();
-    crate::operator_prefs::update_prefs(|prefs| {
+    crate::prefs::operator::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
         prefs.custom_endpoints_manual = custom_manual;
         prefs.apply_endpoints(&applied);
         prefs.upsert_recent_profile(
-            crate::operator_prefs::display_name_for_connection(&custom_host, &applied),
+            crate::prefs::operator::display_name_for_connection(&custom_host, &applied),
             &applied,
         );
     });
@@ -349,7 +349,7 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
         .expect("Step1 Recent must include Settings-applied profile");
     assert_eq!(step1.zenoh_connect, "tls/relay.other:7447");
 
-    let prefs = crate::operator_prefs::load();
+    let prefs = crate::prefs::operator::load();
     assert_eq!(prefs.operator, OperatorKind::Custom);
     assert!(prefs.custom_endpoints_manual);
     assert_eq!(prefs.zenoh_connect, "tls/relay.other:7447");

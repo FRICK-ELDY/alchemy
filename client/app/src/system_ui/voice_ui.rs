@@ -388,7 +388,7 @@ pub fn short_sub(sub: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_rating::AgeTier;
+    use crate::prefs::content_rating::AgeTier;
     use std::time::Duration;
 
     fn befriend(c: &VoiceControl, sub: &str) {

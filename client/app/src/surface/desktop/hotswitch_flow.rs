@@ -12,7 +12,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::leave_room;
-use crate::operator_prefs;
+use crate::prefs;
 use crate::scene::SharedState;
 use crate::surface::hotswitch::DesktopRole;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
@@ -90,8 +90,8 @@ pub(super) fn poll_presentation_requests(
         }
         // Per-account voice policy and any report draft do not outlive the session (x0151).
         shared.voice.on_sign_out();
-        let key = operator_prefs::clear_session_rmw();
-        operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+        let key = prefs::operator::clear_session_rmw();
+        prefs::operator::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
         ui.state.connection.home_logged_in_as = None;
         ui.state.room.home_create_open = false;
         ui.state.connection.shell = OnboardingShell::Step1Operator;
