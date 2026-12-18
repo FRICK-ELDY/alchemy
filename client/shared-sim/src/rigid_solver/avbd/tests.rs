@@ -195,7 +195,7 @@ fn dropped_two_box_stack_settles_on_ground() {
             (y1 - 1.5).abs() < 0.05,
             "gy={gy}: upper box y={y1} should rest near 1.5"
         );
-        // オフセンター衝突ペア（row 2, 3）と球（row 4）も有限値で吹き飛ばず、row 3 は回転する。
+        // オフセンター衝突ペア（row 2, 3）と球（row 4）も有限値で吹き飛ばない。
         for row in 2..=4u32 {
             let p = pos(&w, row);
             assert!(p.is_finite(), "gy={gy}: row {row} non-finite pos={p:?}");
@@ -205,12 +205,12 @@ fn dropped_two_box_stack_settles_on_ground() {
             );
         }
         // 既知の非保証（mod.rs）: 偏心箱 3 は箱 2 の上で支持を失って傾き、横倒しに地面へ落ちることがある
-        // （重心は支持域内だが、傾くと箱 2 の角との接触が消えるため。s-799 Phase 2 で計測。別 issue で追跡）。
-        // ここでは「爆発せず有限で、支持（箱 2 または地面）の上にある」ことだけを確認する。
+        // （重心は支持域内だが、傾くと箱 2 の角との接触が消えるため。s-799 Phase 2 で計測。#801 で追跡）。
+        // ここでは「爆発せず有限で、支持（箱 2 または地面）の上にある」ことだけを確認する（有限性は上のループで検証済み）。
         let p3 = pos(&w, 3);
         assert!(
-            p3.is_finite() && p3.y > 0.4,
-            "gy={gy}: off-center box must stay finite and above the ground, got {p3:?}"
+            p3.y > 0.4,
+            "gy={gy}: off-center box must stay above the ground, got {p3:?}"
         );
     }
 }

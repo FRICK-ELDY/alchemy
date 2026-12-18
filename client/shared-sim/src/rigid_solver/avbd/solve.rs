@@ -269,7 +269,9 @@ pub(super) fn solve_body(
             fn_clamped,
             if fr < 0.0 { c.k_n } else { 0.0 },
         );
-        geo += fn_clamped.abs() * geom_diag(c.n, r);
+        if fn_clamped < 0.0 {
+            geo += fn_clamped.abs() * geom_diag(c.n, r);
+        }
 
         // 摩擦上限は現在法線力 `|f_n|` から取り（新規接触の初回 tick でも即座に立ち上げる）、
         // 2D 等方クーロン円錐 `‖f_t‖ ≤ μ|f_n|` へ射影する（AVBD 原論文 §3.2 / §3.3）。
@@ -287,7 +289,9 @@ pub(super) fn solve_body(
                 let (lin, ang) = side(ev.t[t], r, is_a);
                 let jt = jac(lin, ang);
                 add_row(&mut g, &mut hm, &jt, ft_clamped, k_t_hess);
-                geo += ft_clamped.abs() * geom_diag(ev.t[t], r);
+                if ft_clamped != 0.0 {
+                    geo += ft_clamped.abs() * geom_diag(ev.t[t], r);
+                }
             }
         }
     }
@@ -313,7 +317,7 @@ pub(super) fn solve_body(
     }
 }
 
-/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（Phase 1: ステップごとに 1 回、反復の外で呼ぶ）。
+/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（ステップごとに 1 回、反復の外で呼ぶ）。
 /// 2D クーロン円錐へ射影し、ペナルティ成長はクランプ境界の厳密内側のみで行う（AVBD 原論文 §3.2）。
 pub(super) fn dual_update(contacts: &mut [Contact], cols: &Columns) {
     for c in contacts.iter_mut() {
