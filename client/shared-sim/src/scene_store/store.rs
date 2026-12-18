@@ -869,14 +869,14 @@ impl SceneStore {
                 ..
             } => (
                 self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
-                kind == ComponentKind::Logic,
+                matches!(kind, ComponentKind::Logic | ComponentKind::UiButton),
                 kind.role().is_spatial_authoring(),
             ),
             CrdtOp::DetachComponent { component_id, .. } => {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_detach_component(ts, component_id, enqueue_patches),
-                    kind == Some(ComponentKind::Logic),
+                    matches!(kind, Some(ComponentKind::Logic | ComponentKind::UiButton)),
                     kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
@@ -888,7 +888,7 @@ impl SceneStore {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
-                    kind == Some(ComponentKind::Logic),
+                    matches!(kind, Some(ComponentKind::Logic | ComponentKind::UiButton)),
                     kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
@@ -907,7 +907,9 @@ impl SceneStore {
                         value,
                         enqueue_patches,
                     ),
-                    kind == Some(ComponentKind::Logic),
+                    matches!(kind, Some(ComponentKind::Logic))
+                        || (matches!(kind, Some(ComponentKind::UiButton))
+                            && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE),
                     kind.is_some_and(|k| {
                         matches!(k.role(), ComponentRole::Mesh | ComponentRole::Collider)
                     }),

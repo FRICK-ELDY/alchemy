@@ -18,6 +18,10 @@ use super::physics::{BOX_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC
 use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
+use super::ui::{
+    UI_BUTTON_COMPONENT_SPEC, UI_CANVAS_COMPONENT_SPEC, UI_IMAGE_COMPONENT_SPEC,
+    UI_LAYOUT_COMPONENT_SPEC, UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC,
+};
 use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
 
 macro_rules! define_component_registry {
@@ -132,6 +136,18 @@ define_component_registry! {
     SphereMesh = 9 => SPHERE_MESH_COMPONENT_SPEC,
     /// Sphere collider radius (Ring 2 `ColliderShape::SPHERE` · s-772).
     SphereCollider = 10 => SPHERE_COLLIDER_COMPONENT_SPEC,
+    /// World-space UIX-style 2D UI canvas board (1 canvas = 1 OBB panel).
+    UiCanvas = 11 => UI_CANVAS_COMPONENT_SPEC,
+    /// Anchored / offset 2D rectangle under a `UiCanvas`.
+    UiRect = 12 => UI_RECT_COMPONENT_SPEC,
+    /// Vertical / Horizontal 1-pass stack layout container under a `UiCanvas`.
+    UiLayout = 13 => UI_LAYOUT_COMPONENT_SPEC,
+    /// Rounded SDF box fill and border under a `UiCanvas`.
+    UiImage = 14 => UI_IMAGE_COMPONENT_SPEC,
+    /// UTF-8 text label under a `UiCanvas`.
+    UiText = 15 => UI_TEXT_COMPONENT_SPEC,
+    /// Interactive hover/press button emitting `UI_BUTTON_PULSE` under a `UiCanvas`.
+    UiButton = 16 => UI_BUTTON_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

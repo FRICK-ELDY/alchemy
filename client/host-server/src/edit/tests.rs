@@ -2327,7 +2327,7 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
     assert!(commit.expect("attach commit").accepted);
     assert!(ready.is_none());
 
-    let p_bad_kind = mk_attach(3, 503, 11);
+    let p_bad_kind = mk_attach(3, 503, 17);
     let (commit, ready) = apply_attach_component(
         &p_bad_kind,
         match &p_bad_kind.ops[0].op {
@@ -2338,10 +2338,10 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
         1,
     )
     .unwrap();
-    let bad_commit = commit.expect("reject commit for unknown kind 11");
+    let bad_commit = commit.expect("reject commit for unknown kind 17");
     assert!(
         !bad_commit.accepted,
-        "unknown ComponentKind 11 must be rejected"
+        "unknown ComponentKind 17 must be rejected"
     );
     assert_eq!(
         bad_commit.reject_reason,

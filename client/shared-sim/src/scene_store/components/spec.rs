@@ -11,9 +11,9 @@
 
 use alchemy_protocol::{
     decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
-    decode_f32x3, decode_flags, decode_node_name, encode_bool_u8, encode_color_rgba,
-    encode_component_ref, encode_entity_ref, encode_f32, encode_f32x3, encode_flags,
-    is_valid_node_name, primitive_kind,
+    decode_f32x3, decode_flags, decode_node_name, decode_ui_text, encode_bool_u8,
+    encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f32x3,
+    encode_flags, is_valid_node_name, is_valid_ui_text, primitive_kind,
 };
 
 use super::super::PropValue;
@@ -33,6 +33,7 @@ pub enum ComponentCategory {
     Interaction,
     Data,
     World,
+    UI,
     Uncategorized,
 }
 
@@ -45,6 +46,7 @@ impl ComponentCategory {
         Self::Interaction,
         Self::Data,
         Self::World,
+        Self::UI,
         Self::Uncategorized,
     ];
 
@@ -58,6 +60,7 @@ impl ComponentCategory {
             Self::Interaction => "Interaction",
             Self::Data => "Data",
             Self::World => "World",
+            Self::UI => "UI",
             Self::Uncategorized => "Uncategorized",
         }
     }
@@ -94,6 +97,8 @@ pub enum FieldValueKind {
     },
     /// UTF-8 node display name (≤ 64 bytes, no ASCII control characters; S13).
     Utf8Name,
+    /// UTF-8 World UI text label (≤ 256 bytes, no ASCII control characters).
+    Utf8Text,
     /// Monotonic trigger pulse counter (`U32`, incremented via Fire button / interact; S15).
     TriggerPulse,
 }
@@ -288,6 +293,17 @@ pub(super) fn validate_node_name(v: &PropValue) -> bool {
         return false;
     };
     std::str::from_utf8(b).is_ok_and(is_valid_node_name)
+}
+
+pub(super) fn decode_ui_text_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_ui_text(bytes).map(|s| PropValue::Bytes(s.as_bytes().to_vec()))
+}
+
+pub(super) fn validate_ui_text(v: &PropValue) -> bool {
+    let PropValue::Bytes(b) = v else {
+        return false;
+    };
+    std::str::from_utf8(b).is_ok_and(is_valid_ui_text)
 }
 
 pub(super) fn validate_primitive_kind(v: &PropValue) -> bool {

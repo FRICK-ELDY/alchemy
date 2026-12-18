@@ -142,6 +142,8 @@ impl DesktopGpu {
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
         lens_prims: &[crate::spatial_lens::GpuUiPrim],
         dash_pack: &mut DashPanelPack,
+        world_ui: &mut crate::world_ui::WorldUiCache,
+        world_ui_hover: crate::world_ui::WorldUiHoverState,
         context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
         hud_toast: Option<&AdaptedLayout>,
@@ -317,6 +319,27 @@ impl DesktopGpu {
                 upload_prims,
                 &mut boards_tier2_begun,
             );
+        }
+
+        // World-space component-driven UI (`UiCanvas` / `UiButton` / `UiText`).
+        {
+            if world_ui.needs_rebake(&frame_pair.scene, world_ui_hover, boards_tier2_begun)
+                && !boards_tier2_begun
+            {
+                dash_pack.begin_boards_tier2_frame();
+                boards_tier2_begun = true;
+            }
+            world_ui.sync(
+                &frame_pair.scene,
+                frame_pair.display.as_deref(),
+                world_ui_hover,
+                boards_tier2_begun,
+                Some((
+                    &mut dash_pack.tier2_boards,
+                    crate::spatial_lens::Tier2GpuSlot::Boards,
+                )),
+            );
+            world_ui.append_to_upload(upload_headers, upload_prims);
         }
 
         let mut encoder =

@@ -94,14 +94,16 @@ pub mod wt_ticket;
 pub use edit_field::{
     blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
     decode_f32, decode_f32x3, decode_f64, decode_flags, decode_node_name, decode_quat_f64,
-    encode_bool_u8, encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32,
-    encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64, field_value_hash,
-    hash_blake3_hex, hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64,
-    hash_flags, hash_quat_f64, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
-    is_procedural_box_field_id, is_procedural_sphere_field_id, is_rot_field_id, is_scale_field_id,
-    is_transform_field_id, is_valid_node_name, known_field_id, pos_field_axis, scale_field_axis,
-    MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
-    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    decode_ui_text, encode_bool_u8, encode_color_rgba, encode_component_ref, encode_entity_ref,
+    encode_f32, encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64,
+    encode_ui_text, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_component_ref,
+    hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_logic_field_id,
+    is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
+    is_procedural_sphere_field_id, is_rot_field_id, is_scale_field_id, is_transform_field_id,
+    is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id, pos_field_axis,
+    scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS,
+    MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH,
+    UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -306,6 +308,65 @@ pub mod edit_field_id {
     /// SphereCollider radius (`f32` LE meters, finite `> 0`; default `0.5`).
     pub const SPHERE_COLLIDER_RADIUS: u32 = 1000;
 
+    // --- World UI components (ComponentKind = 11..=16 → bands 1100..=1699) ---
+    // UiCanvas (ComponentKind = 11 → band 1100..=1199)
+    /// UiCanvas physical width in meters (`f32` LE, `0.05..=20.0`; default `1.0`).
+    pub const UI_CANVAS_WIDTH_M: u32 = 1100;
+    /// UiCanvas physical height in meters (`f32` LE, `0.05..=20.0`; default `0.6`).
+    pub const UI_CANVAS_HEIGHT_M: u32 = 1101;
+    /// UiCanvas virtual pixel width (`f32` LE, `64.0..=4096.0`; default `640.0`).
+    pub const UI_CANVAS_RES_X: u32 = 1102;
+    /// UiCanvas virtual pixel height (`f32` LE, `64.0..=4096.0`; default `384.0`).
+    pub const UI_CANVAS_RES_Y: u32 = 1103;
+    /// UiCanvas background RGBA (`4×f32` LE; default dark smoke).
+    pub const UI_CANVAS_BG_COLOR: u32 = 1104;
+    /// UiCanvas laser interaction toggle (`u8` bool; default `true`).
+    pub const UI_CANVAS_INTERACTABLE: u32 = 1105;
+
+    // UiRect (ComponentKind = 12 → band 1200..=1299)
+    /// UiRect normalized anchors `[min_x, min_y, max_x, max_y]` (`4×f32` LE in `0.0..=1.0`, `min <= max`).
+    pub const UI_RECT_ANCHORS: u32 = 1200;
+    /// UiRect pixel offsets `[min_x, min_y, max_x, max_y]` (`4×f32` LE, `-10000.0..=10000.0`).
+    pub const UI_RECT_OFFSETS: u32 = 1201;
+
+    // UiLayout (ComponentKind = 13 → band 1300..=1399)
+    /// UiLayout stack direction (`u32` LE enum: `0 = Vertical`, `1 = Horizontal`).
+    pub const UI_LAYOUT_DIRECTION: u32 = 1300;
+    /// UiLayout child spacing in virtual px (`f32` LE, `0.0..=512.0`).
+    pub const UI_LAYOUT_SPACING: u32 = 1301;
+    /// UiLayout inner padding `[top, right, bottom, left]` in virtual px (`4×f32` LE, `0.0..=512.0`).
+    pub const UI_LAYOUT_PADDING: u32 = 1302;
+    /// UiLayout cross-axis align (`u32` LE enum: `0 = Start`, `1 = Center`, `2 = End`, `3 = Stretch`).
+    pub const UI_LAYOUT_ALIGN: u32 = 1303;
+
+    // UiImage (ComponentKind = 14 → band 1400..=1499)
+    /// UiImage fill RGBA (`4×f32` LE).
+    pub const UI_IMAGE_COLOR: u32 = 1400;
+    /// UiImage border RGBA (`4×f32` LE).
+    pub const UI_IMAGE_BORDER_COLOR: u32 = 1401;
+    /// UiImage corner radius in virtual px (`f32` LE, `0.0..=256.0`).
+    pub const UI_IMAGE_CORNER_RADIUS: u32 = 1402;
+    /// UiImage border width in virtual px (`f32` LE, `0.0..=64.0`).
+    pub const UI_IMAGE_BORDER_WIDTH: u32 = 1403;
+
+    // UiText (ComponentKind = 15 → band 1500..=1599)
+    /// UiText UTF-8 content (`<= MAX_UI_TEXT_BYTES`, no ASCII control characters).
+    pub const UI_TEXT_CONTENT: u32 = 1500;
+    /// UiText foreground RGBA (`4×f32` LE).
+    pub const UI_TEXT_COLOR: u32 = 1501;
+    /// UiText font size in virtual px (`f32` LE, `8.0..=160.0`).
+    pub const UI_TEXT_SIZE: u32 = 1502;
+    /// UiText horizontal alignment (`u32` LE enum: `0 = Left`, `1 = Center`, `2 = Right`).
+    pub const UI_TEXT_ALIGN: u32 = 1503;
+
+    // UiButton (ComponentKind = 16 → band 1600..=1699)
+    /// UiButton hover highlight RGBA (`4×f32` LE).
+    pub const UI_BUTTON_HOVER_COLOR: u32 = 1600;
+    /// UiButton press highlight RGBA (`4×f32` LE).
+    pub const UI_BUTTON_PRESS_COLOR: u32 = 1601;
+    /// UiButton monotonic trigger pulse counter (`u32` LE; incremented on laser click).
+    pub const UI_BUTTON_PULSE: u32 = 1602;
+
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
         assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
@@ -317,6 +378,56 @@ pub mod edit_field_id {
             component_field_id(10, 0),
             Some(SPHERE_COLLIDER_RADIUS)
         ));
+        assert!(matches!(component_field_id(11, 0), Some(UI_CANVAS_WIDTH_M)));
+        assert!(matches!(
+            component_field_id(11, 1),
+            Some(UI_CANVAS_HEIGHT_M)
+        ));
+        assert!(matches!(component_field_id(11, 2), Some(UI_CANVAS_RES_X)));
+        assert!(matches!(component_field_id(11, 3), Some(UI_CANVAS_RES_Y)));
+        assert!(matches!(
+            component_field_id(11, 4),
+            Some(UI_CANVAS_BG_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(11, 5),
+            Some(UI_CANVAS_INTERACTABLE)
+        ));
+        assert!(matches!(component_field_id(12, 0), Some(UI_RECT_ANCHORS)));
+        assert!(matches!(component_field_id(12, 1), Some(UI_RECT_OFFSETS)));
+        assert!(matches!(
+            component_field_id(13, 0),
+            Some(UI_LAYOUT_DIRECTION)
+        ));
+        assert!(matches!(component_field_id(13, 1), Some(UI_LAYOUT_SPACING)));
+        assert!(matches!(component_field_id(13, 2), Some(UI_LAYOUT_PADDING)));
+        assert!(matches!(component_field_id(13, 3), Some(UI_LAYOUT_ALIGN)));
+        assert!(matches!(component_field_id(14, 0), Some(UI_IMAGE_COLOR)));
+        assert!(matches!(
+            component_field_id(14, 1),
+            Some(UI_IMAGE_BORDER_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(14, 2),
+            Some(UI_IMAGE_CORNER_RADIUS)
+        ));
+        assert!(matches!(
+            component_field_id(14, 3),
+            Some(UI_IMAGE_BORDER_WIDTH)
+        ));
+        assert!(matches!(component_field_id(15, 0), Some(UI_TEXT_CONTENT)));
+        assert!(matches!(component_field_id(15, 1), Some(UI_TEXT_COLOR)));
+        assert!(matches!(component_field_id(15, 2), Some(UI_TEXT_SIZE)));
+        assert!(matches!(component_field_id(15, 3), Some(UI_TEXT_ALIGN)));
+        assert!(matches!(
+            component_field_id(16, 0),
+            Some(UI_BUTTON_HOVER_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(16, 1),
+            Some(UI_BUTTON_PRESS_COLOR)
+        ));
+        assert!(matches!(component_field_id(16, 2), Some(UI_BUTTON_PULSE)));
     };
 }
 

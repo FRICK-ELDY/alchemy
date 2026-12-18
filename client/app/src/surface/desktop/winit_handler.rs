@@ -346,6 +346,32 @@ impl ApplicationHandler for App {
                     if let (Some(eid), _) = self.aim_highlight_and_hit() {
                         self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
                     }
+                } else if pressed
+                    && self.owns_input()
+                    && self.look_captured
+                    && self.lens.hit_t().is_none()
+                    && !self.lens.gizmo.captures_pointer()
+                {
+                    // World UI button click → signed EditSetField(UI_BUTTON_PULSE), occluded by world geometry.
+                    if let Some(ray) = self.context_aim_ray() {
+                        let (_, world_hit_t) = self.aim_highlight_and_hit();
+                        if let Some(hit) =
+                            crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                                .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
+                        {
+                            if let Some(zenoh) = self.zenoh.as_ref() {
+                                let scene = self.shared.scene_store.load();
+                                if let Err(err) = crate::world_ui::publish_world_ui_button_click(
+                                    &self.shared,
+                                    zenoh,
+                                    &scene,
+                                    hit,
+                                ) {
+                                    log::warn!("world_ui button click edit failed: {err:#}");
+                                }
+                            }
+                        }
+                    }
                 }
                 self.rebuild_intent();
             }
@@ -825,6 +851,25 @@ impl ApplicationHandler for App {
                 };
                 let now = std::time::Instant::now();
                 let owns_input = self.owns_input();
+                self.world_ui_hover = if owns_input
+                    && !self.ui.state.open
+                    && !self.context_radial.open
+                    && self.look_captured
+                    && self.lens.hit_t().is_none()
+                    && !self.lens.gizmo.captures_pointer()
+                {
+                    let hovered = self.context_aim_ray().and_then(|ray| {
+                        crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                            .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
+                            .map(|h| h.button_component_id)
+                    });
+                    crate::world_ui::WorldUiHoverState {
+                        hovered_button: hovered,
+                        pressed_button: self.primary_down.then_some(hovered).flatten(),
+                    }
+                } else {
+                    crate::world_ui::WorldUiHoverState::default()
+                };
                 let hud_toast_layout = (!self.ui.state.open && owns_input)
                     .then(|| {
                         self.hud_toast
@@ -864,6 +909,8 @@ impl ApplicationHandler for App {
                         &self.lens.headers,
                         &self.lens.prims,
                         &mut self.dash_pack,
+                        &mut self.world_ui,
+                        self.world_ui_hover,
                         context_view,
                         context_board,
                         hud_toast_layout,

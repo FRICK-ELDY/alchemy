@@ -73,6 +73,8 @@ pub struct XrFrameCore {
     pub ui: SystemUi,
     pub dash_pack: DashPanelPack,
     nameplate_cache: crate::nameplate::NameplateCache,
+    world_ui: crate::world_ui::WorldUiCache,
+    world_ui_hover: crate::world_ui::WorldUiHoverState,
     pub ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
     pub ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     menu_was_down: bool,

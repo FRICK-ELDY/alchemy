@@ -97,6 +97,8 @@ impl XrFrameCore {
             ui,
             dash_pack: DashPanelPack::default(),
             nameplate_cache: crate::nameplate::NameplateCache::default(),
+            world_ui: crate::world_ui::WorldUiCache::new(),
+            world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
             ui_upload_headers: Vec::new(),
             ui_upload_prims: Vec::new(),
             menu_was_down: false,
@@ -1704,7 +1706,80 @@ impl XrFrameCore {
             &mut self.ui_upload_prims,
             &mut boards_tier2_begun,
         );
-        let draw_ui_panels = draw_ui_panels || has_nameplates;
+
+        // World-space component-driven UI (`UiCanvas` / `UiButton` / `UiText`).
+        // Sync first so hit-testing uses current-frame poses/pulses (no 1-frame lag), then
+        // upload headers transformed into Stage space (`floor_model`) to match `view_stage`.
+        let scene_snap = shared.scene_store.load();
+        let display_snap = shared.epoch.display_frame_snapshot();
+        if self
+            .world_ui
+            .needs_rebake(&scene_snap, self.world_ui_hover, boards_tier2_begun)
+            && !boards_tier2_begun
+        {
+            self.dash_pack.begin_boards_tier2_frame();
+            boards_tier2_begun = true;
+        }
+        self.world_ui.sync(
+            &scene_snap,
+            display_snap.as_deref(),
+            self.world_ui_hover,
+            boards_tier2_begun,
+            Some((
+                &mut self.dash_pack.tier2_boards,
+                crate::spatial_lens::Tier2GpuSlot::Boards,
+            )),
+        );
+        let xr_world_ui_hit = if !self.ui.state.open
+            && !self.context_radial.open
+            && dash_click_target.is_none()
+            && self.lens.hit_t().is_none()
+            && !self.lens.gizmo.captures_pointer()
+            && !self.lens_kb_hit_active
+            && self.held_grab.is_none()
+        {
+            smooth_aim_pose
+                .map(|(p, o)| ray_to_world(pose_to_ray(p, o), floor_model))
+                .and_then(|ray| {
+                    crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                        .filter(|h| world_hit_raw.is_none_or(|wh| h.t <= wh.t))
+                })
+        } else {
+            None
+        };
+        let next_hover = crate::world_ui::WorldUiHoverState {
+            hovered_button: xr_world_ui_hit.map(|h| h.button_component_id),
+            pressed_button: select_down_for_ui
+                .then_some(xr_world_ui_hit.map(|h| h.button_component_id))
+                .flatten(),
+        };
+        if next_hover != self.world_ui_hover {
+            self.world_ui_hover = next_hover;
+            if !boards_tier2_begun {
+                self.dash_pack.begin_boards_tier2_frame();
+                boards_tier2_begun = true;
+            }
+            self.world_ui.sync(
+                &scene_snap,
+                display_snap.as_deref(),
+                self.world_ui_hover,
+                boards_tier2_begun,
+                Some((
+                    &mut self.dash_pack.tier2_boards,
+                    crate::spatial_lens::Tier2GpuSlot::Boards,
+                )),
+            );
+        }
+        let has_world_ui = {
+            let before = self.ui_upload_headers.len();
+            self.world_ui.append_to_upload_transformed(
+                &mut self.ui_upload_headers,
+                &mut self.ui_upload_prims,
+                floor_model,
+            );
+            self.ui_upload_headers.len() > before
+        };
+        let draw_ui_panels = draw_ui_panels || has_nameplates || has_world_ui;
 
         let highlight = self.held_grab.map(|g| g.entity_id).or(world_hit_id);
 
@@ -1735,6 +1810,10 @@ impl XrFrameCore {
                 // or layout changes never inherit a stale sticky rect or 150ms lock (#556).
                 if let Some(hand) = laser_hand {
                     self.laser.clear_ui_stickiness(hand);
+                }
+            } else if let Some(hit) = xr_world_ui_hit {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.push(SpatialLensCommand::WorldUiButtonPulse(hit));
                 }
             }
         }

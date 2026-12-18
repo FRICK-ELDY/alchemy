@@ -227,6 +227,10 @@ pub struct LogicGraphNode {
     pub value_a: f32,
     pub value_b: f32,
     pub pulse: u32,
+    /// Optional monotonic pulse counter observed from a live attached `UiButton`
+    /// referenced by `source_component`. Kept separate from `pulse` so disabling,
+    /// detaching, or re-attaching the button never causes spurious Switch toggles.
+    pub source_button_pulse: Option<u32>,
 }
 
 /// Error returned when parsing canonical Dual-AST text DSL.
@@ -300,6 +304,26 @@ impl LogicGraph {
                 Some(PropValue::U32(p)) => *p,
                 _ => 0,
             };
+            // Allow a live attached `UiButton` referenced via `LOGIC_SOURCE_COMPONENT`
+            // to trigger this Logic node without conflating detach/disable with a click.
+            let source_button_pulse = if source_component != 0 {
+                store
+                    .component(source_component)
+                    .filter(|src_comp| {
+                        src_comp.attached
+                            && src_comp.enabled
+                            && store.is_live(src_comp.owner)
+                            && src_comp.kind == ComponentKind::UiButton
+                    })
+                    .map(
+                        |src_comp| match src_comp.property(edit_field_id::UI_BUTTON_PULSE) {
+                            Some(PropValue::U32(p)) => *p,
+                            _ => 0,
+                        },
+                    )
+            } else {
+                None
+            };
             nodes.push(LogicGraphNode {
                 component_id: comp.id,
                 owner_entity_id: comp.owner,
@@ -314,6 +338,7 @@ impl LogicGraph {
                 value_a,
                 value_b,
                 pulse,
+                source_button_pulse,
             });
         }
         // Sort deterministically by component_id before truncating to budget.
@@ -475,6 +500,7 @@ pub fn parse_dsl_text(text: &str) -> Result<Vec<LogicGraphNode>, DslParseError> 
             value_a: 0.0,
             value_b: 1.0,
             pulse: 0,
+            source_button_pulse: None,
         };
         for tok in parts {
             let (k, v) = tok

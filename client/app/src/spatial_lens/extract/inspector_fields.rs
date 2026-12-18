@@ -545,6 +545,50 @@ pub(super) fn push_inspector_fields(
                         }
                         m.start_y = ry + ROW_H;
                     }
+                    FieldValueKind::Utf8Text => {
+                        let ry = m.start_y;
+                        if ry + ROW_H > clip_top && ry < clip_bottom {
+                            let text_slice = match &resolved {
+                                PropValue::Bytes(b) => std::str::from_utf8(b).unwrap_or(""),
+                                _ => "",
+                            };
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(label_x, ry + 5.0, DEFAULT_LABEL_W, ROW_H - 10.0),
+                                LabelText::Static(field.label),
+                                layout_color(TEXT),
+                                label_scale(14.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                            // Phase 1: read-only display in Inspector (`binding = 0` avoids dead clicks).
+                            view.push_rect_bound(
+                                0,
+                                LayoutRect::new(field_x, ry + 1.0, field_w, ROW_H - 4.0),
+                                layout_color(CONTROL_IDLE),
+                                Some(control_payload()),
+                                Some(border),
+                            );
+                            let display_text = if text_slice.is_empty() {
+                                LabelText::Static("(empty)")
+                            } else {
+                                LabelText::Owned(text_slice.to_owned())
+                            };
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(
+                                    field_x + 6.0,
+                                    ry + 5.0,
+                                    (field_w - 12.0).max(8.0),
+                                    14.0,
+                                ),
+                                display_text,
+                                layout_color(TEXT),
+                                label_scale(13.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                        }
+                        m.start_y = ry + ROW_H;
+                    }
                     FieldValueKind::TriggerPulse => {
                         let ry = m.start_y;
                         if ry + ROW_H > clip_top && ry < clip_bottom {
