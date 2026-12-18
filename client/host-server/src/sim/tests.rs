@@ -5017,11 +5017,11 @@ fn s729_new_entity_physics_and_grab_are_component_projection_ssot_only() {
     assert_eq!(world.scene_flags.get(&eid).copied(), Some(0));
 }
 
-/// s-790 Phase A: Ring 2 Step 2 (`rigid_solver::step2_rigid` backed by Rapier) drives
-/// `RigidBody` + `BoxCollider` / `SphereCollider` entities with true OBB stacking,
+/// s-790: Ring 2 Step 2 (`rigid_solver::step2_rigid`, backed by AVBD by default or optional `rapier`)
+/// drives `RigidBody` + `BoxCollider` / `SphereCollider` entities with true OBB stacking,
 /// rotational collision, Grab lift/drop coordination, and Late Join (`RoomSnapshot`) sync.
 #[test]
-fn s790_phase_a_rapier_obb_stacking_rotation_grab_and_late_join() {
+fn s790_rigid_solver_obb_stacking_rotation_grab_and_late_join() {
     use alchemy_protocol::{SceneEntry, USER_ROOT_ENTITY_FIRST};
     use alchemy_shared_sim::{ComponentKind, RoomSnapshot};
 
