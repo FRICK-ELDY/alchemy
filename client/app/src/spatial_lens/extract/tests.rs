@@ -2256,3 +2256,224 @@ fn s772_sphere_components_work_in_attach_browser_role_picker_and_inspector_witho
         "MeshRenderer.Mesh picker must bind SphereMesh (cid=202), got {action:?}"
     );
 }
+
+#[test]
+fn ui_text_utf8_field_inline_edit_supports_utf8_cap_commit_and_cancel() {
+    use alchemy_protocol::{edit_field_id, MAX_UI_TEXT_BYTES};
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 10,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(2, 1),
+        owner: 10,
+        component_id: 100,
+        kind: ComponentKind::UiText,
+    });
+
+    let frame = FrameViewPair {
+        scene: Arc::new(store),
+        display: None,
+    };
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+    state.select_entity(10, &epoch);
+
+    let text_spec = ComponentSpec::lookup(ComponentKind::UiText);
+    let content_fi = text_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::UI_TEXT_CONTENT)
+        .expect("UiText.UI_TEXT_CONTENT") as u16;
+    let content_binding = comp_field_binding(0, content_fi, COMP_FIELD_SUB_PRIMARY);
+
+    // Pack exposes clickable binding for Utf8Text field.
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(
+        prims.iter().any(|p| p.binding_id == content_binding),
+        "UiText.UI_TEXT_CONTENT row must expose clickable binding"
+    );
+
+    // Clicking the Utf8Text field starts inline edit with default "Label".
+    let (consumed, act) = state.handle_click_with_frame(content_binding, &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert!(state.is_editing_name());
+    assert!(state.is_editing_text());
+
+    // Clear "Label" via backspace and type Japanese UTF-8 + control char (control rejected).
+    for _ in 0..5 {
+        state.on_name_backspace();
+    }
+    state.on_name_text_input("こんにちは\n!ABC");
+    let committed = state.finish_name_edit();
+    assert_eq!(
+        committed,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 100,
+            field_id: edit_field_id::UI_TEXT_CONTENT,
+            value: PropValue::Bytes("こんにちは!ABC".as_bytes().to_vec()),
+        })
+    );
+    assert!(!state.is_editing_name());
+
+    // Verify MAX_UI_TEXT_BYTES cap preserves valid UTF-8 boundaries and Esc cancels cleanly.
+    let (consumed2, _) = state.handle_click_with_frame(content_binding, &frame, &pending, &epoch);
+    assert!(consumed2);
+    for _ in 0..5 {
+        state.on_name_backspace();
+    }
+    let long_jp = "あ".repeat(120); // 360 bytes > MAX_UI_TEXT_BYTES (256)
+    state.on_name_text_input(&long_jp);
+    match &state.draft {
+        Some(InspectorDraft::Text { text, .. }) => {
+            assert!(text.len() <= MAX_UI_TEXT_BYTES);
+            assert_eq!(text.len(), (MAX_UI_TEXT_BYTES / 3) * 3);
+        }
+        other => panic!("expected Text draft, got {other:?}"),
+    }
+    state.cancel_name_edit();
+    assert!(!state.is_editing_name());
+    assert!(state.draft.is_none());
+}
+
+#[test]
+fn utf8_text_and_node_name_one_click_focus_transitions_and_reclick_retention() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 10,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(2, 1),
+        owner: 10,
+        component_id: 100,
+        kind: ComponentKind::UiText,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(3, 1),
+        owner: 10,
+        component_id: 101,
+        kind: ComponentKind::UiText,
+    });
+
+    let frame = FrameViewPair {
+        scene: Arc::new(store),
+        display: None,
+    };
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+    state.select_entity(10, &epoch);
+
+    let text_spec = ComponentSpec::lookup(ComponentKind::UiText);
+    let content_fi = text_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::UI_TEXT_CONTENT)
+        .expect("UiText.UI_TEXT_CONTENT") as u16;
+    let text_a = comp_field_binding(0, content_fi, COMP_FIELD_SUB_PRIMARY);
+    let text_b = comp_field_binding(1, content_fi, COMP_FIELD_SUB_PRIMARY);
+
+    // 1) Node Name -> Utf8Text A in one click commits Name and immediately focuses Utf8Text A.
+    let (c, a) = state.handle_click_with_frame(INSPECT_FIELD_NAME, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    state.on_name_text_input("Board");
+    let (c, committed_name) = state.handle_click_with_frame(text_a, &frame, &pending, &epoch);
+    assert!(c);
+    assert_eq!(
+        committed_name,
+        Some(InspectorAction::SetNodeField {
+            entity_id: 10,
+            field_id: NODE_PROP_NAME,
+            value: PropValue::Bytes(b"Board".to_vec()),
+        })
+    );
+    assert!(state.is_editing_name());
+    assert!(matches!(
+        state.draft,
+        Some(InspectorDraft::Text {
+            component_id: Some(100),
+            ..
+        })
+    ));
+
+    // 2) Re-clicking the same Utf8Text A keeps focus and preserves typed draft without committing.
+    state.on_name_text_input("_A");
+    let (c, a) = state.handle_click_with_frame(text_a, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert!(state.is_editing_name());
+    assert!(matches!(
+        &state.draft,
+        Some(InspectorDraft::Text {
+            component_id: Some(100),
+            text,
+            ..
+        }) if text == "Label_A"
+    ));
+
+    // 3) Utf8Text A -> Utf8Text B in one click commits A and immediately focuses B.
+    let (c, committed_a) = state.handle_click_with_frame(text_b, &frame, &pending, &epoch);
+    assert!(c);
+    assert_eq!(
+        committed_a,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 100,
+            field_id: edit_field_id::UI_TEXT_CONTENT,
+            value: PropValue::Bytes(b"Label_A".to_vec()),
+        })
+    );
+    assert!(state.is_editing_name());
+    assert!(matches!(
+        state.draft,
+        Some(InspectorDraft::Text {
+            component_id: Some(101),
+            ..
+        })
+    ));
+
+    // 4) Utf8Text B -> Node Name in one click commits B and immediately focuses Node Name.
+    state.on_name_text_input("_B");
+    let (c, committed_b) =
+        state.handle_click_with_frame(INSPECT_FIELD_NAME, &frame, &pending, &epoch);
+    assert!(c);
+    assert_eq!(
+        committed_b,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::UI_TEXT_CONTENT,
+            value: PropValue::Bytes(b"Label_B".to_vec()),
+        })
+    );
+    assert!(state.is_editing_name());
+    assert!(matches!(
+        state.draft,
+        Some(InspectorDraft::Text {
+            component_id: None,
+            field_id: NODE_PROP_NAME,
+            ..
+        })
+    ));
+}

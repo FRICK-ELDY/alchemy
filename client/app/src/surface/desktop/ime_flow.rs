@@ -16,7 +16,7 @@ use super::ime_bridge_win;
 impl App {
     /// Sync winit IME allow with focus (input + async LoginOk/Redraw · x00fa / P0-1).
     pub(super) fn sync_ime_allowed(&mut self) {
-        let want = self.ui.wants_ime();
+        let want = self.ui.wants_ime() || (!self.ui.state.open && self.lens.is_editing_text());
         if want == self.ime_allowed_latched {
             return;
         }

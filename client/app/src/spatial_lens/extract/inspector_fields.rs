@@ -101,14 +101,24 @@ pub(super) fn push_inspector_fields(
             label_scale(ROW_H - 8.0),
             Some(MSDF_ADVANCE_SCALE),
         );
-        let name_fill = if name_editing {
+        let name_editing_node = name_editing
+            && match draft {
+                None => true,
+                Some(InspectorDraft::Text {
+                    entity_id: d_eid,
+                    component_id: None,
+                    ..
+                }) => *d_eid == entity_id,
+                _ => false,
+            };
+        let name_fill = if name_editing_node {
             FIELD_FOCUS
         } else if hovered_binding == INSPECT_FIELD_NAME {
             CONTROL_HOT
         } else {
             FIELD_IDLE
         };
-        let name_border = if name_editing {
+        let name_border = if name_editing_node {
             ACCENT.packed()
         } else {
             border
@@ -123,7 +133,7 @@ pub(super) fn push_inspector_fields(
         let name = resolve_node_name(&frame.scene, pending, draft, entity_id);
         // While typing into an empty Name, hide the "Entity <id>" placeholder so the caret sits
         // at the start of an empty field instead of overlapping the placeholder glyphs.
-        let hide_placeholder = name_editing && name.is_none_or(|n| n.is_empty());
+        let hide_placeholder = name_editing_node && name.is_none_or(|n| n.is_empty());
         if !hide_placeholder {
             push_entity_label(
                 view,
@@ -140,7 +150,7 @@ pub(super) fn push_inspector_fields(
                 label_scale(ROW_H - 8.0),
             );
         }
-        if name_editing {
+        if name_editing_node {
             // Caret: thin accent bar after the typed text (width measured, no string concat).
             let typed_w = name.filter(|n| !n.is_empty()).map_or(0.0, |n| {
                 measure_ascii_width(n, label_scale(ROW_H - 8.0) * 12.0, MSDF_ADVANCE_SCALE)
@@ -548,6 +558,18 @@ pub(super) fn push_inspector_fields(
                     FieldValueKind::Utf8Text => {
                         let ry = m.start_y;
                         if ry + ROW_H > clip_top && ry < clip_bottom {
+                            let editing_this = name_editing
+                                && matches!(
+                                    draft,
+                                    Some(InspectorDraft::Text {
+                                        entity_id: d_eid,
+                                        component_id: Some(d_cid),
+                                        field_id: d_fid,
+                                        ..
+                                    }) if *d_eid == entity_id
+                                        && *d_cid == comp.id
+                                        && *d_fid == field.field_id
+                                );
                             let text_slice = match &resolved {
                                 PropValue::Bytes(b) => std::str::from_utf8(b).unwrap_or(""),
                                 _ => "",
@@ -560,32 +582,72 @@ pub(super) fn push_inspector_fields(
                                 label_scale(14.0),
                                 Some(MSDF_ADVANCE_SCALE),
                             );
-                            // Phase 1: read-only display in Inspector (`binding = 0` avoids dead clicks).
-                            view.push_rect_bound(
-                                0,
-                                LayoutRect::new(field_x, ry + 1.0, field_w, ROW_H - 4.0),
-                                layout_color(CONTROL_IDLE),
-                                Some(control_payload()),
-                                Some(border),
-                            );
-                            let display_text = if text_slice.is_empty() {
-                                LabelText::Static("(empty)")
+                            let field_fill = if editing_this {
+                                FIELD_FOCUS
+                            } else if hovered_binding == binding {
+                                CONTROL_HOT
                             } else {
-                                LabelText::Owned(text_slice.to_owned())
+                                FIELD_IDLE
                             };
-                            view.push_label_bound(
-                                0,
-                                LayoutRect::new(
-                                    field_x + 6.0,
-                                    ry + 5.0,
-                                    (field_w - 12.0).max(8.0),
-                                    14.0,
-                                ),
-                                display_text,
-                                layout_color(TEXT),
-                                label_scale(13.0),
-                                Some(MSDF_ADVANCE_SCALE),
+                            let field_border = if editing_this {
+                                ACCENT.packed()
+                            } else {
+                                border
+                            };
+                            view.push_rect_bound(
+                                binding,
+                                LayoutRect::new(field_x, ry + 1.0, field_w, ROW_H - 4.0),
+                                layout_color(field_fill),
+                                Some(control_payload()),
+                                Some(field_border),
                             );
+                            let hide_placeholder = editing_this && text_slice.is_empty();
+                            if !hide_placeholder {
+                                let display_text = if text_slice.is_empty() {
+                                    LabelText::Static("(empty)")
+                                } else {
+                                    LabelText::Owned(text_slice.to_owned())
+                                };
+                                view.push_label_bound(
+                                    0,
+                                    LayoutRect::new(
+                                        field_x + 6.0,
+                                        ry + 5.0,
+                                        (field_w - 12.0).max(8.0),
+                                        14.0,
+                                    ),
+                                    display_text,
+                                    layout_color(TEXT),
+                                    label_scale(13.0),
+                                    Some(MSDF_ADVANCE_SCALE),
+                                );
+                            }
+                            if editing_this {
+                                let typed_w = if text_slice.is_empty() {
+                                    0.0
+                                } else if text_slice.is_ascii() {
+                                    measure_ascii_width(
+                                        text_slice,
+                                        label_scale(13.0) * 12.0,
+                                        MSDF_ADVANCE_SCALE,
+                                    )
+                                } else {
+                                    // Approximate width for non-ASCII UTF-8 text (clamped inside field).
+                                    text_slice
+                                        .chars()
+                                        .map(|c| if c.is_ascii() { 7.5 } else { 13.0 })
+                                        .sum::<f32>()
+                                };
+                                let caret_x =
+                                    (field_x + 6.0 + typed_w).min(field_x + field_w - 4.0);
+                                view.push_rect_bound(
+                                    0,
+                                    LayoutRect::new(caret_x, ry + 4.0, 2.0, ROW_H - 10.0),
+                                    layout_color(ACCENT),
+                                    None,
+                                    None,
+                                );
+                            }
                         }
                         m.start_y = ry + ROW_H;
                     }
