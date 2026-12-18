@@ -593,25 +593,41 @@ impl SpatialLensState {
         self.is_editing_name() || self.is_editing_hierarchy_filter()
     }
 
-    /// Finish editing the Name field and emit a `SetNodeField(NODE_NAME)` action if valid (S13).
+    /// Finish inline text editing (Node Name or Component `Utf8Text`) and emit the corresponding
+    /// `SetNodeField` / `SetComponentField` action if valid (S13 / World UI).
     #[inline]
     pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
         self.name_editing = false;
         if let Some(InspectorDraft::Text {
             entity_id,
+            component_id,
             field_id,
             text,
         }) = self.draft.take()
         {
-            if field_id == NODE_PROP_NAME
-                && entity_id != 0
-                && alchemy_protocol::is_valid_node_name(&text)
-            {
-                return Some(InspectorAction::SetNodeField {
-                    entity_id,
-                    field_id: NODE_PROP_NAME,
-                    value: PropValue::Bytes(text.into_bytes()),
-                });
+            if entity_id == 0 {
+                return None;
+            }
+            match component_id {
+                None => {
+                    if field_id == NODE_PROP_NAME && alchemy_protocol::is_valid_node_name(&text) {
+                        return Some(InspectorAction::SetNodeField {
+                            entity_id,
+                            field_id: NODE_PROP_NAME,
+                            value: PropValue::Bytes(text.into_bytes()),
+                        });
+                    }
+                }
+                Some(cid) => {
+                    if cid != 0 && alchemy_protocol::is_valid_ui_text(&text) {
+                        return Some(InspectorAction::SetComponentField {
+                            entity_id,
+                            component_id: cid,
+                            field_id,
+                            value: PropValue::Bytes(text.into_bytes()),
+                        });
+                    }
+                }
             }
         }
         None
@@ -706,7 +722,7 @@ impl SpatialLensState {
         }
     }
 
-    /// Append printable ASCII text to the selected entity's Name draft (S7).
+    /// Append printable UTF-8 text to the active inline text draft (Node Name or Component `Utf8Text`).
     pub fn on_name_text_input(&mut self, text: &str) {
         if !self.is_editing_name() {
             return;
@@ -715,20 +731,29 @@ impl SpatialLensState {
             self.name_editing = false;
             return;
         };
-        let buf = match &mut self.draft {
+        let (buf, max_bytes) = match &mut self.draft {
             Some(InspectorDraft::Text {
                 entity_id,
-                field_id,
+                component_id,
                 text: cur,
-            }) if *entity_id == eid && *field_id == NODE_PROP_NAME => cur,
+                ..
+            }) if *entity_id == eid => {
+                let cap = if component_id.is_some() {
+                    alchemy_protocol::MAX_UI_TEXT_BYTES
+                } else {
+                    MAX_ENTITY_NAME_LEN
+                };
+                (cur, cap)
+            }
             _ => {
                 self.draft = Some(InspectorDraft::Text {
                     entity_id: eid,
+                    component_id: None,
                     field_id: NODE_PROP_NAME,
                     text: String::new(),
                 });
                 match &mut self.draft {
-                    Some(InspectorDraft::Text { text: cur, .. }) => cur,
+                    Some(InspectorDraft::Text { text: cur, .. }) => (cur, MAX_ENTITY_NAME_LEN),
                     _ => unreachable!(),
                 }
             }
@@ -737,14 +762,14 @@ impl SpatialLensState {
             if ch.is_control() {
                 continue;
             }
-            if buf.len() + ch.len_utf8() > MAX_ENTITY_NAME_LEN {
+            if buf.len() + ch.len_utf8() > max_bytes {
                 break;
             }
             buf.push(ch);
         }
     }
 
-    /// Delete one character from the selected entity's Name draft (S7).
+    /// Delete one character from the active inline text draft (Node Name or Component `Utf8Text`).
     pub fn on_name_backspace(&mut self) {
         if !self.is_editing_name() {
             return;
@@ -754,12 +779,10 @@ impl SpatialLensState {
             return;
         };
         if let Some(InspectorDraft::Text {
-            entity_id,
-            field_id,
-            text,
+            entity_id, text, ..
         }) = &mut self.draft
         {
-            if *entity_id == eid && *field_id == NODE_PROP_NAME {
+            if *entity_id == eid {
                 text.pop();
             }
         }
@@ -1153,7 +1176,9 @@ impl SpatialLensState {
             self.close_attach_browser();
             return (false, name_act);
         }
-        if binding != INSPECT_FIELD_NAME {
+        let is_text_edit_target =
+            binding == INSPECT_FIELD_NAME || self.is_utf8_text_field_binding(binding, frame);
+        if !is_text_edit_target {
             if let Some(name_act) = self.finish_name_edit() {
                 // Commit an in-progress name edit on focus loss so clicking another
                 // toolbar button never silently discards the typed rename.
@@ -1469,17 +1494,33 @@ impl SpatialLensState {
             INSPECT_FIELD_NAME => {
                 if let Some(eid) = selected_entity {
                     self.finish_hierarchy_filter_edit();
+                    let already_editing_node_name = self.name_editing
+                        && matches!(
+                            self.draft,
+                            Some(InspectorDraft::Text {
+                                entity_id,
+                                component_id: None,
+                                field_id: NODE_PROP_NAME,
+                                ..
+                            }) if entity_id == eid
+                        );
+                    let prev_commit = if !already_editing_node_name && self.name_editing {
+                        self.finish_name_edit()
+                    } else {
+                        None
+                    };
                     let cur = resolve_node_name(&frame.scene, pending, self.draft.as_ref(), eid)
                         .unwrap_or("")
                         .to_string();
                     self.draft = Some(InspectorDraft::Text {
                         entity_id: eid,
+                        component_id: None,
                         field_id: NODE_PROP_NAME,
                         text: cur,
                     });
                     self.name_editing = true;
                     self.close_attach_browser();
-                    return (true, None);
+                    return (true, prev_commit);
                 }
                 return (false, None);
             }
@@ -1697,6 +1738,46 @@ impl SpatialLensState {
                             return (true, None);
                         }
                     }
+                    FieldValueKind::Utf8Text if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
+                        self.finish_hierarchy_filter_edit();
+                        let already_editing_this = self.name_editing
+                            && matches!(
+                                self.draft,
+                                Some(InspectorDraft::Text {
+                                    entity_id,
+                                    component_id: Some(d_cid),
+                                    field_id,
+                                    ..
+                                }) if entity_id == eid
+                                    && d_cid == comp.id
+                                    && field_id == spec.field_id
+                            );
+                        let prev_commit = if !already_editing_this && self.name_editing {
+                            self.finish_name_edit()
+                        } else {
+                            None
+                        };
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::Bytes(b) => String::from_utf8(b).unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        self.draft = Some(InspectorDraft::Text {
+                            entity_id: eid,
+                            component_id: Some(comp.id),
+                            field_id: spec.field_id,
+                            text: cur,
+                        });
+                        self.name_editing = true;
+                        self.close_attach_browser();
+                        return (true, prev_commit);
+                    }
                     FieldValueKind::TriggerPulse if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
                         let cur = match resolve_component_field(
                             &frame.scene,
@@ -1725,5 +1806,31 @@ impl SpatialLensState {
             }
             _ => (false, None),
         }
+    }
+
+    /// True when `binding` targets a `FieldValueKind::Utf8Text` primary control on the selected entity.
+    fn is_utf8_text_field_binding(&self, binding: u32, frame: &FrameViewPair) -> bool {
+        let Some(eid) = self.selected_entity_id else {
+            return false;
+        };
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return false;
+        };
+        if dec.section != InspectorSection::ComponentField || dec.sub_slot != COMP_FIELD_SUB_PRIMARY
+        {
+            return false;
+        }
+        let Some(comp) = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)
+        else {
+            return false;
+        };
+        let cspec = ComponentSpec::lookup(comp.kind);
+        cspec
+            .fields
+            .get(dec.field_idx as usize)
+            .is_some_and(|f| matches!(f.kind, FieldValueKind::Utf8Text))
     }
 }

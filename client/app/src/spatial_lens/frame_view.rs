@@ -175,9 +175,11 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
 /// Active unsubmitted UI edit draft (at most one item at a time; never mutates Published `SceneStore`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectorDraft {
-    /// Active keyboard text input (e.g. Entity Name).
+    /// Active keyboard text input (Node Name when `component_id` is `None`, or a component
+    /// `FieldValueKind::Utf8Text` field when `component_id` is `Some(cid)`).
     Text {
         entity_id: EntityId,
+        component_id: Option<ComponentId>,
         field_id: u32,
         text: String,
     },
@@ -207,17 +209,25 @@ pub fn resolve_component_field(
     component_id: ComponentId,
     spec: &FieldSpec,
 ) -> PropValue {
-    if let Some(InspectorDraft::Scalar {
-        entity_id: d_eid,
-        component_id: Some(d_cid),
-        field_id: d_fid,
-        current_value,
-        ..
-    }) = draft
-    {
-        if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id {
+    match draft {
+        Some(InspectorDraft::Scalar {
+            entity_id: d_eid,
+            component_id: Some(d_cid),
+            field_id: d_fid,
+            current_value,
+            ..
+        }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
             return PropValue::F32(*current_value);
         }
+        Some(InspectorDraft::Text {
+            entity_id: d_eid,
+            component_id: Some(d_cid),
+            field_id: d_fid,
+            text,
+        }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
+            return PropValue::Bytes(text.as_bytes().to_vec());
+        }
+        _ => {}
     }
 
     if let Some(val) = pending.component_field(entity_id, component_id, spec.field_id) {
@@ -244,6 +254,7 @@ pub fn resolve_node_name<'a>(
 ) -> Option<&'a str> {
     if let Some(InspectorDraft::Text {
         entity_id: d_eid,
+        component_id: None,
         field_id,
         text,
     }) = draft
@@ -562,6 +573,72 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(200),
             "flatten_scene_hierarchy(5,000 nodes) took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn utf8_text_draft_overrides_pending_and_scene_without_affecting_node_name() {
+        use alchemy_protocol::edit_field_id;
+
+        let mut store = SceneStore::new();
+        store.apply(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 7,
+            parent: None,
+        });
+        store.apply(CrdtOp::SetProperty {
+            ts: ts(2),
+            node: 7,
+            prop_key: NODE_PROP_NAME,
+            value: PropValue::Bytes(b"PanelNode".to_vec()),
+        });
+        store.apply(CrdtOp::AttachComponent {
+            ts: ts(3),
+            owner: 7,
+            component_id: 55,
+            kind: ComponentKind::UiText,
+        });
+        store.apply(CrdtOp::SetComponentProperty {
+            ts: ts(4),
+            component_id: 55,
+            prop_key: edit_field_id::UI_TEXT_CONTENT,
+            value: PropValue::Bytes(b"Published".to_vec()),
+        });
+
+        let mut pending = PendingEditOverlay::default();
+        pending.push(
+            1,
+            PendingEditOp::SetComponentField {
+                entity_id: 7,
+                component_id: 55,
+                field_id: edit_field_id::UI_TEXT_CONTENT,
+                value: PropValue::Bytes(b"PendingText".to_vec()),
+            },
+        );
+
+        let content_spec =
+            lookup_field_spec(edit_field_id::UI_TEXT_CONTENT).expect("UiText.UI_TEXT_CONTENT");
+
+        // Without draft -> Pending wins over Published.
+        assert_eq!(
+            resolve_component_field(&store, &pending, None, 7, 55, content_spec),
+            PropValue::Bytes(b"PendingText".to_vec())
+        );
+
+        // With component Text draft -> Draft wins over Pending, while Node Name is unaffected.
+        let draft = InspectorDraft::Text {
+            entity_id: 7,
+            component_id: Some(55),
+            field_id: edit_field_id::UI_TEXT_CONTENT,
+            text: "こんにちは".to_string(),
+        };
+        assert_eq!(
+            resolve_component_field(&store, &pending, Some(&draft), 7, 55, content_spec),
+            PropValue::Bytes("こんにちは".as_bytes().to_vec())
+        );
+        assert_eq!(
+            resolve_node_name(&store, &pending, Some(&draft), 7),
+            Some("PanelNode")
         );
     }
 }

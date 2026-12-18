@@ -158,9 +158,13 @@ impl ApplicationHandler for App {
                     // timeout). Intentional second key of the same char within 100ms is rare
                     // and may be dropped — accepted · x00fa.
                     self.note_ime_commit_echo(&text);
-                    self.ui.on_ime_commit(&text);
-                    self.shared.ime_bridge.clear_snapshot();
-                    self.ui.push_dash_logic(&self.shared);
+                    if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
+                        self.lens.on_text_input(&text);
+                    } else {
+                        self.ui.on_ime_commit(&text);
+                        self.shared.ime_bridge.clear_snapshot();
+                        self.ui.push_dash_logic(&self.shared);
+                    }
                 }
                 Ime::Disabled => {
                     self.ui.on_ime_disabled();
@@ -561,7 +565,9 @@ impl ApplicationHandler for App {
                                 }
                                 _ => {
                                     if let Some(text) = event.text.as_deref() {
-                                        self.lens.on_text_input(text);
+                                        if !self.take_ime_commit_echo(text) {
+                                            self.lens.on_text_input(text);
+                                        }
                                     }
                                 }
                             }
@@ -580,11 +586,14 @@ impl ApplicationHandler for App {
                                 }
                                 _ => {
                                     if let Some(text) = event.text.as_deref() {
-                                        self.lens.on_text_input(text);
+                                        if !self.take_ime_commit_echo(text) {
+                                            self.lens.on_text_input(text);
+                                        }
                                     }
                                 }
                             }
                         }
+                        self.sync_ime_allowed();
                         return;
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
