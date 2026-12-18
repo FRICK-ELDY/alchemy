@@ -1530,7 +1530,9 @@ fn set_field_pos_batch_stale_second_axis_leaves_pending_clean() {
     // x00f4: verify-all-then-queue — second-axis stale must not leave first axis queued.
     use alchemy_protocol::{encode_f64, hash_f64, EditSetField};
     let mut world = test_world();
-    let id = world.boxes.entity_ids[0];
+    // Use the static procedural box (entity 19) so AVBD gravity settling on dynamic boxes
+    // does not introduce sub-millimeter contact movement during the step.
+    let id = world.boxes.entity_ids[9];
     let row = world.entity_rows.get(&id).unwrap().row_id as usize;
     let px = world.world.curr.world_transforms[row].position[0];
     let py = world.world.curr.world_transforms[row].position[1];
@@ -1644,7 +1646,11 @@ fn set_field_pos_batch_both_axes_apply() {
 #[test]
 fn set_field_flags_does_not_clobber_readiness() {
     use alchemy_protocol::{encode_flags, SCENE_FLAG_GRABBABLE};
-    let mut world = test_world();
+    let mut world = PhysicsWorld::from_entries(
+        &legacy_demo_entries_for_test(),
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+    );
     let id = world.boxes.entity_ids[0];
     let row = world.entity_rows.get(&id).unwrap().row_id as usize;
     let before = world.world.curr.readiness[row];
@@ -1835,7 +1841,9 @@ fn grab_ignores_non_box_entity() {
 
 #[test]
 fn release_slot_clears_grab_and_resets_spawn() {
-    let mut world = PhysicsWorld::from_entries(&demo_entries_for_test(), LocoMode::Noclip, 10.0);
+    let entries = demo_entries_for_test();
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 10.0);
+    project_demo_boxes(&mut world, &entries);
     for _ in 0..30 {
         world.step();
     }
@@ -1895,14 +1903,16 @@ fn grab_start_rejects_when_player_far() {
 
 #[test]
 fn grab_with_rot_applies_and_persists_across_both_backends() {
+    let entries = demo_entries_for_test();
     for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
         let mut world = PhysicsWorld::from_entries_with_backend(
-            &demo_entries_for_test(),
+            &entries,
             LocoMode::Noclip,
             DEFAULT_MOVE_SPEED,
             backend,
         )
         .expect("from_entries_with_backend");
+        project_demo_boxes(&mut world, &entries);
         for _ in 0..10 {
             world.step();
         }
@@ -2288,7 +2298,12 @@ fn sanitize_non_finite_zeros_frame_delta_not_origin_minus_start() {
 #[test]
 fn host_body_body_contacts_separate_overlapping_boxes() {
     // P1-2 host: LBVH inequality contacts on (x00ad); boxes must not stay overlapping.
-    let mut world = test_world();
+    // Uses legacy Manifest boxes (without AVBD RigidBody) so the XPBD LBVH contact path itself is exercised.
+    let mut world = PhysicsWorld::from_entries(
+        &legacy_demo_entries_for_test(),
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+    );
     world.world.gravity = [0.0, 0.0, 0.0];
     assert_eq!(world.backend(), SimBackendKind::EpochXpbd);
 
@@ -2328,13 +2343,16 @@ fn host_body_body_contacts_separate_overlapping_boxes() {
 }
 
 fn test_world_mvcc() -> PhysicsWorld {
-    PhysicsWorld::from_entries_with_backend(
-        &demo_entries_for_test(),
+    let entries = demo_entries_for_test();
+    let mut world = PhysicsWorld::from_entries_with_backend(
+        &entries,
         LocoMode::Noclip,
         DEFAULT_MOVE_SPEED,
         SimBackendKind::MvccXpbd,
     )
-    .expect("demo scene fits one MVCC page")
+    .expect("demo scene fits one MVCC page");
+    project_demo_boxes(&mut world, &entries);
+    world
 }
 
 #[test]
@@ -2429,7 +2447,14 @@ fn mvcc_backend_steps_and_rejects_nan_ingest() {
 
 #[test]
 fn mvcc_backend_body_body_contacts_separate_boxes() {
-    let mut world = test_world_mvcc();
+    // Uses legacy Manifest boxes (without AVBD RigidBody) so the MVCC XPBD LBVH contact path itself is exercised.
+    let mut world = PhysicsWorld::from_entries_with_backend(
+        &legacy_demo_entries_for_test(),
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+        SimBackendKind::MvccXpbd,
+    )
+    .expect("legacy demo scene fits one MVCC page");
     world.world.gravity = [0.0, 0.0, 0.0];
     if let Some(mvcc) = world.mvcc.as_mut() {
         mvcc.adapter.set_gravity([0.0, 0.0, 0.0]);
@@ -2620,6 +2645,7 @@ fn planned_handover_continues_for(backend: SimBackendKind) {
         backend,
     )
     .expect("old world");
+    project_demo_boxes(&mut old, &entries);
     for _ in 0..90 {
         old.step();
     }
@@ -2635,7 +2661,11 @@ fn planned_handover_continues_for(backend: SimBackendKind) {
     }
     old.step();
     let sim_tick = 91u64;
-    let exported = old.export_sim_state("local", 1, 1, sim_tick, 45);
+    let mut exported = old.export_sim_state("local", 1, 1, sim_tick, 45);
+    let snap_store = demo_store_for_entries(&entries);
+    exported.scene_snapshot = Some(
+        alchemy_shared_sim::RoomSnapshot::from_scene_store(&snap_store, 0, 0, [0u8; 32]).to_proto(),
+    );
     assert!(!exported.entities.is_empty());
     assert!(exported.entities.iter().any(|e| e.holder == 1));
 
@@ -2698,8 +2728,72 @@ fn planned_handover_continues_for(backend: SimBackendKind) {
         old.step();
     }
     assert_worlds_bit_equal(&resumed, &control);
-    // Same binary: resumed twin matches the continuously stepped old host.
-    assert_worlds_bit_equal(&resumed, &old);
+    // Same binary: non-AVBD rows stay bit-equal against the continuously stepped old host;
+    // AVBD `rigid_body_rows` do not serialize solver warm-start caches in `SimState`, so
+    // allow sub-millimeter (<1e-4) warm-start drift while keeping readiness identical.
+    assert_eq!(resumed.entity_count(), old.entity_count());
+    let mut ids: Vec<u32> = resumed.entity_rows.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let ra = resumed.entity_row(id).unwrap().row_id as usize;
+        let rb = old.entity_row(id).unwrap().row_id as usize;
+        let xa = &resumed.world.curr.world_transforms[ra];
+        let xb = &old.world.curr.world_transforms[rb];
+        let resumed_is_rb = resumed.rigid_body_rows.contains(&(ra as u32));
+        let old_is_rb = old.rigid_body_rows.contains(&(rb as u32));
+        assert_eq!(
+            resumed_is_rb, old_is_rb,
+            "rigid_body_rows membership mismatch entity={id}"
+        );
+        if resumed_is_rb {
+            for i in 0..3 {
+                assert!(
+                    (xa.position[i] - xb.position[i]).abs() < 1e-4,
+                    "avbd pos drift entity={id} axis={i}: {} vs {}",
+                    xa.position[i],
+                    xb.position[i]
+                );
+            }
+            for i in 0..4 {
+                assert!(
+                    (xa.rotation[i] - xb.rotation[i]).abs() < 1e-4,
+                    "avbd rot drift entity={id} axis={i}: {} vs {}",
+                    xa.rotation[i],
+                    xb.rotation[i]
+                );
+            }
+            assert_eq!(
+                resumed.world.curr.readiness[ra], old.world.curr.readiness[rb],
+                "avbd readiness mismatch entity={id}"
+            );
+        } else {
+            for i in 0..3 {
+                assert_eq!(
+                    xa.position[i].to_bits(),
+                    xb.position[i].to_bits(),
+                    "pos mismatch entity={id} axis={i}"
+                );
+            }
+            for i in 0..4 {
+                assert_eq!(
+                    xa.rotation[i].to_bits(),
+                    xb.rotation[i].to_bits(),
+                    "rot mismatch entity={id} axis={i}"
+                );
+            }
+            for i in 0..3 {
+                assert_eq!(
+                    xa.frame_delta_xyz[i].to_bits(),
+                    xb.frame_delta_xyz[i].to_bits(),
+                    "delta mismatch entity={id} axis={i}"
+                );
+            }
+            assert_eq!(
+                resumed.world.curr.readiness[ra], old.world.curr.readiness[rb],
+                "readiness mismatch entity={id}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2879,11 +2973,9 @@ fn mvcc_rotation_only_grab_marks_wire_dirty_and_emits_rot() {
 
 #[test]
 fn spawn_duplicate_subtree_clones_parent_child_boxes_with_offset() {
-    let mut world = PhysicsWorld::from_entries(
-        &alchemy_shared_sim::demo::demo_scene_entries(),
-        LocoMode::Noclip,
-        DEFAULT_MOVE_SPEED,
-    );
+    let entries = alchemy_shared_sim::demo::demo_scene_entries();
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    project_demo_boxes(&mut world, &entries);
     let parent = world.boxes.entity_ids[0];
     let child = world.boxes.entity_ids[1];
     world.queue_live_reparent(child, parent).expect("reparent");
@@ -2947,11 +3039,9 @@ fn spawn_duplicate_subtree_clones_parent_child_boxes_with_offset() {
 
 #[test]
 fn same_tick_reparent_then_duplicate_succeeds() {
-    let mut world = PhysicsWorld::from_entries(
-        &alchemy_shared_sim::demo::demo_scene_entries(),
-        LocoMode::Noclip,
-        DEFAULT_MOVE_SPEED,
-    );
+    let entries = alchemy_shared_sim::demo::demo_scene_entries();
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    project_demo_boxes(&mut world, &entries);
     let parent = world.boxes.entity_ids[0];
     let child = world.boxes.entity_ids[1];
     let other = world.boxes.entity_ids[2];
@@ -3507,7 +3597,7 @@ fn s773_edge_cases_unpromoted_object_root_legacy_box_upgrade_trash_restore_and_d
         OpTimestamp, SceneStore,
     };
 
-    let entries = demo_entries_for_test();
+    let entries = legacy_demo_entries_for_test();
     let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
     let mut store = SceneStore::new();
 
@@ -3801,7 +3891,7 @@ fn s773_handover_resume_projects_components_restores_grab_and_isolates_legacy_fl
     use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED};
     use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, RoomSnapshot};
 
-    let entries = demo_entries_for_test();
+    let entries = legacy_demo_entries_for_test();
     let mut old_world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
     let mut old_led = crate::live_edit::LiveEditLedger::default();
     for entry in &entries {
@@ -5180,4 +5270,102 @@ fn s790_rigid_solver_obb_stacking_rotation_grab_and_late_join() {
             "{backend:?}: resumed box 7904 must preserve rotated quaternion"
         );
     }
+}
+
+/// s-808: Default room's 10 boxes are procedural component boxes; the 3x3 grid (10..=18)
+/// is driven by AVBD `RigidBody` + `Grabbable`, while entity 19 remains a static procedural box.
+#[test]
+fn s808_default_room_procedural_boxes_drive_3x3_with_avbd_and_keep_box_19_static() {
+    let entries = demo_entries_for_test();
+    let store = demo_store_for_entries(&entries);
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    world.sync_procedural_box_projection(&store);
+
+    assert_eq!(world.boxes.len(), 10);
+    assert!(world.empty_node_entity_ids().is_empty());
+
+    // All 10 boxes are component-projected procedural boxes with half_extent = 0.25.
+    for eid in 10u32..=19 {
+        assert!(
+            world.component_projected_boxes.contains(&eid),
+            "entity {eid} must be component-projected"
+        );
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("demo box present");
+        assert!((world.boxes.half_extents[idx] - 0.25).abs() < 1e-6);
+        let row = world.entity_row(eid).unwrap().row_id;
+        if eid <= 18 {
+            assert!(
+                world.boxes.grabbable[idx],
+                "3x3 box {eid} must be grabbable"
+            );
+            assert!(
+                world.rigid_body_rows.contains(&row),
+                "3x3 box {eid} must be driven by AVBD RigidBody"
+            );
+            let (is_dyn, inv_mass) = world.row_dynamics_for_test(eid).unwrap();
+            assert!(is_dyn && (inv_mass - 1.0).abs() < 1e-6);
+        } else {
+            assert!(!world.boxes.grabbable[idx], "box 19 must not be grabbable");
+            assert!(
+                !world.rigid_body_rows.contains(&row),
+                "box 19 must remain static (no RigidBody)"
+            );
+            let (is_dyn, inv_mass) = world.row_dynamics_for_test(eid).unwrap();
+            assert!(!is_dyn && inv_mass == 0.0);
+        }
+    }
+
+    // Lift box 10 (3x3 AVBD) and box 19 (static) to y = 2.0, then simulate 120 ticks:
+    // box 10 falls under AVBD gravity and settles on ground (y ≈ 0.25); box 19 stays at y = 2.0.
+    let r10 = world.entity_row(10).unwrap().row_id as usize;
+    let r19 = world.entity_row(19).unwrap().row_id as usize;
+    world.world.curr.world_transforms[r10].position[1] = 2.0;
+    world.world.prev.world_transforms[r10].position[1] = 2.0;
+    world.world.curr.world_transforms[r19].position[1] = 2.0;
+    world.world.prev.world_transforms[r19].position[1] = 2.0;
+    for _ in 0..120 {
+        world.step();
+    }
+    let y10 = world.world.curr.world_transforms[r10].position[1];
+    let y19 = world.world.curr.world_transforms[r19].position[1];
+    assert!(
+        (y10 - 0.25).abs() < 0.05,
+        "3x3 box 10 must fall via AVBD and settle near y=0.25, got {y10}"
+    );
+    assert!(
+        (y19 - 2.0).abs() < 1e-6,
+        "static box 19 must remain airborne at y=2.0, got {y19}"
+    );
+
+    // Grab check: 3x3 box 14 is grabbable; static box 19 is rejected.
+    let (bx14, by14, bz14) = world.box_pose(4).0;
+    world.apply_grab(0, true, 14, (bx14, by14, bz14));
+    assert_eq!(world.grab_entity_id(0), Some(14));
+    let (bx19, by19, bz19) = world.box_pose(9).0;
+    world.apply_grab(1, true, 19, (bx19, by19, bz19));
+    assert_eq!(world.grab_entity_id(1), None);
+
+    // CrashPromote pose-only fallback (`scene_snapshot == None`, canonical `fallback_store` provided):
+    // must project the 10 procedural boxes before `apply_sim_state_entities` so Grab on 14 survives.
+    let mut crash_state = world.export_sim_state("r-s808", 1, 1, 121, 60);
+    crash_state.scene_snapshot = None;
+    let recovered = PhysicsWorld::from_sim_state_with_backend_and_fallback_store(
+        &entries,
+        LocoMode::Noclip,
+        DEFAULT_MOVE_SPEED,
+        SimBackendKind::EpochXpbd,
+        &crash_state,
+        SimStateImportKind::CrashPoseOnly,
+        Some(&store),
+    )
+    .expect("s-808 pose-only crash promote recovery");
+    assert_eq!(recovered.boxes.len(), 10);
+    assert_eq!(recovered.grab_entity_id(0), Some(14));
+    let r14_rec = recovered.entity_row(14).unwrap().row_id;
+    assert!(recovered.rigid_body_rows.contains(&r14_rec));
 }

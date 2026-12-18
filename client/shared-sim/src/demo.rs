@@ -1,22 +1,26 @@
-//! Legacy Manifest seed mirror of Elixir `World.DemoScene` (x0030 / x0079 / s-773).
+//! Default room scene mirror of Elixir `World.DemoScene` (x0030 / x0079 / s-773 / s-808).
 //!
-//! # Compatibility boundary
-//! This module sits explicitly on the **legacy Manifest seed compatibility boundary**
-//! (see [`crate::scene_store::legacy_compat`]): it emits `SceneEntry` seeds whose
-//! `half_extent` and `flags` match Elixir `World.DemoScene`
-//! (`world-server/lib/world/demo_scene.ex`) so the shared ManifestSeal BLAKE3 vector
-//! in [`alchemy_protocol::demo_scene_vector`] remains bit-identical.
-//! Component-authored content in live rooms does **not** use this seed format.
+//! Guarantees:
+//! - [`demo_scene_entries`] mirrors `World.DemoScene.build()["entries"]` bit-for-bit so the
+//!   shared ManifestSeal BLAKE3 vector in [`alchemy_protocol::demo_scene_vector`] stays identical.
+//! - The 10 demo boxes (`entity_id = 10..=19`) carry `half_extent = 0.0, flags = 0` on
+//!   `SceneEntry`; shape, material, collider, grab, and AVBD rigid-body dynamics are authored
+//!   via first-class components mirrored by [`seed_demo_scene_components`].
 //!
-//! Color / half_extent literals use `f32` (not `f64 as f32`) so they match the
+//! Non-guarantees:
+//! - Runtime edits after room create, or migration of previously persisted rooms.
+//!
+//! Color literals use `f32` (not `f64 as f32`) so they match the
 //! JSON → `manifest-seal-hash` path that world uses for the shared vector.
 
 use alchemy_protocol::{
-    normalize_scene_entry_trs, SceneEntry, ENTITY_QUAT_IDENTITY, ENTITY_SCALE_ONE,
+    edit_field_id, normalize_scene_entry_trs, SceneEntry, ENTITY_QUAT_IDENTITY, ENTITY_SCALE_ONE,
     USER_ROOT_ENTITY_FIRST,
 };
 
-use crate::scene_store::legacy_compat::demo_grabbable_compat_flags;
+use crate::scene_store::{
+    ComponentKind, CrdtOp, OpTimestamp, PropValue, RigidBodyMotionType, SceneStore,
+};
 use crate::DEFAULT_BOX_HALF_EXTENT;
 
 /// Coin / primary mesh entity id in DemoScene.
@@ -137,8 +141,8 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
             x: (col - 1.0) * 0.8,
             y: f64::from(DEFAULT_BOX_HALF_EXTENT),
             z: 3.5 + (row - 1.0) * 0.8,
-            half_extent: DEFAULT_BOX_HALF_EXTENT,
-            flags: demo_grabbable_compat_flags(),
+            half_extent: 0.0,
+            flags: 0,
             r,
             g,
             b,
@@ -156,7 +160,7 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         e
     });
 
-    // Static (non-physics / non-grabbable) box for Inspector POS + Undo/Redo verification.
+    // Static (non-physics / non-grabbable) procedural box for Inspector POS + Undo/Redo verification.
     let static_box = {
         let mut e = SceneEntry {
             entity_id: DEMO_BOX_ENTITY_BASE + 9,
@@ -164,7 +168,7 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
             x: 1.8,
             y: f64::from(DEFAULT_BOX_HALF_EXTENT),
             z: 3.5,
-            half_extent: DEFAULT_BOX_HALF_EXTENT,
+            half_extent: 0.0,
             flags: 0,
             r: 0.85,
             g: 0.85,
@@ -190,6 +194,129 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         .collect()
 }
 
+/// Seed the 10 procedural demo box components into `store` (mirror of `World.DemoScene` · s-808).
+///
+/// Guarantees:
+/// - Attaches `ObjectRoot`, `BoxMesh`, `Material`, `MeshRenderer` (explicit refs), and `BoxCollider`
+///   to live box entities `10..=19` using deterministic `component_id = entity_id * 100 + slot`.
+/// - Additionally attaches `Grabbable` and `RigidBody` (`Dynamic`, `mass = 1.0`) to the 3x3 grid
+///   (`10..=18`); entity `19` remains a static procedural box.
+/// - Skips any entity id that is not currently live in `store`.
+///
+/// Non-guarantees:
+/// - Does not create nodes in `store` (callers must seed `demo_scene_entries()` nodes first).
+pub fn seed_demo_scene_components(store: &mut SceneStore) {
+    let half = [DEFAULT_BOX_HALF_EXTENT; 3];
+    let mut seq = 1u64;
+    let mut next_ts = || {
+        let ts = OpTimestamp::new(seq, 0);
+        seq += 1;
+        ts
+    };
+
+    for eid in DEMO_BOX_ENTITY_BASE..=(DEMO_BOX_ENTITY_BASE + 9) {
+        if !store.is_live(eid) {
+            continue;
+        }
+        let base = u64::from(eid) * 100;
+        let object_root_cid = base + 1;
+        let box_mesh_cid = base + 2;
+        let material_cid = base + 3;
+        let mesh_renderer_cid = base + 4;
+        let box_collider_cid = base + 5;
+
+        let mut common = vec![
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: object_root_cid,
+                owner: eid,
+                kind: ComponentKind::ObjectRoot,
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: box_mesh_cid,
+                owner: eid,
+                kind: ComponentKind::BoxMesh,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: box_mesh_cid,
+                prop_key: edit_field_id::BOX_MESH_SIZE,
+                value: PropValue::F32x3(half),
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: material_cid,
+                owner: eid,
+                kind: ComponentKind::Material,
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                owner: eid,
+                kind: ComponentKind::MeshRenderer,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(box_mesh_cid),
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(material_cid),
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: box_collider_cid,
+                owner: eid,
+                kind: ComponentKind::BoxCollider,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: box_collider_cid,
+                prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+                value: PropValue::F32x3(half),
+            },
+        ];
+
+        if eid <= DEMO_BOX_ENTITY_BASE + 8 {
+            let grabbable_cid = base + 6;
+            let rigid_body_cid = base + 7;
+            common.push(CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: grabbable_cid,
+                owner: eid,
+                kind: ComponentKind::Grabbable,
+            });
+            common.push(CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: rigid_body_cid,
+                owner: eid,
+                kind: ComponentKind::RigidBody,
+            });
+            common.push(CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: rigid_body_cid,
+                prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
+                value: PropValue::U32(RigidBodyMotionType::Dynamic.as_u32()),
+            });
+            common.push(CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: rigid_body_cid,
+                prop_key: edit_field_id::RIGID_BODY_MASS,
+                value: PropValue::F32(1.0),
+            });
+        }
+
+        for op in common {
+            let _ = store.apply(op);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alchemy_protocol::demo_scene_vector::{
@@ -207,5 +334,37 @@ mod tests {
             got, DEMO_SCENE_VECTOR_BLAKE3,
             "Rust DemoScene mirror drifted from protocol vector / Elixir SSoT (x0079)"
         );
+    }
+
+    #[test]
+    fn demo_scene_components_project_ten_procedural_boxes_with_3x3_rigid_bodies() {
+        use crate::scene_store::{
+            entity_component_grabbable, entity_projected_draw_half_extent, entity_rigid_body_view,
+            RigidBodyMotionType, SceneStore,
+        };
+
+        let entries = demo_scene_entries();
+        let mut store = SceneStore::new();
+        for e in &entries {
+            let parent = (e.parent_entity_id != 0).then_some(e.parent_entity_id);
+            assert!(store.seed_node(e.entity_id, parent));
+        }
+        super::seed_demo_scene_components(&mut store);
+
+        for eid in 10u32..=19 {
+            let he = entity_projected_draw_half_extent(&store, eid)
+                .expect("procedural box must resolve explicit MeshRenderer draw half_extent");
+            assert!((he - 0.25).abs() < 1e-6);
+            if eid <= 18 {
+                assert!(entity_component_grabbable(&store, eid));
+                let rb = entity_rigid_body_view(&store, eid)
+                    .expect("3x3 box must have Dynamic RigidBody");
+                assert_eq!(rb.motion_type, RigidBodyMotionType::Dynamic);
+                assert!((rb.mass - 1.0).abs() < 1e-6);
+            } else {
+                assert!(!entity_component_grabbable(&store, eid));
+                assert!(entity_rigid_body_view(&store, eid).is_none());
+            }
+        }
     }
 }

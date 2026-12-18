@@ -63,7 +63,7 @@ defmodule World.SceneDeleteTest do
     box_id =
       scene["entries"]
       |> Enum.find(fn e ->
-        (e["blake3"] == "" or e["blake3"] == nil) and (e["half_extent"] || 0) > 0
+        e["entity_id"] == 10 and (e["blake3"] == "" or e["blake3"] == nil)
       end)
       |> Map.fetch!("entity_id")
 

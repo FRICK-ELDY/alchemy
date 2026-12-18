@@ -3,7 +3,7 @@ defmodule World.DemoSceneTest do
 
   alias World.DemoScene
 
-  test "build returns coin, user_roots, and grabbable boxes" do
+  test "build returns coin, user_roots, and procedural boxes with 3x3 AVBD rigid bodies" do
     scene = DemoScene.build()
     assert scene["revision"] == 1
     assert scene["locomotion"]["mode"] == "noclip"
@@ -13,13 +13,53 @@ defmodule World.DemoSceneTest do
     assert is_binary(coin["blake3"])
     assert byte_size(coin["blake3"]) == 64
 
-    boxes = Enum.filter(scene["entries"], &(&1["half_extent"] > 0))
+    boxes = Enum.filter(scene["entries"], &(&1["entity_id"] in 10..19))
     assert length(boxes) == 10
-    grabbable_boxes = Enum.filter(boxes, &(&1["flags"] == 1))
-    static_boxes = Enum.filter(boxes, &(&1["flags"] == 0))
-    assert length(grabbable_boxes) == 9
-    assert length(static_boxes) == 1
-    assert hd(static_boxes)["entity_id"] == 19
+    assert Enum.all?(boxes, fn e -> e["half_extent"] == 0.0 and e["flags"] == 0 end)
+
+    components = scene["components"]
+    assert is_list(components)
+
+    # 9 boxes * 7 components (ObjectRoot, BoxMesh, Material, MeshRenderer, BoxCollider, Grabbable, RigidBody)
+    # + 1 static box * 5 components = 68 components.
+    assert length(components) == 9 * 7 + 5
+
+    by_owner = Enum.group_by(components, & &1["owner_entity_id"])
+
+    for eid <- 10..19 do
+      kinds = by_owner[eid] |> Enum.map(& &1["kind"]) |> Enum.sort()
+
+      if eid <= 18 do
+        assert kinds == [1, 4, 5, 6, 7, 8, 17]
+      else
+        assert kinds == [1, 4, 6, 7, 8]
+      end
+
+      mesh_cid = Enum.find(by_owner[eid], &(&1["kind"] == 6))["component_id"]
+      mat_cid = Enum.find(by_owner[eid], &(&1["kind"] == 1))["component_id"]
+      renderer = Enum.find(by_owner[eid], &(&1["kind"] == 7))
+      prop_map = Map.new(renderer["props"], fn p -> {p["prop_key"], p["value_hex"]} end)
+      assert prop_map[63] == Base.encode16(<<mesh_cid::little-unsigned-64>>, case: :lower)
+      assert prop_map[64] == Base.encode16(<<mat_cid::little-unsigned-64>>, case: :lower)
+
+      size_hex =
+        Base.encode16(
+          <<0.25::little-float-32, 0.25::little-float-32, 0.25::little-float-32>>,
+          case: :lower
+        )
+
+      box_mesh = Enum.find(by_owner[eid], &(&1["kind"] == 6))
+      box_collider = Enum.find(by_owner[eid], &(&1["kind"] == 8))
+      assert Map.new(box_mesh["props"], &{&1["prop_key"], &1["value_hex"]})[61] == size_hex
+      assert Map.new(box_collider["props"], &{&1["prop_key"], &1["value_hex"]})[65] == size_hex
+
+      if eid <= 18 do
+        rb = Enum.find(by_owner[eid], &(&1["kind"] == 17))
+        rb_props = Map.new(rb["props"], &{&1["prop_key"], &1["value_hex"]})
+        assert rb_props[1700] == Base.encode16(<<0::little-unsigned-32>>, case: :lower)
+        assert rb_props[1701] == Base.encode16(<<1.0::little-float-32>>, case: :lower)
+      end
+    end
 
     assert Enum.all?(scene["entries"], fn e ->
              Map.has_key?(e, "qx") and Map.has_key?(e, "sx")

@@ -79,6 +79,7 @@ impl PhysicsWorld {
     ///
     /// [`SimStateImportKind::Planned`] rejects all-zero `flags` (crash sentinel) so
     /// trajectory DoD cannot silently keep cold readiness.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_sim_state_with_backend(
         entries: &[SceneEntry],
         loco_mode: LocoMode,
@@ -86,6 +87,23 @@ impl PhysicsWorld {
         backend: SimBackendKind,
         state: &SimState,
         import: crate::sim_state::SimStateImportKind,
+    ) -> Result<Self, String> {
+        Self::from_sim_state_with_backend_and_fallback_store(
+            entries, loco_mode, move_speed, backend, state, import, None,
+        )
+    }
+
+    /// Like [`Self::from_sim_state_with_backend`], but falls back to `fallback_store`
+    /// (typically canonical `room_scene.components` seeded at boot · s-808) when
+    /// `state.scene_snapshot` is absent (e.g. `CrashPromote` pose-only recovery).
+    pub fn from_sim_state_with_backend_and_fallback_store(
+        entries: &[SceneEntry],
+        loco_mode: LocoMode,
+        move_speed: f32,
+        backend: SimBackendKind,
+        state: &SimState,
+        import: crate::sim_state::SimStateImportKind,
+        fallback_store: Option<&alchemy_shared_sim::SceneStore>,
     ) -> Result<Self, String> {
         crate::sim_state::quarantine_sim_state(state, import).map_err(|e| e.to_string())?;
         let snapshot_store = state
@@ -110,10 +128,12 @@ impl PhysicsWorld {
         };
         let mut host =
             Self::from_entries_with_backend(seed_entries, loco_mode, move_speed, backend)?;
-        // S12 / s-773: materialize live entities carried in `scene_snapshot` that are absent
-        // from canonical Manifest entries (e.g., unsaved in-room Duplicate clones), project
-        // component-authored Collider / Grab / ObjectRoot hierarchies into physics, and sync
-        // live-edited attributes before applying SimState poses, grabs, and readiness.
+        // S12 / s-773 / s-808: materialize live entities carried in `scene_snapshot` that are
+        // absent from canonical Manifest entries (e.g., unsaved in-room Duplicate clones),
+        // project component-authored Collider / Grab / ObjectRoot / RigidBody hierarchies into
+        // physics, and sync live-edited attributes before applying SimState poses, grabs, and
+        // readiness. When `scene_snapshot` is absent (pose-only CrashPromote), project
+        // `fallback_store` so canonical procedural boxes (e.g. DemoScene) exist before Grab restore.
         if let Some(ref store) = snapshot_store {
             host.materialize_snapshot_only_entities(store, &state.entities)?;
             if host.mvcc.is_some() && host.world.curr.len() > ENTITIES_PER_PAGE {
@@ -122,6 +142,9 @@ impl PhysicsWorld {
                     host.world.curr.len()
                 ));
             }
+            host.sync_procedural_box_projection(store);
+            host.apply_snapshot_node_attributes(store);
+        } else if let Some(store) = fallback_store {
             host.sync_procedural_box_projection(store);
             host.apply_snapshot_node_attributes(store);
         }

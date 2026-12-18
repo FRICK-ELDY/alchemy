@@ -380,11 +380,48 @@ pub fn demo_entries_for_test() -> Vec<SceneEntry> {
     alchemy_shared_sim::demo::demo_scene_entries()
 }
 
+/// Legacy Manifest box fixture (`half_extent = 0.25`, `flags = GRABBABLE` on 10..=18) for
+/// compatibility tests that specifically exercise pre-s-808 component-less Manifest boxes (s-773).
+#[cfg(test)]
+pub fn legacy_demo_entries_for_test() -> Vec<SceneEntry> {
+    let mut entries = demo_entries_for_test();
+    for e in &mut entries {
+        if (10..=19).contains(&e.entity_id) {
+            e.half_extent = alchemy_shared_sim::DEFAULT_BOX_HALF_EXTENT;
+            e.flags = if e.entity_id <= 18 {
+                alchemy_shared_sim::legacy_compat::demo_grabbable_compat_flags()
+            } else {
+                0
+            };
+        }
+    }
+    entries
+}
+
+/// Build a [`alchemy_shared_sim::SceneStore`] seeded with `entries` and the 10 procedural demo
+/// box components (`World.DemoScene` mirror · s-808).
+#[cfg(test)]
+pub fn demo_store_for_entries(entries: &[SceneEntry]) -> alchemy_shared_sim::SceneStore {
+    let mut store = alchemy_shared_sim::SceneStore::new();
+    for e in entries {
+        let parent = (e.parent_entity_id != 0).then_some(e.parent_entity_id);
+        let _ = store.seed_node(e.entity_id, parent);
+    }
+    alchemy_shared_sim::demo::seed_demo_scene_components(&mut store);
+    store
+}
+
+/// Project procedural demo box components onto `world` (mirrors cold boot in `main.rs` · s-808).
+#[cfg(test)]
+pub fn project_demo_boxes(world: &mut PhysicsWorld, entries: &[SceneEntry]) {
+    let store = demo_store_for_entries(entries);
+    world.sync_procedural_box_projection(&store);
+}
+
 #[cfg(test)]
 fn test_world() -> PhysicsWorld {
-    PhysicsWorld::from_entries(
-        &demo_entries_for_test(),
-        LocoMode::Noclip,
-        DEFAULT_MOVE_SPEED,
-    )
+    let entries = demo_entries_for_test();
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    project_demo_boxes(&mut world, &entries);
+    world
 }

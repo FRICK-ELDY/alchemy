@@ -63,7 +63,30 @@ fn test_loop_with_inboxes(
     live_inbox: crate::live_edit::LiveEditInbox,
 ) -> HostLoop {
     let entries = demo_entries_for_test();
+    let mut physics = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    crate::sim::project_demo_boxes(&mut physics, &entries);
+    test_loop_from_parts(publish_allowed, despawn_inbox, live_inbox, entries, physics)
+}
+
+fn test_loop_legacy(publish_allowed: bool) -> HostLoop {
+    let entries = crate::sim::legacy_demo_entries_for_test();
     let physics = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    test_loop_from_parts(
+        publish_allowed,
+        DespawnInbox::empty_for_test(),
+        crate::live_edit::LiveEditInbox::empty_for_test(),
+        entries,
+        physics,
+    )
+}
+
+fn test_loop_from_parts(
+    publish_allowed: bool,
+    despawn_inbox: DespawnInbox,
+    live_inbox: crate::live_edit::LiveEditInbox,
+    entries: Vec<alchemy_protocol::SceneEntry>,
+    physics: PhysicsWorld,
+) -> HostLoop {
     let slots = physics.user_root_slot_count();
     let now = Instant::now();
     let mut host = HostLoop::new(HostLoopParts {
@@ -850,12 +873,12 @@ fn s773_host_loop_syncs_material_and_object_root_without_sim_patch_and_restores_
     use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED};
     use alchemy_shared_sim::{ComponentKind, PropValue};
 
-    let mut host = test_loop(true);
+    let mut host = test_loop_legacy(true);
     let t0 = Instant::now();
-    // Seed DemoScene entries into LiveEditLedger (zero Empty nodes in the room).
+    // Seed legacy DemoScene entries into LiveEditLedger (zero Empty nodes in the room).
     {
         let mut led = host.live_edit_for_test().lock().unwrap();
-        for entry in &demo_entries_for_test() {
+        for entry in &crate::sim::legacy_demo_entries_for_test() {
             assert!(led.note_spawn_entry(entry));
         }
     }
@@ -946,11 +969,11 @@ fn s788_host_loop_tick_syncs_rigid_body_attach_mass_and_motion_type() {
     use alchemy_protocol::edit_field_id;
     use alchemy_shared_sim::{ComponentKind, PropValue, RigidBodyMotionType};
 
-    let mut host = test_loop(true);
+    let mut host = test_loop_legacy(true);
     let t0 = Instant::now();
     {
         let mut led = host.live_edit_for_test().lock().unwrap();
-        for entry in &demo_entries_for_test() {
+        for entry in &crate::sim::legacy_demo_entries_for_test() {
             assert!(led.note_spawn_entry(entry));
         }
     }
@@ -1014,11 +1037,11 @@ fn s789_host_loop_logic_driver_updates_rigid_body_gravity_scale_next_tick() {
         ComponentKind, LogicNodeKind, LogicTargetOp, PropValue, RigidBodyMotionType, RigidBodyView,
     };
 
-    let mut host = test_loop(true);
+    let mut host = test_loop_legacy(true);
     let t0 = Instant::now();
     {
         let mut led = host.live_edit_for_test().lock().unwrap();
-        for entry in &demo_entries_for_test() {
+        for entry in &crate::sim::legacy_demo_entries_for_test() {
             assert!(led.note_spawn_entry(entry));
         }
         // Attach RigidBody (9910) on Box 10 (initial default GravityScale = 1.0).
