@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use glam::{Quat, Vec3};
 
 use super::narrowphase::{build_contacts, Candidate, Contact, ContactKey, WarmStart, GROUND};
-use super::solve::{apply_restitution, dual_update, rotvec, solve_body, update_sleep};
+use super::solve::{
+    apply_restitution, dual_update, rotvec, solve_body, tangent_to_world, update_sleep,
+};
 use super::state::Columns;
 use crate::rigid_solver::RigidSolver;
 
@@ -205,7 +207,7 @@ impl AvbdRigidSolver {
                 (c.a, c.b, c.feature),
                 WarmStart {
                     lambda_n: c.lambda_n,
-                    lambda_t: c.lambda_t,
+                    lambda_t: tangent_to_world(c.lambda_t, c.t),
                     k_n: c.k_n,
                     k_t: c.k_t,
                 },
