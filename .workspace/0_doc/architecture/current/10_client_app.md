@@ -39,8 +39,8 @@ flowchart TB
     subgraph renderLayer["描画・予測"]
         wgpu["render_wgpu/"]
         scene["scene/<br/>gpu · mesh_gpu · pose_uniforms · shared_state<br/>動的 draw uniform（S23）"]
-        epoch["epoch_mirror · epoch_view · mvcc_mirror"]
-        pred["owned_prediction · pending_local_ops"]
+        epoch["sync/ (epoch_mirror · epoch_view · mvcc_mirror)"]
+        pred["sync/ (owned_prediction · pending_local_ops)"]
     end
 
     main --> surfaceLayer & uiLayer & netLayer & renderLayer

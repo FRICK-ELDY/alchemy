@@ -22,7 +22,7 @@ use super::super::binding::{
     SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::super::property_schema::{decode_schema_edit_field, PropertyDescriptor, PropertyKind};
-use crate::epoch_view::EpochViewState;
+use crate::sync::epoch_view::EpochViewState;
 
 /// Binding id layout: structured bit layout from [`super::super::binding`] (S3 · §7.2).
 pub fn hierarchy_binding(row_id: u32) -> u32 {

@@ -28,7 +28,7 @@ use super::super::property_schema::{
     emit_schema_rows, PropertyDescriptor, PropertyKind, PropertyRow, PropertyValue,
     SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
-use crate::epoch_view::EpochViewState;
+use crate::sync::epoch_view::EpochViewState;
 use crate::system_ui::paint::{pack_paint_to_gpu, AdaptedViewBuilder, LabelText};
 use crate::system_ui::Rect as LayoutRect;
 use alchemy_client_core::pending_edits::PendingEditOverlay;

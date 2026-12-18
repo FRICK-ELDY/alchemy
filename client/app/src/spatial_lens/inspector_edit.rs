@@ -22,7 +22,7 @@ use alchemy_client_core::pending_edits::PendingEditOp;
 use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
 
 #[cfg(test)]
-use crate::intent_session::IntentSession;
+use crate::sync::intent_session::IntentSession;
 #[cfg(test)]
 use alchemy_protocol::EditProposal;
 
@@ -287,7 +287,7 @@ fn publish_signed_edit_with_pending<F>(
 ) -> Result<u64>
 where
     F: FnOnce(
-        &mut crate::intent_session::IntentSession,
+        &mut crate::sync::intent_session::IntentSession,
         &str,
         u64,
     ) -> alchemy_protocol::EditProposal,
@@ -308,7 +308,7 @@ fn publish_signed_edit_inner<F>(
 ) -> Result<u64>
 where
     F: FnOnce(
-        &mut crate::intent_session::IntentSession,
+        &mut crate::sync::intent_session::IntentSession,
         &str,
         u64,
     ) -> alchemy_protocol::EditProposal,
@@ -657,7 +657,7 @@ fn publish_undo_or_redo_step(
                 intent.sign_edit_reparent(
                     room_id,
                     base_rev,
-                    crate::intent_session::EditReparentSpec {
+                    crate::sync::intent_session::EditReparentSpec {
                         child_entity_id,
                         expected_parent_entity_id,
                         new_parent_entity_id,
@@ -1435,7 +1435,7 @@ fn publish_reparent_node_inner(
         intent.sign_edit_reparent(
             room_id.as_ref(),
             base_scene_rev,
-            crate::intent_session::EditReparentSpec {
+            crate::sync::intent_session::EditReparentSpec {
                 child_entity_id,
                 expected_parent_entity_id: expected_parent,
                 new_parent_entity_id,

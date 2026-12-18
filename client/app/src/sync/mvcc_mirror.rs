@@ -17,7 +17,7 @@ use alchemy_shared_sim::sim_pages::{
     HotPhysicsPage, KinematicPoseF32, PublishedFace, PublishedPair, ENTITIES_PER_PAGE,
 };
 
-use crate::epoch_mirror::KinematicPose;
+use crate::sync::epoch_mirror::KinematicPose;
 
 /// Working entity→local map + ArcSwap publish pair for sim-tick interpolation.
 pub struct MvccFrameMirror {

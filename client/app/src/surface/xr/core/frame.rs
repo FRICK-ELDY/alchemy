@@ -728,7 +728,7 @@ impl XrFrameCore {
                 }
                 let aim = started.last_world_aim;
                 let rot = started.world_rot;
-                let pred = crate::owned_prediction::PredictionPose::xyz_quat(
+                let pred = crate::sync::owned_prediction::PredictionPose::xyz_quat(
                     aim.x, aim.y, aim.z, rot.x, rot.y, rot.z, rot.w,
                 );
                 let entity_id = started.entity_id;
@@ -929,7 +929,7 @@ impl XrFrameCore {
             self.user_scale_start_dist = None;
         }
         if let Some((entity_id, tip, rot)) = held_intent {
-            let pred = crate::owned_prediction::PredictionPose::xyz_quat(
+            let pred = crate::sync::owned_prediction::PredictionPose::xyz_quat(
                 tip.x, tip.y, tip.z, rot.x, rot.y, rot.z, rot.w,
             );
             shared.predict_held_grab(Some(entity_id), Some(pred));

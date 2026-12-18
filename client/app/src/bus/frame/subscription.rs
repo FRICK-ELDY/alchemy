@@ -110,14 +110,14 @@ pub(crate) fn prune_entities_outside_moore(
 
 pub(crate) fn snapshot_world_poses_for_epoch(
     world: &scene::WorldView,
-) -> HashMap<u32, crate::epoch_mirror::KinematicPose> {
+) -> HashMap<u32, crate::sync::epoch_mirror::KinematicPose> {
     world
         .entities
         .iter()
         .map(|(&id, p)| {
             (
                 id,
-                crate::epoch_mirror::KinematicPose {
+                crate::sync::epoch_mirror::KinematicPose {
                     x: p.x,
                     y: p.y,
                     z: p.z,
@@ -149,7 +149,7 @@ pub(crate) fn prune_shared_outside_moore(
         (snapshot_world_poses_for_epoch(&world), tick)
     };
     // Pose-only: AOI prune must not advance near jitter (host_time_ms=0 would collapse α).
-    crate::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
+    crate::sync::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
 }
 
 /// Drop remote `user_root` poses whose LodCell is outside mid-band Interest (x00c7c exit).
@@ -193,7 +193,7 @@ pub(crate) fn prune_shared_lod_outside(
         let tick = world.last_frame_tick.unwrap_or(0);
         (snapshot_world_poses_for_epoch(&world), tick)
     };
-    crate::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
+    crate::sync::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
 }
 
 pub(crate) fn sync_moore_cell_subscribers(

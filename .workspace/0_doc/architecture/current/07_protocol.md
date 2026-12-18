@@ -43,7 +43,7 @@ flowchart LR
     sim["shared-sim<br/>dual_ast · op_chain"]
     world["world-server<br/>canonical_manifest 等"]
     vbus["client/voice-bus · voice-clip"]
-    appInt["client/app<br/>intent_session · spatial_lens"]
+    appInt["client/app<br/>sync/intent_session · spatial_lens"]
     appRep["client/app<br/>voice/report · voice/report_api · room"]
     vprobe["client/voice-e2e-probe"]
     appCr["client/app<br/>prefs/content_rating"]

@@ -60,9 +60,9 @@ use crate::bus::liveliness::declare_room_alive;
 use crate::bus::manifest::spawn_manifest_subscriber;
 use crate::bus::presence::spawn_presence_subscriber;
 use crate::bus::wire::{client_time_ms, seal_zenoh_payload};
-use crate::intent_session;
 use crate::mesh::placeholder_error_mesh;
 use crate::scene::{AssetStatusUpdate, RemountedBlake3Update, SharedState};
+use crate::sync::intent_session;
 
 const TOKEN_REFRESH_POLL: Duration = Duration::from_secs(5);
 

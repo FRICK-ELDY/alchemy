@@ -444,7 +444,7 @@ flowchart TB
   app_main["main.rs<br/>host_supervisor.rs / room.rs / personal_space.rs<br/>api/<br/>mod.rs / auth.rs / world.rs / social.rs / assets_fetch.rs<br/>world_token.rs / jwt_sub.rs / refresh_vault.rs / tos_gate.rs"]
 
   subgraph AppState["状態・同期・予測・編集"]
-    as_sync["epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / inventory.rs / place_read.rs"]
+    as_sync["sync/<br/>mod.rs / epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / inventory.rs / place_read.rs"]
     as_prefs["prefs/<br/>mod.rs / path.rs / operator.rs / laser.rs<br/>access_level.rs / content_rating.rs<br/>friend_refresh.rs / clipboard.rs / ime_candidates.rs / metrics.rs / turn.rs"]
   end
 

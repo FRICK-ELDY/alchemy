@@ -4,12 +4,12 @@
 //! `delay_frames` × wire period; monotonic as playhead advances between prev/curr;
 //! clamps outside the window. Falls back to [`None`] until two publishes exist.
 //! Non-guarantees: proto `sim_tick` field (Phase 3); until then callers pass net `tick`
-//! as the sim clock; wall-clock α ([`crate::epoch_mirror::epoch_interp_alpha`]) remains
+//! as the sim clock; wall-clock α ([`crate::sync::epoch_mirror::epoch_interp_alpha`]) remains
 //! the fallback when this clock is cold.
 
 use std::time::{Duration, Instant};
 
-use crate::epoch_mirror::EPOCH_FRAME_PERIOD;
+use crate::sync::epoch_mirror::EPOCH_FRAME_PERIOD;
 
 /// Default jitter delay in wire frames (spec: 1–2).
 pub const DEFAULT_JITTER_DELAY_FRAMES: u32 = 1;

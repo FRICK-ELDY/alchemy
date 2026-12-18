@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use alchemy_shared_sim::{ComponentId, EntityId, FieldSpec, PropValue, SceneStore};
 
-use crate::epoch_view::DisplayFrame;
+use crate::sync::epoch_view::DisplayFrame;
 use alchemy_client_core::pending_edits::PendingEditOverlay;
 
 /// Wire sparse property key for node Name (`edit_field_id::NODE_NAME` · S13).

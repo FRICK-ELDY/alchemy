@@ -36,7 +36,7 @@
 //!   puts. Lod apply does **not** advance `last_frame_tick`. Near wins for the same
 //!   `entity_id`. Near exit prune keeps remote `user_root` still inside lod Moore; lod exit
 //!   prunes only `user_root` outside lod Moore. Epoch reflect uses
-//!   [`crate::epoch_mirror::ingest_applied_world_poses`] (**pose only / jitter untouched**);
+//!   [`crate::sync::epoch_mirror::ingest_applied_world_poses`] (**pose only / jitter untouched**);
 //!   lod `try_recv` drain batches world applies then **one** pose ingest per drain;
 //!   same-tick LodCell samples merge like x00c3 (cross-LodCell upsert guard; within-frame
 //!   upsert∩remove → remove wins); drain sorts frames by ascending `tick` before merge
@@ -279,7 +279,7 @@ fn apply_frame(
             .map(|(&id, p)| {
                 (
                     id,
-                    crate::epoch_mirror::KinematicPose {
+                    crate::sync::epoch_mirror::KinematicPose {
                         x: p.x,
                         y: p.y,
                         z: p.z,
@@ -328,7 +328,7 @@ fn apply_frame(
             }
             if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
-                crate::epoch_mirror::ingest_applied_world(
+                crate::sync::epoch_mirror::ingest_applied_world(
                     &shared.epoch,
                     &poses,
                     frame.tick,
@@ -809,7 +809,11 @@ fn drain_lod_samples(
         gates.applied = gates.applied.saturating_add(changed as u64);
         (snapshot_world_poses_for_epoch(&world), epoch_tick)
     };
-    crate::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses_for_epoch, epoch_tick);
+    crate::sync::epoch_mirror::ingest_applied_world_poses(
+        &shared.epoch,
+        &poses_for_epoch,
+        epoch_tick,
+    );
 }
 
 struct FrameGateCounters {

@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 
-use crate::pending_local_ops::PendingPose;
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{
     decode_hierarchy_binding, decode_inspector_pos_binding, inspector_pos_axis,
@@ -36,6 +35,7 @@ use crate::spatial_lens::hit::pick_panel;
 use crate::spatial_lens::inspector_edit::expected_hash_for_axis;
 use crate::spatial_lens::laser::{HandLaserState, InteractionLaserConfig, LaserCursorKind};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
+use crate::sync::pending_local_ops::PendingPose;
 use crate::world_hit::Ray;
 
 /// Process-local monotonic milliseconds for Gizmo scrub throttling.
@@ -567,7 +567,7 @@ impl SpatialLensController {
         if let Some(eid) = scrub_selected_entity(&mut self.state, frame) {
             shared.pending_local.clear(eid);
         }
-        crate::epoch_view::scrub_xray_row(&shared.epoch);
+        crate::sync::epoch_view::scrub_xray_row(&shared.epoch);
         // Intentional: while Lens holds a live selection, it owns Tape X-Ray
         // (Settings Hierarchy click also writes xray_row; Lens wins each tick when selected).
         if let Some(eid) = self.state.selected_entity_id {

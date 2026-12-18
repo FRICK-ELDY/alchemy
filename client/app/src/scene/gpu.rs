@@ -57,7 +57,7 @@ pub struct SceneGpu {
     shared: Arc<SharedState>,
     last_pose_log: Instant,
     /// Prev/Curr/Out storage + params for appearance-only interpolate (x0090/x0091).
-    epoch_buffers: crate::epoch_view::EpochGpuBuffers,
+    epoch_buffers: crate::sync::epoch_view::EpochGpuBuffers,
     epoch_interp_pipeline: wgpu::ComputePipeline,
     epoch_interp_bg: wgpu::BindGroup,
     /// Render bind layout (uniform + epoch_out storage).
@@ -84,7 +84,7 @@ pub struct SceneGpu {
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
     /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10 / S23).
-    coedit_presence_buf: HashMap<u32, crate::soft_lease_hint::CoeditPresenceKind>,
+    coedit_presence_buf: HashMap<u32, crate::sync::soft_lease_hint::CoeditPresenceKind>,
 }
 
 impl SceneGpu {
@@ -531,11 +531,14 @@ impl SceneGpu {
 
         const EPOCH_GPU_INITIAL_CAPACITY: u32 = 64;
         let (epoch_interp_pipeline, epoch_interp_bgl) =
-            crate::epoch_view::create_interpolate_pipeline(&device);
+            crate::sync::epoch_view::create_interpolate_pipeline(&device);
         let epoch_buffers =
-            crate::epoch_view::EpochGpuBuffers::new(&device, EPOCH_GPU_INITIAL_CAPACITY);
-        let epoch_interp_bg =
-            crate::epoch_view::make_interp_bind_group(&device, &epoch_interp_bgl, &epoch_buffers);
+            crate::sync::epoch_view::EpochGpuBuffers::new(&device, EPOCH_GPU_INITIAL_CAPACITY);
+        let epoch_interp_bg = crate::sync::epoch_view::make_interp_bind_group(
+            &device,
+            &epoch_interp_bgl,
+            &epoch_buffers,
+        );
 
         let (box_verts, box_indices) = unit_cube_mesh();
         let box_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -763,16 +766,17 @@ impl SceneGpu {
         let n = frame.curr_rows.len() as u32;
         if n > self.epoch_buffers.capacity {
             let new_cap = n.next_power_of_two().max(64);
-            self.epoch_buffers = crate::epoch_view::EpochGpuBuffers::new(&self.device, new_cap);
+            self.epoch_buffers =
+                crate::sync::epoch_view::EpochGpuBuffers::new(&self.device, new_cap);
             let layout = self.epoch_interp_pipeline.get_bind_group_layout(0);
-            self.epoch_interp_bg = crate::epoch_view::make_interp_bind_group(
+            self.epoch_interp_bg = crate::sync::epoch_view::make_interp_bind_group(
                 &self.device,
                 &layout,
                 &self.epoch_buffers,
             );
             self.rebuild_draw_bind_groups();
         }
-        crate::epoch_view::fill_entity_pack_index(
+        crate::sync::epoch_view::fill_entity_pack_index(
             &mut self.epoch_entity_pack,
             &frame.faces.curr,
             &frame.curr_rows,
@@ -1338,12 +1342,12 @@ impl SceneGpu {
 /// Map co-editing SoftLease presence classification into `Uniforms::opacity[2]` (S10).
 #[inline]
 pub(crate) fn presence_outline_mode(
-    kind: Option<crate::soft_lease_hint::CoeditPresenceKind>,
+    kind: Option<crate::sync::soft_lease_hint::CoeditPresenceKind>,
 ) -> f32 {
     match kind {
         None => 0.0,
-        Some(crate::soft_lease_hint::CoeditPresenceKind::SelfEditing) => 1.0,
-        Some(crate::soft_lease_hint::CoeditPresenceKind::PeerEditing) => 2.0,
+        Some(crate::sync::soft_lease_hint::CoeditPresenceKind::SelfEditing) => 1.0,
+        Some(crate::sync::soft_lease_hint::CoeditPresenceKind::PeerEditing) => 2.0,
     }
 }
 
@@ -1364,7 +1368,7 @@ pub(super) fn default_eye_pose() -> EntityPose {
 pub(super) fn resolve_user_root_display_pose(
     local_id: u32,
     wire: EntityPose,
-    frame: Option<&crate::epoch_view::DisplayFrame>,
+    frame: Option<&crate::sync::epoch_view::DisplayFrame>,
 ) -> EntityPose {
     if local_id == LOCAL_USER_ROOT_UNSET {
         return wire;
@@ -1393,7 +1397,7 @@ pub fn entity_holder_for_user_root(user_root_entity_id: u32) -> Option<u32> {
 pub(super) enum PendingLocalReconcileAction {
     None,
     Clear(u32),
-    Push(u32, crate::owned_prediction::PredictionPose),
+    Push(u32, crate::sync::owned_prediction::PredictionPose),
 }
 
 pub(super) fn queue_grab_release_commit_into(
@@ -1465,8 +1469,8 @@ pub(super) fn resolve_local_acked_intent_seq(
 }
 
 pub(super) fn reconcile_held_step(
-    owned: &mut crate::owned_prediction::OwnedPrediction,
-    authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
+    owned: &mut crate::sync::owned_prediction::OwnedPrediction,
+    authority: &std::collections::HashMap<u32, crate::sync::epoch_mirror::KinematicPose>,
     entity_holders: &std::collections::HashMap<u32, u32>,
     local_holder: Option<u32>,
     frame_tick: Option<u64>,
@@ -1479,8 +1483,9 @@ pub(super) fn reconcile_held_step(
         owned.force_reject();
         return PendingLocalReconcileAction::Clear(id);
     };
-    let auth =
-        crate::owned_prediction::PredictionPose::xyz_quat(p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw);
+    let auth = crate::sync::owned_prediction::PredictionPose::xyz_quat(
+        p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw,
+    );
     let wire_holder = entity_holders.get(&id).copied();
     match owned.reconcile_held_with_holder_and_ack(
         auth,
@@ -1489,7 +1494,7 @@ pub(super) fn reconcile_held_step(
         frame_tick,
         acked_intent_seq,
     ) {
-        Some((_, crate::owned_prediction::ReconcileMode::Snap)) => {
+        Some((_, crate::sync::owned_prediction::ReconcileMode::Snap)) => {
             PendingLocalReconcileAction::Clear(id)
         }
         Some((pose, _)) => PendingLocalReconcileAction::Push(id, pose),
@@ -1498,7 +1503,7 @@ pub(super) fn reconcile_held_step(
 }
 
 pub(super) fn apply_pending_local_reconcile_action(
-    pending_local: &crate::pending_local_ops::PendingLocalGate,
+    pending_local: &crate::sync::pending_local_ops::PendingLocalGate,
     action: PendingLocalReconcileAction,
 ) {
     match action {
@@ -1521,7 +1526,7 @@ pub(super) fn eye_cache_hit(
 
 /// Display TRS from frozen GPU row + wire color channels (x0091 / x0092 eye).
 pub(super) fn entity_pose_from_gpu_row(
-    out: &crate::epoch_view::GpuEpochRow,
+    out: &crate::sync::epoch_view::GpuEpochRow,
     wire: EntityPose,
 ) -> EntityPose {
     EntityPose {
