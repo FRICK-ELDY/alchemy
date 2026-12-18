@@ -1,10 +1,16 @@
-//! SceneStore role-based component projection into [`PhysicsWorld`] (Collider / ObjectRoot promotion · s-770).
+//! SceneStore role-based component projection into [`PhysicsWorld`] (`RigidBody` / `Collider` / `ObjectRoot` · s-770 / s-788).
 //!
-//! Guarantees: [`PhysicsWorld::sync_procedural_box_projection`] promotes eligible
-//! ObjectRoot / `Collider`-role targets into [`CuboidBoxes`] via [`alchemy_shared_sim::ColliderAssetView`]
-//! without leaving dual Cuboids, and demotes targets tracked in `component_projected_boxes`
-//! when all valid colliders are detached or disabled.
-//! Non-guarantees: rendering mesh material/shader selection or client-side prediction.
+//! Guarantees:
+//! - [`PhysicsWorld::sync_procedural_box_projection`] promotes eligible `RigidBody` (preferred)
+//!   or `ObjectRoot` / `Collider`-role targets into [`CuboidBoxes`] via
+//!   [`alchemy_shared_sim::ColliderAssetView`] without leaving dual Cuboids, and demotes targets
+//!   tracked in `component_projected_boxes` when all valid colliders are detached or disabled.
+//! - On component-authored / component-projected entities, [`alchemy_shared_sim::RigidBodyView`]
+//!   is the sole authority for `ReadinessMask::DYNAMIC` and `inv_mass` (`1.0 / mass`); `Grabbable`
+//!   controls grab eligibility only and never mutates `DYNAMIC` or `inv_mass`.
+//!
+//! Non-guarantees: rendering mesh material/shader selection, compound collider merging, or
+//! client-side prediction.
 
 use super::*;
 
@@ -22,10 +28,10 @@ impl PhysicsWorld {
         !self.empty_nodes.is_empty()
     }
 
-    /// True when some Empty still needs Collider→Cuboid / ObjectRoot promote polling (s-728 / s-735).
+    /// True when some Empty still needs Collider→Cuboid / body-root promote polling (s-728 / s-735 / s-788).
     ///
-    /// Empties under an **already projected** ObjectRoot are idle (transform-only / asset
-    /// slots) and must **not** keep `sync_procedural_box_projection` on every tick.
+    /// Empties under an **already projected** `RigidBody` or `ObjectRoot` are idle (transform-only /
+    /// asset slots) and must **not** keep `sync_procedural_box_projection` on every tick.
     pub fn has_pending_procedural_box_empties(
         &self,
         store: &alchemy_shared_sim::SceneStore,
@@ -34,38 +40,41 @@ impl PhysicsWorld {
             if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) || !store.is_live(eid) {
                 continue;
             }
-            if let Some(root) = alchemy_shared_sim::entity_enclosing_object_root(store, eid) {
+            if let Some(root) = alchemy_shared_sim::entity_enclosing_body_or_object_root(store, eid)
+            {
                 if self.component_projected_boxes.contains(&root) {
                     continue;
                 }
-                // ObjectRoot scope exists but Cuboid not projected yet — keep polling.
+                // Enclosing RigidBody / ObjectRoot scope exists but Cuboid not projected yet — keep polling.
                 return true;
             }
-            // Phase1 (no ObjectRoot): any Empty may still receive Attach → promote.
+            // Phase1 (no enclosing RigidBody / ObjectRoot): any Empty may still receive Attach → promote.
             return true;
         }
         false
     }
 
-    /// Promote empty transform nodes / refresh cuboid grab+size from SceneStore component roles (s-715 / s-735 / s-770).
+    /// Promote empty transform nodes / refresh cuboid shape, grab, and `RigidBody` dynamics from SceneStore (s-715 / s-735 / s-770 / s-788).
     ///
-    /// When an enabled `Collider`-role component appears under a live `ObjectRoot` (or on the
-    /// collider entity itself when no `ObjectRoot`), promote the target
-    /// ([`alchemy_shared_sim::entity_collider_promote_target`]) into [`CuboidBoxes`] so Grab moves
-    /// the whole object. Shape & size come from the first valid [`alchemy_shared_sim::ColliderAssetView`]
-    /// in the ObjectRoot **exclusive** scope ([`alchemy_shared_sim::entity_object_root_collider_view`];
-    /// nested child ObjectRoots are cut). Grab requires exclusive-scope (or Phase1 same-entity)
-    /// `Grab` + valid `Collider` roles. Losing all sized colliders that promote to this
-    /// target demotes entities tracked in [`Self::component_projected_boxes`] back to empty.
+    /// When an enabled `Collider`-role component appears under a live `RigidBody` (preferred) or
+    /// `ObjectRoot` (fallback; or on the collider entity itself when neither exists), promote the
+    /// target ([`alchemy_shared_sim::entity_collider_promote_target`]) into [`CuboidBoxes`] so
+    /// physics and Grab move the same body root. Shape & size come from the first valid
+    /// [`alchemy_shared_sim::ColliderAssetView`] in the target's **exclusive** scope
+    /// ([`alchemy_shared_sim::entity_object_root_collider_view`]). Grab requires exclusive-scope
+    /// (or Phase1 same-entity) `Grab` + valid `Collider` roles. `ReadinessMask::DYNAMIC` and
+    /// `inv_mass` come **strictly** from [`alchemy_shared_sim::entity_rigid_body_view`] on the
+    /// target (never from `Grabbable`). Losing all sized colliders that promote to this target
+    /// demotes entities tracked in [`Self::component_projected_boxes`] back to empty.
     pub fn sync_procedural_box_projection(&mut self, store: &alchemy_shared_sim::SceneStore) {
         let mut ids: Vec<u32> = store.entity_ids().to_vec();
         ids.sort_unstable();
 
         // Pass 0 (s-773): Refresh the authoritative set of component-authored entities so
-        // pre-promotion ObjectRoots, Material-only nodes, and legacy Boxes that gained
-        // components are all shielded from legacy `FLAGS` grab pollution. Track any entity
-        // that just left component authoring (all spatial authoring roles detached/disabled)
-        // so legacy Manifest Boxes cleanly restore their `FLAGS`-driven grab parity with client.
+        // pre-promotion ObjectRoots, Material-only nodes, RigidBody nodes, and legacy Boxes that
+        // gained components are all shielded from legacy `FLAGS` grab/dynamics pollution. Track
+        // any entity that just left component authoring (all spatial authoring roles detached or
+        // disabled) so legacy Manifest Boxes cleanly restore their `FLAGS`-driven parity.
         self.component_authored_entities
             .retain(|&eid| store.is_live(eid));
         let mut left_component_authoring: Vec<u32> = Vec::new();
@@ -82,7 +91,7 @@ impl PhysicsWorld {
 
         // Pass 1: demote before index-based updates so remove() cannot stale a map.
         // Keep a projected eid only while some sized Collider-role component still promotes to it
-        // (late ObjectRoot attach / ObjectRoot detach must not leave dual Cuboids).
+        // (late RigidBody/ObjectRoot attach or detach must not leave dual Cuboids).
         let mut valid_promote: HashSet<u32> = HashSet::new();
         for &eid in &ids {
             if eid == 0
@@ -123,8 +132,8 @@ impl PhysicsWorld {
         }
 
         // Pass 2: promote / refresh with a fresh index after demotions.
-        // Mutated when a new promote lands so later colliders under the same
-        // ObjectRoot can refresh size/grab in the same pass (s-735).
+        // Mutated when a new promote lands so later colliders under the same body root
+        // can refresh size/grab/dynamics in the same pass (s-735 / s-788).
         let mut box_index: HashMap<u32, usize> = self
             .boxes
             .entity_ids
@@ -154,8 +163,9 @@ impl PhysicsWorld {
             if !(owner_he.is_finite() && owner_he > 0.0) {
                 continue;
             }
-            // s-735 / s-770: Cuboid / Grab move target is ObjectRoot when present.
-            // Collider view uses exclusive-scope BFS (same helper as client hit).
+            // s-735 / s-770 / s-788: Cuboid / Grab move target prefers nearest enclosing valid
+            // RigidBody, else enclosing ObjectRoot, else collider owner. Collider view uses the
+            // matching exclusive-scope BFS (same helper as client hit).
             let promote_eid = alchemy_shared_sim::entity_collider_promote_target(store, eid);
             if !store.is_live(promote_eid)
                 || !self.entity_rows.contains_key(&promote_eid)
@@ -171,6 +181,7 @@ impl PhysicsWorld {
             let he = scope_collider.uniform_half_extent();
             let tape_collider = scope_collider.to_uniform_tape_collider_shape();
             let can_grab = alchemy_shared_sim::entity_component_grabbable(store, promote_eid);
+            let rigid_body = alchemy_shared_sim::entity_rigid_body_view(store, promote_eid);
 
             if self.empty_nodes.contains(&promote_eid) {
                 let Some(&handle) = self.entity_rows.get(&promote_eid) else {
@@ -182,17 +193,12 @@ impl PhysicsWorld {
                 }
                 self.empty_nodes.remove(&promote_eid);
                 self.world.curr.colliders[row] = tape_collider;
-                let mut mask = ReadinessMask(
+                self.world.curr.readiness[row] = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );
-                if can_grab {
-                    mask = mask.with_bits(ReadinessMask::DYNAMIC);
-                    self.world.curr.world_transforms[row].inv_mass = 1.0;
-                } else {
-                    self.world.curr.world_transforms[row].inv_mass = 0.0;
-                }
-                self.world.curr.readiness[row] = mask;
-                // Ensure ObjectRoot Cuboid is re-emitted on the wire even if the client
+                self.world.curr.world_transforms[row].inv_mass = 0.0;
+                let _ = self.apply_row_rigid_body_dynamics(promote_eid, rigid_body);
+                // Ensure body root Cuboid is re-emitted on the wire even if the client
                 // missed the earlier Empty upsert (s-736 Grab needs move-target Frame pose).
                 self.world.curr.mark_dirty(handle.row_id);
                 let new_idx = self.boxes.entity_ids.len();
@@ -213,28 +219,19 @@ impl PhysicsWorld {
                     let row = handle.row_id as usize;
                     if row < self.world.curr.len() {
                         self.world.curr.colliders[row] = tape_collider;
-                        if can_grab {
-                            self.world.curr.readiness[row] =
-                                self.world.curr.readiness[row].with_bits(ReadinessMask::DYNAMIC);
-                            if self.world.curr.world_transforms[row].inv_mass <= 0.0 {
-                                self.world.curr.world_transforms[row].inv_mass = 1.0;
-                            }
-                        } else {
-                            self.world.curr.readiness[row] =
-                                self.world.curr.readiness[row].without_bits(ReadinessMask::DYNAMIC);
-                            self.world.curr.world_transforms[row].inv_mass = 0.0;
-                        }
                     }
                 }
+                let _ = self.apply_row_rigid_body_dynamics(promote_eid, rigid_body);
                 self.sync_wire_compat_grabbable_flag(promote_eid, can_grab);
                 self.publish_dirty = true;
             }
         }
 
-        // Pass 3 (s-773): Deterministic, zero-alloc pass over sorted `ids` so component-authored
-        // entities NOT driven by an active Collider projection (e.g. a legacy Manifest Box that
-        // gained Material/ObjectRoot without Grabbable+Collider, or an unpromoted ObjectRoot Empty)
-        // still derive `boxes.grabbable` and compat `scene_flags` strictly from component roles.
+        // Pass 3 (s-773 / s-788): Deterministic, zero-alloc pass over sorted `ids` so
+        // component-authored entities NOT driven by an active Collider projection (e.g. a legacy
+        // Manifest Box that gained Material/ObjectRoot/RigidBody without a Collider component,
+        // or an unpromoted ObjectRoot Empty) still derive `boxes.grabbable` from Grab+Collider
+        // roles and `DYNAMIC` / `inv_mass` strictly from `RigidBody`.
         for &eid in &ids {
             if !self.component_authored_entities.contains(&eid)
                 || !store.is_live(eid)
@@ -244,8 +241,15 @@ impl PhysicsWorld {
                 continue;
             }
             let can_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
+            let rigid_body = alchemy_shared_sim::entity_rigid_body_view(store, eid);
             if let Some(&idx) = box_index.get(&eid) {
-                self.set_box_grab_dynamic(eid, idx, can_grab);
+                if self.boxes.grabbable[idx] != can_grab {
+                    self.boxes.grabbable[idx] = can_grab;
+                    self.publish_dirty = true;
+                }
+                if self.apply_row_rigid_body_dynamics(eid, rigid_body) {
+                    self.publish_dirty = true;
+                }
             }
             let before = self.scene_flags.get(&eid).copied().unwrap_or(0);
             self.sync_wire_compat_grabbable_flag(eid, can_grab);
@@ -256,7 +260,7 @@ impl PhysicsWorld {
 
         // Pass 4 (s-773): If a legacy Manifest/CreateNode Box had its last spatial authoring
         // component detached/disabled (returning to a component-less legacy node), restore its
-        // legacy `FLAGS`-driven grabability and `scene_flags` so host matches client parity.
+        // legacy `FLAGS`-driven grabability, dynamics, and `scene_flags` so host matches client parity.
         for eid in left_component_authoring {
             if self.component_projected_boxes.contains(&eid)
                 || !store.is_live(eid)
@@ -268,7 +272,7 @@ impl PhysicsWorld {
             let legacy_can_grab =
                 alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(legacy_flags);
             if let Some(&idx) = box_index.get(&eid) {
-                self.set_box_grab_dynamic(eid, idx, legacy_can_grab);
+                self.restore_legacy_box_grab_and_dynamics(eid, idx, legacy_can_grab);
             }
             let before = self.scene_flags.get(&eid).copied().unwrap_or(0);
             if before != legacy_flags {
@@ -278,28 +282,97 @@ impl PhysicsWorld {
         }
     }
 
-    fn set_box_grab_dynamic(&mut self, eid: u32, idx: usize, can_grab: bool) {
-        if self.boxes.grabbable[idx] == can_grab {
-            return;
+    /// Apply `ReadinessMask::DYNAMIC` and `inv_mass` strictly from [`alchemy_shared_sim::RigidBodyView`] (s-788).
+    ///
+    /// Returns `true` when `readiness` or `inv_mass` changed. Clearing `DYNAMIC` also zeros
+    /// residual `frame_delta_xyz` and clears `SLEEPING` so switching `Dynamic -> Kinematic/Static`
+    /// or detaching/disabling `RigidBody` freezes the body immediately without drift.
+    fn apply_row_rigid_body_dynamics(
+        &mut self,
+        eid: u32,
+        rb: Option<alchemy_shared_sim::RigidBodyView>,
+    ) -> bool {
+        let Some(&handle) = self.entity_rows.get(&eid) else {
+            return false;
+        };
+        let row = handle.row_id as usize;
+        if row >= self.world.curr.len() {
+            return false;
         }
-        self.boxes.grabbable[idx] = can_grab;
+        let (want_dynamic, want_inv_mass) = match rb {
+            Some(view) if view.is_dynamic() => {
+                let im = view.inv_mass();
+                if im.is_finite() && im > 0.0 {
+                    (true, im)
+                } else {
+                    (false, 0.0)
+                }
+            }
+            _ => (false, 0.0),
+        };
+        let cur_mask = self.world.curr.readiness[row];
+        let was_dynamic = cur_mask.is_ready(ReadinessMask::DYNAMIC);
+        let cur_inv_mass = self.world.curr.world_transforms[row].inv_mass;
+        let next_mask = if want_dynamic {
+            let mut m = cur_mask.with_bits(ReadinessMask::DYNAMIC);
+            if !was_dynamic {
+                // Wake on static/kinematic -> dynamic transition so gravity starts immediately.
+                m = m.without_bits(ReadinessMask::SLEEPING);
+            }
+            m
+        } else {
+            cur_mask.without_bits(ReadinessMask::DYNAMIC | ReadinessMask::SLEEPING)
+        };
+        let changed = next_mask != cur_mask || cur_inv_mass.to_bits() != want_inv_mass.to_bits();
+        self.world.curr.readiness[row] = next_mask;
+        self.world.curr.world_transforms[row].inv_mass = want_inv_mass;
+        if !want_dynamic && was_dynamic {
+            self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+        }
+        changed
+    }
+
+    /// Legacy compatibility fallback (Pass 4 only): restore `FLAGS`-driven grab + dynamics when
+    /// a component-less legacy Manifest/CreateNode Box loses its last spatial authoring component.
+    fn restore_legacy_box_grab_and_dynamics(
+        &mut self,
+        eid: u32,
+        idx: usize,
+        legacy_can_grab: bool,
+    ) {
+        let mut changed = false;
+        if self.boxes.grabbable[idx] != legacy_can_grab {
+            self.boxes.grabbable[idx] = legacy_can_grab;
+            changed = true;
+        }
         if let Some(&handle) = self.entity_rows.get(&eid) {
             let row = handle.row_id as usize;
             if row < self.world.curr.len() {
-                if can_grab {
-                    self.world.curr.readiness[row] =
-                        self.world.curr.readiness[row].with_bits(ReadinessMask::DYNAMIC);
-                    if self.world.curr.world_transforms[row].inv_mass <= 0.0 {
-                        self.world.curr.world_transforms[row].inv_mass = 1.0;
-                    }
+                let want_inv_mass: f64 = if legacy_can_grab { 1.0 } else { 0.0 };
+                let cur_mask = self.world.curr.readiness[row];
+                let next_mask = if legacy_can_grab {
+                    cur_mask
+                        .with_bits(ReadinessMask::DYNAMIC)
+                        .without_bits(ReadinessMask::SLEEPING)
                 } else {
-                    self.world.curr.readiness[row] =
-                        self.world.curr.readiness[row].without_bits(ReadinessMask::DYNAMIC);
-                    self.world.curr.world_transforms[row].inv_mass = 0.0;
+                    cur_mask.without_bits(ReadinessMask::DYNAMIC | ReadinessMask::SLEEPING)
+                };
+                if next_mask != cur_mask
+                    || self.world.curr.world_transforms[row].inv_mass.to_bits()
+                        != want_inv_mass.to_bits()
+                {
+                    self.world.curr.readiness[row] = next_mask;
+                    self.world.curr.world_transforms[row].inv_mass = want_inv_mass;
+                    if !legacy_can_grab {
+                        self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+                    }
+                    changed = true;
                 }
             }
         }
-        self.publish_dirty = true;
+        if changed {
+            self.publish_dirty = true;
+        }
     }
 
     /// Wire-output compatibility adapter (s-773): mirror component-canonical `can_grab` onto
@@ -347,6 +420,7 @@ impl PhysicsWorld {
                 self.world.curr.readiness[row] =
                     ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
                 self.world.curr.world_transforms[row].inv_mass = 0.0;
+                self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
             }
         }
         self.empty_nodes.insert(entity_id);

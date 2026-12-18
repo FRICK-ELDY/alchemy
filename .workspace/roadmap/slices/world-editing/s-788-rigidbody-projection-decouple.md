@@ -1,7 +1,7 @@
 ---
 id: s-788
 slug: rigidbody-projection-decouple
-status: planned
+status: done
 area: [shared-sim, host, client]
 surface: [desktop, vr]
 depends_on: [s-787]
@@ -28,13 +28,13 @@ depends_on: [s-787]
 
 ## 完了条件
 
-- [ ] `shared-sim` に「Collider から親方向へ最も近い有効な `RigidBody` を優先解決し、無ければ従来の `ObjectRoot` 昇格へフォールバックする」ボディ・昇格先解決ヘルパが実装され、入れ子 `RigidBody` および `ObjectRoot` 配下の子 Slot へ `RigidBody` を付けた場合の調停テスト（二重 `CuboidBoxes` 非発生・Grab 対象一致）が緑
-- [ ] `host-server/src/sim/{projection,epoch,lifecycle,resume}.rs` でコンポーネント正本エンティティの `ReadinessMask::DYNAMIC` と `inv_mass` が `RigidBody` のみから決まり、`Grabbable` の有無で変化しないテストがある
-- [ ] `Collider` のみ（静的）／`Collider + Grabbable`（掴めて離しても空中に留まる）／`Collider + RigidBody`（掴めないが落下・衝突する）／`Collider + Grabbable + RigidBody`（掴めて離すと落下する）の 4 組み合わせが自動テストで緑
-- [ ] `MotionType` 切替（`Dynamic` ↔ `Kinematic` ↔ `Static`）・`Mass` 変更（`inv_mass = 1.0 / mass`）・`SetComponentEnabled(false)`・`DetachComponent`・Undo・Duplicate・Late Join（RoomSnapshot）で物理状態と同期が破綻しないテストがある
-- [ ] Create Box マクロ（`client/app/src/spatial_lens/inspector_edit.rs`）で生成される階層に `RigidBody` が含まれないことが維持され、生成直後の tick 経過後も落下しない回帰テストがある
-- [ ] [client.md](../../../0_doc/architecture/client.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `shared-sim` に「Collider から親方向へ最も近い有効な `RigidBody` を優先解決し、無ければ従来の `ObjectRoot` 昇格へフォールバックする」ボディ・昇格先解決ヘルパが実装され、入れ子 `RigidBody` および `ObjectRoot` 配下の子 Slot へ `RigidBody` を付けた場合の調停テスト（二重 `CuboidBoxes` 非発生・Grab 対象一致）が緑
+- [x] `host-server/src/sim/{projection,epoch,lifecycle,resume}.rs` でコンポーネント正本エンティティの `ReadinessMask::DYNAMIC` と `inv_mass` が `RigidBody` のみから決まり、`Grabbable` の有無で変化しないテストがある
+- [x] `Collider` のみ（静的）／`Collider + Grabbable`（掴めて離しても空中に留まる）／`Collider + RigidBody`（掴めないが落下・衝突する）／`Collider + Grabbable + RigidBody`（掴めて離すと落下する）の 4 組み合わせが自動テストで緑
+- [x] `MotionType` 切替（`Dynamic` ↔ `Kinematic` ↔ `Static`）・`Mass` 変更（`inv_mass = 1.0 / mass`）・`SetComponentEnabled(false)`・`DetachComponent`・Undo・Duplicate・Late Join（RoomSnapshot）で物理状態と同期が破綻しないテストがある
+- [x] Create Box マクロ（`client/app/src/spatial_lens/inspector_edit.rs`）で生成される階層に `RigidBody` が含まれないことが維持され、生成直後の tick 経過後も落下しない回帰テストがある
+- [x] [client.md](../../../0_doc/architecture/client.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

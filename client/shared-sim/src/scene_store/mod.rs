@@ -88,7 +88,8 @@ pub use patch::SimPatch;
 pub use projection::{
     collider_asset_view, entity_box_collider_half_extents, entity_box_mesh_half_extents,
     entity_collider_asset_view, entity_collider_promote_target, entity_component_grabbable,
-    entity_enclosing_object_root, entity_first_enabled_component_by_role,
+    entity_enclosing_body_or_object_root, entity_enclosing_object_root,
+    entity_enclosing_rigid_body, entity_first_enabled_component_by_role,
     entity_grab_hit_half_extent, entity_has_component_authoring_role, entity_has_enabled_kind,
     entity_has_enabled_role, entity_material_asset_view, entity_material_only_fallback_half_extent,
     entity_mesh_asset_view, entity_mesh_renderer_draw_half_extent,

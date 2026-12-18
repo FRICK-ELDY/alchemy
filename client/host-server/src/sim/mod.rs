@@ -179,6 +179,8 @@ enum TrashedBodyKind {
     Box {
         half_extent: f32,
         grabbable: bool,
+        dynamic: bool,
+        inv_mass: f64,
         is_sphere: bool,
         component_projected: bool,
     },

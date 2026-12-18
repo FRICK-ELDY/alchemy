@@ -949,10 +949,10 @@ impl PhysicsWorld {
             if self.component_projected_boxes.contains(&entity_id)
                 || self.component_authored_entities.contains(&entity_id)
             {
-                // s-773: Component-authored / component-projected entities derive physics/Grab
-                // strictly from Grabbable + Collider roles. Preserve non-grab bits (e.g.
-                // SCENE_FLAG_LOCKED) and keep the wire-compat grabbable bit aligned with
-                // component authority (false when not promoted into `boxes`).
+                // s-773 / s-788: Component-authored / component-projected entities derive Grab
+                // strictly from Grabbable + Collider roles and physics dynamics strictly from
+                // RigidBody. Preserve non-grab bits (e.g. SCENE_FLAG_LOCKED) and keep the
+                // wire-compat grabbable bit aligned with component authority.
                 let can_grab = self
                     .boxes
                     .entity_ids

@@ -683,7 +683,7 @@ impl SharedState {
         }
         if let Some((held_id, parent_pred)) = inherit_held {
             let store = self.scene_store.load();
-            if alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
+            if alchemy_shared_sim::entity_enclosing_body_or_object_root(store.as_ref(), entity_id)
                 == Some(held_id)
             {
                 let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
@@ -771,12 +771,14 @@ impl SharedState {
             if let Some(s) = owned.held_scale_for(entity_id) {
                 return Some((s[0], s[1], s[2]));
             }
-            // s-736: ObjectRoot scale preview (held or released sticky) covers MeshRenderer descendants.
+            // s-736 / s-788: Body/ObjectRoot scale preview (held or released sticky) covers MeshRenderer descendants.
             if let Some((root, s)) = owned.object_root_scale_inherit_source(entity_id) {
                 drop(owned);
                 let store = self.scene_store.load();
-                if alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
-                    == Some(root)
+                if alchemy_shared_sim::entity_enclosing_body_or_object_root(
+                    store.as_ref(),
+                    entity_id,
+                ) == Some(root)
                 {
                     return Some((s[0], s[1], s[2]));
                 }
@@ -786,7 +788,7 @@ impl SharedState {
         use alchemy_shared_sim::PropValue;
         let root = {
             let store = self.scene_store.load();
-            alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
+            alchemy_shared_sim::entity_enclosing_body_or_object_root(store.as_ref(), entity_id)
                 .filter(|&r| r != entity_id)
         };
         let Ok(pending) = self.pending_edits.lock() else {
@@ -1114,40 +1116,10 @@ impl SharedState {
             .map(|w| w.entities.iter().map(|(&id, &wire)| (id, wire)).collect())
             .unwrap_or_default();
 
-        // One hit pose per grab id (lowest draw eid wins for stable pick center; else ObjectRoot).
-        let mut hit_by_grab: std::collections::HashMap<u32, EntityPose> =
-            std::collections::HashMap::new();
-        let mut draw_ids: Vec<u32> = defs.half_extents.keys().copied().collect();
-        draw_ids.sort_unstable();
-
-        for draw_eid in draw_ids {
-            let Some(&wire) = wires.get(&draw_eid) else {
-                continue;
-            };
-            let grab_eid =
-                alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), draw_eid)
-                    .filter(|root| defs.grabbable.contains(root))
-                    .or_else(|| defs.grabbable.contains(&draw_eid).then_some(draw_eid));
-            let Some(grab_eid) = grab_eid else {
-                continue;
-            };
-            hit_by_grab
-                .entry(grab_eid)
-                .or_insert_with(|| self.display_pose_for(draw_eid, wire));
-        }
-
-        for &grab_eid in &defs.grabbable {
-            if hit_by_grab.contains_key(&grab_eid) {
-                continue;
-            }
-            let Some(&wire) = wires.get(&grab_eid) else {
-                continue;
-            };
-            hit_by_grab.insert(grab_eid, self.display_pose_for(grab_eid, wire));
-        }
-
-        let mut boxes: Vec<(u32, EntityPose)> = hit_by_grab.into_iter().collect();
-        boxes.sort_unstable_by_key(|(grab_eid, _)| *grab_eid);
+        // One hit pose per grab id (lowest draw eid wins for stable pick center; else body/ObjectRoot).
+        let boxes = collect_grabbable_display_poses(store.as_ref(), &defs, &wires, |eid, wire| {
+            self.display_pose_for(eid, wire)
+        });
         (boxes, defs)
     }
 
@@ -1180,14 +1152,10 @@ impl SharedState {
 
     /// True when `drawn_eid` should receive Desktop Grab aim highlight for `highlight_eid` (s-736).
     ///
-    /// ObjectRoot grab targets often have no draw half-extent; brighten MeshRenderer descendants.
+    /// ObjectRoot / RigidBody grab targets often have no draw half-extent; brighten MeshRenderer descendants.
     pub fn grab_highlight_matches_drawn(&self, highlight_eid: u32, drawn_eid: u32) -> bool {
-        if highlight_eid == drawn_eid {
-            return true;
-        }
         let store = self.scene_store.load();
-        alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), drawn_eid)
-            == Some(highlight_eid)
+        grab_highlight_matches_drawn_in_store(store.as_ref(), highlight_eid, drawn_eid)
     }
 
     pub fn mesh_entity_id(&self) -> u32 {
@@ -2498,4 +2466,64 @@ impl SharedState {
             );
         }
     }
+}
+
+/// Pure helper backing [`SharedState::grabbable_display_poses`] (s-736 / s-788).
+///
+/// Maps drawn descendants to their enclosing body/ObjectRoot grab target (`RigidBody` preferred
+/// over `ObjectRoot` fallback), then adds remaining grabbable roots without drawn geometry.
+pub(super) fn collect_grabbable_display_poses<F>(
+    store: &alchemy_shared_sim::SceneStore,
+    defs: &BoxDefs,
+    wires: &HashMap<u32, EntityPose>,
+    mut resolve_pose: F,
+) -> Vec<(u32, EntityPose)>
+where
+    F: FnMut(u32, EntityPose) -> EntityPose,
+{
+    let mut hit_by_grab: HashMap<u32, EntityPose> = HashMap::new();
+    let mut draw_ids: Vec<u32> = defs.half_extents.keys().copied().collect();
+    draw_ids.sort_unstable();
+
+    for draw_eid in draw_ids {
+        let Some(&wire) = wires.get(&draw_eid) else {
+            continue;
+        };
+        let grab_eid = alchemy_shared_sim::entity_enclosing_body_or_object_root(store, draw_eid)
+            .filter(|root| defs.grabbable.contains(root))
+            .or_else(|| defs.grabbable.contains(&draw_eid).then_some(draw_eid));
+        let Some(grab_eid) = grab_eid else {
+            continue;
+        };
+        hit_by_grab
+            .entry(grab_eid)
+            .or_insert_with(|| resolve_pose(draw_eid, wire));
+    }
+
+    for &grab_eid in &defs.grabbable {
+        if hit_by_grab.contains_key(&grab_eid) {
+            continue;
+        }
+        let Some(&wire) = wires.get(&grab_eid) else {
+            continue;
+        };
+        hit_by_grab.insert(grab_eid, resolve_pose(grab_eid, wire));
+    }
+
+    let mut boxes: Vec<(u32, EntityPose)> = hit_by_grab.into_iter().collect();
+    boxes.sort_unstable_by_key(|(grab_eid, _)| *grab_eid);
+    boxes
+}
+
+/// Pure helper backing [`SharedState::grab_highlight_matches_drawn`] (s-736 / s-788).
+pub(super) fn grab_highlight_matches_drawn_in_store(
+    store: &alchemy_shared_sim::SceneStore,
+    highlight_eid: u32,
+    drawn_eid: u32,
+) -> bool {
+    if highlight_eid == drawn_eid {
+        return true;
+    }
+    alchemy_shared_sim::entity_enclosing_body_or_object_root(store, drawn_eid)
+        == Some(highlight_eid)
 }
