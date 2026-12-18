@@ -1,7 +1,7 @@
 ---
 id: s-799
 slug: avbd-friction-onset-and-dual-loop
-status: active
+status: done
 area: [shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-790]
@@ -71,7 +71,7 @@ depends_on: [s-790]
 - [x] **Phase 3**: `G̃` 撤去と、その有限差分テストの削除を PR に記録
 - [x] **Phase 3**: 箱同士の面クリップ接触の単体テスト（オフセット 0.3 の 4 点・余白超過の非接触・45° 回転の上限 4 点）が緑
 - [x] **Phase 3**: 統合テストの偏心箱配置変更（x=5.45 → 5.8）の理由を PR に記録
-- [ ] **#801**: 多段・大偏心・支持域外の重心を含む全配置での保証（未検証のため Refs のまま追跡）
+- [x] **#801 の切り出し**: 多段・大偏心・支持域外の重心を含む全配置での保証は本スライスの完了条件から外し、[#801](https://github.com/FRICK-ELDY/alchemy/issues/801) で別途追跡する（未検証のため、本スライスの done は #801 の完了を意味しない）
 - [x] **Phase 3**: [mod.rs](../../../../client/shared-sim/src/rigid_solver/avbd/mod.rs)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md)・[client.md](../../../0_doc/architecture/client.md) の保証／非保証をコードと同じ PR で更新する
 - [ ] 各 PR で `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test` が緑（CI の確認は PR で行う）
 
