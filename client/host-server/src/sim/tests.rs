@@ -4869,3 +4869,150 @@ fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
         }
     }
 }
+
+/// s-729: Newly created Empty entities (half_extent = 0.0, flags = 0) derive physics body
+/// lifetime (promote/demote) and Grab authority strictly from Collider/Grabbable component
+/// projection — never from legacy Manifest `SCENE_FLAG_GRABBABLE` or node `HALF_EXTENT`.
+#[test]
+fn s729_new_entity_physics_and_grab_are_component_projection_ssot_only() {
+    use alchemy_protocol::{
+        edit_field_id, encode_flags, SceneEntry, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED,
+        USER_ROOT_ENTITY_FIRST,
+    };
+    use alchemy_shared_sim::ComponentKind;
+
+    let entries = vec![SceneEntry {
+        entity_id: USER_ROOT_ENTITY_FIRST,
+        x: 0.0,
+        y: 1.6,
+        z: 6.0,
+        ..Default::default()
+    }];
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    let mut led = crate::live_edit::LiveEditLedger::default();
+
+    // 1) Spawn a newly created Empty entity (half_extent = 0.0, flags = 0).
+    let eid = 729;
+    let empty_entry = SceneEntry {
+        entity_id: eid,
+        x: 0.0,
+        y: 1.5,
+        z: 0.0,
+        half_extent: 0.0,
+        flags: 0,
+        a: 1.0,
+        ..Default::default()
+    };
+    assert!(led.note_spawn_entry(&empty_entry));
+    assert!(world
+        .spawn_created_node(
+            eid,
+            0,
+            [0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    assert!(world.empty_nodes.contains(&eid));
+    assert!(!world.boxes.entity_ids.contains(&eid));
+
+    // Legacy FLAGS write and node HALF_EXTENT write before any Collider/Grabbable must not
+    // promote or grant Grab.
+    assert!(world
+        .queue_live_set_field(
+            eid,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE),
+            &[],
+        )
+        .is_ok());
+    assert!(
+        world
+            .queue_live_set_field(eid, edit_field_id::HALF_EXTENT, &2.5f32.to_le_bytes(), &[])
+            .is_err(),
+        "s-729: live node HALF_EXTENT write must be rejected"
+    );
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(world.empty_nodes.contains(&eid));
+    assert!(!world.boxes.entity_ids.contains(&eid));
+
+    // 2a) Attach BoxCollider alone -> promotes solely via component projection; prior legacy
+    //     SCENE_FLAG_GRABBABLE must NOT leak into boxes.grabbable.
+    assert!(led
+        .apply_attach_component(eid, 72901, ComponentKind::BoxCollider)
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+    let idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == eid)
+        .expect("BoxCollider must promote Empty to CuboidBoxes");
+    assert!(!world.empty_nodes.contains(&eid));
+    assert!(
+        !world.boxes.grabbable[idx],
+        "s-729: prior legacy SCENE_FLAG_GRABBABLE must not leak when only BoxCollider is attached"
+    );
+    assert_eq!(world.scene_flags.get(&eid).copied(), Some(0));
+    let row = world.entity_rows[&eid].row_id as usize;
+    assert!(world.world.curr.readiness[row].contains(ReadinessMask::COLLIDER));
+    assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-6);
+
+    // 2b) Attach Grabbable -> grants Grab authority strictly via component projection.
+    assert!(led
+        .apply_attach_component(eid, 72902, ComponentKind::Grabbable)
+        .is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(world.boxes.grabbable[idx]);
+
+    // 3) Clearing legacy SCENE_FLAG_GRABBABLE via FLAGS must NOT revoke Grabbable component authority.
+    assert!(world
+        .queue_live_set_field(
+            eid,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(
+        world.boxes.grabbable[idx],
+        "s-729: legacy FLAGS write must not revoke Grabbable component SSoT"
+    );
+    assert_eq!(
+        world.scene_flags.get(&eid).copied(),
+        Some(SCENE_FLAG_LOCKED | SCENE_FLAG_GRABBABLE)
+    );
+
+    // 4) Detaching Grabbable revokes Grab, and writing legacy SCENE_FLAG_GRABBABLE cannot re-enable it.
+    assert!(led.apply_detach_component(72902).is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(!world.boxes.grabbable[idx]);
+    assert!(world
+        .queue_live_set_field(
+            eid,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(
+        !world.boxes.grabbable[idx],
+        "s-729: legacy SCENE_FLAG_GRABBABLE must not grant Grab after Grabbable detach"
+    );
+    assert_eq!(
+        world.scene_flags.get(&eid).copied(),
+        Some(SCENE_FLAG_LOCKED)
+    );
+
+    // 5) Detaching BoxCollider demotes back to Empty (no lingering physics body).
+    assert!(led.apply_detach_component(72901).is_success());
+    world.sync_procedural_box_projection(led.store());
+    assert!(world.empty_nodes.contains(&eid));
+    assert!(!world.boxes.entity_ids.contains(&eid));
+    assert!(!world.component_projected_boxes.contains(&eid));
+    assert!(!world.world.curr.readiness[row].contains(ReadinessMask::COLLIDER));
+    assert_eq!(world.scene_flags.get(&eid).copied(), Some(0));
+}
