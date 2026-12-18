@@ -443,7 +443,7 @@ pub(super) fn grab_release_scale_commit_entries(
     start_scale: [f64; 3],
     current_scale: [f32; 3],
 ) -> Vec<(u32, f64, f64)> {
-    use crate::gizmo::GIZMO_SCALE_COMMIT_EPS;
+    use alchemy_client_core::gizmo::GIZMO_SCALE_COMMIT_EPS;
     [
         alchemy_protocol::edit_field_id::SCALE_X,
         alchemy_protocol::edit_field_id::SCALE_Y,
@@ -470,10 +470,10 @@ pub(super) fn grab_release_scale_commit_entries(
 
 /// Client-local UserRoot uniform on Ctrl+wheel (s-699).
 ///
-/// Positive scroll grows; negative shrinks. Clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]
-/// .. [`crate::gizmo::GIZMO_SCALE_MAX`] (same floor as XR empty-hand self Scale · s-698).
+/// Positive scroll grows; negative shrinks. Clamped to [`alchemy_client_core::gizmo::GIZMO_SCALE_MIN`]
+/// .. [`alchemy_client_core::gizmo::GIZMO_SCALE_MAX`] (same floor as XR empty-hand self Scale · s-698).
 pub(super) fn adjust_desktop_user_scale_uniform(uniform: f32, scroll_steps: f32) -> f32 {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     if !uniform.is_finite() || uniform <= 0.0 || !scroll_steps.is_finite() || scroll_steps == 0.0 {
         return uniform.clamp(GIZMO_SCALE_MIN, GIZMO_SCALE_MAX);
     }
@@ -484,10 +484,10 @@ pub(super) fn adjust_desktop_user_scale_uniform(uniform: f32, scroll_steps: f32)
 
 /// Uniform Scale adjust on Shift+wheel while Grabbing (s-696).
 ///
-/// Positive scroll grows; negative shrinks. Clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]
-/// .. [`crate::gizmo::GIZMO_SCALE_MAX`] (same as 3D Gizmo / host edit).
+/// Positive scroll grows; negative shrinks. Clamped to [`alchemy_client_core::gizmo::GIZMO_SCALE_MIN`]
+/// .. [`alchemy_client_core::gizmo::GIZMO_SCALE_MAX`] (same as 3D Gizmo / host edit).
 pub(super) fn adjust_desktop_grab_uniform_scale(scale: [f32; 3], scroll_steps: f32) -> [f32; 3] {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     if !scroll_steps.is_finite() || scroll_steps == 0.0 {
         return scale;
     }

@@ -900,7 +900,7 @@ impl SceneGpu {
     pub fn apply_frame_material_light_with_overlay(
         &mut self,
         frame: &crate::spatial_lens::FrameViewPair,
-        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) {
         let ov_guard = self.shared.volatile_visual_overrides.lock().ok();

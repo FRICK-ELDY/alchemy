@@ -92,14 +92,14 @@ pub fn xr_bimanual_latch_update(
 /// Uniform Scale from hand-distance ratio while both hands grab the same entity (s-697).
 ///
 /// `current_dist / start_dist` grows/shrinks `base_scale`, clamped to
-/// [`crate::gizmo::GIZMO_SCALE_MIN`]..[`crate::gizmo::GIZMO_SCALE_MAX`] with shared mul
+/// [`alchemy_client_core::gizmo::GIZMO_SCALE_MIN`]..[`alchemy_client_core::gizmo::GIZMO_SCALE_MAX`] with shared mul
 /// so axis ratios stay uniform.
 pub fn xr_bimanual_uniform_scale_from_hand_dist(
     base_scale: [f32; 3],
     start_dist: f32,
     current_dist: f32,
 ) -> [f32; 3] {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     if !start_dist.is_finite()
         || !current_dist.is_finite()
         || start_dist < XR_BIMANUAL_MIN_HAND_DIST
@@ -143,13 +143,13 @@ pub fn xr_user_scale_gate(scale_mode: bool, held_grab_active: bool, both_grips: 
 /// Client-local UserRoot uniform from hand-distance ratio (s-698 · Resonite-style).
 ///
 /// Same distance floor / mul clamp family as [`xr_bimanual_uniform_scale_from_hand_dist`],
-/// but a single scalar clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]..[`crate::gizmo::GIZMO_SCALE_MAX`].
+/// but a single scalar clamped to [`alchemy_client_core::gizmo::GIZMO_SCALE_MIN`]..[`alchemy_client_core::gizmo::GIZMO_SCALE_MAX`].
 pub fn xr_user_scale_uniform_from_hand_dist(
     base_uniform: f32,
     start_dist: f32,
     current_dist: f32,
 ) -> f32 {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
     if !base_uniform.is_finite()
         || base_uniform <= 0.0
         || !start_dist.is_finite()
@@ -187,7 +187,7 @@ pub(super) fn xr_grab_release_scale_commit_entries(
     start_scale: [f64; 3],
     current_scale: [f32; 3],
 ) -> Vec<(u32, f64, f64)> {
-    use crate::gizmo::GIZMO_SCALE_COMMIT_EPS;
+    use alchemy_client_core::gizmo::GIZMO_SCALE_COMMIT_EPS;
     [
         alchemy_protocol::edit_field_id::SCALE_X,
         alchemy_protocol::edit_field_id::SCALE_Y,
@@ -231,15 +231,15 @@ pub(super) fn xr_grab_release_scale_command(held: &HeldGrabState) -> Option<Spat
     ];
     let pos = [held.start_xyz[0], held.start_xyz[1], held.start_xyz[2]];
     Some(SpatialLensCommand::CommitGizmoEntries(vec![
-        crate::gizmo::GizmoCommitEntry {
+        alchemy_client_core::gizmo::GizmoCommitEntry {
             entity_id: held.entity_id,
-            before: crate::gizmo::GizmoTargetPose {
+            before: alchemy_client_core::gizmo::GizmoTargetPose {
                 entity_id: held.entity_id,
                 pos,
                 rot,
                 scale: before_scale,
             },
-            after: crate::gizmo::GizmoTargetPose {
+            after: alchemy_client_core::gizmo::GizmoTargetPose {
                 entity_id: held.entity_id,
                 pos,
                 rot,

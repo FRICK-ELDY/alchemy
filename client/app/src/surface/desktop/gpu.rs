@@ -149,7 +149,7 @@ impl DesktopGpu {
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
         laser_draw: Option<LaserBeamDraw>,
-        gizmo_mesh: Option<&crate::gizmo::GizmoMeshData>,
+        gizmo_mesh: Option<&alchemy_client_core::gizmo::GizmoMeshData>,
         desktop_pov: DesktopPov,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {

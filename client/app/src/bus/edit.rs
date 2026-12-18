@@ -46,7 +46,7 @@ fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
 }
 
 fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
-    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    use alchemy_client_core::undo_stack::UndoFlightKind;
     if !is_local_commit_author(shared, commit) {
         return;
     }
@@ -108,7 +108,7 @@ fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, com
     let Some(eid) = create_commit_new_entity_id(commit) else {
         return;
     };
-    let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(shared.local_actor_id());
+    let cid = alchemy_client_core::undo_stack::allocate_undo_component_id(shared.local_actor_id());
     if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
         shared,
         session,
@@ -1111,7 +1111,7 @@ fn note_spawn_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) 
 ///   rendering automatically roll back to the confirmed `SceneStore` generation.
 pub(crate) fn apply_edit_commit_to_mirror(
     scene_store: &alchemy_shared_sim::SceneStoreSnapshot,
-    pending_edits: &std::sync::Mutex<crate::pending_edits::PendingEditOverlay>,
+    pending_edits: &std::sync::Mutex<alchemy_client_core::pending_edits::PendingEditOverlay>,
     commit: &EditCommit,
     is_new_rev: bool,
 ) -> bool {
@@ -1375,7 +1375,7 @@ mod tests {
         apply_edit_commit_to_mirror, edit_scene_rev_gap_from_prev,
         parent_reparent_reject_should_retry, spawn_reject_status,
     };
-    use crate::pending_edits::{PendingEditOp, PendingEditOverlay};
+    use alchemy_client_core::pending_edits::{PendingEditOp, PendingEditOverlay};
     use alchemy_protocol::edit_op::Op;
     use alchemy_protocol::{
         edit_field_id, edit_reject, encode_f32, encode_flags, EditCommit, EditOp, EditSetField,

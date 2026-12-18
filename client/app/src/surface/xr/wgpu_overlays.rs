@@ -8,9 +8,9 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 
-use crate::gizmo::{GizmoMeshData, GizmoVertex};
 use crate::mesh::{CpuSubmesh, CpuTexturedMesh};
 use crate::spatial_lens::{LaserCursorKind, QuadraticBezier3};
+use alchemy_client_core::gizmo::{GizmoMeshData, GizmoVertex};
 
 pub const LASER_COLOR: [f32; 4] = [0.15, 0.95, 1.0, 1.0];
 

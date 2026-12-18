@@ -186,13 +186,13 @@ pub struct SharedState {
     /// Readers load once per frame lock-free; writers publish via `ArcSwap::store`.
     pub scene_store: alchemy_shared_sim::SceneStoreSnapshot,
     /// In-flight client edits awaiting host `EditCommit` (S2; Published non-pollution).
-    pub pending_edits: Mutex<crate::pending_edits::PendingEditOverlay>,
+    pub pending_edits: Mutex<alchemy_client_core::pending_edits::PendingEditOverlay>,
     /// Local collaborative Undo / Redo stack with 32-byte CAS preconditions (S9).
-    pub undo_stack: Mutex<crate::spatial_lens::undo_stack::UndoStack>,
+    pub undo_stack: Mutex<alchemy_client_core::undo_stack::UndoStack>,
     /// Latest Undo / Redo status message surfaced on the Context Radial (S9).
     pub undo_status: Mutex<Option<String>>,
     /// Queued XR Context Radial Undo / Redo requests drained by the Zenoh-owning App loop (S9).
-    pub undo_requests: Mutex<Vec<crate::spatial_lens::undo_stack::UndoFlightKind>>,
+    pub undo_requests: Mutex<Vec<alchemy_client_core::undo_stack::UndoFlightKind>>,
     /// XR Context Radial → Desktop Zenoh queue for grabbed-entity Duplicate (S11).
     pub duplicate_requests: Mutex<Vec<u32>>,
     /// Queued XR Spatial Lens commands drained by the Zenoh-owning App loop (S10).
@@ -1075,7 +1075,10 @@ impl SharedState {
         if !uniform.is_finite() || uniform <= 0.0 {
             return;
         }
-        let clamped = uniform.clamp(crate::gizmo::GIZMO_SCALE_MIN, crate::gizmo::GIZMO_SCALE_MAX);
+        let clamped = uniform.clamp(
+            alchemy_client_core::gizmo::GIZMO_SCALE_MIN,
+            alchemy_client_core::gizmo::GIZMO_SCALE_MAX,
+        );
         if let Ok(mut slot) = self.user_scale_uniform.lock() {
             *slot = clamped;
         }
@@ -1087,7 +1090,10 @@ impl SharedState {
             .lock()
             .map(|g| *g)
             .unwrap_or(1.0)
-            .clamp(crate::gizmo::GIZMO_SCALE_MIN, crate::gizmo::GIZMO_SCALE_MAX)
+            .clamp(
+                alchemy_client_core::gizmo::GIZMO_SCALE_MIN,
+                alchemy_client_core::gizmo::GIZMO_SCALE_MAX,
+            )
     }
 
     /// Grabbable pick targets: `(grab_entity_id, hit_pose)`.

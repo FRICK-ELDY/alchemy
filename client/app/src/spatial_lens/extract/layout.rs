@@ -18,10 +18,10 @@ use super::super::glass::{
 };
 use super::super::msdf::{measure_ascii_width, MSDF_ADVANCE_SCALE};
 use crate::epoch_view::EpochViewState;
-use crate::pending_edits::PendingEditOverlay;
 use crate::scene::{CameraLook, EntityPose};
 use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder, LabelText};
 use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 
 use super::bindings::*;
 use super::inspector_fields::push_inspector_fields;
@@ -721,31 +721,37 @@ pub fn build_lens_view(
         let gizmo_btns = [
             (
                 INSPECT_ACTION_GIZMO_TRANSLATE,
-                LabelText::Static(crate::gizmo::GizmoMode::Translate.label()),
-                state.gizmo_mode == crate::gizmo::GizmoMode::Translate,
+                LabelText::Static(alchemy_client_core::gizmo::GizmoMode::Translate.label()),
+                state.gizmo_mode == alchemy_client_core::gizmo::GizmoMode::Translate,
             ),
             (
                 INSPECT_ACTION_GIZMO_ROTATE,
-                LabelText::Static(crate::gizmo::GizmoMode::Rotate.label()),
-                state.gizmo_mode == crate::gizmo::GizmoMode::Rotate,
+                LabelText::Static(alchemy_client_core::gizmo::GizmoMode::Rotate.label()),
+                state.gizmo_mode == alchemy_client_core::gizmo::GizmoMode::Rotate,
             ),
             (
                 INSPECT_ACTION_GIZMO_SCALE,
-                LabelText::Static(crate::gizmo::GizmoMode::Scale.label()),
-                state.gizmo_mode == crate::gizmo::GizmoMode::Scale,
+                LabelText::Static(alchemy_client_core::gizmo::GizmoMode::Scale.label()),
+                state.gizmo_mode == alchemy_client_core::gizmo::GizmoMode::Scale,
             ),
             (
                 INSPECT_ACTION_GIZMO_SPACE,
                 LabelText::Static(state.gizmo_space.label()),
-                state.gizmo_space == crate::gizmo::GizmoSpace::Local,
+                state.gizmo_space == alchemy_client_core::gizmo::GizmoSpace::Local,
             ),
             (
                 INSPECT_ACTION_GIZMO_SNAP,
                 snap_lbl,
                 match state.gizmo_mode {
-                    crate::gizmo::GizmoMode::Translate => state.gizmo_snap.grid_step_m > 0.0,
-                    crate::gizmo::GizmoMode::Rotate => state.gizmo_snap.angle_step_deg > 0.0,
-                    crate::gizmo::GizmoMode::Scale => state.gizmo_snap.scale_step > 0.0,
+                    alchemy_client_core::gizmo::GizmoMode::Translate => {
+                        state.gizmo_snap.grid_step_m > 0.0
+                    }
+                    alchemy_client_core::gizmo::GizmoMode::Rotate => {
+                        state.gizmo_snap.angle_step_deg > 0.0
+                    }
+                    alchemy_client_core::gizmo::GizmoMode::Scale => {
+                        state.gizmo_snap.scale_step > 0.0
+                    }
                 },
             ),
             (

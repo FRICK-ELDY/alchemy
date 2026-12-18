@@ -226,7 +226,7 @@ fn desktop_wheel_mode_self_scale_requires_context_scale_on() {
 
 #[test]
 fn desktop_ctrl_scroll_user_scale_grows_shrinks_and_clamps() {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
 
     let grown = adjust_desktop_user_scale_uniform(1.0, 1.0);
     assert!(grown > 1.0 && grown < 2.0, "grown={grown}");
@@ -244,7 +244,7 @@ fn desktop_ctrl_scroll_user_scale_grows_shrinks_and_clamps() {
 
 #[test]
 fn desktop_grab_shift_scroll_uniform_scale_grows_shrinks_and_clamps() {
-    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    use alchemy_client_core::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
 
     let start = [1.0, 1.0, 1.0];
     let grown = adjust_desktop_grab_uniform_scale(start, 1.0);

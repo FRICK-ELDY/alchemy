@@ -16,9 +16,9 @@ use anyhow::{anyhow, Result};
 use zenoh::Wait;
 
 use crate::inventory::publish_edit_proposal;
-use crate::pending_edits::PendingEditOp;
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{pos_field_id_for_axis, InspectorScrub};
+use alchemy_client_core::pending_edits::PendingEditOp;
 use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
 
 #[cfg(test)]
@@ -301,8 +301,8 @@ fn publish_signed_edit_inner<F>(
     zenoh: &zenoh::Session,
     pending_ops: Vec<PendingEditOp>,
     undo_flight: Option<(
-        crate::spatial_lens::undo_stack::UndoFlightKind,
-        crate::spatial_lens::undo_stack::UndoRecord,
+        alchemy_client_core::undo_stack::UndoFlightKind,
+        alchemy_client_core::undo_stack::UndoRecord,
     )>,
     build_proposal: F,
 ) -> Result<u64>
@@ -314,14 +314,14 @@ where
     ) -> alchemy_protocol::EditProposal,
 {
     let rollback_flight = |flight: Option<(
-        crate::spatial_lens::undo_stack::UndoFlightKind,
-        crate::spatial_lens::undo_stack::UndoRecord,
+        alchemy_client_core::undo_stack::UndoFlightKind,
+        alchemy_client_core::undo_stack::UndoRecord,
     )>| {
         if let Some((kind, rec)) = flight {
             let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
             match kind {
-                crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
-                crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+                alchemy_client_core::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
+                alchemy_client_core::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
             }
         }
     };
@@ -541,24 +541,24 @@ pub fn publish_set_component_field(
 
 fn restore_undo_record_on_error(
     shared: &SharedState,
-    kind: crate::spatial_lens::undo_stack::UndoFlightKind,
-    rec: crate::spatial_lens::undo_stack::UndoRecord,
+    kind: alchemy_client_core::undo_stack::UndoFlightKind,
+    rec: alchemy_client_core::undo_stack::UndoRecord,
 ) {
     let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
     match kind {
-        crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
-        crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+        alchemy_client_core::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
+        alchemy_client_core::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
     }
 }
 
 fn publish_undo_or_redo_step(
     shared: &SharedState,
     zenoh: &zenoh::Session,
-    kind: crate::spatial_lens::undo_stack::UndoFlightKind,
-    rec: crate::spatial_lens::undo_stack::UndoRecord,
-    plan: crate::spatial_lens::undo_stack::UndoDispatchPlan,
+    kind: alchemy_client_core::undo_stack::UndoFlightKind,
+    rec: alchemy_client_core::undo_stack::UndoRecord,
+    plan: alchemy_client_core::undo_stack::UndoDispatchPlan,
 ) -> Result<()> {
-    use crate::spatial_lens::undo_stack::{UndoDispatchPlan, UndoStepValue};
+    use alchemy_client_core::undo_stack::{UndoDispatchPlan, UndoStepValue};
     use alchemy_protocol::edit_op::Op;
     use alchemy_protocol::{EditAttachComponent, EditOp, EditSetComponentEnabled, EditSetField};
 
@@ -832,7 +832,7 @@ fn publish_undo_or_redo_step(
 
 /// Dispatch one collaborative Undo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
-    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    use alchemy_client_core::undo_stack::UndoFlightKind;
     let actor_id = shared.local_actor_id();
     let popped = {
         let mut s = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
@@ -848,7 +848,7 @@ pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
 
 /// Dispatch one collaborative Redo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
-    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    use alchemy_client_core::undo_stack::UndoFlightKind;
     let actor_id = shared.local_actor_id();
     let popped = {
         let mut s = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
@@ -1202,7 +1202,7 @@ pub fn publish_procedural_box_finalize_batch(
     let actor = shared.local_actor_id();
     let (attaches, ops) =
         procedural_box_finalize_plan(box_eid, mesh_eid, material_eid, render_eid, || {
-            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
+            let cid = alchemy_client_core::undo_stack::allocate_undo_component_id(actor);
             if cid == 0 {
                 Err(anyhow!("allocated component_id must be non-zero"))
             } else {
@@ -1658,9 +1658,9 @@ pub fn publish_inspector_transform_volatile(
     Ok(())
 }
 
-/// Convert [`crate::gizmo::GizmoCommitEntry`] deltas into CAS-guarded `EditOp`s (S14).
+/// Convert [`alchemy_client_core::gizmo::GizmoCommitEntry`] deltas into CAS-guarded `EditOp`s (S14).
 pub fn build_gizmo_commit_ops(
-    entries: &[crate::gizmo::GizmoCommitEntry],
+    entries: &[alchemy_client_core::gizmo::GizmoCommitEntry],
 ) -> Vec<alchemy_protocol::EditOp> {
     use alchemy_protocol::{edit_field_id, edit_op::Op, EditOp, EditSetField};
     let mut ops = Vec::with_capacity(entries.len() * 3);
@@ -1674,7 +1674,7 @@ pub fn build_gizmo_commit_ops(
                 let after = entry.after.pos[axis];
                 if !before.is_finite()
                     || !after.is_finite()
-                    || (after - before).abs() <= crate::gizmo::GIZMO_POS_COMMIT_EPS
+                    || (after - before).abs() <= alchemy_client_core::gizmo::GIZMO_POS_COMMIT_EPS
                 {
                     continue;
                 }
@@ -1729,7 +1729,8 @@ pub fn build_gizmo_commit_ops(
                     || !after.is_finite()
                     || before <= 0.0
                     || after <= 0.0
-                    || (after - before).abs() <= crate::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
+                    || (after - before).abs()
+                        <= alchemy_client_core::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
                 {
                     continue;
                 }
@@ -1843,7 +1844,7 @@ pub fn filter_topmost_selected(
 /// Partition Gizmo commit entries into batches of at most `MAX_EDIT_BATCH_OPS`
 /// while keeping all Transform ops for each entity inside a single batch (S14).
 pub fn chunk_gizmo_commit_ops(
-    entries: &[crate::gizmo::GizmoCommitEntry],
+    entries: &[alchemy_client_core::gizmo::GizmoCommitEntry],
 ) -> Vec<Vec<alchemy_protocol::EditOp>> {
     let max_ops = alchemy_protocol::MAX_EDIT_BATCH_OPS.max(1);
     let mut chunks: Vec<Vec<alchemy_protocol::EditOp>> = Vec::new();
@@ -1868,9 +1869,9 @@ pub fn chunk_gizmo_commit_ops(
 pub fn publish_gizmo_commit(
     shared: &SharedState,
     zenoh: &zenoh::Session,
-    entries: &[crate::gizmo::GizmoCommitEntry],
+    entries: &[alchemy_client_core::gizmo::GizmoCommitEntry],
 ) -> Result<usize> {
-    use crate::spatial_lens::undo_stack::{UndoStepValue, UndoTransformPair};
+    use alchemy_client_core::undo_stack::{UndoStepValue, UndoTransformPair};
     let chunks = chunk_gizmo_commit_ops(entries);
     if chunks.is_empty() {
         return Ok(0);
@@ -1890,7 +1891,7 @@ pub fn publish_gizmo_commit(
                 let a = entry.after.pos[axis];
                 if !b.is_finite()
                     || !a.is_finite()
-                    || (a - b).abs() <= crate::gizmo::GIZMO_POS_COMMIT_EPS
+                    || (a - b).abs() <= alchemy_client_core::gizmo::GIZMO_POS_COMMIT_EPS
                 {
                     continue;
                 }
@@ -1943,7 +1944,7 @@ pub fn publish_gizmo_commit(
                     || !a.is_finite()
                     || b <= 0.0
                     || a <= 0.0
-                    || (a - b).abs() <= crate::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
+                    || (a - b).abs() <= alchemy_client_core::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
                 {
                     continue;
                 }
@@ -2306,7 +2307,7 @@ mod tests {
         use alchemy_protocol::{decode_f64, edit_field_id, edit_op::Op, scrub_dirty};
         use glam::Vec3;
 
-        use crate::gizmo::{
+        use alchemy_client_core::gizmo::{
             GizmoCommand, GizmoMode, GizmoRuntime, GizmoSpace, GizmoTargetPose, SnapConfig,
         };
 
@@ -2484,7 +2485,7 @@ mod tests {
 
     #[test]
     fn s14_chunk_gizmo_commit_ops_keeps_entity_atomic_and_topmost_filter() {
-        use crate::gizmo::{GizmoCommitEntry, GizmoTargetPose};
+        use alchemy_client_core::gizmo::{GizmoCommitEntry, GizmoTargetPose};
         use alchemy_protocol::edit_op::Op;
         use alchemy_shared_sim::SceneStore;
 

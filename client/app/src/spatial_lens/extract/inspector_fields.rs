@@ -29,9 +29,9 @@ use super::super::property_schema::{
     SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
 use crate::epoch_view::EpochViewState;
-use crate::pending_edits::PendingEditOverlay;
 use crate::system_ui::paint::{pack_paint_to_gpu, AdaptedViewBuilder, LabelText};
 use crate::system_ui::Rect as LayoutRect;
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 
 use super::bindings::*;
 use super::layout::{

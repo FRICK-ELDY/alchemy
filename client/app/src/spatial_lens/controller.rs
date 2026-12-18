@@ -38,6 +38,15 @@ use crate::spatial_lens::laser::{HandLaserState, InteractionLaserConfig, LaserCu
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::world_hit::Ray;
 
+/// Process-local monotonic milliseconds for Gizmo scrub throttling.
+///
+/// `alchemy_client_core` は `std::time::Instant` を使えない（wasm 対応）ため、時刻源はネイティブ側の本ファイルで持つ。
+#[inline]
+fn gizmo_now_ms() -> u64 {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 /// Minimum interval between volatile POS scrub puts (≤ 30 Hz · x012a).
 const SCRUB_PUT_MIN: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
@@ -62,7 +71,7 @@ pub enum SpatialLensCommand {
         dirty_mask: u32,
     },
     /// Final atomic Transform commit on 3D Gizmo / VR two-hand release (S14).
-    CommitGizmoEntries(Vec<crate::gizmo::GizmoCommitEntry>),
+    CommitGizmoEntries(Vec<alchemy_client_core::gizmo::GizmoCommitEntry>),
 }
 
 /// Device-agnostic pointer snapshot for one Spatial Lens tick.
@@ -89,7 +98,7 @@ pub struct SpatialLensController {
     pub state: SpatialLensState,
     pub laser: HandLaserState,
     /// 3D Gizmo & OpenXR two-hand direct manipulation runtime (S14).
-    pub gizmo: crate::gizmo::GizmoRuntime,
+    pub gizmo: alchemy_client_core::gizmo::GizmoRuntime,
     pub headers: Vec<GpuPanelHeader>,
     pub prims: Vec<GpuUiPrim>,
     hit_t: Option<f32>,
@@ -110,7 +119,7 @@ impl SpatialLensController {
         Self {
             state: SpatialLensState::default(),
             laser: HandLaserState::default(),
-            gizmo: crate::gizmo::GizmoRuntime::default(),
+            gizmo: alchemy_client_core::gizmo::GizmoRuntime::default(),
             headers: Vec::new(),
             prims: Vec::new(),
             hit_t: None,
@@ -161,7 +170,7 @@ impl SpatialLensController {
         &self,
         shared: &SharedState,
         frame: &FrameViewPair,
-    ) -> Vec<crate::gizmo::GizmoTargetPose> {
+    ) -> Vec<alchemy_client_core::gizmo::GizmoTargetPose> {
         let live_ids: Vec<u32> = self
             .state
             .all_selected_entity_ids()
@@ -177,14 +186,14 @@ impl SpatialLensController {
     #[allow(clippy::too_many_arguments)]
     pub fn tick_gizmo_with_targets(
         &mut self,
-        targets: &[crate::gizmo::GizmoTargetPose],
+        targets: &[alchemy_client_core::gizmo::GizmoTargetPose],
         camera_world_pos: Vec3,
         world_ray: Option<Ray>,
         primary_down: bool,
         blocked_by_ui: bool,
     ) -> (
         Vec<SpatialLensCommand>,
-        Option<&crate::gizmo::GizmoMeshData>,
+        Option<&alchemy_client_core::gizmo::GizmoMeshData>,
     ) {
         if !self.state.visible {
             self.gizmo.cancel();
@@ -201,7 +210,7 @@ impl SpatialLensController {
             primary_down,
             blocked_by_ui,
             self.hit_t.is_some(),
-            crate::gizmo::gizmo_now_ms(),
+            gizmo_now_ms(),
         );
         let cmds = raw_cmds.into_iter().map(map_gizmo_command).collect();
         let mesh = self.gizmo.build_mesh(
@@ -227,7 +236,7 @@ impl SpatialLensController {
         blocked_by_ui: bool,
     ) -> (
         Vec<SpatialLensCommand>,
-        Option<&crate::gizmo::GizmoMeshData>,
+        Option<&alchemy_client_core::gizmo::GizmoMeshData>,
     ) {
         if !self.state.visible {
             self.gizmo.cancel();
@@ -246,7 +255,7 @@ impl SpatialLensController {
     /// Tick OpenXR two-hand direct manipulation using pre-collected targets (S14).
     pub fn tick_two_hand_with_targets(
         &mut self,
-        targets: &[crate::gizmo::GizmoTargetPose],
+        targets: &[alchemy_client_core::gizmo::GizmoTargetPose],
         left_world_pos: Option<Vec3>,
         right_world_pos: Option<Vec3>,
         both_grab_down: bool,
@@ -263,7 +272,7 @@ impl SpatialLensController {
                 right_world_pos,
                 both_grab_down,
                 blocked_by_ui,
-                crate::gizmo::gizmo_now_ms(),
+                gizmo_now_ms(),
             )
             .into_iter()
             .map(map_gizmo_command)
@@ -934,9 +943,9 @@ pub fn append_rebased_panels(
     }
 }
 
-fn map_gizmo_command(cmd: crate::gizmo::GizmoCommand) -> SpatialLensCommand {
+fn map_gizmo_command(cmd: alchemy_client_core::gizmo::GizmoCommand) -> SpatialLensCommand {
     match cmd {
-        crate::gizmo::GizmoCommand::VolatileScrub {
+        alchemy_client_core::gizmo::GizmoCommand::VolatileScrub {
             entity_id,
             pos,
             rot,
@@ -949,7 +958,7 @@ fn map_gizmo_command(cmd: crate::gizmo::GizmoCommand) -> SpatialLensCommand {
             scale,
             dirty_mask,
         },
-        crate::gizmo::GizmoCommand::Commit(entries) => {
+        alchemy_client_core::gizmo::GizmoCommand::Commit(entries) => {
             SpatialLensCommand::CommitGizmoEntries(entries)
         }
     }

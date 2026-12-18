@@ -7,7 +7,6 @@ use super::state::*;
 use super::*;
 use crate::epoch_view::{sync_topology_flat_roots, EpochViewState};
 use crate::lighting::FrameLightsPacker;
-use crate::pending_edits::PendingEditOverlay;
 use crate::scene::{CameraLook, EntityPose};
 use crate::spatial_lens::binding::{
     attach_category_binding, attach_kind_binding, comp_field_binding, encode_hierarchy_binding,
@@ -15,6 +14,7 @@ use crate::spatial_lens::binding::{
 };
 use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft, NODE_PROP_NAME};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim, UiPrimKind};
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
 use alchemy_shared_sim::{
@@ -519,18 +519,30 @@ fn s14_gizmo_toolbar_and_multi_select_actions() {
     let (c, a) =
         state.handle_click_with_frame(INSPECT_ACTION_GIZMO_ROTATE, &frame, &pending, &epoch);
     assert!(c && a.is_none());
-    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Rotate);
+    assert_eq!(
+        state.gizmo_mode,
+        alchemy_client_core::gizmo::GizmoMode::Rotate
+    );
 
     let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SPACE, &frame, &pending, &epoch);
-    assert_eq!(state.gizmo_space, crate::gizmo::GizmoSpace::Local);
+    assert_eq!(
+        state.gizmo_space,
+        alchemy_client_core::gizmo::GizmoSpace::Local
+    );
 
     let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SNAP, &frame, &pending, &epoch);
     assert!((state.gizmo_snap.angle_step_deg - 15.0).abs() < 1e-4);
 
     let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SCALE, &frame, &pending, &epoch);
-    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Scale);
+    assert_eq!(
+        state.gizmo_mode,
+        alchemy_client_core::gizmo::GizmoMode::Scale
+    );
     let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_TRANSLATE, &frame, &pending, &epoch);
-    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Translate);
+    assert_eq!(
+        state.gizmo_mode,
+        alchemy_client_core::gizmo::GizmoMode::Translate
+    );
 
     // 2) Multi-select mode toggles additional entities via Hierarchy clicks.
     let _ =

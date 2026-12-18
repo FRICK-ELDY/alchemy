@@ -630,7 +630,7 @@ impl App {
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
         for kind in pending_undo {
-            let is_undo = matches!(kind, crate::spatial_lens::undo_stack::UndoFlightKind::Undo);
+            let is_undo = matches!(kind, alchemy_client_core::undo_stack::UndoFlightKind::Undo);
             if let Some(ref zenoh) = self.zenoh {
                 let res = if is_undo {
                     crate::spatial_lens::inspector_edit::publish_undo(&self.shared, zenoh)
@@ -1131,7 +1131,8 @@ impl App {
             return;
         };
         // Match Gizmo scrub floor (`GIZMO_SCRUB_PUT_MIN_MS`) so PixelDelta cannot flood `…/scrub`.
-        let min = std::time::Duration::from_millis(crate::gizmo::GIZMO_SCRUB_PUT_MIN_MS);
+        let min =
+            std::time::Duration::from_millis(alchemy_client_core::gizmo::GIZMO_SCRUB_PUT_MIN_MS);
         let due = self
             .last_grab_scale_scrub
             .is_none_or(|t| t.elapsed() >= min);
@@ -1367,7 +1368,7 @@ impl App {
                             && before > 0.0
                             && after > 0.0
                             && (after - before).abs()
-                                > f64::from(crate::gizmo::GIZMO_SCALE_COMMIT_EPS)
+                                > f64::from(alchemy_client_core::gizmo::GIZMO_SCALE_COMMIT_EPS)
                     })
                     .collect::<Vec<_>>();
                     if scale_entries.is_empty() {
