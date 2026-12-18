@@ -53,6 +53,18 @@ pub(super) fn tangent_basis(n: Vec3) -> (Vec3, Vec3) {
     (t1, t2)
 }
 
+/// 基底 `t` の成分 `lt` を世界座標の接線力へ（ウォームスタートの保存用）。
+#[inline]
+pub(super) fn tangent_to_world(lt: [f32; 2], t: [Vec3; 2]) -> Vec3 {
+    t[0] * lt[0] + t[1] * lt[1]
+}
+
+/// 世界座標の接線力を基底 `t` の成分へ射影する（ウォームスタートの読み出し用）。
+#[inline]
+pub(super) fn world_to_tangent(w: Vec3, t: [Vec3; 2]) -> [f32; 2] {
+    [w.dot(t[0]), w.dot(t[1])]
+}
+
 /// 行 `row` の局所点を世界座標へ（地面は恒等、戻り値は `(世界点, 重心からのオフセット)`）。
 #[inline]
 fn world_point(cols: &Columns, row: u32, local: Vec3) -> (Vec3, Vec3) {
@@ -90,6 +102,21 @@ fn side(dir: Vec3, r: Vec3, is_a: bool) -> (Vec3, Vec3) {
 #[inline]
 fn jac(lin: Vec3, ang: Vec3) -> [f32; 6] {
     [lin.x, lin.y, lin.z, ang.x, ang.y, ang.z]
+}
+
+/// 方向 `dir` の拘束（力 1 単位）の回転 2 次微分 `H(dir, r)` の列ノルム（回転 3 軸の対角近似）。
+///
+/// 回転は世界座標の左乗算増分 `exp([θ]×)` で与えるため、レバーアーム `r` の 2 次項は
+/// `H_ij = ½(d_i r_j + d_j r_i) − δ_ij (d·r)`。AVBD 原論文 §3.5（Eq. 17）の対角近似 `G̃` の列ノルムに用いる。
+#[inline]
+pub(super) fn geom_diag(dir: Vec3, r: Vec3) -> Vec3 {
+    let dr = dir.dot(r);
+    let col = |j: usize| {
+        let mut c = (dir * r[j] + r * dir[j]) * 0.5;
+        c[j] -= dr;
+        c.length()
+    };
+    Vec3::new(col(0), col(1), col(2))
 }
 
 /// `g += f·J`、`H += k·J Jᵀ`（`k == 0` なら H は更新しない）。
@@ -223,6 +250,8 @@ pub(super) fn solve_body(
         }
     }
 
+    // 回転対角幾何剛性 G̃（力 × レバーアームの 2 次項の列ノルム。並進には寄与しない）。
+    let mut geo = Vec3::ZERO;
     for &ci in adj {
         let c = &contacts[ci as usize];
         let ev = eval(c, cols);
@@ -240,6 +269,9 @@ pub(super) fn solve_body(
             fn_clamped,
             if fr < 0.0 { c.k_n } else { 0.0 },
         );
+        if fn_clamped < 0.0 {
+            geo += fn_clamped.abs() * geom_diag(c.n, r);
+        }
 
         // 摩擦上限は現在法線力 `|f_n|` から取り（新規接触の初回 tick でも即座に立ち上げる）、
         // 2D 等方クーロン円錐 `‖f_t‖ ≤ μ|f_n|` へ射影する（AVBD 原論文 §3.2 / §3.3）。
@@ -257,8 +289,14 @@ pub(super) fn solve_body(
                 let (lin, ang) = side(ev.t[t], r, is_a);
                 let jt = jac(lin, ang);
                 add_row(&mut g, &mut hm, &jt, ft_clamped, k_t_hess);
+                if ft_clamped != 0.0 {
+                    geo += ft_clamped.abs() * geom_diag(ev.t[t], r);
+                }
             }
         }
+    }
+    for (p, hrow) in hm.iter_mut().enumerate().skip(3) {
+        hrow[p] += geo[p - 3];
     }
 
     let rhs: [f32; 6] = std::array::from_fn(|i| -g[i]);
@@ -279,7 +317,7 @@ pub(super) fn solve_body(
     }
 }
 
-/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（Phase 1: ステップごとに 1 回、反復の外で呼ぶ）。
+/// 双対変数（λ）とペナルティ `k_n` / `k_t` の更新（ステップごとに 1 回、反復の外で呼ぶ）。
 /// 2D クーロン円錐へ射影し、ペナルティ成長はクランプ境界の厳密内側のみで行う（AVBD 原論文 §3.2）。
 pub(super) fn dual_update(contacts: &mut [Contact], cols: &Columns) {
     for c in contacts.iter_mut() {

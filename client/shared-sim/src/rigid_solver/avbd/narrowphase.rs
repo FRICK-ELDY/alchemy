@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use glam::{Mat3, Quat, Vec3};
 
-use super::solve::tangent_basis;
+use super::solve::{tangent_basis, world_to_tangent};
 use super::solver::{
     BODY_FRICTION, BODY_RESTITUTION, CONTACT_MARGIN, EDGE_AXIS_PENALTY, GROUND_FRICTION,
     GROUND_RESTITUTION, MAX_PAIR_CONTACTS, PENALTY_DECAY, PENALTY_GROWTH_SCALE, PENALTY_INIT_SCALE,
@@ -31,10 +31,13 @@ pub(super) const GROUND: u32 = u32::MAX;
 pub(super) type ContactKey = (u32, u32, u32);
 
 /// 前 tick の双対変数（ウォームスタート用）。
+///
+/// 接線力は接線基底に依存しない世界座標ベクトル `f_t = t1·λ1 + t2·λ2` で保持し、次 tick の基底へ
+/// 射影し直す（法線の変化で基底の向きが切り替わると、旧基底の成分を別方向へ取り違えるため）。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WarmStart {
     pub lambda_n: f32,
-    pub lambda_t: [f32; 2],
+    pub lambda_t: Vec3,
     pub k_n: f32,
     pub k_t: f32,
 }
@@ -242,17 +245,22 @@ fn make_contact(
     let k_max = PENALTY_MAX_SCALE * scale;
     let beta = PENALTY_GROWTH_SCALE * scale;
 
+    // 接線基底は法線から決まるため、前 tick の接線力は世界座標から今の基底へ射影し直す。
+    let t = {
+        let (t1, t2) = tangent_basis(n);
+        [t1, t2]
+    };
     let key = (a, b, cand.feature);
     let (lambda_n, lambda_t, k_n, k_t) = match warm.get(&key) {
-        Some(w) => (
-            w.lambda_n * WARM_START_DECAY,
-            [
-                w.lambda_t[0] * WARM_START_DECAY,
-                w.lambda_t[1] * WARM_START_DECAY,
-            ],
-            w.k_n.clamp(k0, k_max),
-            (w.k_t * PENALTY_DECAY).clamp(k0, k_max),
-        ),
+        Some(w) => {
+            let lt = world_to_tangent(w.lambda_t, t).map(|v| v * WARM_START_DECAY);
+            (
+                w.lambda_n * WARM_START_DECAY,
+                lt,
+                w.k_n.clamp(k0, k_max),
+                (w.k_t * PENALTY_DECAY).clamp(k0, k_max),
+            )
+        }
         None => (0.0, [0.0, 0.0], k0, k0),
     };
 
@@ -261,10 +269,7 @@ fn make_contact(
         b,
         feature: cand.feature,
         n,
-        t: {
-            let (t1, t2) = tangent_basis(n);
-            [t1, t2]
-        },
+        t,
         pa_local,
         pb_local,
         d0: pb_start - pa_start,
