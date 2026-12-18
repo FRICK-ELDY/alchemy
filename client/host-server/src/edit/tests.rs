@@ -2925,7 +2925,10 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
         let (commit, _) = apply_set_field(&p, sf, &live, 1).unwrap();
         let c = commit.expect("reject commit for missing component_id");
         assert!(!c.accepted, "component_id=0 for {fid} must be rejected");
-        assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+        assert_eq!(
+            c.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
     }
 
     // Stored component still holds the last valid values.

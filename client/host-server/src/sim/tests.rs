@@ -4653,8 +4653,8 @@ fn s788_create_box_macro_hierarchy_stays_airborne_without_rigid_body() {
 /// through Trash/Restore, Duplicate, and Handover (`Planned` + `CrashPoseOnly`).
 #[test]
 fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
-    use crate::edit::LiveEditLedger;
-    use crate::sim::resume::SimStateImportKind;
+    use crate::live_edit::LiveEditLedger;
+    use crate::sim_state::SimStateImportKind;
     use alchemy_protocol::edit_field_id;
     use alchemy_shared_sim::{
         ComponentKind, PropValue, RigidBodyMotionType, RigidBodyView, RoomSnapshot,
@@ -4690,11 +4690,12 @@ fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
                 ..Default::default()
             },
             // Box 12 (undamped) vs Box 13 (damped = 0.9), both zero-G with identical +X impulse
+            // on distinct Z lanes so they never collide with Box 10 at (0, 4, 0).
             SceneEntry {
                 entity_id: 12,
                 x: -4.0,
                 y: 4.0,
-                z: 0.0,
+                z: 4.0,
                 half_extent: 0.25,
                 a: 1.0,
                 ..Default::default()
@@ -4703,20 +4704,21 @@ fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
                 entity_id: 13,
                 x: -4.0,
                 y: 8.0,
-                z: 0.0,
+                z: -4.0,
                 half_extent: 0.25,
                 a: 1.0,
                 ..Default::default()
             },
         ];
 
-        let mut world = PhysicsWorld::from_scene_entries_with_backend(
+        let mut world = PhysicsWorld::from_entries_with_backend(
             &entries,
             LocoMode::Noclip,
             DEFAULT_MOVE_SPEED,
             backend,
-        );
-        let mut led = LiveEditLedger::new();
+        )
+        .expect("from_entries_with_backend");
+        let mut led = LiveEditLedger::default();
         for e in &entries {
             assert!(led.note_spawn_entry(e));
         }
