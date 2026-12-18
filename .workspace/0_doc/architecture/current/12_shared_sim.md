@@ -70,7 +70,7 @@ flowchart LR
     sim["shared-sim"]
 
     hostBackend["host-server<br/>sim_backend · sim/"]
-    appEpoch["client/app<br/>epoch_* · mvcc_mirror<br/>owned_prediction"]
+    appEpoch["client/app<br/>sync/epoch_* · sync/mvcc_mirror<br/>sync/owned_prediction"]
 
     sim --> hostBackend
     sim --> appEpoch

@@ -310,11 +310,11 @@ mod eye_display_tests {
         resolve_user_root_display_pose, CameraLook, DesktopPov, EntityPose, SceneGpu,
         DEFAULT_EYE_Y, DESKTOP_THIRD_PERSON_BACK, DESKTOP_THIRD_PERSON_UP, LOCAL_USER_ROOT_UNSET,
     };
-    use crate::epoch_mirror::{published_instant, EPOCH_FRAME_PERIOD};
-    use crate::epoch_view::build_display_frame;
+    use crate::sync::epoch_mirror::{published_instant, EPOCH_FRAME_PERIOD};
+    use crate::sync::epoch_view::build_display_frame;
     use glam::Vec3;
 
-    fn mid_alpha_frame(entity_id: u32) -> Arc<crate::epoch_view::DisplayFrame> {
+    fn mid_alpha_frame(entity_id: u32) -> Arc<crate::sync::epoch_view::DisplayFrame> {
         let mut prev = EpochSheet::with_capacity(1);
         let h = prev.alloc_row();
         prev.owner_scope[h.row_id as usize] = entity_id;
@@ -831,9 +831,9 @@ mod refresh_aead_tests {
             apply_pending_local_reconcile_action, entity_holder_for_user_root, reconcile_held_step,
             PendingLocalReconcileAction,
         };
-        use crate::epoch_mirror::KinematicPose;
-        use crate::owned_prediction::{OwnedPrediction, PredictionPose};
-        use crate::pending_local_ops::PendingLocalGate;
+        use crate::sync::epoch_mirror::KinematicPose;
+        use crate::sync::owned_prediction::{OwnedPrediction, PredictionPose};
+        use crate::sync::pending_local_ops::PendingLocalGate;
         use alchemy_protocol::{
             entity_holder_from_slot, ENTITY_HOLDER_NONE, USER_ROOT_ENTITY_FIRST,
         };
@@ -984,7 +984,7 @@ mod refresh_aead_tests {
     #[test]
     fn presence_outline_mode_maps_self_and_peer_to_uniform_z() {
         use super::{presence_outline_mode, Uniforms};
-        use crate::soft_lease_hint::CoeditPresenceKind;
+        use crate::sync::soft_lease_hint::CoeditPresenceKind;
 
         assert_eq!(presence_outline_mode(None), 0.0);
         assert_eq!(
@@ -1502,7 +1502,7 @@ mod refresh_aead_tests {
     #[test]
     fn s736_inherit_grab_prediction_keeps_child_relative_offset() {
         use super::super::{inherit_grab_prediction_under_parent, EntityPose};
-        use crate::owned_prediction::PredictionPose;
+        use crate::sync::owned_prediction::PredictionPose;
 
         let parent_wire = EntityPose {
             x: 0.0,

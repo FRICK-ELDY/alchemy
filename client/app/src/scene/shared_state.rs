@@ -67,11 +67,11 @@ pub struct SharedState {
     /// Auth + Room Token gate (x0018). Intent publishes only when `room_token` is set.
     pub auth: Mutex<AuthGate>,
     /// Ed25519 Intent session while joined (x0023).
-    pub intent_session: Mutex<Option<crate::intent_session::IntentSession>>,
+    pub intent_session: Mutex<Option<crate::sync::intent_session::IntentSession>>,
     /// Host-generation rotate: new key held here until Room Token arrives (x003e).
     /// Live publisher keeps `intent_session` (old key + old Token) until atomic commit.
     /// Install / clear only under lock order auth → intent_session → pending.
-    pub pending_intent_session: Mutex<Option<crate::intent_session::IntentSession>>,
+    pub pending_intent_session: Mutex<Option<crate::sync::intent_session::IntentSession>>,
     /// Earliest time + last wait for pending Token fetch backoff (world outage).
     pub pending_retry: Mutex<Option<(Instant, Duration)>>,
     /// Host Frame verify key from Manifest `host_pub` (x0023).
@@ -166,9 +166,9 @@ pub struct SharedState {
     /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
     pub voice: crate::voice::control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
-    pub epoch: crate::epoch_view::EpochViewState,
+    pub epoch: crate::sync::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).
-    pub owned_prediction: Mutex<crate::owned_prediction::OwnedPrediction>,
+    pub owned_prediction: Mutex<crate::sync::owned_prediction::OwnedPrediction>,
     /// Lock-free Release/Acquire hint for whether a local Grab hold is active (#558; skips
     /// `WorldView::entity_holders` clone and `owned_prediction` lock on non-grab frames).
     pub has_held_grab: AtomicBool,
@@ -178,10 +178,10 @@ pub struct SharedState {
     pub user_scale_uniform: Mutex<f32>,
     /// Grab-agnostic pending local ops + Release/Acquire emptiness gate (x00e6).
     /// Display only; never mutates Published / EpochSnapshotPair.
-    /// Sole mutation API: [`crate::pending_local_ops::PendingLocalGate`] methods.
-    pub pending_local: crate::pending_local_ops::PendingLocalGate,
+    /// Sole mutation API: [`crate::sync::pending_local_ops::PendingLocalGate`] methods.
+    pub pending_local: crate::sync::pending_local_ops::PendingLocalGate,
     /// SoftLease chrome hints from EditCommit (x00f3). Display only; not physical Grab.
-    pub soft_lease_hints: Mutex<crate::soft_lease_hint::SoftLeaseHintTable>,
+    pub soft_lease_hints: Mutex<crate::sync::soft_lease_hint::SoftLeaseHintTable>,
     /// Client read-only replica of Ring 1 sparse [`alchemy_shared_sim::SceneStore`] (S2).
     /// Readers load once per frame lock-free; writers publish via `ArcSwap::store`.
     pub scene_store: alchemy_shared_sim::SceneStoreSnapshot,
@@ -825,7 +825,7 @@ impl SharedState {
     pub fn begin_held_grab(
         &self,
         entity_id: u32,
-        pose: crate::owned_prediction::PredictionPose,
+        pose: crate::sync::owned_prediction::PredictionPose,
     ) -> bool {
         let Ok(mut owned) = self.owned_prediction.lock() else {
             return false;
@@ -887,7 +887,7 @@ impl SharedState {
     pub fn predict_held_grab(
         &self,
         held_entity: Option<u32>,
-        predicted_held: Option<crate::owned_prediction::PredictionPose>,
+        predicted_held: Option<crate::sync::owned_prediction::PredictionPose>,
     ) {
         let Ok(mut owned) = self.owned_prediction.lock() else {
             return;
@@ -987,7 +987,7 @@ impl SharedState {
     /// x00f1: keeps [`Self::pending_local`] in sync (Snap/reject clears; Keep/Blend updates).
     pub fn reconcile_held_on_authority(
         &self,
-        authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
+        authority: &std::collections::HashMap<u32, crate::sync::epoch_mirror::KinematicPose>,
         entity_holders: &std::collections::HashMap<u32, u32>,
         frame_tick: Option<u64>,
         acked_intent_seq: &[u64],
@@ -2240,7 +2240,7 @@ impl SharedState {
         if !auth.is_joined() || sess.is_none() {
             return None;
         }
-        let new_session = crate::intent_session::IntentSession::new();
+        let new_session = crate::sync::intent_session::IntentSession::new();
         let session_pub_b64 = new_session.session_pub_b64();
         *pending = Some(new_session);
         if let Ok(mut retry) = self.pending_retry.lock() {

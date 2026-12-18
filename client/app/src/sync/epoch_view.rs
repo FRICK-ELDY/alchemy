@@ -21,9 +21,9 @@ use alchemy_shared_sim::tape::{EpochSheet, ReadinessMask, WorldTransformf64};
 use alchemy_shared_sim::topology::FlatTopology;
 use bytemuck::{Pod, Zeroable};
 
-use crate::epoch_mirror::EpochFrameMirror;
-use crate::mvcc_mirror::MvccFrameMirror;
-use crate::sim_jitter::SimJitterState;
+use crate::sync::epoch_mirror::EpochFrameMirror;
+use crate::sync::mvcc_mirror::MvccFrameMirror;
+use crate::sync::sim_jitter::SimJitterState;
 
 /// GPU-side packed transform (f32) for storage-buffer interpolate — no CPU readback.
 ///
@@ -235,8 +235,8 @@ pub fn build_display_frame_with_alpha(faces: Arc<EpochFaces>, alpha: f32) -> Arc
 /// Build a display-frame snap; α from wall-clock publish time (legacy / cold jitter).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn build_display_frame(faces: Arc<EpochFaces>, now: Instant) -> Arc<DisplayFrame> {
-    let alpha = crate::epoch_mirror::epoch_interp_alpha(
-        crate::epoch_mirror::published_instant(faces.published_at_ns),
+    let alpha = crate::sync::epoch_mirror::epoch_interp_alpha(
+        crate::sync::epoch_mirror::published_instant(faces.published_at_ns),
         now,
     );
     build_display_frame_with_alpha(faces, alpha)
@@ -306,8 +306,8 @@ impl EpochViewState {
                 return a;
             }
         }
-        crate::epoch_mirror::epoch_interp_alpha(
-            crate::epoch_mirror::published_instant(faces.published_at_ns),
+        crate::sync::epoch_mirror::epoch_interp_alpha(
+            crate::sync::epoch_mirror::published_instant(faces.published_at_ns),
             now,
         )
     }
@@ -1140,8 +1140,8 @@ mod tests {
         {
             let mut mirror = state.mirror.lock().unwrap();
             let mut entities = HashMap::new();
-            entities.insert(10, crate::epoch_mirror::KinematicPose::default());
-            entities.insert(11, crate::epoch_mirror::KinematicPose::default());
+            entities.insert(10, crate::sync::epoch_mirror::KinematicPose::default());
+            entities.insert(11, crate::sync::epoch_mirror::KinematicPose::default());
             mirror.ingest_world(&state.snapshots, &entities);
         }
         sync_topology_flat_roots(&state);

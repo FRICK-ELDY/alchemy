@@ -15,19 +15,20 @@
 //! (when holder metadata is unavailable, falls back to authority-distance heuristic after grace).
 //!
 //! Pose / nlerp / [`ReconcileMode`] / Keep–Blend thresholds are owned by
-//! [`crate::pending_local_ops`] (x00e6); this module re-exports them for Grab callers.
+//! [`crate::sync::pending_local_ops`] (x00e6); this module re-exports them for Grab callers.
 
-pub use crate::pending_local_ops::ReconcileMode;
+pub use crate::sync::pending_local_ops::ReconcileMode;
 
-/// Grab-facing pose type — same layout/API as [`crate::pending_local_ops::PendingPose`].
-pub type PredictionPose = crate::pending_local_ops::PendingPose;
+/// Grab-facing pose type — same layout/API as [`crate::sync::pending_local_ops::PendingPose`].
+pub type PredictionPose = crate::sync::pending_local_ops::PendingPose;
 
 /// Default keep distance (meters) — held object stays with the hand.
-pub const DEFAULT_KEEP_THRESHOLD_M: f32 = crate::pending_local_ops::DEFAULT_KEEP_THRESHOLD_M;
+pub const DEFAULT_KEEP_THRESHOLD_M: f32 = crate::sync::pending_local_ops::DEFAULT_KEEP_THRESHOLD_M;
 /// Beyond this, snap instead of blend. Also the post-grace fallback accept radius.
-pub const DEFAULT_BLEND_THRESHOLD_M: f32 = crate::pending_local_ops::DEFAULT_BLEND_THRESHOLD_M;
+pub const DEFAULT_BLEND_THRESHOLD_M: f32 =
+    crate::sync::pending_local_ops::DEFAULT_BLEND_THRESHOLD_M;
 /// Blend factor toward authority when in [`ReconcileMode::Blend`].
-pub const DEFAULT_BLEND_ALPHA: f32 = crate::pending_local_ops::DEFAULT_BLEND_ALPHA;
+pub const DEFAULT_BLEND_ALPHA: f32 = crate::sync::pending_local_ops::DEFAULT_BLEND_ALPHA;
 /// Optimistic Applied Frame count before unconfirmed Grab is rejected.
 /// With `N`, frames `1..=N` stay accepted while waiting for host confirmation; reject is
 /// eligible from frame `N+1` (`held_auth_frames <= N` → optimistic).
@@ -40,7 +41,7 @@ pub const DEFAULT_STALE_ACK_MAX_FRAMES: u32 = 30;
 /// Reconcile local prediction with host authority.
 ///
 /// `authority_accepted == false` (Grab reject / authority NACK) maps to
-/// [`crate::pending_local_ops::ErrorSmoothing::reconcile`] with `teleport=true`
+/// [`crate::sync::pending_local_ops::ErrorSmoothing::reconcile`] with `teleport=true`
 /// (forced Snap). Grab hold path uses [`OwnedPrediction::reconcile_held_with_holder`]
 /// (Keep on large lag while accepted — separate semantics).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -52,7 +53,7 @@ pub fn reconcile_owned(
     blend_threshold_m: f32,
     blend_alpha: f32,
 ) -> (PredictionPose, ReconcileMode) {
-    crate::pending_local_ops::ErrorSmoothing {
+    crate::sync::pending_local_ops::ErrorSmoothing {
         keep_threshold_m,
         blend_threshold_m,
         blend_alpha,

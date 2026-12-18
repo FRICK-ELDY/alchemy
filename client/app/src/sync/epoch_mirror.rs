@@ -3,8 +3,8 @@
 //! Guarantees: after a verified Applied Frame, published Prev = previous Curr and
 //! Curr reflects kinematic TRS (`inv_mass=0`, no `DYNAMIC`); membership follows the
 //! full entity map; freelist row reuse is safe for GPU pack via generation/ABA gate
-//! in [`crate::epoch_view::pack_aligned_gpu_faces`].
-//! After ingest, [`crate::epoch_view::sync_topology_flat_roots`] refreshes Hierarchy
+//! in [`crate::sync::epoch_view::pack_aligned_gpu_faces`].
+//! After ingest, [`crate::sync::epoch_view::sync_topology_flat_roots`] refreshes Hierarchy
 //! topology (x0094; flat parents only). Near Applied Frame also advances MVCC
 //! [`PublishedPair`] + sim-tick jitter (x00aa; net `tick` stands in for `sim_tick`
 //! until Phase 3). Mid-band lod / AOI prune use [`ingest_applied_world_poses`] so
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use alchemy_shared_sim::{EpochSheet, NodeHandle, ReadinessMask, WorldTransformf64};
 
-use crate::epoch_view::EpochViewState;
+use crate::sync::epoch_view::EpochViewState;
 
 /// Wire `RenderFrame` publish period for SceneGpu α-lerp.
 ///
@@ -261,16 +261,16 @@ fn ingest_applied_world_inner(
         }
     }
 
-    crate::epoch_view::clear_hierarchy_collapsed_rows(epoch, &collapse_clear);
-    crate::epoch_view::sync_topology_flat_roots(epoch);
-    crate::epoch_view::scrub_hierarchy_collapsed(epoch);
-    crate::epoch_view::scrub_xray_row(epoch);
+    crate::sync::epoch_view::clear_hierarchy_collapsed_rows(epoch, &collapse_clear);
+    crate::sync::epoch_view::sync_topology_flat_roots(epoch);
+    crate::sync::epoch_view::scrub_hierarchy_collapsed(epoch);
+    crate::sync::epoch_view::scrub_xray_row(epoch);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::epoch_view::{aligned_row_ids, pack_aligned_gpu_faces};
+    use crate::sync::epoch_view::{aligned_row_ids, pack_aligned_gpu_faces};
     use alchemy_shared_sim::ReadinessMask;
 
     fn pose_at(x: f32) -> KinematicPose {

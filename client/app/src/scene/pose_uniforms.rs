@@ -264,7 +264,7 @@ impl Default for EntityPose {
 pub(super) fn inherit_grab_prediction_under_parent(
     child_wire: EntityPose,
     parent_wire: EntityPose,
-    parent_pred: crate::owned_prediction::PredictionPose,
+    parent_pred: crate::sync::owned_prediction::PredictionPose,
 ) -> EntityPose {
     let parent_q = parent_wire.rotation();
     let parent_s = parent_wire.scale();
@@ -561,7 +561,7 @@ impl Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             color: srgb_rgba_to_linear(color),
             scale_mul: [1.0, 1.0, 1.0],
-            pack_index: crate::epoch_view::PACK_INDEX_MODEL_OVERRIDE,
+            pack_index: crate::sync::epoch_view::PACK_INDEX_MODEL_OVERRIDE,
             extra_rot: Self::identity_rot(),
             model_override: model.to_cols_array_2d(),
             opacity: Self::OPAQUE,

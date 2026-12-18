@@ -23,8 +23,8 @@ use zenoh::Wait;
 
 use super::liveliness::declare_room_alive;
 use super::wire::{client_time_ms, seal_zenoh_payload};
-use crate::intent_session;
 use crate::scene::SharedState;
+use crate::sync::intent_session;
 
 /// Match net frame rate so Grab hold aim stays smooth enough (x0011).
 const INPUT_HZ: u64 = 30;

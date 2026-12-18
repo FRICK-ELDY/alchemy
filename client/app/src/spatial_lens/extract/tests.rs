@@ -5,7 +5,6 @@ use super::inspector_fields::*;
 use super::layout::*;
 use super::state::*;
 use super::*;
-use crate::epoch_view::{sync_topology_flat_roots, EpochViewState};
 use crate::lighting::FrameLightsPacker;
 use crate::scene::{CameraLook, EntityPose};
 use crate::spatial_lens::binding::{
@@ -14,6 +13,7 @@ use crate::spatial_lens::binding::{
 };
 use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft, NODE_PROP_NAME};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim, UiPrimKind};
+use crate::sync::epoch_view::{sync_topology_flat_roots, EpochViewState};
 use alchemy_client_core::pending_edits::PendingEditOverlay;
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};

@@ -23,7 +23,7 @@ use super::super::frame_view::{
     FrameViewPair, HierarchyTreeRow, InspectorDraft, NODE_PROP_ACTIVE, NODE_PROP_NAME,
 };
 use super::super::lod::update_panel_lod;
-use crate::epoch_view::EpochViewState;
+use crate::sync::epoch_view::EpochViewState;
 use crate::system_ui::paint::{AdaptedLayout, GpuPrimSpan};
 use alchemy_client_core::pending_edits::PendingEditOverlay;
 

@@ -214,7 +214,7 @@ impl App {
                     let local = desktop_grab_local_offset(eye, look, display);
                     let rot =
                         sanitize_desktop_grab_rot([display.qx, display.qy, display.qz, display.qw]);
-                    let pred = crate::owned_prediction::PredictionPose::xyz_quat(
+                    let pred = crate::sync::owned_prediction::PredictionPose::xyz_quat(
                         display.x, display.y, display.z, rot[0], rot[1], rot[2], rot[3],
                     );
                     // Only mirror Desktop held state when prediction begin succeeds
@@ -375,7 +375,7 @@ impl App {
         // x00ab: predict only (look-mapped aim). Reconcile runs on Applied Frame.
         let predicted_held = held_world_aim.map(|(held, aim)| {
             let rot = held.world_rot;
-            crate::owned_prediction::PredictionPose::xyz_quat(
+            crate::sync::owned_prediction::PredictionPose::xyz_quat(
                 aim[0], aim[1], aim[2], rot[0], rot[1], rot[2], rot[3],
             )
         });

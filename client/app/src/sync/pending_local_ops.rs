@@ -5,12 +5,12 @@
 //! never mutates Published / [`EpochSnapshotPair`] Arcs (no stored refs to sheets;
 //! reconcile takes poses by value).
 //! Non-guarantees: host authority loop changes; laser / physical-button live paths;
-//! replacing Grab [`crate::owned_prediction`]; rotation-only error metric
+//! replacing Grab [`crate::sync::owned_prediction`]; rotation-only error metric
 //! (translation distance only — same as owned_prediction).
 //! Arena `TELEPORT_THIS_TICK` → Epoch GPU snap is x00eb (this module still snaps
 //! pending entries on `teleport=true` reconcile).
 //! Grab / edit live path mirrors via [`crate::scene::SharedState`] (x00f1 F0-4);
-//! does not replace Grab-specific reject grace on [`crate::owned_prediction`].
+//! does not replace Grab-specific reject grace on [`crate::sync::owned_prediction`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +37,7 @@ pub enum PendingKind {
 }
 
 /// Default keep distance (meters). Canonical source; Grab path re-exports via
-/// [`crate::owned_prediction`].
+/// [`crate::sync::owned_prediction`].
 pub const DEFAULT_KEEP_THRESHOLD_M: f32 = 0.05;
 /// Beyond this, snap instead of blend.
 pub const DEFAULT_BLEND_THRESHOLD_M: f32 = 0.35;

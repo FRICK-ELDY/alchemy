@@ -22,31 +22,24 @@ mod asset_decode_budget;
 mod bus;
 mod clipboard;
 mod context_radial;
-mod epoch_mirror;
-mod epoch_view;
 mod friend_refresh;
 mod host_supervisor;
 mod ime_candidates;
-mod intent_session;
 mod inventory;
 mod lighting;
 mod material;
 mod mesh;
 mod metrics;
-mod mvcc_mirror;
 mod nameplate;
-mod owned_prediction;
-mod pending_local_ops;
 mod personal_space;
 mod place_read;
 mod prefs;
 mod render_wgpu;
 mod room;
 mod scene;
-mod sim_jitter;
-mod soft_lease_hint;
 mod spatial_lens;
 mod surface;
+mod sync;
 mod system_ui;
 mod turn;
 mod virtual_keyboard;
@@ -238,7 +231,7 @@ fn main() -> Result<()> {
         pending_save_op_id: Mutex::new(None),
         room_save_status: Mutex::new(None),
         inventory_spawn_batch: Mutex::new(scene::InventorySpawnBatch::default()),
-        soft_lease_hints: Mutex::new(crate::soft_lease_hint::SoftLeaseHintTable::default()),
+        soft_lease_hints: Mutex::new(crate::sync::soft_lease_hint::SoftLeaseHintTable::default()),
         last_world_seal: Mutex::new(None),
         presence_gen_rev: Mutex::new(None),
         liveliness: Mutex::new(None),
@@ -273,12 +266,12 @@ fn main() -> Result<()> {
         presence_peer_sessions: Mutex::new(std::collections::HashMap::new()),
         presence_peer_entities: Mutex::new(std::collections::HashMap::new()),
         voice: crate::voice::control::VoiceRuntime::default(),
-        epoch: crate::epoch_view::EpochViewState::new(),
-        owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
+        epoch: crate::sync::epoch_view::EpochViewState::new(),
+        owned_prediction: Mutex::new(crate::sync::owned_prediction::OwnedPrediction::new()),
         has_held_grab: AtomicBool::new(false),
         scale_mode: AtomicBool::new(false),
         user_scale_uniform: Mutex::new(1.0),
-        pending_local: crate::pending_local_ops::PendingLocalGate::new(),
+        pending_local: crate::sync::pending_local_ops::PendingLocalGate::new(),
         scene_store: alchemy_shared_sim::SceneStoreSnapshot::default(),
         pending_edits: Mutex::new(
             alchemy_client_core::pending_edits::PendingEditOverlay::default(),

@@ -17,8 +17,8 @@ use super::super::glass::{
     SHELL_BORDER, SHELL_FILL, TEXT,
 };
 use super::super::msdf::{measure_ascii_width, MSDF_ADVANCE_SCALE};
-use crate::epoch_view::EpochViewState;
 use crate::scene::{CameraLook, EntityPose};
+use crate::sync::epoch_view::EpochViewState;
 use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder, LabelText};
 use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
 use alchemy_client_core::pending_edits::PendingEditOverlay;
@@ -62,7 +62,7 @@ pub fn row_id_for_entity(epoch: &EpochViewState, entity_id: u32) -> Option<u32> 
 /// Clear Lens selection when the selected entity is no longer live in `frame.scene` (S7).
 ///
 /// Returns `entity_id` of a dropped Inspector scrub so the caller can clear
-/// [`crate::pending_local_ops::PendingLocalGate`].
+/// [`crate::sync::pending_local_ops::PendingLocalGate`].
 pub fn scrub_selected_entity(state: &mut SpatialLensState, frame: &FrameViewPair) -> Option<u32> {
     if let Some(eid) = state.selected_entity_id {
         if !frame.scene.is_live(eid) {
