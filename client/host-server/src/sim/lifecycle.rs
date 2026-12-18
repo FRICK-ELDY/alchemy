@@ -41,6 +41,7 @@ impl PhysicsWorld {
                 linear_damping: self.world.curr.linear_damping[idx],
                 is_sphere,
                 component_projected: self.component_projected_boxes.contains(&entity_id),
+                rigid_body_driven: self.rigid_body_rows.contains(&handle.row_id),
             }
         } else if self.empty_nodes.contains(&entity_id) {
             TrashedBodyKind::Empty
@@ -105,6 +106,7 @@ impl PhysicsWorld {
                 linear_damping,
                 is_sphere,
                 component_projected,
+                rigid_body_driven,
             } => {
                 let h = self.world.curr.alloc_row();
                 let restored_inv_mass = if dynamic && inv_mass.is_finite() && inv_mass > 0.0 {
@@ -139,6 +141,9 @@ impl PhysicsWorld {
                 self.boxes.half_extents.push(half_extent);
                 if component_projected {
                     self.component_projected_boxes.insert(entity_id);
+                }
+                if rigid_body_driven {
+                    self.rigid_body_rows.insert(h.row_id);
                 }
                 h
             }
@@ -464,6 +469,7 @@ impl PhysicsWorld {
                 self.entity_rows.insert(entity_id, handle);
                 return false;
             }
+            self.rigid_body_rows.remove(&handle.row_id);
             self.meshes.remove(pos);
             self.component_authored_entities.remove(&entity_id);
             self.colors.remove(&entity_id);
@@ -482,6 +488,7 @@ impl PhysicsWorld {
                 self.entity_rows.insert(entity_id, handle);
                 return false;
             }
+            self.rigid_body_rows.remove(&handle.row_id);
             // Detach any active grab referencing this box and shift higher indices down.
             for slot in 0..self.slot_count {
                 if let Some(g) = self.grabs[slot] {
@@ -512,6 +519,7 @@ impl PhysicsWorld {
         // S13: also allow despawning empty transform nodes.
         if self.empty_nodes.remove(&entity_id) {
             if let Some(handle) = self.entity_rows.remove(&entity_id) {
+                self.rigid_body_rows.remove(&handle.row_id);
                 let _ = self.world.curr.tombstone(handle);
             }
             self.component_authored_entities.remove(&entity_id);
@@ -700,6 +708,13 @@ impl PhysicsWorld {
                 if self.component_projected_boxes.contains(&old_id) {
                     self.component_projected_boxes.insert(new_id);
                 }
+                if self
+                    .entity_rows
+                    .get(&old_id)
+                    .is_some_and(|old_h| self.rigid_body_rows.contains(&old_h.row_id))
+                {
+                    self.rigid_body_rows.insert(h.row_id);
+                }
                 h
             } else {
                 let h = self.world.curr.alloc_row();
@@ -780,6 +795,7 @@ impl PhysicsWorld {
             self.component_projected_boxes.remove(&new_id);
             self.component_authored_entities.remove(&new_id);
             if let Some(handle) = self.entity_rows.remove(&new_id) {
+                self.rigid_body_rows.remove(&handle.row_id);
                 let _ = self.world.curr.tombstone(handle);
             }
             self.colors.remove(&new_id);

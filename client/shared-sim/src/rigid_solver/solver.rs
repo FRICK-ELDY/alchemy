@@ -2,7 +2,7 @@
 //!
 //! Guarantees: object-safe [`RigidSolver`] step hook; [`NoopRigidSolver`];
 //! single-source [`COMP_RIGID_BODY`] bit re-exported from [`crate::sim_arena::COMP_RIGID_BODY`].
-//! Non-guarantees: live host Step 2 solver wiring or any live solver body.
+//! Non-guarantees: Phase B AVBD solver replacement.
 
 #![forbid(unsafe_code)]
 
@@ -35,8 +35,8 @@ impl RigidSolver for NoopRigidSolver {
 /// Canonical Ring 2 **Step 2** call-site entry (named hook for host wiring).
 ///
 /// Forwards to [`RigidSolver::step`]. Prefer this over calling `step` directly
-/// from the tick loop so the Step 2 seam stays searchable. Host / client tick
-/// does **not** call this yet (x00e9 boundary only).
+/// from the tick loop so the Step 2 seam stays searchable. `host-server` calls
+/// this entry with `RapierRigidSolver` for `RigidBody` rows (s-790 Phase A).
 #[inline]
 pub fn step2_rigid<S: RigidSolver + ?Sized>(solver: &mut S, dt: f64) {
     solver.step(dt);

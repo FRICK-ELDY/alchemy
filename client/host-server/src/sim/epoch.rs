@@ -379,6 +379,9 @@ impl PhysicsWorld {
         let mut host = Self {
             world,
             topo,
+            rigid_solver: alchemy_shared_sim::rigid_solver::RapierRigidSolver::new(),
+            rigid_body_rows: HashSet::new(),
+            paused_rigid_scratch: Vec::new(),
             frame_bridge: FrameBridge::default(),
             snapshots,
             entity_rows,
@@ -1311,6 +1314,22 @@ impl PhysicsWorld {
             self.tick_start_scratch
                 .clone_columns_from(&self.world.curr, grows);
         }
+        // s-790: temporarily mask DYNAMIC and inv_mass on non-grabbed RigidBody rows so
+        // both EpochXpbd and MvccXpbd skip double-integration and spurious dirty bits.
+        self.paused_rigid_scratch.clear();
+        for &row in &self.rigid_body_rows {
+            let idx = row as usize;
+            if idx < self.world.curr.readiness.len() && idx < self.world.curr.world_transforms.len()
+            {
+                let m = self.world.curr.readiness[idx];
+                if m.contains(ReadinessMask::DYNAMIC) && !m.contains(ReadinessMask::GRABBED) {
+                    let saved_inv_mass = self.world.curr.world_transforms[idx].inv_mass;
+                    self.world.curr.readiness[idx] = m.without_bits(ReadinessMask::DYNAMIC);
+                    self.world.curr.world_transforms[idx].inv_mass = 0.0;
+                    self.paused_rigid_scratch.push((row, saved_inv_mass));
+                }
+            }
+        }
         match self.backend {
             SimBackendKind::EpochXpbd => {
                 // Host barrier: restore Verlet prev from frame_delta (epoch path only).
@@ -1333,17 +1352,41 @@ impl PhysicsWorld {
                 self.grab_targets_scratch = grabs;
             }
         }
+        for &(row, saved_inv_mass) in &self.paused_rigid_scratch {
+            let idx = row as usize;
+            if idx < self.world.curr.readiness.len() && idx < self.world.curr.world_transforms.len()
+            {
+                self.world.curr.readiness[idx] =
+                    self.world.curr.readiness[idx].with_bits(ReadinessMask::DYNAMIC);
+                self.world.curr.world_transforms[idx].inv_mass = saved_inv_mass;
+            }
+        }
+        // s-790 Phase A: Ring 2 Step 2 rigid-body solver (Rapier bridge behind RigidSolver).
+        let g = self.world.gravity;
+        self.rigid_solver
+            .set_gravity([g[0] as f32, g[1] as f32, g[2] as f32]);
+        self.rigid_solver.sync_from_sheet(
+            &self.tick_start_scratch,
+            &self.world.curr,
+            &self.rigid_body_rows,
+            dt,
+        );
+        alchemy_shared_sim::rigid_solver::step2_rigid(&mut self.rigid_solver, dt);
+        self.rigid_solver.write_back_to_sheet(&mut self.world.curr);
         self.resolve_ground_plane();
         self.sanitize_non_finite_dynamics();
         // Re-run sleep against tick-start pose (step's update_sleeping saw Verlet prev).
         self.copy_positions_into_prev_from_tick_start();
         xpbd::update_sleeping(&mut self.world);
+        self.rigid_solver
+            .sync_sleeping_to_sheet(&mut self.world.curr);
         // x00f2: Inspector POS Commit after XPBD so the scrub value is not gravity-eaten.
         self.apply_pending_inspector_pos();
         // x00ef Step 3: depth-ordered ancestor finalize + dirty invert + compose.
         // frame_delta is written **after** so airborne parent-follow is included;
         // grounded rows still get full delta = 0 (#404 resting contact).
         self.step3_hierarchy_resolve();
+        self.sync_rigid_body_rows_to_mvcc_page();
         self.write_frame_deltas_from_tick_start();
         // x00f0 Step 1: enabled 0→1 (after delta write so zero sticks; TELEPORT after Carry-Over).
         self.enabled_rising_scratch.clear();
@@ -1574,6 +1617,10 @@ impl PhysicsWorld {
         self.active_row_scratch
             .extend(self.world.curr.iter_active_rows());
         for &row in &self.active_row_scratch {
+            // s-790: RigidBody rows use Rapier's static ground collider (rotation-aware OBB).
+            if self.rigid_body_rows.contains(&row) {
+                continue;
+            }
             let idx = row as usize;
             let mask = self.world.curr.readiness[idx];
             if !mask.is_ready(ReadinessMask::DYNAMIC) || mask.contains(ReadinessMask::GRABBED) {

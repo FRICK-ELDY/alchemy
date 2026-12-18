@@ -74,3 +74,5 @@ ash = "0.38"
 cpal = "0.18"
 # Human-approved (2026-12-06): MIT/Apache-2.0; libopus FFI via opusic-sys (BSD-3-Clause, bundled build needs cmake + C toolchain). Use only from client/audio-io (x0150).
 opus = "0.4"
+# Human-approved (2026-12-18): Apache-2.0; Phase A bridge rigid-body solver behind alchemy-shared-sim::rigid_solver (s-790).
+rapier3d = { version = "0.22", default-features = false, features = ["dim3", "f32", "simd-stable"] }

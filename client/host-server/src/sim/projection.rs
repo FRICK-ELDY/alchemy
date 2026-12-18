@@ -341,6 +341,11 @@ impl PhysicsWorld {
         self.world.curr.world_transforms[row].inv_mass = want_inv_mass;
         self.world.curr.gravity_scale[row] = want_gs;
         self.world.curr.linear_damping[row] = want_ld;
+        if want_dynamic {
+            self.rigid_body_rows.insert(row as u32);
+        } else {
+            self.rigid_body_rows.remove(&(row as u32));
+        }
         if !want_dynamic && was_dynamic {
             self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
         }
@@ -362,6 +367,7 @@ impl PhysicsWorld {
         }
         if let Some(&handle) = self.entity_rows.get(&eid) {
             let row = handle.row_id as usize;
+            self.rigid_body_rows.remove(&handle.row_id);
             if row < self.world.curr.len() {
                 let want_inv_mass: f64 = if legacy_can_grab { 1.0 } else { 0.0 };
                 let cur_mask = self.world.curr.readiness[row];
@@ -436,6 +442,7 @@ impl PhysicsWorld {
         }
         if let Some(&handle) = self.entity_rows.get(&entity_id) {
             let row = handle.row_id as usize;
+            self.rigid_body_rows.remove(&handle.row_id);
             if row < self.world.curr.len() {
                 self.world.curr.colliders[row] = ColliderShape::default();
                 self.world.curr.readiness[row] =
