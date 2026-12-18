@@ -62,6 +62,9 @@ pub struct HotPhysicsPage {
     /// Valid held values: `0..USER_ROOT_SLOTS_MAX`. Q7: smaller slot wins + lease.
     holder_slot: [u8; ENTITIES_PER_PAGE],
     holder_since_tick: [u32; ENTITIES_PER_PAGE],
+    /// Per-entity gravity multiplier (CPU-only; `GpuTransferableSoA` layout stays shader-locked · s-789).
+    /// Default `1.0`; linear damping reuses `soa.damping`.
+    pub gravity_scale: [f32; ENTITIES_PER_PAGE],
 }
 
 impl HotPhysicsPage {
@@ -78,6 +81,8 @@ impl HotPhysicsPage {
             sleeping_mask: [0; BITMASK_WORDS],
             holder_slot: [NO_HOLDER; ENTITIES_PER_PAGE],
             holder_since_tick: [0; ENTITIES_PER_PAGE],
+            gravity_scale: [crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+                ENTITIES_PER_PAGE],
         }
     }
 
@@ -251,7 +256,8 @@ impl HotPhysicsPage {
         self.soa.inv_inertia_x[local_idx] = 0.0;
         self.soa.inv_inertia_y[local_idx] = 0.0;
         self.soa.inv_inertia_z[local_idx] = 0.0;
-        self.soa.damping[local_idx] = 0.0;
+        self.soa.damping[local_idx] = crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
+        self.gravity_scale[local_idx] = crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
         self.soa.rot_x[local_idx] = 0.0;
         self.soa.rot_y[local_idx] = 0.0;
         self.soa.rot_z[local_idx] = 0.0;

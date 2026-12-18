@@ -331,12 +331,15 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a `RigidBody` component property (band `1700..=1799` · s-787).
+/// True when `field_id` is a `RigidBody` component property (band `1700..=1799` · s-787 / s-789).
 #[inline]
 pub fn is_rigid_body_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
-        edit_field_id::RIGID_BODY_MOTION_TYPE | edit_field_id::RIGID_BODY_MASS
+        edit_field_id::RIGID_BODY_MOTION_TYPE
+            | edit_field_id::RIGID_BODY_MASS
+            | edit_field_id::RIGID_BODY_GRAVITY_SCALE
+            | edit_field_id::RIGID_BODY_LINEAR_DAMPING
     )
 }
 
@@ -630,10 +633,12 @@ mod tests {
             assert!(is_ui_field_id(id));
         }
 
-        // RigidBody component band (`k=17` → `1700..=1799`; s-787).
+        // RigidBody component band (`k=17` → `1700..=1799`; s-787 / s-789).
         let rigid_body_fields = [
             (17u16, edit_field_id::RIGID_BODY_MOTION_TYPE),
             (17u16, edit_field_id::RIGID_BODY_MASS),
+            (17u16, edit_field_id::RIGID_BODY_GRAVITY_SCALE),
+            (17u16, edit_field_id::RIGID_BODY_LINEAR_DAMPING),
         ];
         for (kind_disc, id) in rigid_body_fields {
             assert!(!edit_field_id::is_legacy_frozen(id));

@@ -1137,4 +1137,183 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn s789_set_component_field_f32_rigid_body_band_and_fail_closed() {
+        let mut store = SceneStore::new();
+        let _ = store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(1, 1),
+            node: 10,
+            parent: None,
+        });
+        // Target RigidBody (component_id = 700), Material (701), Light (702).
+        for (cid, kind) in [
+            (700, ComponentKind::RigidBody),
+            (701, ComponentKind::Material),
+            (702, ComponentKind::Light),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 1),
+                owner: 10,
+                component_id: cid,
+                kind,
+            });
+        }
+
+        let mut add_driver =
+            |store: &mut SceneStore, cid: u64, target_cid: u64, val_a: f32, field_b: f32| {
+                let _ = store.apply_sparse(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(3, 1),
+                    owner: 10,
+                    component_id: cid,
+                    kind: ComponentKind::Logic,
+                });
+                for (k, v) in [
+                    (
+                        edit_field_id::LOGIC_KIND,
+                        PropValue::U32(LogicNodeKind::Driver as u32),
+                    ),
+                    (edit_field_id::LOGIC_VALUE_A, PropValue::F32(val_a)),
+                    (
+                        edit_field_id::LOGIC_TARGET_COMPONENT,
+                        PropValue::ComponentRef(target_cid),
+                    ),
+                    (
+                        edit_field_id::LOGIC_TARGET_OP,
+                        PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+                    ),
+                    (edit_field_id::LOGIC_VALUE_B, PropValue::F32(field_b)),
+                ] {
+                    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                        ts: OpTimestamp::new(4, 1),
+                        component_id: cid,
+                        prop_key: k,
+                        value: v,
+                    });
+                }
+            };
+
+        // Valid: RigidBody GravityScale (1702) = -1.5, LinearDamping (1703) = 0.6,
+        // and regression check on Material Roughness (12) = 0.35.
+        add_driver(
+            &mut store,
+            800,
+            700,
+            -1.5,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE as f32,
+        );
+        add_driver(
+            &mut store,
+            801,
+            700,
+            0.6,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING as f32,
+        );
+        add_driver(
+            &mut store,
+            802,
+            701,
+            0.35,
+            edit_field_id::MATERIAL_ROUGHNESS as f32,
+        );
+
+        // Fail-closed rejects:
+        // 803: U32Enum field (RIGID_BODY_MOTION_TYPE = 1700)
+        add_driver(
+            &mut store,
+            803,
+            700,
+            1.0,
+            edit_field_id::RIGID_BODY_MOTION_TYPE as f32,
+        );
+        // 804: unknown protocol field_id (1799)
+        add_driver(&mut store, 804, 700, 0.5, 1799.0);
+        // 805: non-integer field_id (1702.5)
+        add_driver(
+            &mut store,
+            805,
+            700,
+            0.5,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE as f32 + 0.5,
+        );
+        // 806: out-of-range GravityScale (11.0 > 10.0)
+        add_driver(
+            &mut store,
+            806,
+            700,
+            11.0,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE as f32,
+        );
+        // 807: out-of-range LinearDamping (1.5 > 1.0)
+        add_driver(
+            &mut store,
+            807,
+            700,
+            1.5,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING as f32,
+        );
+        // 808: SetLightIntensity with value_b = 5000.0 must clamp to LOGIC_SCALAR_MAX (1000.0)
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(3, 1),
+            owner: 10,
+            component_id: 808,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(1.0)),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(702),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetLightIntensity as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_B, PropValue::F32(5000.0)),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(4, 1),
+                component_id: 808,
+                prop_key: k,
+                value: v,
+            });
+        }
+
+        // Canonical DSL roundtrip preserves 1702 / 1703 field IDs in value_b.
+        let graph = LogicGraph::from_scene_store(&store);
+        let dsl = graph.to_dsl_text();
+        assert!(dsl.contains("b=1702.0000"), "DSL must preserve 1702: {dsl}");
+        assert!(dsl.contains("b=1703.0000"), "DSL must preserve 1703: {dsl}");
+        let parsed = parse_dsl_text(&dsl).expect("DSL roundtrip for 1702/1703 must succeed");
+        assert_eq!(parsed.len(), graph.nodes.len());
+
+        let mut kernel = DualAstKernel::new();
+        let effects = kernel.step(&store, 1.0 / 60.0);
+        // Expected: 800 (GravityScale=-1.5), 801 (LinearDamping=0.6), 802 (Roughness=0.35), 808 (Light clamped=1000.0).
+        assert_eq!(effects.len(), 4, "unexpected effects: {effects:?}");
+        assert!(effects.contains(&LogicEffect::SetComponentProp {
+            component_id: 700,
+            field_id: edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            value: PropValue::F32(-1.5),
+        }));
+        assert!(effects.contains(&LogicEffect::SetComponentProp {
+            component_id: 700,
+            field_id: edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            value: PropValue::F32(0.6),
+        }));
+        assert!(effects.contains(&LogicEffect::SetComponentProp {
+            component_id: 701,
+            field_id: edit_field_id::MATERIAL_ROUGHNESS,
+            value: PropValue::F32(0.35),
+        }));
+        assert!(effects.contains(&LogicEffect::SetComponentProp {
+            component_id: 702,
+            field_id: edit_field_id::LIGHT_COLOR_RGBA,
+            value: PropValue::F32x4([1.0, 1.0, 1.0, 1000.0]),
+        }));
+    }
 }

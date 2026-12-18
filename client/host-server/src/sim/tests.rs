@@ -4335,6 +4335,8 @@ fn s788_motion_type_mass_enable_detach_undo_duplicate_and_handover_roundtrip() {
         Some(alchemy_shared_sim::RigidBodyView {
             motion_type: RigidBodyMotionType::Dynamic,
             mass: 2.0,
+            gravity_scale: 1.0,
+            linear_damping: 0.0,
         })
     );
     assert_eq!(
@@ -4644,4 +4646,224 @@ fn s788_create_box_macro_hierarchy_stays_airborne_without_rigid_body() {
         world.world.curr.world_transforms[row_box].position[1] < placed_y - 0.1,
         "Create Box must fall once RigidBody is attached"
     );
+}
+
+/// s-789: `RigidBody` `GravityScale` (zero-G, upward wake-from-sleep) and `LinearDamping`
+/// operate identically across `EpochXpbd` and `MvccXpbd` with `hot_grows == 0`, and persist
+/// through Trash/Restore, Duplicate, and Handover (`Planned` + `CrashPoseOnly`).
+#[test]
+fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
+    use crate::edit::LiveEditLedger;
+    use crate::sim::resume::SimStateImportKind;
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ComponentKind, PropValue, RigidBodyMotionType, RigidBodyView, RoomSnapshot,
+    };
+
+    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+        let entries = vec![
+            SceneEntry {
+                entity_id: USER_ROOT_ENTITY_FIRST,
+                x: 0.0,
+                y: 1.6,
+                z: 6.0,
+                ..Default::default()
+            },
+            // Box 10: zero-G test
+            SceneEntry {
+                entity_id: 10,
+                x: 0.0,
+                y: 4.0,
+                z: 0.0,
+                half_extent: 0.25,
+                a: 1.0,
+                ..Default::default()
+            },
+            // Box 11: rests on ground, sleeps, then flips to GravityScale = -1.5 and rises
+            SceneEntry {
+                entity_id: 11,
+                x: 4.0,
+                y: 0.25,
+                z: 0.0,
+                half_extent: 0.25,
+                a: 1.0,
+                ..Default::default()
+            },
+            // Box 12 (undamped) vs Box 13 (damped = 0.9), both zero-G with identical +X impulse
+            SceneEntry {
+                entity_id: 12,
+                x: -4.0,
+                y: 4.0,
+                z: 0.0,
+                half_extent: 0.25,
+                a: 1.0,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 13,
+                x: -4.0,
+                y: 8.0,
+                z: 0.0,
+                half_extent: 0.25,
+                a: 1.0,
+                ..Default::default()
+            },
+        ];
+
+        let mut world = PhysicsWorld::from_scene_entries_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+            backend,
+        );
+        let mut led = LiveEditLedger::new();
+        for e in &entries {
+            assert!(led.note_spawn_entry(e));
+        }
+
+        // Attach RigidBody to boxes 10, 11, 12, 13.
+        for (eid, cid, gs, ld) in [
+            (10u32, 7010u64, 0.0_f32, 0.0_f32),
+            (11, 7011, 1.0, 0.0),
+            (12, 7012, 0.0, 0.0),
+            (13, 7013, 0.0, 0.9),
+        ] {
+            assert!(led
+                .apply_attach_component(eid, cid, ComponentKind::RigidBody)
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    cid,
+                    edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+                    PropValue::F32(gs),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    cid,
+                    edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+                    PropValue::F32(ld),
+                )
+                .is_success());
+        }
+        world.sync_procedural_box_projection(led.store());
+        assert_eq!(world.row_dynamics_params_for_test(10), Some((0.0, 0.0)));
+        assert_eq!(world.row_dynamics_params_for_test(11), Some((1.0, 0.0)));
+        assert_eq!(world.row_dynamics_params_for_test(13), Some((0.0, 0.9)));
+
+        // Seed identical initial horizontal Verlet delta on boxes 12 and 13.
+        let row10 = world.entity_rows[&10].row_id as usize;
+        let row11 = world.entity_rows[&11].row_id as usize;
+        let row12 = world.entity_rows[&12].row_id as usize;
+        let row13 = world.entity_rows[&13].row_id as usize;
+        world.world.curr.world_transforms[row12].frame_delta_xyz = [0.1, 0.0, 0.0];
+        world.world.curr.world_transforms[row13].frame_delta_xyz = [0.1, 0.0, 0.0];
+
+        // Warmup tick + 40 steady ticks (0 hot grows after warmup).
+        let _ = world.step_dt(DEFAULT_DT as f32);
+        for _ in 0..40 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+            assert_eq!(
+                world.last_tick_hot_grows_for_test(),
+                0,
+                "{backend:?}: steady tick must incur 0 hot grows"
+            );
+        }
+
+        // Box 10 stayed at y=4.0 under zero-G.
+        let y10 = world.world.curr.world_transforms[row10].position[1];
+        assert!(
+            (y10 - 4.0).abs() < 1e-4,
+            "{backend:?}: zero-G box 10 must stay at y=4.0, got {y10}"
+        );
+        // Box 13 traveled strictly less than undamped Box 12.
+        let dx12 = world.world.curr.world_transforms[row12].position[0] - (-4.0);
+        let dx13 = world.world.curr.world_transforms[row13].position[0] - (-4.0);
+        assert!(
+            dx13 > 0.0 && dx13 < dx12 * 0.85,
+            "{backend:?}: damped box 13 ({dx13}) must drift less than undamped box 12 ({dx12})"
+        );
+
+        // Force Box 11 into SLEEPING on the floor, then flip GravityScale = -1.5:
+        // projection must wake it and next ticks must lift it above ground.
+        world.world.curr.readiness[row11] =
+            world.world.curr.readiness[row11].with_bits(ReadinessMask::SLEEPING);
+        assert!(led
+            .apply_set_component_field(
+                7011,
+                edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+                PropValue::F32(-1.5),
+            )
+            .is_success());
+        world.sync_procedural_box_projection(led.store());
+        assert!(
+            !world.world.curr.readiness[row11].contains(ReadinessMask::SLEEPING),
+            "{backend:?}: editing GravityScale must wake a sleeping Dynamic body"
+        );
+        for _ in 0..30 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let y11 = world.world.curr.world_transforms[row11].position[1];
+        assert!(
+            y11 > 0.5,
+            "{backend:?}: box 11 with GravityScale=-1.5 must rise off ground, got {y11}"
+        );
+
+        // Trash -> Restore preserves gravity_scale & linear_damping.
+        assert!(world.despawn_entity_to_trash(13));
+        assert!(world.restore_trashed_entity(13, 0).is_ok());
+        assert_eq!(world.row_dynamics_params_for_test(13), Some((0.0, 0.9)));
+
+        // Duplicate preserves gravity_scale & linear_damping.
+        let dup_plan = led.prepare_duplicate_subtree(13, 0).expect("dup plan");
+        let dup_id = dup_plan.remap.root_entity_id;
+        assert!(world
+            .spawn_duplicate_subtree(&dup_plan, [0.0, 0.0, -2.0])
+            .is_ok());
+        assert_eq!(
+            world.row_dynamics_params_for_test(dup_id),
+            Some((0.0, 0.9)),
+            "{backend:?}: duplicated box must keep gravity_scale/linear_damping"
+        );
+
+        // Handover (Planned + CrashPoseOnly) restores gravity_scale & linear_damping from scene_snapshot.
+        let snap = RoomSnapshot::from_scene_store(led.store(), 1, 1, [0u8; 32]);
+        let snap_proto = snap.to_proto();
+        let late_store = RoomSnapshot::from_proto(&snap_proto).to_scene_store();
+        assert_eq!(
+            alchemy_shared_sim::entity_rigid_body_view(&late_store, 11),
+            Some(RigidBodyView {
+                motion_type: RigidBodyMotionType::Dynamic,
+                mass: 1.0,
+                gravity_scale: -1.5,
+                linear_damping: 0.0,
+            })
+        );
+        let mut exported = world.export_sim_state("r-s789", 1, 1, 100, 50);
+        exported.scene_snapshot = Some(snap_proto);
+        for import_kind in [
+            SimStateImportKind::Planned,
+            SimStateImportKind::CrashPoseOnly,
+        ] {
+            let resumed = PhysicsWorld::from_sim_state_with_backend(
+                &entries,
+                LocoMode::Noclip,
+                DEFAULT_MOVE_SPEED,
+                backend,
+                &exported,
+                import_kind,
+            )
+            .expect("handover resume");
+            assert_eq!(
+                resumed.row_dynamics_params_for_test(11),
+                Some((-1.5, 0.0)),
+                "{backend:?}/{import_kind:?}: box 11 gravity_scale must restore"
+            );
+            assert_eq!(
+                resumed.row_dynamics_params_for_test(13),
+                Some((0.0, 0.9)),
+                "{backend:?}/{import_kind:?}: box 13 linear_damping must restore"
+            );
+        }
+    }
 }

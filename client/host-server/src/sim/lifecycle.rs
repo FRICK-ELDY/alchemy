@@ -37,6 +37,8 @@ impl PhysicsWorld {
                 grabbable: self.boxes.grabbable[pos],
                 dynamic,
                 inv_mass: xf.inv_mass,
+                gravity_scale: self.world.curr.gravity_scale[idx],
+                linear_damping: self.world.curr.linear_damping[idx],
                 is_sphere,
                 component_projected: self.component_projected_boxes.contains(&entity_id),
             }
@@ -99,6 +101,8 @@ impl PhysicsWorld {
                 grabbable,
                 dynamic,
                 inv_mass,
+                gravity_scale,
+                linear_damping,
                 is_sphere,
                 component_projected,
             } => {
@@ -110,6 +114,10 @@ impl PhysicsWorld {
                 };
                 let xf = xf_at(backup.pos, backup.rot, backup.scale, restored_inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
+                let _ =
+                    self.world
+                        .curr
+                        .set_dynamics_params(h.row_id, gravity_scale, linear_damping);
                 self.world.curr.colliders[h.row_id as usize] = ColliderShape {
                     shape_type: if is_sphere {
                         ColliderShape::SPHERE
@@ -660,6 +668,8 @@ impl PhysicsWorld {
                 let can_grab = self.boxes.grabbable[b_idx];
                 let old_idx = old_handle.row_id as usize;
                 let old_collider = self.world.curr.colliders[old_idx];
+                let old_gs = self.world.curr.gravity_scale[old_idx];
+                let old_ld = self.world.curr.linear_damping[old_idx];
                 let old_dynamic =
                     self.world.curr.readiness[old_idx].is_ready(ReadinessMask::DYNAMIC);
                 let cloned_inv_mass =
@@ -671,6 +681,10 @@ impl PhysicsWorld {
                 let h = self.world.curr.alloc_row();
                 let xf = xf_at(new_pos, rot, scale, cloned_inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
+                let _ = self
+                    .world
+                    .curr
+                    .set_dynamics_params(h.row_id, old_gs, old_ld);
                 self.world.curr.colliders[h.row_id as usize] = old_collider;
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,

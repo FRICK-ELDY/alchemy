@@ -84,12 +84,30 @@ pub(super) fn sync_sheet_to_page(
         let dx = xf.frame_delta_xyz[0] * delta_scale;
         let dy = xf.frame_delta_xyz[1] * delta_scale;
         let dz = xf.frame_delta_xyz[2] * delta_scale;
+        let gs = sheet
+            .gravity_scale
+            .get(idx)
+            .copied()
+            .unwrap_or(alchemy_shared_sim::RIGID_BODY_DEFAULT_GRAVITY_SCALE);
+        let ld = sheet
+            .linear_damping
+            .get(idx)
+            .copied()
+            .unwrap_or(alchemy_shared_sim::RIGID_BODY_DEFAULT_LINEAR_DAMPING);
         if !(lx.is_finite()
             && ly.is_finite()
             && lz.is_finite()
             && dx.is_finite()
             && dy.is_finite()
-            && dz.is_finite())
+            && dz.is_finite()
+            && gs.is_finite()
+            && (alchemy_shared_sim::RIGID_BODY_GRAVITY_SCALE_MIN
+                ..=alchemy_shared_sim::RIGID_BODY_GRAVITY_SCALE_MAX)
+                .contains(&gs)
+            && ld.is_finite()
+            && (alchemy_shared_sim::RIGID_BODY_LINEAR_DAMPING_MIN
+                ..=alchemy_shared_sim::RIGID_BODY_LINEAR_DAMPING_MAX)
+                .contains(&ld))
         {
             page.quarantine_slot(idx);
             continue;
@@ -102,6 +120,8 @@ pub(super) fn sync_sheet_to_page(
         page.soa.delta_y[idx] = dy;
         page.soa.delta_z[idx] = dz;
         page.soa.inv_mass[idx] = xf.inv_mass as f32;
+        page.soa.damping[idx] = ld;
+        page.gravity_scale[idx] = gs;
         page.soa.rot_x[idx] = xf.rotation[0];
         page.soa.rot_y[idx] = xf.rotation[1];
         page.soa.rot_z[idx] = xf.rotation[2];

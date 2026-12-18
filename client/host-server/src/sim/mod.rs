@@ -181,6 +181,8 @@ enum TrashedBodyKind {
         grabbable: bool,
         dynamic: bool,
         inv_mass: f64,
+        gravity_scale: f32,
+        linear_damping: f32,
         is_sphere: bool,
         component_projected: bool,
     },

@@ -2762,7 +2762,7 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
     assert!(commit.expect("attach RigidBody commit").accepted);
     assert!(ready.is_none());
 
-    // 2) Valid MotionType (0..=2) and positive finite Mass -> accepted.
+    // 2) Valid MotionType (0..=2), positive finite Mass, GravityScale [-10, 10], LinearDamping [0, 1] -> accepted.
     for (op_id, fid, bytes) in [
         (
             2,
@@ -2770,6 +2770,36 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
             encode_flags(1).to_vec(),
         ),
         (3, edit_field_id::RIGID_BODY_MASS, encode_f32(3.5).to_vec()),
+        (
+            4,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(-10.0).to_vec(),
+        ),
+        (
+            5,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(10.0).to_vec(),
+        ),
+        (
+            6,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(-1.25).to_vec(),
+        ),
+        (
+            7,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(0.0).to_vec(),
+        ),
+        (
+            8,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(1.0).to_vec(),
+        ),
+        (
+            9,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(0.45).to_vec(),
+        ),
     ] {
         let p = mk_set(op_id, 601, fid, bytes);
         let sf = match &p.ops[0].op {
@@ -2783,7 +2813,7 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
         );
     }
 
-    // 3) Invalid MotionType (3, u32::MAX, bad len) and Mass (0, -2, NaN, Inf) -> rejected fail-closed.
+    // 3) Invalid MotionType / Mass / GravityScale / LinearDamping -> rejected fail-closed.
     for (op_id, fid, bytes) in [
         (
             10,
@@ -2812,6 +2842,53 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
             edit_field_id::RIGID_BODY_MASS,
             encode_f32(f32::INFINITY).to_vec(),
         ),
+        (
+            17,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(-10.1).to_vec(),
+        ),
+        (
+            18,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(10.1).to_vec(),
+        ),
+        (
+            19,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (
+            20,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(f32::INFINITY).to_vec(),
+        ),
+        (
+            21,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(f32::NEG_INFINITY).to_vec(),
+        ),
+        (22, edit_field_id::RIGID_BODY_GRAVITY_SCALE, vec![0, 1, 2]),
+        (
+            23,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(-0.01).to_vec(),
+        ),
+        (
+            24,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(1.01).to_vec(),
+        ),
+        (
+            25,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (
+            26,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(f32::INFINITY).to_vec(),
+        ),
+        (27, edit_field_id::RIGID_BODY_LINEAR_DAMPING, vec![0, 1]),
     ] {
         let p = mk_set(op_id, 601, fid, bytes);
         let sf = match &p.ops[0].op {
@@ -2827,6 +2904,30 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
         assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
     }
 
+    // 4) component_id == 0 for GravityScale / LinearDamping -> rejected fail-closed.
+    for (op_id, fid, bytes) in [
+        (
+            28,
+            edit_field_id::RIGID_BODY_GRAVITY_SCALE,
+            encode_f32(0.0).to_vec(),
+        ),
+        (
+            29,
+            edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+            encode_f32(0.5).to_vec(),
+        ),
+    ] {
+        let p = mk_set(op_id, 0, fid, bytes);
+        let sf = match &p.ops[0].op {
+            Some(Op::SetField(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+        let (commit, _) = apply_set_field(&p, sf, &live, 1).unwrap();
+        let c = commit.expect("reject commit for missing component_id");
+        assert!(!c.accepted, "component_id=0 for {fid} must be rejected");
+        assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+    }
+
     // Stored component still holds the last valid values.
     let g = live.lock().unwrap();
     assert_eq!(
@@ -2834,6 +2935,8 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
         Some(RigidBodyView {
             motion_type: RigidBodyMotionType::Kinematic,
             mass: 3.5,
+            gravity_scale: -1.25,
+            linear_damping: 0.45,
         })
     );
 }

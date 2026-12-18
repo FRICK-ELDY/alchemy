@@ -261,6 +261,10 @@ pub struct EpochSheet {
     pub readiness: Vec<ReadinessMask>,
     pub world_transforms: Vec<WorldTransformf64>,
     pub colliders: Vec<ColliderShape>,
+    /// Per-row gravity multiplier (`1.0` default, `[-10.0, 10.0]`; s-789).
+    pub gravity_scale: Vec<f32>,
+    /// Per-row linear velocity damping in `[1/s]` (`0.0` default, `[0.0, 1.0]`; s-789).
+    pub linear_damping: Vec<f32>,
     pub asset_atoms: Vec<[u8; 32]>,
     pub owner_scope: Vec<u32>,
     pub dirty_summary_words: Vec<u64>,
@@ -287,6 +291,8 @@ impl EpochSheet {
             readiness: Vec::with_capacity(cap),
             world_transforms: Vec::with_capacity(cap),
             colliders: Vec::with_capacity(cap),
+            gravity_scale: Vec::with_capacity(cap),
+            linear_damping: Vec::with_capacity(cap),
             asset_atoms: Vec::with_capacity(cap),
             owner_scope: Vec::with_capacity(cap),
             dirty_summary_words: vec![0; words],
@@ -312,6 +318,8 @@ impl EpochSheet {
             self.readiness[idx] = ReadinessMask(ReadinessMask::ALLOCATED);
             self.world_transforms[idx] = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
             self.colliders[idx] = ColliderShape::default();
+            self.gravity_scale[idx] = crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+            self.linear_damping[idx] = crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
             self.asset_atoms[idx] = [0; 32];
             self.owner_scope[idx] = 0;
             self.set_active(row_id, true);
@@ -324,6 +332,10 @@ impl EpochSheet {
         self.world_transforms
             .push(WorldTransformf64::identity_at([0.0, 0.0, 0.0]));
         self.colliders.push(ColliderShape::default());
+        self.gravity_scale
+            .push(crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE);
+        self.linear_damping
+            .push(crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING);
         self.asset_atoms.push([0; 32]);
         self.owner_scope.push(0);
         self.generations.push(0);
@@ -355,6 +367,10 @@ impl EpochSheet {
             self.world_transforms
                 .push(WorldTransformf64::identity_at([0.0, 0.0, 0.0]));
             self.colliders.push(ColliderShape::default());
+            self.gravity_scale
+                .push(crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE);
+            self.linear_damping
+                .push(crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING);
             self.asset_atoms.push([0; 32]);
             self.owner_scope.push(0);
             self.generations.push(0);
@@ -378,6 +394,8 @@ impl EpochSheet {
         vec_clone_from_tracked(&mut self.readiness, &src.readiness, grows);
         vec_clone_from_tracked(&mut self.world_transforms, &src.world_transforms, grows);
         vec_clone_from_tracked(&mut self.colliders, &src.colliders, grows);
+        vec_clone_from_tracked(&mut self.gravity_scale, &src.gravity_scale, grows);
+        vec_clone_from_tracked(&mut self.linear_damping, &src.linear_damping, grows);
         vec_clone_from_tracked(&mut self.asset_atoms, &src.asset_atoms, grows);
         vec_clone_from_tracked(&mut self.owner_scope, &src.owner_scope, grows);
         vec_clone_from_tracked(
@@ -404,6 +422,8 @@ impl EpochSheet {
         self.readiness[d] = src.readiness[s];
         self.world_transforms[d] = src.world_transforms[s];
         self.colliders[d] = src.colliders[s];
+        self.gravity_scale[d] = src.gravity_scale[s];
+        self.linear_damping[d] = src.linear_damping[s];
         self.asset_atoms[d] = src.asset_atoms[s];
         self.owner_scope[d] = src.owner_scope[s];
         self.generations[d] = src.generations[s];
@@ -423,6 +443,8 @@ impl EpochSheet {
         }
         let was_tomb = self.readiness[idx].contains(ReadinessMask::TOMBSTONE);
         self.readiness[idx] = ReadinessMask(ReadinessMask::TOMBSTONE);
+        self.gravity_scale[idx] = crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE;
+        self.linear_damping[idx] = crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING;
         self.set_active(row_id, false);
         self.mark_dirty(row_id);
         // `was_tomb` avoids duplicate free_list entries without O(n) contains.
@@ -570,6 +592,29 @@ impl EpochSheet {
         }
     }
 
+    /// Set per-row `gravity_scale` and `linear_damping` with fail-closed range/finiteness validation (s-789).
+    pub fn set_dynamics_params(
+        &mut self,
+        row_id: u32,
+        gravity_scale: f32,
+        linear_damping: f32,
+    ) -> Result<(), TapeError> {
+        let idx = row_id as usize;
+        if idx >= self.readiness.len() {
+            return Err(TapeError::OutOfBounds);
+        }
+        if self.readiness[idx].contains(ReadinessMask::TOMBSTONE) {
+            return Err(TapeError::Tombstoned);
+        }
+        if !is_valid_dynamics_params(gravity_scale, linear_damping) {
+            return Err(TapeError::NonFinite);
+        }
+        self.gravity_scale[idx] = gravity_scale;
+        self.linear_damping[idx] = linear_damping;
+        self.mark_dirty(row_id);
+        Ok(())
+    }
+
     /// Fixed-index install for MVCC page adapter (`row_id == local_idx`).
     ///
     /// Keeps [`Self::free_list`] consistent with [`PendingPatch::SetReadiness`] /
@@ -583,6 +628,26 @@ impl EpochSheet {
         transform: WorldTransformf64,
         collider: ColliderShape,
     ) -> Result<(), TapeError> {
+        self.write_fixed_slot_with_dynamics(
+            row_id,
+            readiness,
+            transform,
+            collider,
+            crate::scene_store::RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+            crate::scene_store::RIGID_BODY_DEFAULT_LINEAR_DAMPING,
+        )
+    }
+
+    /// Like [`Self::write_fixed_slot`], also writing per-row `gravity_scale` and `linear_damping` (s-789).
+    pub fn write_fixed_slot_with_dynamics(
+        &mut self,
+        row_id: u32,
+        readiness: ReadinessMask,
+        transform: WorldTransformf64,
+        collider: ColliderShape,
+        gravity_scale: f32,
+        linear_damping: f32,
+    ) -> Result<(), TapeError> {
         let idx = row_id as usize;
         if idx >= self.readiness.len() {
             return Err(TapeError::OutOfBounds);
@@ -591,7 +656,7 @@ impl EpochSheet {
             self.mark_tombstone_slot(row_id);
             return Ok(());
         }
-        if !transform.is_finite() {
+        if !transform.is_finite() || !is_valid_dynamics_params(gravity_scale, linear_damping) {
             return Err(TapeError::NonFinite);
         }
         let was_tomb = self.readiness[idx].contains(ReadinessMask::TOMBSTONE);
@@ -601,6 +666,8 @@ impl EpochSheet {
         self.readiness[idx] = readiness;
         self.world_transforms[idx] = transform;
         self.colliders[idx] = collider;
+        self.gravity_scale[idx] = gravity_scale;
+        self.linear_damping[idx] = linear_damping;
         self.set_active(row_id, true);
         self.mark_dirty(row_id);
         Ok(())
@@ -652,6 +719,18 @@ impl EpochSheet {
             current: self.dirty_summary_words.first().copied().unwrap_or(0),
         }
     }
+}
+
+#[inline]
+fn is_valid_dynamics_params(gravity_scale: f32, linear_damping: f32) -> bool {
+    gravity_scale.is_finite()
+        && (crate::scene_store::RIGID_BODY_GRAVITY_SCALE_MIN
+            ..=crate::scene_store::RIGID_BODY_GRAVITY_SCALE_MAX)
+            .contains(&gravity_scale)
+        && linear_damping.is_finite()
+        && (crate::scene_store::RIGID_BODY_LINEAR_DAMPING_MIN
+            ..=crate::scene_store::RIGID_BODY_LINEAR_DAMPING_MAX)
+            .contains(&linear_damping)
 }
 
 #[inline]
