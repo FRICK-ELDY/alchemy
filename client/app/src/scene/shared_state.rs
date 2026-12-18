@@ -294,7 +294,7 @@ impl SharedState {
     /// Already-Running host-server keeps its old env — after Official/Custom switch,
     /// stop and Host again so the child picks up new URLs (same as ZENOH retarget).
     /// UI ApplyOperatorEndpoints wins over a prior boot-time env for this process.
-    pub fn apply_endpoints(&self, ep: &crate::operator_prefs::Endpoints) {
+    pub fn apply_endpoints(&self, ep: &crate::prefs::operator::Endpoints) {
         let world_changed = self.get_world_url() != ep.world_url;
         *self.auth_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.auth_url.clone();
         *self.world_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.world_url.clone();

@@ -351,7 +351,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             .connection
                             .connection_profiles
                             .len()
-                            .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
+                            .min(crate::prefs::operator::RECENT_PROFILE_UI_SLOTS)
                             .min(fit_slots);
                         for i in 0..recent_slots {
                             let Some(profile) = state.connection.connection_profiles.get(i) else {

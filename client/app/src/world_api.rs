@@ -16,8 +16,8 @@
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-pub use crate::access_level::AccessLevel;
-use crate::content_rating::{catalog_row_visible, AgeTier, ContentRating};
+pub use crate::prefs::access_level::AccessLevel;
+use crate::prefs::content_rating::{catalog_row_visible, AgeTier, ContentRating};
 
 /// One visible room from `GET /api/v1/rooms` (x007c / x0080).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

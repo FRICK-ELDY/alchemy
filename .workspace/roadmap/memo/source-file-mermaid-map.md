@@ -445,7 +445,7 @@ flowchart TB
 
   subgraph AppState["状態・同期・予測・編集"]
     as_sync["epoch_mirror.rs / epoch_view.rs / mvcc_mirror.rs<br/>owned_prediction.rs / pending_local_ops.rs<br/>intent_session.rs / soft_lease_hint.rs / sim_jitter.rs<br/>world_hit.rs / inventory.rs / place_read.rs"]
-    as_prefs["access_level.rs / content_rating.rs / friend_refresh.rs<br/>operator_prefs.rs / laser_prefs.rs / prefs_path.rs<br/>clipboard.rs / ime_candidates.rs / metrics.rs / turn.rs"]
+    as_prefs["prefs/<br/>mod.rs / path.rs / operator.rs / laser.rs<br/>access_level.rs / content_rating.rs<br/>friend_refresh.rs / clipboard.rs / ime_candidates.rs / metrics.rs / turn.rs"]
   end
 
   subgraph AppBus["bus/ (Zenoh 通信)"]

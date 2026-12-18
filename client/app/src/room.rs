@@ -694,7 +694,7 @@ pub(crate) fn spawn_token_refresh(shared: Arc<SharedState>) -> Result<()> {
                                 }
                                 // x00cf: rotate vault secret; failure drops remember-me (session continues).
                                 if let Some(new_rt) = rotated {
-                                    crate::operator_prefs::sync_rotated_refresh(
+                                    crate::prefs::operator::sync_rotated_refresh(
                                         &new_rt,
                                         &crate::refresh_vault::OsRefreshVault,
                                     );

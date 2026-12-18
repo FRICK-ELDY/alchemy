@@ -63,7 +63,7 @@ pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
         .connection
         .connection_profiles
         .len()
-        .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS) as f32;
+        .min(crate::prefs::operator::RECENT_PROFILE_UI_SLOTS) as f32;
     // title(+26) + hint(+36) + Current(+22) + name(+20) + summary(+36) + Switch(+20)
     let before_rows = 26.0 + 36.0 + 22.0 + 20.0 + 36.0 + 20.0;
     let frick = SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;

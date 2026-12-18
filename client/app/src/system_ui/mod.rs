@@ -68,9 +68,9 @@ pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest}
 
 use std::sync::Mutex;
 
-use crate::content_rating::ContentRating;
 use crate::ime_candidates::{build_candidates_view, CandidatesState};
-use crate::operator_prefs::OperatorKind;
+use crate::prefs::content_rating::ContentRating;
+use crate::prefs::operator::OperatorKind;
 use crate::scene::SharedState;
 use crate::surface::{ImeKeyInject, ImeSnapshot};
 use crate::virtual_keyboard::{

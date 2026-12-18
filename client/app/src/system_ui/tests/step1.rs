@@ -247,7 +247,7 @@ fn step1_frick_public_connect_goes_to_step2() {
     assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
     assert_eq!(
         ui.state.connection.operator,
-        crate::operator_prefs::OperatorKind::Official
+        crate::prefs::operator::OperatorKind::Official
     );
     assert!(ui
         .page_overlay()
@@ -272,7 +272,7 @@ fn step1_direct_connect_goes_to_step2_as_custom() {
     assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
     assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
     assert!(!ui.state.connection.custom_endpoints_manual);
-    let ep = crate::operator_prefs::endpoints_for(
+    let ep = crate::prefs::operator::endpoints_for(
         ui.state.connection.operator,
         &ui.state.connection.custom_host,
         ui.state.connection.custom_endpoints_manual,
@@ -280,7 +280,7 @@ fn step1_direct_connect_goes_to_step2_as_custom() {
     );
     assert_eq!(
         ep,
-        crate::operator_prefs::expand_custom("192.168.1.10"),
+        crate::prefs::operator::expand_custom("192.168.1.10"),
         "Direct connect must keep expand_custom host expansion"
     );
 }
@@ -350,7 +350,7 @@ fn step1_recent_profile_with_remote_http_needs_second_press() {
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+    ui.state.connection.connection_profiles = vec![crate::prefs::operator::ConnectionProfile {
         id: "auth:http://plain.example:4002".into(),
         display_name: "Plain".into(),
         auth_url: "http://plain.example:4002".into(),
@@ -497,7 +497,7 @@ fn step1_advanced_relay_override_enters_manual_mode() {
         "tls/relay.other.example:7447"
     );
     assert_eq!(ui.state.connection.custom_auth_url, "https://example.com");
-    let ep = crate::operator_prefs::endpoints_for(
+    let ep = crate::prefs::operator::endpoints_for(
         OperatorKind::Custom,
         &ui.state.connection.custom_host,
         ui.state.connection.custom_endpoints_manual,
@@ -524,7 +524,7 @@ fn step1_easy_host_edit_exits_manual_mode() {
     assert!(!ui.state.connection.custom_endpoints_manual);
     assert_eq!(
         ui.state.custom_endpoints(),
-        crate::operator_prefs::expand_custom("https://other.example")
+        crate::prefs::operator::expand_custom("https://other.example")
     );
 }
 
@@ -551,7 +551,7 @@ fn step1_frick_public_connect_clears_manual_flag() {
     assert_eq!(ui.state.connection.operator, OperatorKind::Official);
     assert_eq!(
         ui.state.custom_endpoints(),
-        crate::operator_prefs::expand_custom("https://example.com"),
+        crate::prefs::operator::expand_custom("https://example.com"),
         "Step2Back-visible Advanced draft must match expand_custom after Official"
     );
 }
@@ -563,10 +563,10 @@ fn step1_recent_connect_restores_endpoints() {
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    let mut ep = crate::operator_prefs::expand_custom("https://hub.example");
+    let mut ep = crate::prefs::operator::expand_custom("https://hub.example");
     ep.zenoh_connect = "tls/relay.hub.example:7447".into();
-    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
-        id: crate::operator_prefs::profile_id_for_auth_url(&ep.auth_url),
+    ui.state.connection.connection_profiles = vec![crate::prefs::operator::ConnectionProfile {
+        id: crate::prefs::operator::profile_id_for_auth_url(&ep.auth_url),
         display_name: "hub".into(),
         auth_url: ep.auth_url.clone(),
         world_url: ep.world_url.clone(),
@@ -591,7 +591,7 @@ fn step1_recent_connect_restores_endpoints() {
 
 #[test]
 fn step1_recent_delete_removes_row() {
-    let _g = crate::operator_prefs::prefs_env_lock_for_tests();
+    let _g = crate::prefs::operator::prefs_env_lock_for_tests();
     let dir = std::env::temp_dir().join(format!("alchemy-x0128-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -600,8 +600,8 @@ fn step1_recent_delete_removes_row() {
     std::env::set_var("APPDATA", &dir);
     std::env::set_var("HOME", &dir);
 
-    let ep = crate::operator_prefs::expand_custom("https://drop.example");
-    crate::operator_prefs::update_prefs(|prefs| {
+    let ep = crate::prefs::operator::expand_custom("https://drop.example");
+    crate::prefs::operator::update_prefs(|prefs| {
         prefs.upsert_recent_profile("drop".into(), &ep);
     });
 

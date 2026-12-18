@@ -17,13 +17,11 @@
 //! Non-guarantees: Steal; email verify UI; Quest standalone; WSL HMD;
 //! Quest/WebXR hotswitch; Virtual Desktop presence parity; macOS/Linux XR IME
 
-mod access_level;
 mod asset_decode_budget;
 mod assets_fetch;
 mod auth;
 mod bus;
 mod clipboard;
-mod content_rating;
 mod context_radial;
 mod epoch_mirror;
 mod epoch_view;
@@ -33,19 +31,17 @@ mod ime_candidates;
 mod intent_session;
 mod inventory;
 mod jwt_sub;
-mod laser_prefs;
 mod lighting;
 mod material;
 mod mesh;
 mod metrics;
 mod mvcc_mirror;
 mod nameplate;
-mod operator_prefs;
 mod owned_prediction;
 mod pending_local_ops;
 mod personal_space;
 mod place_read;
-mod prefs_path;
+mod prefs;
 mod refresh_vault;
 mod render_wgpu;
 mod room;
@@ -149,8 +145,8 @@ fn main() -> Result<()> {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let prefs = operator_prefs::load();
-    let boot_ep = operator_prefs::boot_endpoints(&prefs);
+    let prefs = prefs::operator::load();
+    let boot_ep = prefs::operator::boot_endpoints(&prefs);
     let auth_url = boot_ep.auth_url.clone();
     let world_url = boot_ep.world_url.clone();
     let zenoh_connect = boot_ep.zenoh_connect.clone();
@@ -165,19 +161,19 @@ fn main() -> Result<()> {
     // x00cf: strip legacy plaintext refresh from prefs (migrate into OS vault when possible).
     let mut prefs = prefs;
     let vault = refresh_vault::OsRefreshVault;
-    if operator_prefs::migrate_legacy_refresh(&mut prefs, &vault) {
-        operator_prefs::save(&prefs);
+    if prefs::operator::migrate_legacy_refresh(&mut prefs, &vault) {
+        prefs::operator::save(&prefs);
     }
 
     let mut gate = AuthGate::default();
     if let Some(session) = silent {
         gate.apply_auth_session(session);
     } else if prefs.operator_chosen
-        && prefs.session_still_valid(operator_prefs::now_unix_secs())
+        && prefs.session_still_valid(prefs::operator::now_unix_secs())
         && prefs.has_remembered_refresh()
     {
         // Restore remember-me session (≤7 days) from OS vault; failure → UI Step2.
-        match operator_prefs::load_refresh_secret(&prefs, &vault) {
+        match prefs::operator::load_refresh_secret(&prefs, &vault) {
             Some(rt) => match auth::refresh(&auth_url, &rt) {
                 Ok(session) => {
                     log::info!("onboarding: restored session via refresh vault");
@@ -185,19 +181,19 @@ fn main() -> Result<()> {
                     let rotated = session.refresh_token.clone().unwrap_or_else(|| rt.clone());
                     // Same production path as UI remember-me (vault then locked prefs RMW).
                     let _ =
-                        operator_prefs::persist_remember_me(&username, &rotated, &vault, |_| {});
+                        prefs::operator::persist_remember_me(&username, &rotated, &vault, |_| {});
                     gate.apply_auth_session(session);
                 }
                 Err(err) => {
                     log::info!("onboarding: refresh restore failed ({err:#}) — UI login");
                     prefs.clear_session_with_vault(&vault);
-                    operator_prefs::save(&prefs);
+                    prefs::operator::save(&prefs);
                 }
             },
             None => {
                 log::info!("onboarding: remember-me key present but vault empty — scrub");
-                operator_prefs::scrub_missing_refresh_secret(&mut prefs, &vault);
-                operator_prefs::save(&prefs);
+                prefs::operator::scrub_missing_refresh_secret(&mut prefs, &vault);
+                prefs::operator::save(&prefs);
             }
         }
     }

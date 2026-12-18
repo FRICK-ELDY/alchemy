@@ -64,10 +64,10 @@ pub(crate) use self::worlds::{
 use super::facet::{facet_of, DashRoot, FacetId};
 use super::layout::{Color, Rect, WidgetId};
 use super::paint::{AdaptedLayout, AdaptedViewBuilder};
-use crate::access_level::AccessLevel;
-use crate::content_rating::ContentRating;
+use crate::prefs::access_level::AccessLevel;
+use crate::prefs::content_rating::ContentRating;
 #[allow(unused_imports)]
-use crate::operator_prefs::{
+use crate::prefs::operator::{
     expand_custom, OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST,
     FRICK_PUBLIC_DISPLAY_NAME,
 };
