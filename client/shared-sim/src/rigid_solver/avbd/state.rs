@@ -269,8 +269,8 @@ impl AvbdRigidSolver {
         if warm_invalidated {
             self.warm_prev.clear();
         }
-        for i in 0..n {
-            if cols.tracked[i] {
+        for (i, &is_tracked) in cols.tracked[..n].iter().enumerate() {
+            if is_tracked {
                 self.tracked.push(i as u32);
             }
         }
