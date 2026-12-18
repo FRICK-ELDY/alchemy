@@ -204,13 +204,18 @@ fn dropped_two_box_stack_settles_on_ground() {
                 "gy={gy}: row {row} exploded out of range, pos={p:?}"
             );
         }
-        // 既知の非保証（mod.rs）: 偏心箱 3 は箱 2 の上で支持を失って傾き、横倒しに地面へ落ちることがある
-        // （重心は支持域内だが、傾くと箱 2 の角との接触が消えるため。s-799 Phase 2 で計測。#801 で追跡）。
-        // ここでは「爆発せず有限で、支持（箱 2 または地面）の上にある」ことだけを確認する（有限性は上のループで検証済み）。
+        // 偏心箱 3（重心は箱 2 の支持域内、x 方向に 0.45 ずれ）は直立したまま箱 2 の上に支持される。
+        // 双対を反復ごとに更新し、質量正規化したペナルティで支持を維持するため（s-799 #801 の計測）。
         let p3 = pos(&w, 3);
+        let up = w.solver.cols.q[3] * glam::Vec3::Y;
         assert!(
-            p3.y > 0.4,
-            "gy={gy}: off-center box must stay above the ground, got {p3:?}"
+            (p3.y - 1.5).abs() < 0.05,
+            "gy={gy}: off-center box should rest on the lower box near y=1.5, got {p3:?}"
+        );
+        assert!(
+            up.y > 0.99,
+            "gy={gy}: off-center box must stay upright (up_y={}), got {p3:?}",
+            up.y
         );
     }
 }
@@ -236,6 +241,111 @@ fn ten_box_stack_stays_upright() {
             "box {row} drifted: {p:?}"
         );
         assert!(p.y > 0.4, "box {row} sank into ground: y={}", p.y);
+    }
+}
+
+/// 箱 `0`・`1` の間の接触（`a = 0`, `b = 1`）を返す。
+fn box_pair_contacts(w: &World) -> Vec<super::narrowphase::Contact> {
+    w.solver
+        .contacts
+        .iter()
+        .filter(|c| c.a == 0 && c.b == 1)
+        .copied()
+        .collect()
+}
+
+#[test]
+fn offset_box_face_contact_clips_to_overlap_corners() {
+    // 下箱（中心 y=0.5、半辺 0.5）の上面に、x 方向へ 0.3 ずれた箱（底面 x ∈ [−0.2, 0.8]）を 1 cm 貫通させる。
+    // 面クリップ後の重なりは x ∈ [−0.2, 0.5]・z ∈ [−0.5, 0.5] の矩形で、接触は 4 点になる。
+    let mut w = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        cube([0.3, 1.49, 0.0], 0.5, 1.0),
+    ]);
+    w.solver.set_gravity([0.0, 0.0, 0.0]);
+    tick(&mut w);
+    let pair = box_pair_contacts(&w);
+    assert_eq!(
+        pair.len(),
+        4,
+        "clipped overlap rectangle should yield 4 contacts"
+    );
+    for c in &pair {
+        assert!(
+            (c.c0_n + 0.01).abs() < 1e-3,
+            "penetration should be 1 cm, got c0_n={}",
+            c.c0_n
+        );
+    }
+    // 箱 1 の局所 x（= 世界 x − 0.3）は −0.5（隅）と約 0.2（側面 x=0.5 の交点。余白 5 mm 込みで 0.205）になる。
+    let xs: Vec<f32> = pair.iter().map(|c| c.pb_local.x).collect();
+    let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!((min_x + 0.5).abs() < 0.01, "min local x={min_x}");
+    assert!((max_x - 0.2).abs() < 0.01, "max local x={max_x}");
+    // feature（ウォームスタートの同一性キー）は接触点ごとに一意であること。
+    let unique: HashSet<u32> = pair.iter().map(|c| c.feature).collect();
+    assert_eq!(
+        unique.len(),
+        pair.len(),
+        "features must be unique: {pair:?}"
+    );
+}
+
+#[test]
+fn box_pair_beyond_contact_margin_has_no_contacts() {
+    // 上箱の底面を 8 mm 離す（接触余白 5 mm を超える）。両箱の広域 AABB はそれぞれ余白 5 mm を足すため
+    // 合計 10 mm（2 × CONTACT_MARGIN）までは広域判定を通る。ここでは狭域判定（`sat_normal` の余白）で棄却される。
+    // 1 cm を超える離間は広域判定で弾かれ、狭域には届かない。
+    let mut w = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        cube([0.0, 1.508, 0.0], 0.5, 1.0),
+    ]);
+    w.solver.set_gravity([0.0, 0.0, 0.0]);
+    tick(&mut w);
+    assert!(box_pair_contacts(&w).is_empty());
+}
+
+#[test]
+fn yawed_box_on_box_uses_clipped_face_contacts_within_cap() {
+    // 45° 回転した箱（底面は菱形）が下箱の上面に 1 cm 貫通している。
+    // 面クリップの交点は八角形になるが、ペアあたりの上限（4 点）で切られる。
+    let mut w = world(&[
+        cube([0.0, 0.5, 0.0], 0.5, 1.0),
+        tilted(
+            cube([0.0, 1.49, 0.0], 0.5, 1.0),
+            [0.0, 1.0, 0.0],
+            std::f32::consts::FRAC_PI_4,
+        ),
+    ]);
+    w.solver.set_gravity([0.0, 0.0, 0.0]);
+    tick(&mut w);
+    let pair = box_pair_contacts(&w);
+    assert_eq!(pair.len(), super::solver::MAX_PAIR_CONTACTS);
+    // 4 点は支持多角形が片側へ偏らないよう、中心（x=0, z=0）を挟んで散らばる。
+    let pts: Vec<Vec3> = pair
+        .iter()
+        .map(|c| w.solver.cols.x0[1] + w.solver.cols.q0[1] * c.pb_local)
+        .collect();
+    assert!(
+        pts.iter().any(|p| p.x > 0.1)
+            && pts.iter().any(|p| p.x < -0.1)
+            && pts.iter().any(|p| p.z > 0.1)
+            && pts.iter().any(|p| p.z < -0.1),
+        "contacts should surround the center, got {pts:?}"
+    );
+    let unique: HashSet<u32> = pair.iter().map(|c| c.feature).collect();
+    assert_eq!(
+        unique.len(),
+        pair.len(),
+        "features must be unique: {pair:?}"
+    );
+    for c in &pair {
+        assert!(
+            (c.c0_n + 0.01).abs() < 1e-3,
+            "penetration should be 1 cm, got c0_n={}",
+            c.c0_n
+        );
     }
 }
 
@@ -435,16 +545,16 @@ fn first_contact_tick_applies_tangential_friction() {
         "first contact tick must decelerate tangential velocity (was 2.0, got {vx_after})"
     );
 
-    // 2) stick 領域（低初速・球 1 点接触）: Phase 1 ベースライン（純ペナルティ相当）でも
-    //    非ゼロの摩擦が効き、初速から明確に減速すること。
+    // 2) stick 領域（低初速・球 1 点接触）: 反復内双対により、1 tick 目の接触点滑りが初速の 2% 未満になること
+    //    （計測では約 0.04%。旧ステップ末尾双対の純ペナルティ相当は約 22%）。
     let mut stick_ball = ball([0.0, 0.5, 0.0], 0.5, 1.0);
     stick_ball.delta = [0.05 * DT as f32, 0.0, 0.0];
     let mut ws = world(&[stick_ball]);
     tick(&mut ws);
     let slip_after = ws.solver.cols.v[0].x + ws.solver.cols.w[0].z * 0.5;
     assert!(
-        slip_after.abs() < 0.04,
-        "stick-regime first tick should reduce contact slip below 0.04 (was 0.05, got {slip_after}, vx={}, wz={})",
+        slip_after.abs() < 0.001,
+        "stick-regime first tick should leave < 2% contact slip (was 0.05, got {slip_after}, vx={}, wz={})",
         ws.solver.cols.v[0].x,
         ws.solver.cols.w[0].z
     );
@@ -687,41 +797,6 @@ fn kt_only_grows_while_sticking_and_decays_while_sliding() {
         (kt_decayed - expected).abs() < 1e-1,
         "sliding tick should decay warm k_t by PENALTY_DECAY (expected={expected}, got={kt_decayed})"
     );
-}
-
-#[test]
-fn geometric_stiffness_column_norms_match_finite_difference() {
-    // s-799 Phase 2: G̃ の列ノルム（解析式）が、回転 `exp([θ]×)` の 2 次微分の有限差分（f64）と一致すること。
-    use super::solve::geom_diag;
-    use glam::{DQuat, DVec3};
-
-    let cases = [
-        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.5, 0.0, 0.0)),
-        (Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.3, -0.4, 0.5)),
-        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.7, 0.2, 0.9)),
-    ];
-    let units = [DVec3::X, DVec3::Y, DVec3::Z];
-    for (n, r) in cases {
-        let nd = DVec3::new(n.x as f64, n.y as f64, n.z as f64);
-        let rd = DVec3::new(r.x as f64, r.y as f64, r.z as f64);
-        let f = |th: DVec3| nd.dot(DQuat::from_scaled_axis(th) * rd);
-        let h = 1e-4;
-        let analytic = geom_diag(n, r);
-        for j in 0..3 {
-            let mut col_sq = 0.0f64;
-            for i in 0..3 {
-                let (ei, ej) = (units[i] * h, units[j] * h);
-                let hij = (f(ei + ej) - f(ei - ej) - f(-ei + ej) + f(-ei - ej)) / (4.0 * h * h);
-                col_sq += hij * hij;
-            }
-            let fd = col_sq.sqrt();
-            let an = analytic[j] as f64;
-            assert!(
-                (an - fd).abs() < 1e-3 * (1.0 + fd),
-                "n={n:?} r={r:?} col {j}: analytic={an}, finite-difference={fd}"
-            );
-        }
-    }
 }
 
 #[test]

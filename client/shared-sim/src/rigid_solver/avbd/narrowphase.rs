@@ -2,12 +2,13 @@
 //!
 //! Guarantees:
 //! - 予測姿勢（`predict` 後）で接触を作る。接触の局所アンカーは予測姿勢基準で保持する。
-//! - 1 ペアあたり最大 [`MAX_PAIR_CONTACTS`] 点（符号付き距離の小さい順）。
+//! - 1 ペアあたり最大 [`MAX_PAIR_CONTACTS`] 点。候補が多いときは最深点から始め、残りは既選択点から最も遠い点を選ぶ。
+//! - 箱同士の面軸衝突は参照面の側面で入射面をクリップした接触点を出す（[`clip_face`]）。
 //! - 接触キー `(a, b, feature)` で前 tick の双対変数を引き継ぐ（同一ペアの同一特徴点のみ）。
 //! - 静止・スリープ体同士のペアは生成しない。覚醒体が速く動いて接触したとき、スリープ体を起こす。
 //!
 //! Non-guarantees:
-//! - エッジ-エッジの厳密接触（箱同士はコーナー由来の点のみ）。
+//! - エッジ-エッジの厳密接触（辺軸が最良となる箱同士は頂点由来の点のみ）。
 //! - 凹形状・連続衝突（高速体の貫通）。
 
 #![forbid(unsafe_code)]
@@ -59,6 +60,9 @@ pub(super) struct Contact {
     pub pb_local: Vec3,
     /// 摩擦の基準ずれ（検出時の `p_b − p_a`）。
     pub d0: Vec3,
+    /// ステップ開始時の既存の法線貫通 `min(0, n·d0)`（誤差安定化 α の基準）。
+    /// 正の分離（投機的接触）は 0 とする。`α` による押し戻しバイアスを、まだ接触していない組に与えないため。
+    pub c0_n: f32,
     pub mu: f32,
     pub restitution: f32,
     /// 検出時の接近速度 `n·(v_b − v_a)`（反発に使う）。
@@ -182,7 +186,38 @@ fn wake_if_moving(cols: &mut Columns, target: usize, mover: usize) {
     }
 }
 
+/// 候補のうち `keep` 点を選ぶ（先頭は最深点）。残りは既選択点から最も遠い点を順に選び、
+/// 支持多角形が片側へ偏らないようにする（平行面で全候補の分離が等しいときも空間的に散らす）。
+///
+/// 前提: `buf` は分離の昇順に並んでいる。`keep <= buf.len()`。同一ペアの候補は法線 `n` を共有する。
+/// 距離は法線方向の成分を除いた接触面上で測る（法線方向のずれで散らばりが歪まないように）。
+fn spread_select(buf: &mut [Candidate], keep: usize) {
+    let n = buf[0].n;
+    let mid = |c: &Candidate| 0.5 * (c.pp + c.pq);
+    let plane_d2 = |a: Vec3, b: Vec3| {
+        let d = a - b;
+        let along = d.dot(n);
+        d.length_squared() - along * along
+    };
+    for k in 1..keep {
+        let mut best = k;
+        let mut best_d = -1.0f32;
+        for i in k..buf.len() {
+            let pi = mid(&buf[i]);
+            let d = (0..k)
+                .map(|j| plane_d2(pi, mid(&buf[j])))
+                .fold(f32::INFINITY, f32::min);
+            if d > best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        buf.swap(k, best);
+    }
+}
+
 /// 候補を符号付き距離の深い順に上位 [`MAX_PAIR_CONTACTS`] 点まで採用し、接触へ変換する。
+/// 候補が上限を超えるときは [`spread_select`] で空間的に散らして選ぶ。
 fn emit_pair(
     cols: &Columns,
     pair_buf: &mut Vec<Candidate>,
@@ -194,7 +229,10 @@ fn emit_pair(
         return;
     }
     pair_buf.sort_unstable_by(|x, y| x.sep.total_cmp(&y.sep));
-    pair_buf.truncate(MAX_PAIR_CONTACTS);
+    if pair_buf.len() > MAX_PAIR_CONTACTS {
+        spread_select(pair_buf, MAX_PAIR_CONTACTS);
+        pair_buf.truncate(MAX_PAIR_CONTACTS);
+    }
     let count = pair_buf.len() as u32;
     for cand in pair_buf.iter() {
         contacts.push(make_contact(cols, cand, count, inv_h2, warm));
@@ -257,7 +295,7 @@ fn make_contact(
             (
                 w.lambda_n * WARM_START_DECAY,
                 lt,
-                w.k_n.clamp(k0, k_max),
+                (w.k_n * PENALTY_DECAY).clamp(k0, k_max),
                 (w.k_t * PENALTY_DECAY).clamp(k0, k_max),
             )
         }
@@ -273,6 +311,7 @@ fn make_contact(
         pa_local,
         pb_local,
         d0: pb_start - pa_start,
+        c0_n: n.dot(pb_start - pa_start).min(0.0),
         mu: 0.5 * (friction_of(a) + friction_of(b)),
         restitution: 0.5 * (restitution_of(a) + restitution_of(b)),
         closing,
@@ -425,6 +464,11 @@ fn narrow_ground(cols: &Columns, i: usize, out: &mut Vec<Candidate>) {
     }
 }
 
+/// 面クリップで使う入射面の頂点数の上限（凸多角形を 4 側面で切ると最大 8 頂点）。
+const CLIP_CAP: usize = 8;
+/// 面クリップの側面交点に割り当てる feature の基準番号（隅 id `0..16` と衝突しない）。
+const CLIP_ID_BASE: u32 = 16;
+
 /// 球 `a`（半径 `ra`）と球 `b`（半径 `rb`）。法線は `a` → `b`。
 fn sphere_sphere(cols: &Columns, a: usize, ra: f32, b: usize, rb: f32, out: &mut Vec<Candidate>) {
     let d = cols.x[b] - cols.x[a];
@@ -504,24 +548,200 @@ fn sphere_box(cols: &Columns, box_row: usize, sph_row: usize, out: &mut Vec<Cand
     });
 }
 
-/// 2 つの OBB。分離軸（SAT 15 軸）で法線を決め、両側の頂点から接触点を作る。
+/// 2 つの OBB。分離軸（SAT 15 軸）で法線と軸の種類を決める。
+///
+/// - 面軸（`0..3` は `a` の面、`3..6` は `b` の面）: 参照面へ入射面を側面クリップした接触点を作る（[`clip_face`]）。
+/// - 辺軸（`6..15`）: 従来どおり両側の貫通頂点から接触点を作る（辺-辺の厳密解ではない）。
 fn box_box(cols: &Columns, a: usize, b: usize, out: &mut Vec<Candidate>) {
     let (Some(pa), Some(pb)) = (box_pose(cols, a), box_pose(cols, b)) else {
         return;
     };
-    let Some(n_ab) = sat_normal(&pa, &pb) else {
+    let Some((n_ab, axis_kind)) = sat_normal(&pa, &pb) else {
         return;
     };
     let (a_row, b_row) = (a as u32, b as u32);
-    // 頂点の feature は「どちらの箱の頂点か」で 8 ずらし、両側の特徴を分ける。
-    let base_b = if b_row < a_row { 0 } else { 8 };
-    let base_a = if a_row < b_row { 0 } else { 8 };
-    box_vertices(&pa, &pb, n_ab, a_row, b_row, base_b, out);
-    box_vertices(&pb, &pa, -n_ab, b_row, a_row, base_a, out);
+    match axis_kind {
+        0..=2 => clip_face(&pa, &pb, n_ab, a_row, b_row, out),
+        3..=5 => clip_face(&pb, &pa, -n_ab, b_row, a_row, out),
+        _ => {
+            // 頂点の feature は「どちらの箱の頂点か」で 8 ずらし、両側の特徴を分ける。
+            let base_b = if b_row < a_row { 0 } else { 8 };
+            let base_a = if a_row < b_row { 0 } else { 8 };
+            box_vertices(&pa, &pb, n_ab, a_row, b_row, base_b, out);
+            box_vertices(&pb, &pa, -n_ab, b_row, a_row, base_a, out);
+        }
+    }
 }
 
-/// SAT（15 軸）。分離していれば `None`、重なっていれば `a` → `b` の法線を返す。
-fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<Vec3> {
+/// 面軸の衝突。`recv` の面（外向き法線 `n`）を参照面とし、`pen` の入射面（最も反平行な面）を
+/// 参照面の側面 4 枚でクリップする。残った点のうち参照面より内側（分離 ≤ 余白）のものを接触点にする。
+///
+/// feature（ウォームスタートの同一性キー）:
+/// - 入射側の隅は `pen` の物理隅。下位行の箱は `0..8`、上位行の箱は `8..16`（[`box_vertices`] と同じ規約）。
+/// - 側面クリップの交点は [`CLIP_ID_BASE`] 以降。参照側・参照面軸・側面・入退出（出口 / 入口）で一意に決める。
+///
+/// 側面は `CONTACT_MARGIN` だけ外側へ取る（面の縁の浮動小数点ノイズで点が割れるのを防ぐため）。
+fn clip_face(
+    recv: &BoxPose,
+    pen: &BoxPose,
+    n: Vec3,
+    recv_row: u32,
+    pen_row: u32,
+    out: &mut Vec<Candidate>,
+) {
+    // 参照面の位置（外向き法線 `n` 方向の支持値）。
+    let d_face = recv.c.dot(n)
+        + recv.h.x * recv.axes[0].dot(n).abs()
+        + recv.h.y * recv.axes[1].dot(n).abs()
+        + recv.h.z * recv.axes[2].dot(n).abs();
+    // 参照面に最も平行な recv 軸が面軸。残り 2 軸が側面の法線になる。
+    let j_ref = most_aligned_axis(recv, n);
+    // 入射面: `pen` のうち、面法線が `-n` に最も近い面（`-n` 側を向く）。
+    let m_inc = most_aligned_axis(pen, n);
+    let s_inc = if pen.axes[m_inc].dot(n) > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let (p_inc, q_inc) = other_axes(m_inc);
+    let face_center = pen.c + pen.axes[m_inc] * (s_inc * pen.h[m_inc]);
+
+    // 入射面の 4 隅（循環順）。隅 id は pen の隅ビット（軸 0/1/2 の正側）と箱の行規約から決める。
+    let pen_base = if pen_row < recv_row { 0 } else { 8 };
+    let bit = |axis: usize, positive: bool| -> u32 {
+        if positive {
+            1 << axis
+        } else {
+            0
+        }
+    };
+    let face_bits = bit(m_inc, s_inc > 0.0);
+    let mut poly = [(Vec3::ZERO, 0u32); CLIP_CAP];
+    let mut len = 0;
+    for (sp, sq) in [(1.0f32, 1.0f32), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        let v = face_center
+            + pen.axes[p_inc] * (sp * pen.h[p_inc])
+            + pen.axes[q_inc] * (sq * pen.h[q_inc]);
+        let id = pen_base + (face_bits | bit(p_inc, sp > 0.0) | bit(q_inc, sq > 0.0));
+        poly[len] = (v, id);
+        len += 1;
+    }
+
+    // 交点 id の鍵: 参照側（recv が上位行なら 1）× 参照面軸 × 側面 2 組（各 2 面）。
+    let side = u32::from(recv_row > pen_row);
+    let face_key = (side * 3 + j_ref as u32) * 4;
+    let (i1, i2) = other_axes(j_ref);
+    let planes = [(recv.axes[i1], recv.h[i1]), (recv.axes[i2], recv.h[i2])];
+    let mut scratch = [(Vec3::ZERO, 0u32); CLIP_CAP];
+    for (k, &(u, h)) in planes.iter().enumerate() {
+        let mid = recv.c.dot(u);
+        let half = h + CONTACT_MARGIN;
+        let key_pos = face_key + 2 * k as u32;
+        // u·x ≤ mid + half
+        let l1 = clip_half(&poly[..len], u, mid + half, key_pos, &mut scratch);
+        poly[..l1].copy_from_slice(&scratch[..l1]);
+        len = l1;
+        // -u·x ≤ -mid + half
+        let l2 = clip_half(&poly[..len], -u, -mid + half, key_pos + 1, &mut scratch);
+        poly[..l2].copy_from_slice(&scratch[..l2]);
+        len = l2;
+    }
+
+    for &(v, id) in &poly[..len] {
+        let sep = n.dot(v) - d_face;
+        // 非有限の分離（NaN・無限大）は接触に含めない（fail-closed）。
+        if !sep.is_finite() || sep > CONTACT_MARGIN {
+            continue;
+        }
+        out.push(Candidate {
+            p: recv_row,
+            q: pen_row,
+            n,
+            pp: v - n * sep,
+            pq: v,
+            feature: id,
+            sep,
+        });
+    }
+}
+
+/// 凸多角形の Sutherland–Hodgman 片側クリップ（`n·x ≤ d` を残す）。
+///
+/// 交点の id は `CLIP_ID_BASE + 2·key + hit`（`hit`: 内→外の出口は 0、外→内の入口は 1）。
+/// 頂点数が 3 未満（線分・点へ縮退）のときは辺を作らず、残る頂点だけを返す（同一点の重複を作らない）。
+/// 出力は `CLIP_CAP` を超えない。
+fn clip_half(
+    src: &[(Vec3, u32)],
+    n: Vec3,
+    d: f32,
+    key: u32,
+    dst: &mut [(Vec3, u32); CLIP_CAP],
+) -> usize {
+    let mut len = 0usize;
+    let push = |dst: &mut [(Vec3, u32); CLIP_CAP], len: &mut usize, item: (Vec3, u32)| {
+        if *len < CLIP_CAP {
+            dst[*len] = item;
+            *len += 1;
+        }
+    };
+    // 辺の数: 3 頂点以上は多角形（全辺）、2 頂点は線分（辺は 1 本だけ。戻りの辺で交点を二重に作らない）、
+    // 1 頂点以下は辺なし。
+    let edges = match src.len() {
+        0 | 1 => 0,
+        2 => 1,
+        k => k,
+    };
+    for i in 0..src.len() {
+        let (cur, id_c) = src[i];
+        let dc = n.dot(cur) - d;
+        if dc <= 0.0 {
+            push(dst, &mut len, (cur, id_c));
+        }
+        if i >= edges {
+            continue;
+        }
+        let (nxt, _) = src[(i + 1) % src.len()];
+        let dn = n.dot(nxt) - d;
+        if (dc < 0.0 && dn > 0.0) || (dc > 0.0 && dn < 0.0) {
+            let t = dc / (dc - dn);
+            let hit = if dc < 0.0 { 0 } else { 1 };
+            push(
+                dst,
+                &mut len,
+                (cur + (nxt - cur) * t, CLIP_ID_BASE + key * 2 + hit),
+            );
+        }
+    }
+    len
+}
+
+/// 箱 `b` の軸（`0..3`）のうち、ベクトル `n` に最も平行な軸の index。
+#[inline]
+fn most_aligned_axis(b: &BoxPose, n: Vec3) -> usize {
+    let mut best = 0;
+    let mut best_dot = -1.0f32;
+    for (i, axis) in b.axes.iter().enumerate() {
+        let d = axis.dot(n).abs();
+        if d > best_dot {
+            best_dot = d;
+            best = i;
+        }
+    }
+    best
+}
+
+/// 軸 `i`（0..3）以外の 2 軸の index。
+#[inline]
+fn other_axes(i: usize) -> (usize, usize) {
+    match i {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    }
+}
+
+/// SAT（15 軸）。分離していれば `None`、重なっていれば `a` → `b` の法線と、最良軸の番号（`0..15`）を返す。
+fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<(Vec3, usize)> {
     let d = pb.c - pa.c;
     let mut axes = [Vec3::ZERO; 15];
     axes[..3].copy_from_slice(&pa.axes);
@@ -541,6 +761,7 @@ fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<Vec3> {
     let mut best = f32::INFINITY;
     let mut best_n = None;
     for (k, &axis) in axes.iter().enumerate() {
+        // `best_n` と同時に最良軸の番号を保持する（面軸 / 辺軸の判定に使う）。
         if axis.length_squared() < 1e-12 {
             continue;
         }
@@ -562,7 +783,7 @@ fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<Vec3> {
         };
         if score < best {
             best = score;
-            best_n = Some(if dist >= 0.0 { axis } else { -axis });
+            best_n = Some((if dist >= 0.0 { axis } else { -axis }, k));
         }
     }
     best_n
