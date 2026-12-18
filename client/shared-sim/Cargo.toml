@@ -19,3 +19,8 @@ bytemuck = { workspace = true }
 # hook for future no_std-style / trig-fixed paths (mvcc_xpbd §4.4).
 glam = { workspace = true, features = ["bytemuck", "libm"] }
 wide = { workspace = true }
+rapier3d = { workspace = true, optional = true }
+
+[features]
+default = []
+rapier = ["dep:rapier3d"]

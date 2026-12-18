@@ -185,6 +185,7 @@ enum TrashedBodyKind {
         linear_damping: f32,
         is_sphere: bool,
         component_projected: bool,
+        rigid_body_driven: bool,
     },
     Empty,
 }
@@ -205,6 +206,12 @@ struct TrashedPhysicsEntry {
 pub struct PhysicsWorld {
     world: XpbdWorld,
     topo: FlatTopology,
+    /// Ring 2 Step 2 rigid-body solver (Phase A Rapier bridge behind [`alchemy_shared_sim::rigid_solver::RigidSolver`] · s-790).
+    rigid_solver: alchemy_shared_sim::rigid_solver::RapierRigidSolver,
+    /// Sheet row indices currently driven by an active dynamic `RigidBody` component (s-790).
+    rigid_body_rows: HashSet<u32>,
+    /// Reusable scratch storing `(row, inv_mass)` temporarily paused before `xpbd`/`mvcc` (s-790).
+    paused_rigid_scratch: Vec<(u32, f64)>,
     /// Structural edits queued to the next tick boundary (x00b3).
     frame_bridge: FrameBridge,
     snapshots: EpochSnapshotPair,

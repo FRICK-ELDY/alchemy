@@ -5016,3 +5016,168 @@ fn s729_new_entity_physics_and_grab_are_component_projection_ssot_only() {
     assert!(!world.world.curr.readiness[row].contains(ReadinessMask::COLLIDER));
     assert_eq!(world.scene_flags.get(&eid).copied(), Some(0));
 }
+
+/// s-790 Phase A: Ring 2 Step 2 (`rigid_solver::step2_rigid` backed by Rapier) drives
+/// `RigidBody` + `BoxCollider` / `SphereCollider` entities with true OBB stacking,
+/// rotational collision, Grab lift/drop coordination, and Late Join (`RoomSnapshot`) sync.
+#[test]
+fn s790_phase_a_rapier_obb_stacking_rotation_grab_and_late_join() {
+    use alchemy_protocol::{SceneEntry, USER_ROOT_ENTITY_FIRST};
+    use alchemy_shared_sim::{ComponentKind, RoomSnapshot};
+
+    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+        let entries = vec![SceneEntry {
+            entity_id: USER_ROOT_ENTITY_FIRST,
+            x: 0.0,
+            y: 1.6,
+            z: 6.0,
+            ..Default::default()
+        }];
+        let mut world = PhysicsWorld::from_entries_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+            backend,
+        )
+        .expect("world");
+        let mut led = crate::live_edit::LiveEditLedger::default();
+
+        let spawn_empty = |world: &mut PhysicsWorld,
+                           led: &mut crate::live_edit::LiveEditLedger,
+                           eid: u32,
+                           pos: [f64; 3]| {
+            let entry = SceneEntry {
+                entity_id: eid,
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+                half_extent: 0.0,
+                flags: 0,
+                a: 1.0,
+                ..Default::default()
+            };
+            assert!(led.note_spawn_entry(&entry));
+            assert!(world
+                .spawn_created_node(
+                    eid,
+                    0,
+                    [pos[0], pos[1], pos[2], 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,],
+                    0,
+                    0.0,
+                    alchemy_protocol::primitive_kind::EMPTY,
+                )
+                .is_ok());
+        };
+
+        // 1) Two stacked BoxCollider + RigidBody boxes (half_extent = 0.5 -> height = 1.0 each).
+        spawn_empty(&mut world, &mut led, 7901, [0.0, 0.6, 0.0]);
+        spawn_empty(&mut world, &mut led, 7902, [0.0, 1.8, 0.0]);
+        // 2) Off-center box that hits the edge of a lower box and rotates.
+        spawn_empty(&mut world, &mut led, 7903, [5.0, 0.55, 0.0]);
+        spawn_empty(&mut world, &mut led, 7904, [5.45, 1.8, 0.0]);
+        // 3) SphereCollider + RigidBody + Grabbable (within Grab reach of user root at (0, 1.6, 6.0)).
+        spawn_empty(&mut world, &mut led, 7905, [-1.5, 2.0, 4.5]);
+
+        for (i, eid) in [7901u32, 7902, 7903, 7904].into_iter().enumerate() {
+            let base = 79000 + (i as u64) * 10;
+            assert!(led
+                .apply_attach_component(eid, base + 1, ComponentKind::BoxCollider)
+                .is_success());
+            assert!(led
+                .apply_attach_component(eid, base + 2, ComponentKind::RigidBody)
+                .is_success());
+        }
+        assert!(led
+            .apply_attach_component(7905, 79051, ComponentKind::SphereCollider)
+            .is_success());
+        assert!(led
+            .apply_attach_component(7905, 79052, ComponentKind::RigidBody)
+            .is_success());
+        assert!(led
+            .apply_attach_component(7905, 79053, ComponentKind::Grabbable)
+            .is_success());
+        world.sync_procedural_box_projection(led.store());
+
+        // Simulate 2 seconds (120 ticks @ 60Hz).
+        for _ in 0..120 {
+            assert!(world.step_dt(DEFAULT_DT as f32).is_ok());
+        }
+
+        // OBB stacking: bottom box at y ≈ 0.5, top box at y ≈ 1.5 (not bounding-sphere ~1.73).
+        let r1 = world.entity_rows[&7901].row_id as usize;
+        let r2 = world.entity_rows[&7902].row_id as usize;
+        let y1 = world.world.curr.world_transforms[r1].position[1];
+        let y2 = world.world.curr.world_transforms[r2].position[1];
+        assert!(
+            (y1 - 0.5).abs() < 0.08,
+            "bottom box should rest at y≈0.5, got {y1}"
+        );
+        assert!(
+            (y2 - 1.5).abs() < 0.12,
+            "top box should stack on OBB at y≈1.5, got {y2}"
+        );
+
+        // Edge-impact box (7904) must rotate significantly (non-identity quaternion).
+        let r4 = world.entity_rows[&7904].row_id as usize;
+        let q4 = world.world.curr.world_transforms[r4].rotation;
+        let rot_delta = q4[0].abs() + q4[1].abs() + q4[2].abs();
+        assert!(
+            rot_delta > 0.05,
+            "off-center box should rotate on edge impact, got quat={q4:?}"
+        );
+
+        // Sphere (7905) rests on ground at y ≈ 0.5.
+        let r5 = world.entity_rows[&7905].row_id as usize;
+        let y5 = world.world.curr.world_transforms[r5].position[1];
+        assert!(
+            (y5 - 0.5).abs() < 0.1,
+            "sphere should rest at y≈0.5, got {y5}"
+        );
+
+        // Grab coordination via production Grab API: lift sphere (7905), then release and verify it falls back.
+        world.apply_grab(0, true, 7905, (-1.5, y5 as f32, 4.5));
+        assert_eq!(world.grab_entity_id(0), Some(7905));
+        world.apply_grab(0, true, 7905, (-1.5, 3.0, 4.5));
+        for _ in 0..10 {
+            assert!(world.step_dt(DEFAULT_DT as f32).is_ok());
+        }
+        assert!(
+            world.world.curr.world_transforms[r5].position[1] > 2.2,
+            "{backend:?}: grabbed sphere must follow grab target"
+        );
+        world.apply_grab(0, false, 7905, (-1.5, 3.0, 4.5));
+        assert_eq!(world.grab_entity_id(0), None);
+        for _ in 0..120 {
+            assert!(world.step_dt(DEFAULT_DT as f32).is_ok());
+        }
+        let y5_after_drop = world.world.curr.world_transforms[r5].position[1];
+        assert!(
+            y5_after_drop < 1.0,
+            "{backend:?}: released sphere must fall back to ground, got {y5_after_drop}"
+        );
+
+        // Late Join: RoomSnapshot + SimState roundtrip preserves RigidBody + Collider and rotated pose.
+        let snap = RoomSnapshot::from_scene_store(led.store(), 1, 1, [0u8; 32]);
+        let snap_proto = snap.to_proto();
+        let late_store = RoomSnapshot::from_proto(&snap_proto).to_scene_store();
+        assert!(alchemy_shared_sim::entity_rigid_body_view(&late_store, 7901).is_some());
+        assert!(alchemy_shared_sim::entity_rigid_body_view(&late_store, 7905).is_some());
+        let mut exported = world.export_sim_state("r-s790", 1, 1, 200, 100);
+        exported.scene_snapshot = Some(snap_proto);
+        let resumed = PhysicsWorld::from_sim_state_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+            backend,
+            &exported,
+            SimStateImportKind::Planned,
+        )
+        .expect("s-790 handover/late-join resume");
+        let r4_resumed = resumed.entity_rows[&7904].row_id as usize;
+        let q4_resumed = resumed.world.curr.world_transforms[r4_resumed].rotation;
+        assert!(
+            (q4_resumed[0].abs() + q4_resumed[1].abs() + q4_resumed[2].abs()) > 0.05,
+            "{backend:?}: resumed box 7904 must preserve rotated quaternion"
+        );
+    }
+}

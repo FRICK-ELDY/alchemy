@@ -1,26 +1,27 @@
-//! RigidSolver — Ring 2 Step 2 rigid-body boundary only (x00e9 / s-787).
+//! RigidSolver — Ring 2 Step 2 rigid-body boundary + Phase A Rapier bridge (x00e9 / s-787 / s-790).
 //!
 //! Guarantees: object-safe [`RigidSolver`] trait + [`NoopRigidSolver`];
 //! unified [`COMP_RIGID_BODY`] (`1 << 3`, re-exported from [`crate::sim_arena::COMP_RIGID_BODY`]);
-//! document that a future solver swaps in at Step 2 without deleting Native XPBD / inequality
-//! contact in this slice.
-//! Non-guarantees: rapier3d / AVBD (unadopted — human approval for new deps);
-//! host 60Hz wiring; host-server Step 2 rigid dynamics projection (s-788+);
-//! Scale / CCU KPI; replacing [`crate::xpbd`].
+//! optional `rapier` feature provides `RapierRigidSolver` with all `rapier3d` types kept private.
+//! Non-guarantees: Phase B AVBD solver replacement; Scale / CCU KPI; replacing [`crate::xpbd`]
+//! for non-`RigidBody` legacy rows.
 //!
 //! # Ring 2 placement
 //!
 //! Tick loop calls **[`step2_rigid`]** (canonical Step 2 entry).
-//! [`RigidSolver::step`] is the implementor surface only. This slice leaves
-//! host / client tick **unwired** — unit tests exercise the Noop path only.
-//! Live physics remains [`crate::xpbd::step`] until a chosen backend is wired
-//! separately. Stable contract: state injected into `Self`; see
-//! [`RigidSolver`].
+//! [`RigidSolver::step`] is the implementor surface only. `host-server` wires
+//! `RapierRigidSolver` at Ring 2 Step 2 for `RigidBody`-driven rows (s-790 Phase A),
+//! while legacy non-`RigidBody` rows remain on [`crate::xpbd::step`]. Stable contract:
+//! state injected into `Self`; see [`RigidSolver`].
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "rapier")]
+mod rapier;
 mod solver;
 
+#[cfg(feature = "rapier")]
+pub use rapier::RapierRigidSolver;
 pub use solver::{step2_rigid, NoopRigidSolver, RigidSolver, COMP_RIGID_BODY};
 
 #[cfg(test)]

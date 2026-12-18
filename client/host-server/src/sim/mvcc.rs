@@ -231,6 +231,52 @@ impl PhysicsWorld {
             .expect("x00b1: wire dirty slot 0 in range for capacity-1 accumulator");
     }
 
+    /// Mirror Step 2/3 dirty sheet poses (`RigidBody`, hierarchy children, Inspector edits)
+    /// onto the MVCC page so 30Hz wire dirty poses emit the latest position and rotation (s-790).
+    pub(super) fn sync_rigid_body_rows_to_mvcc_page(&mut self) {
+        let Some(mvcc) = self.mvcc.as_mut() else {
+            return;
+        };
+        let ox = mvcc.page.cell_origin_x;
+        let oy = mvcc.page.cell_origin_y;
+        let oz = mvcc.page.cell_origin_z;
+        for row in self.world.curr.iter_dirty_rows() {
+            let idx = row as usize;
+            if idx >= ENTITIES_PER_PAGE
+                || idx >= self.world.curr.world_transforms.len()
+                || idx >= self.world.curr.readiness.len()
+            {
+                continue;
+            }
+            let mask = self.world.curr.readiness[idx];
+            if !mvcc.page.is_active(idx)
+                || !mask.is_ready(ReadinessMask::ALLOCATED)
+                || mask.contains(ReadinessMask::GRABBED)
+            {
+                continue;
+            }
+            let xf = &self.world.curr.world_transforms[idx];
+            let lx = (xf.position[0] - ox) as f32;
+            let ly = (xf.position[1] - oy) as f32;
+            let lz = (xf.position[2] - oz) as f32;
+            if !(lx.is_finite()
+                && ly.is_finite()
+                && lz.is_finite()
+                && xf.rotation.iter().all(|v| v.is_finite()))
+            {
+                continue;
+            }
+            mvcc.page.soa.pos_x[idx] = lx;
+            mvcc.page.soa.pos_y[idx] = ly;
+            mvcc.page.soa.pos_z[idx] = lz;
+            mvcc.page.soa.rot_x[idx] = xf.rotation[0];
+            mvcc.page.soa.rot_y[idx] = xf.rotation[1];
+            mvcc.page.soa.rot_z[idx] = xf.rotation[2];
+            mvcc.page.soa.rot_w[idx] = xf.rotation[3];
+            mvcc.page.mark_dirty(idx);
+        }
+    }
+
     /// OR host-sheet dirty rows (Intent / ground / sanitize) onto the page, then absorb (x00b1).
     pub(super) fn absorb_sheet_dirty_into_wire(&mut self) {
         let Some(mvcc) = self.mvcc.as_mut() else {
