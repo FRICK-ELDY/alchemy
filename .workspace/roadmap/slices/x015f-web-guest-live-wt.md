@@ -1,3 +1,9 @@
+---
+id: x015f
+slug: web-guest-live-wt
+status: done
+---
+
 # x015f — Web Guest ライブ WebTransport 入室（薄い B）
 
 > **ID:** `x015f` · **slug:** `web-guest-live-wt` · **status:** `done` · **area:** `[relay, client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015a, x015e]`  

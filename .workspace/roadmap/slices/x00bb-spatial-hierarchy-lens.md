@@ -1,3 +1,9 @@
+---
+id: x00bb
+slug: spatial-hierarchy-lens
+status: done
+---
+
 # x00bb — Spatial Hierarchy Lens
 
 > **ID:** `x00bb` · **slug:** `spatial-hierarchy-lens` · **status:** `done` · **area:** `[client, system_ui, docs]` · **depends_on:** `[x00ba, x0094]`  

@@ -1,3 +1,9 @@
+---
+id: x002b
+slug: grab-obb
+status: done
+---
+
 # x002b — Grab OBB（描画 TRS とヒット整合）
 
 > **ID:** `x002b` · **slug:** `grab-obb` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x002a]`

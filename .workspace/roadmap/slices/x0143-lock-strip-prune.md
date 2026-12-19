@@ -1,3 +1,9 @@
+---
+id: x0143
+slug: lock-strip-prune
+status: done
+---
+
 # x0143 — Step1/Sign in 下バーを共通5タブで無効表示
 
 > **ID:** `x0143` · **slug:** `lock-strip-prune` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0142]`

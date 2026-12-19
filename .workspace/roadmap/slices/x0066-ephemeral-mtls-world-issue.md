@@ -1,3 +1,9 @@
+---
+id: x0066
+slug: ephemeral-mtls-world-issue
+status: done
+---
+
 # x0066 — Ephemeral mTLS（world 発行）+ Zenoh ACL
 
 > **ID:** `x0066` · **slug:** `ephemeral-mtls-world-issue` · **status:** `done` · **area:** `[world, relay, host, client, zenoh, docs]` · **depends_on:** `[x004e, x0022]`

@@ -1,3 +1,9 @@
+---
+id: x0016
+slug: presence-slot-reclaim
+status: done
+---
+
 # x0016 — Presence スロット解放（Intent TTL）
 
 > **ID:** `x0016` · **slug:** `presence-slot-reclaim` · **status:** done · **area:** `[host, protocol, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0015]`

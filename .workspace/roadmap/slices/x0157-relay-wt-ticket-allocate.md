@@ -1,3 +1,9 @@
+---
+id: x0157
+slug: relay-wt-ticket-allocate
+status: done
+---
+
 # x0157 — relay-agent：案 A′（CSR + WT ticket 検証 allocate）
 
 > **ID:** `x0157` · **slug:** `relay-wt-ticket-allocate` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0155]` · **issue:** [#654](https://github.com/FRICK-ELDY/alchemy/issues/654)

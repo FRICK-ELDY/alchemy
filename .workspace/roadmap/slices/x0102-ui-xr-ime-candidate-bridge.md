@@ -1,3 +1,9 @@
+---
+id: x0102
+slug: ui-xr-ime-candidate-bridge
+status: done
+---
+
 # x0102 — XR IME OS 候補ブリッジ（Active Focus）
 
 > **ID:** `x0102` · **slug:** `ui-xr-ime-candidate-bridge` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x00fa, x0101, dash_ui_foundation]`  

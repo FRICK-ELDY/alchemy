@@ -1,3 +1,9 @@
+---
+id: x00ef
+slug: depth-bucket-hierarchy
+status: done
+---
+
 # x00ef — Depth Bucket 階層伝播（F0-2）
 
 > **ID:** `x00ef` · **slug:** `depth-bucket-hierarchy` · **status:** `done` · **area:** `[sim, host, docs]` · **depends_on:** `[x00eb, x00dc]`  

@@ -1,3 +1,9 @@
+---
+id: x0080
+slug: host-handover-and-takeover
+status: done
+---
+
 # x0080 — host handover / takeover + session dormant
 
 > **ID:** `x0080` · **slug:** `host-handover-and-takeover` · **status:** `done` · **area:** `[world, client, system_ui, host, docs]` · **depends_on:** `[x007c, x007e, x0019, x0022, x0032]`  

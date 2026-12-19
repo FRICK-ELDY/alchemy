@@ -1,3 +1,9 @@
+---
+id: x002e
+slug: p3-boundary-runtime
+status: done
+---
+
 # x002e — P3 境界・契約 + ランタイム堅牢性
 
 > **ID:** `x002e` · **slug:** `p3-boundary-runtime` · **status:** `done` · **area:** `[auth, world, protocol, host, client, docs]` · **depends_on:** `[x002d]`

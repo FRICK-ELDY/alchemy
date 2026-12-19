@@ -1,3 +1,9 @@
+---
+id: x0110
+slug: despawn-preflight-compensate
+status: done
+---
+
 # x0110 — despawn preflight / 補償（P0-3）
 
 > **ID:** `x0110` · **slug:** `despawn-preflight-compensate` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x00e3, x00e0]`  

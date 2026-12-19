@@ -1,4 +1,10 @@
-﻿# x00a7 — EntityDirectory + セル越え
+---
+id: x00a7
+slug: entity-directory
+status: done
+---
+
+# x00a7 — EntityDirectory + セル越え
 
 > **ID:** `x00a7` · **slug:** `entity-directory` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a6]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.3 EntityDirectory（Phase 1 P0）

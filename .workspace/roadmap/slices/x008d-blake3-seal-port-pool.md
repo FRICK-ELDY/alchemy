@@ -1,3 +1,9 @@
+---
+id: x008d
+slug: blake3-seal-port-pool
+status: done
+---
+
 # x008d — BLAKE3 / seal Port プール（PartitionSupervisor）
 
 > **ID:** `x008d` · **slug:** `blake3-seal-port-pool` · **status:** `done` · **area:** `[assets, world, docs]` · **depends_on:** `[x0075, x008b]`  

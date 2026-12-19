@@ -1,3 +1,9 @@
+---
+id: x00cf
+slug: refresh-os-vault
+status: done
+---
+
 # x00cf — refresh token を OS vault へ（P1-6）
 
 > **ID:** `x00cf` · **slug:** `refresh-os-vault` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x009f]`  

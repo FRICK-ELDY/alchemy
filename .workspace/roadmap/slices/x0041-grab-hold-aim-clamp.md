@@ -1,3 +1,9 @@
+---
+id: x0041
+slug: grab-hold-aim-clamp
+status: done
+---
+
 # x0041 — Grab 保持中 aim 距離クランプ（P1-6）
 
 > **ID:** `x0041` · **slug:** `grab-hold-aim-clamp` · **status:** `done` · **area:** `[host, sim, docs]` · **depends_on:** `[x0021, x0030]`  

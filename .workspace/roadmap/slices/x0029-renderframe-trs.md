@@ -1,3 +1,9 @@
+---
+id: x0029
+slug: renderframe-trs
+status: done
+---
+
 # x0029 — RenderFrame 回転 + スケール（E1）
 
 > **ID:** `x0029` · **slug:** `renderframe-trs` · **status:** `done` · **area:** `[protocol, host, client, docs]` · **depends_on:** `[x0028]`

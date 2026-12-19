@@ -1,3 +1,9 @@
+---
+id: x0047
+slug: launcher-ci-restart-policy
+status: done
+---
+
 # x0047 — launcher CI + 再起動ポリシー単体テスト
 
 > **ID:** `x0047` · **slug:** `launcher-ci-restart-policy` · **status:** `done` · **area:** `[launcher, ci, docs]` · **depends_on:** `[x0032]`  

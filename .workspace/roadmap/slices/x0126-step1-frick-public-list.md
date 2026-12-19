@@ -1,3 +1,9 @@
+---
+id: x0126
+slug: step1-frick-public-list
+status: done
+---
+
 # x0126 — Step1: FRICK public リスト入口（文言・レイアウト）
 
 > **ID:** `x0126` · **slug:** `step1-frick-public-list` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[]`  

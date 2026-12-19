@@ -1,3 +1,9 @@
+---
+id: x0132
+slug: step1-layout-density
+status: done
+---
+
 # x0132 — Step1 レイアウト密度（モック寄せ）
 
 > **ID:** `x0132` · **slug:** `step1-layout-density` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0130, x0126]`  

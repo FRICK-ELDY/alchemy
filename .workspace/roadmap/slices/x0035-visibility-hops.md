@@ -1,3 +1,9 @@
+---
+id: x0035
+slug: visibility-hops
+status: done
+---
+
 # x0035 — friends_plus / followers / followers_plus
 
 > **ID:** `x0035` · **slug:** `visibility-hops` · **status:** `done` · **area:** `[auth, world, docs]` · **depends_on:** `[x0034]`

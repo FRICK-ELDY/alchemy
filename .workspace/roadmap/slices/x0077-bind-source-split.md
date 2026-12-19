@@ -1,3 +1,9 @@
+---
+id: x0077
+slug: bind-source-split
+status: done
+---
+
 # x0077 — bind 送信元分割（P2-5）
 
 > **ID:** `x0077` · **slug:** `bind-source-split` · **status:** `done` · **area:** `[host, client, docs]` · **depends_on:** `[x0040, x0076]`

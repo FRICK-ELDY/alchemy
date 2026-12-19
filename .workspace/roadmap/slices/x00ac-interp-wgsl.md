@@ -1,4 +1,10 @@
-﻿# x00ac — HotPhysicsPage 向け `interp.wgsl` + naga 検証
+---
+id: x00ac
+slug: interp-wgsl
+status: done
+---
+
+# x00ac — HotPhysicsPage 向け `interp.wgsl` + naga 検証
 
 > **ID:** `x00ac` · **slug:** `interp-wgsl` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00aa]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 2 ゲート（シェーダ検証）

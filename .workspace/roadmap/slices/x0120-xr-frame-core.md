@@ -1,3 +1,9 @@
+---
+id: x0120
+slug: xr-frame-core
+status: done
+---
+
 # x0120 — XR FrameCore 切り出し（エミュレータ P0）
 
 > **ID:** `x0120` · **slug:** `xr-frame-core` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0053, x00f5]`  

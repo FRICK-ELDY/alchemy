@@ -1,3 +1,9 @@
+---
+id: x007c
+slug: worlds-catalog-join-host
+status: done
+---
+
 # x007c — Worlds カタログ / Join・Host 分離
 
 > **ID:** `x007c` · **slug:** `worlds-catalog-join-host` · **status:** `done` · **area:** `[world, client, system_ui, docs]` · **depends_on:** `[x0034, x0035, x0036, x0037, x0018, x0019, x0032]`  

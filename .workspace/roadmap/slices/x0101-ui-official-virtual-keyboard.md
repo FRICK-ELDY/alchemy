@@ -1,3 +1,9 @@
+---
+id: x0101
+slug: ui-official-virtual-keyboard
+status: done
+---
+
 # x0101 — 公式仮想キーボード（Active Focus 文字供給）
 
 > **ID:** `x0101` · **slug:** `ui-official-virtual-keyboard` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x00fa, x0100, dash_ui_foundation]`  

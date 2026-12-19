@@ -1,3 +1,9 @@
+---
+id: x0125
+slug: xr-session-enter-overlay
+status: done
+---
+
 # x0125 — PCVR XR Session Enter オーバーレイ同期
 
 > **ID:** `x0125` · **slug:** `xr-session-enter-overlay` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0123]`  

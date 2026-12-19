@@ -1,3 +1,9 @@
+---
+id: x0009
+slug: desktop-noclip-loco
+status: done
+---
+
 # x0009 — Desktop Noclip ロコモーション
 
 > **ID:** `x0009` · **slug:** `desktop-noclip-loco` · **status:** done · **area:** `[protocol, host, client]` · **surface:** `[desktop]` · **depends_on:** `[x0008]`

@@ -1,3 +1,9 @@
+---
+id: x00eb
+slug: teleport-gpu-snap
+status: done
+---
+
 # x00eb — TELEPORT → GPU snap（F0-1）
 
 > **ID:** `x00eb` · **slug:** `teleport-gpu-snap` · **status:** `done` · **area:** `[sim, host, client]` · **depends_on:** `[x00dc, x00e6]`  

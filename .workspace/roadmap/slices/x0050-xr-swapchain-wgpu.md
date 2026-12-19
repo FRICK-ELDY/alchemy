@@ -1,3 +1,9 @@
+---
+id: x0050
+slug: xr-swapchain-wgpu
+status: done
+---
+
 # x0050 — XR swapchain を wgpu に載せる（P4-1 / 1/3）
 
 > **ID:** `x0050` · **slug:** `xr-swapchain-wgpu` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[]`  

@@ -1,3 +1,9 @@
+---
+id: x0005
+slug: manifest-delta
+status: done
+---
+
 # x0005 — Manifest（低頻度）＋ RenderFrame デルタ（高頻度）（完了）
 
 > **ID:** `x0005` · **旧称:** Slice C-C · **slug:** `manifest-delta` · **status:** done · **area:** `[protocol, host, client]` · **depends_on:** `[x0004]`

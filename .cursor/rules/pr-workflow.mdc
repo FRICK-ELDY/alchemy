@@ -15,6 +15,7 @@ alwaysApply: false
 - 合意済みの新規スライスに再利用できる Issue がない場合の起票
 - 機能ブランチ作成・commit・`git push -u`・`gh pr create`（**Draft にしない**）
 - CI 失敗時の修正コミットと再 push
+- Low Risk の PR に限り `gh pr merge --auto --squash` の実行（High Risk は実行しない）
 
 通常の「commit / push は明示依頼時のみ」より、このトリガーが優先する。
 
@@ -34,10 +35,17 @@ alwaysApply: false
 
 | 終了 | 停止して人に返す |
 |:---|:---|
-| 🔴 ゼロかつ required CI green、PR URL 提示 | Plan 未合意、guardrails 該当、新規依存追加、セキュリティ判断、レビュー 10 回超過、CI が本変更外で解けない |
+| 🔴 ゼロかつ required CI green、PR URL 提示。Low Risk は `gh pr merge --auto --squash` を実行して終了。High Risk は自動 merge せず「merge-ready（High Risk・人間承認待ち）」と PR URL を返して終了 | Plan 未合意、guardrails 該当、新規依存追加、セキュリティ判断、レビュー 10 回超過（🔴 残存）、CI が本変更外で解けない |
+
+## 自動マージのリスク分類
+
+| 分類 | 条件 | 扱い |
+|:---|:---|:---|
+| **Low Risk** | 変更ファイルに High Risk パスを含まない、かつ 🔴 ゼロ、かつ required CI 全緑 | `gh pr merge --auto --squash` を実行して自動マージ予約 |
+| **High Risk** | `protocol/`、`auth-server/`、暗号・署名まわり、`Cargo.toml` / `mix.exs` 等の依存変更、`.github/workflows/`、`.cursor/rules/`、`.cursor/skills/` を含む | 自動マージ禁止。人間承認待ちで PR URL を返す |
 
 ## 禁止
 
-- Draft のまま残す／自動 merge／main への force-push
+- Draft のまま残す／High Risk PR の自動 merge／main への force-push
 - CI・テストを緩めて緑にする（`guardrails.mdc`）
 - レビューを親エージェント自身だけで済ませる（自己レビュー禁止）

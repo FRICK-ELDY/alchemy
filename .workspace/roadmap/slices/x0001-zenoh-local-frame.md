@@ -1,3 +1,9 @@
+---
+id: x0001
+slug: zenoh-local-frame
+status: done
+---
+
 # x0001 — Local Zenoh 縦スライス（done）
 
 > **ID:** `x0001` · **旧称:** Slice A · **slug:** `zenoh-local-frame` · **status:** done · **area:** `[zenoh, client, host, auth, protocol]`

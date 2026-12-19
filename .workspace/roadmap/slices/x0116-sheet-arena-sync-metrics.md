@@ -1,3 +1,9 @@
+---
+id: x0116
+slug: sheet-arena-sync-metrics
+status: done
+---
+
 # x0116 — EpochSheet 引退条件 / sim_pages 期日 / Sheet→Arena 写しコスト（P2-1）
 
 > **ID:** `x0116` · **slug:** `sheet-arena-sync-metrics` · **status:** `done` · **area:** `[docs, host-server, shared-sim]` · **depends_on:** `[x00dc, x0106]`  

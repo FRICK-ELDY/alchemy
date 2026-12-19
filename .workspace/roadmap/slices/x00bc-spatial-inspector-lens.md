@@ -1,3 +1,9 @@
+---
+id: x00bc
+slug: spatial-inspector-lens
+status: done
+---
+
 # x00bc — Spatial Inspector Lens（Zero-String）
 
 > **ID:** `x00bc` · **slug:** `spatial-inspector-lens` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00bb]`  

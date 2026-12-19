@@ -1,21 +1,8 @@
 name: WT prod gateway Compose (x0168)
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "wt-gateway/**"
-      - "wt-gateway/testdata/jwks/**"
-      - "relay-agent/**"
-      - "protocol/**"
-      - "relay-server/config.wan.e2e.json5"
-      - "relay-server/config.wan.json5"
-      - "relay-server/scripts/gen-wan-dev-certs.sh"
-      - "docker-compose.e2e.yml"
-      - "docker-compose.e2e.wan.yml"
-      - "docker-compose.e2e.relay-site.yml"
-      - ".scripts/smoke-compose-wt-prod-gateway.sh"
-      - ".github/workflows/wt-prod-gateway-compose.yml"
   push:
     branches: ["main"]
     paths:

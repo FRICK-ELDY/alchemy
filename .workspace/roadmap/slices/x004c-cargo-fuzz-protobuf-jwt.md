@@ -1,3 +1,9 @@
+---
+id: x004c
+slug: cargo-fuzz-protobuf-jwt
+status: done
+---
+
 # x004c — cargo-fuzz（protobuf / JWT）
 
 > **ID:** `x004c` · **slug:** `cargo-fuzz-protobuf-jwt` · **status:** `done` · **area:** `[protocol, host, docs]` · **depends_on:** `[x003b, x0045]`  

@@ -1,3 +1,9 @@
+---
+id: x00c3
+slug: multi-cell-same-tick-merge
+status: done
+---
+
 # x00c3 — Spatial Interest: 多 cell 同一 tick 合流（Room 依存縮小の第一歩）
 
 > **ID:** `x00c3` · **slug:** `multi-cell-same-tick-merge` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x00c2]`  

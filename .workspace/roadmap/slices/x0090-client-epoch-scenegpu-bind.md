@@ -1,4 +1,10 @@
-﻿# x0090 — client Epoch 購読 + SceneGpu 最小 bind
+---
+id: x0090
+slug: client-epoch-scenegpu-bind
+status: done
+---
+
+# x0090 — client Epoch 購読 + SceneGpu 最小 bind
 
 > **ID:** `x0090` · **slug:** `client-epoch-scenegpu-bind` · **status:** `done` · **area:** `[client, sim]` · **depends_on:** `[x008e, x008f, x0023]`  
 > **優先度:** Zero-Base Spatial 本線（x008f の「次」）

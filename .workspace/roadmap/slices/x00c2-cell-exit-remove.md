@@ -1,3 +1,9 @@
+---
+id: x00c2
+slug: cell-exit-remove
+status: done
+---
+
 # x00c2 — Spatial Interest: セル退出 remove（host）
 
 > **ID:** `x00c2` · **slug:** `cell-exit-remove` · **status:** `done` · **area:** `[host, client, docs]` · **depends_on:** `[x00c1]`  

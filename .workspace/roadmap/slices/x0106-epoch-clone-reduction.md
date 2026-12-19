@@ -1,3 +1,9 @@
+---
+id: x0106
+slug: epoch-clone-reduction
+status: done
+---
+
 # x0106 — 既定 Epoch 経路の clone/確保削減（P1-1）
 
 > **ID:** `x0106` · **slug:** `epoch-clone-reduction` · **status:** `done` · **area:** `[shared-sim, host-server, docs]` · **depends_on:** `[x00d8, x00dc, x00ad, x00a4]`  

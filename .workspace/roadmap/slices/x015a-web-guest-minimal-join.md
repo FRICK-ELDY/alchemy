@@ -1,3 +1,9 @@
+---
+id: x015a
+slug: web-guest-minimal-join
+status: done
+---
+
 # x015a — Web Guest 最小入室（S0 → WT → バス本線）
 
 > **ID:** `x015a` · **slug:** `web-guest-minimal-join` · **status:** `done` · **area:** `[client, world, relay, docs]` · **surface:** `[web]` · **depends_on:** `[x0158, x0159]` · **issue:** [#660](https://github.com/FRICK-ELDY/alchemy/issues/660)  

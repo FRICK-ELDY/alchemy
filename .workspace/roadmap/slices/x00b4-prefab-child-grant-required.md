@@ -1,3 +1,9 @@
+---
+id: x00b4
+slug: prefab-child-grant-required
+status: done
+---
+
 # x00b4 — 保存時の子 Grant 必須化（Prefab / Vcs ツリーの全入口）
 
 > **ID:** `x00b4` · **slug:** `prefab-child-grant-required` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0060, x0062, x0063, x007f]`  

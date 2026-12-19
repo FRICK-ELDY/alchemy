@@ -1,3 +1,9 @@
+---
+id: x0082
+slug: scene-revision-cas
+status: done
+---
+
 # x0082 — scene revision CAS（楽観 concurrent mutation）
 
 > **ID:** `x0082` · **slug:** `scene-revision-cas` · **status:** `done` · **area:** `[world, host, docs]` · **depends_on:** `[x006d, x007b, x0081]`  

@@ -1,3 +1,9 @@
+---
+id: x005c
+slug: drive-node-folder-blob
+status: done
+---
+
 # x005c — DriveNode（folder / blob）
 
 > **ID:** `x005c` · **slug:** `drive-node-folder-blob` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x0054, x0058]`  

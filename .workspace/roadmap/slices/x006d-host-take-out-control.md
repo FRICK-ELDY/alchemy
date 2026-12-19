@@ -1,3 +1,9 @@
+---
+id: x006d
+slug: host-take-out-control
+status: done
+---
+
 # x006d — host take-out（制御面）
 
 > **ID:** `x006d` · **slug:** `host-take-out-control` · **status:** `done` · **area:** `[assets, world, host, client, docs]` · **depends_on:** `[x005f, x006c]`  

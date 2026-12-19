@@ -1,3 +1,9 @@
+---
+id: x0134
+slug: accent-cta-discipline
+status: done
+---
+
 # x0134 — Accent CTA 規律（ベタ塗り抑制）
 
 > **ID:** `x0134` · **slug:** `accent-cta-discipline` · **status:** `done` · **area:** `[client, ui-core, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0133]`  

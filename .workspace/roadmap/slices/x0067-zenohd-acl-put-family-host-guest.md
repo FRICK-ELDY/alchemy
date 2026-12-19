@@ -1,3 +1,9 @@
+---
+id: x0067
+slug: zenohd-acl-put-family-host-guest
+status: done
+---
+
 # x0067 — zenohd ACL: キー族 put 分離と host→guest 配信
 
 > **ID:** `x0067` · **slug:** `zenohd-acl-put-family-host-guest` · **status:** `done` · **area:** `[zenoh, relay, docs]` · **depends_on:** `[x004e, x0066]`  

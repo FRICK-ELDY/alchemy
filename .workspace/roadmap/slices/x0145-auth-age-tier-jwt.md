@@ -1,3 +1,9 @@
+---
+id: x0145
+slug: auth-age-tier-jwt
+status: done
+---
+
 # x0145 — auth Age Gate と JWT `age_tier`
 
 > **ID:** `x0145` · **slug:** `auth-age-tier-jwt` · **status:** `done` · **area:** `[auth, docs]` · **depends_on:** `[x0144]`

@@ -1,3 +1,9 @@
+---
+id: x0076
+slug: guarantee-unit-split
+status: done
+---
+
 # x0076 — host room_token / client main 保証単位分割
 
 > **ID:** `x0076` · **slug:** `guarantee-unit-split` · **status:** `done` · **area:** `[host, client, docs]` · **depends_on:** `[x0075, x0042, x003d]`

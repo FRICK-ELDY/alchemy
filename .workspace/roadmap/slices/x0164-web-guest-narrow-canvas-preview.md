@@ -1,3 +1,9 @@
+---
+id: x0164
+slug: web-guest-narrow-canvas-preview
+status: done
+---
+
 # x0164 — Web Guest 狭い描画入室（frame / snapshot → canvas）
 
 > **ID:** `x0164` · **slug:** `web-guest-narrow-canvas-preview` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015f, x0160]`  

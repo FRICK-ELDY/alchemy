@@ -1,3 +1,9 @@
+---
+id: x0027
+slug: manifest-driven
+status: done
+---
+
 # x0027 — SceneManifest 駆動（P4 最小 / D2）
 
 > **ID:** `x0027` · **slug:** `manifest-driven` · **status:** `done` · **area:** `[world, protocol, host, client, docs]` · **depends_on:** `[x0026]`

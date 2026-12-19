@@ -1,3 +1,9 @@
+---
+id: x012a
+slug: inspector-net-volatile-scrub
+status: done
+---
+
 # x012a — Inspector ネット揮発スクラブ
 
 > **ID:** `x012a` · **slug:** `inspector-net-volatile-scrub` · **status:** `done` · **area:** `[protocol, relay, host, client, docs]` · **depends_on:** `[x00f2, x00f3, x00f4]`  

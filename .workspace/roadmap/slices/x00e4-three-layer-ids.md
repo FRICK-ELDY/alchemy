@@ -1,3 +1,9 @@
+---
+id: x00e4
+slug: three-layer-ids
+status: done
+---
+
 # x00e4 — 3層 ID（StableUuid / WireSlotId / LocalSlotId）
 
 > **ID:** `x00e4` · **slug:** `three-layer-ids` · **status:** `done` · **area:** `[sim, protocol, host, client]` · **depends_on:** `[x00e1]`  

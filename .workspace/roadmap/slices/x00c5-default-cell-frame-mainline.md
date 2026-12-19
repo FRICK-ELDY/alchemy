@@ -1,3 +1,9 @@
+---
+id: x00c5
+slug: default-cell-frame-mainline
+status: done
+---
+
 # x00c5 — Spatial Interest: 既定 cell 本線（`ALCHEMY_ROOM_FRAME` オプトアウト）
 
 > **ID:** `x00c5` · **slug:** `default-cell-frame-mainline` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x00c4]`  

@@ -1,3 +1,9 @@
+---
+id: x0129
+slug: settings-connection-profile
+status: done
+---
+
 # x0129 — Settings から接続先を変更・編集
 
 > **ID:** `x0129` · **slug:** `settings-connection-profile` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0128]`  

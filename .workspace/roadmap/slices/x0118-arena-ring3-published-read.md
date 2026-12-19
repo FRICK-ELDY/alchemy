@@ -1,3 +1,9 @@
+---
+id: x0118
+slug: arena-ring3-published-read
+status: done
+---
+
 # x0118 — Ring3 が Arena Published を読む（移行）
 
 > **ID:** `x0118` · **slug:** `arena-ring3-published-read` · **status:** `planned` · **area:** `[shared-sim, host-server, app]` · **depends_on:** `[x0117]`  

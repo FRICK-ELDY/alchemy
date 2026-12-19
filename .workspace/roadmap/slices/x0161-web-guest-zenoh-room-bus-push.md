@@ -1,3 +1,9 @@
+---
+id: x0161
+slug: web-guest-zenoh-room-bus-push
+status: done
+---
+
 # x0161 — ZenohRoomBus 本番 push subscribe + Compose CI
 
 > **ID:** `x0161` · **slug:** `web-guest-zenoh-room-bus-push` · **status:** `done` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015f, x0158, x015a]`  

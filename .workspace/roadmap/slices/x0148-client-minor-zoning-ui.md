@@ -1,3 +1,9 @@
+---
+id: x0148
+slug: client-minor-zoning-ui
+status: done
+---
+
 # x0148 — client 未成年ゾーニング UI
 
 > **ID:** `x0148` · **slug:** `client-minor-zoning-ui` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0145, x0146]`

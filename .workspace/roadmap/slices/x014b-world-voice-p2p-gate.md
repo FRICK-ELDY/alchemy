@@ -1,3 +1,9 @@
+---
+id: x014b
+slug: world-voice-p2p-gate
+status: done
+---
+
 # x014b — world 音声経路門番（未成年 P2P 強制無効・`allow_p2p: false`）
 
 > **ID:** `x014b` · **slug:** `world-voice-p2p-gate` · **status:** `done` · **area:** `[world, client, docs]` · **depends_on:** `[x0146]`

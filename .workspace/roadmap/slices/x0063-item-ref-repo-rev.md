@@ -1,3 +1,9 @@
+---
+id: x0063
+slug: item-ref-repo-rev
+status: done
+---
+
 # x0063 — ItemRef `repo@rev`
 
 > **ID:** `x0063` · **slug:** `item-ref-repo-rev` · **status:** `done` · **area:** `[protocol, host, assets]` · **depends_on:** `[x0055, x0062]`  

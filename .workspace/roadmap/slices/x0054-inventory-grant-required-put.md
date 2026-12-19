@@ -1,3 +1,9 @@
+---
+id: x0054
+slug: inventory-grant-required-put
+status: done
+---
+
 # x0054 — inventory PUT は常に grant_required
 
 > **ID:** `x0054` · **slug:** `inventory-grant-required-put` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x004f]`  

@@ -1,3 +1,9 @@
+---
+id: x00e6
+slug: pending-local-ops
+status: done
+---
+
 # x00e6 — PendingLocalOps ＋ Error Smoothing（app）
 
 > **ID:** `x00e6` · **slug:** `pending-local-ops` · **status:** `done` · **area:** `[client]` · **depends_on:** `[x00dc, x00e1]`  

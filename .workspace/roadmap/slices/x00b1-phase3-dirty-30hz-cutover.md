@@ -1,4 +1,10 @@
-﻿# x00b1 — Phase 3: host dirty 30Hz 本番切替
+---
+id: x00b1
+slug: phase3-dirty-30hz-cutover
+status: done
+---
+
+# x00b1 — Phase 3: host dirty 30Hz 本番切替
 
 > **ID:** `x00b1` · **slug:** `phase3-dirty-30hz-cutover` · **status:** `done` · **area:** `[host, sim, docs]` · **depends_on:** `[x00ae, x00af, x00b0]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 3 残り（dirty 本番 → 並走可 `…/edit`）  

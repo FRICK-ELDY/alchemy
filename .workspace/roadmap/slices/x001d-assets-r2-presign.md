@@ -1,3 +1,9 @@
+---
+id: x001d
+slug: assets-r2-presign
+status: done
+---
+
 # x001d — R2 署名 URL 直結
 
 > **ID:** `x001d` · **slug:** `assets-r2-presign` · **status:** `done` · **area:** `[assets, client, docs]` · **depends_on:** `[x001c]`

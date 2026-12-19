@@ -1,3 +1,9 @@
+---
+id: x00c6
+slug: spatial-interest-vr-delivery-contract
+status: done
+---
+
 # x00c6 — Spatial Interest: VR delivery 契約（Moore per-key · enter 収束 · 自アバター応答）
 
 > **ID:** `x00c6` · **slug:** `spatial-interest-vr-delivery-contract` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x00c5]`  

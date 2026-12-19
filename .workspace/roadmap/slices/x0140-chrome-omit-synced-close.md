@@ -1,3 +1,9 @@
+---
+id: x0140
+slug: chrome-omit-synced-close
+status: done
+---
+
 # x0140 — 上バー Synced/Close/× 削除 + x0139 を main へ
 
 > **ID:** `x0140` · **slug:** `chrome-omit-synced-close` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0139]`  

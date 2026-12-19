@@ -1,3 +1,9 @@
+---
+id: x0099
+slug: host-loop-tick
+status: done
+---
+
 # x0099 — HostLoop::tick 切り出し（P2-6 残り）
 
 > **ID:** `x0099` · **slug:** `host-loop-tick` · **status:** `done` · **area:** `[host]` · **depends_on:** `[x0095, x0093]`  

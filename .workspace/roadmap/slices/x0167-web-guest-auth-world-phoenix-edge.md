@@ -1,3 +1,9 @@
+---
+id: x0167
+slug: web-guest-auth-world-phoenix-edge
+status: done
+---
+
 # x0167 — auth+world mint CI + world Phoenix 公開入口配信
 
 > **ID:** `x0167` · **slug:** `web-guest-auth-world-phoenix-edge` · **status:** `done` · **area:** `[world, auth, relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0165, x0166]`  

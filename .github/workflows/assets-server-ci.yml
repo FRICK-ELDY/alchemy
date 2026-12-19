@@ -1,16 +1,9 @@
 name: Assets Server CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
-    paths:
-      - "assets-server/**"
-      - "shared/alchemy_auth_client/**"
-      - "shared/alchemy_client_ip/**"
-      - "shared/alchemy_rate_limit/**"
-      - "protocol/**"
-      - ".github/workflows/assets-server-ci.yml"
-  pull_request:
     paths:
       - "assets-server/**"
       - "shared/alchemy_auth_client/**"
@@ -25,6 +18,7 @@ concurrency:
 
 jobs:
   test:
+    name: "Assets Server — test"
     runs-on: ubuntu-latest
     defaults:
       run:

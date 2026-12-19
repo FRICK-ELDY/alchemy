@@ -1,3 +1,9 @@
+---
+id: x002a
+slug: role-sim-capability
+status: done
+---
+
 # x002a — role → sim capability（D4 残り）
 
 > **ID:** `x002a` · **slug:** `role-sim-capability` · **status:** `done` · **area:** `[protocol, host, world, docs]` · **depends_on:** `[x0029]`

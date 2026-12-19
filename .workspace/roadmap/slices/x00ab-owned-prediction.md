@@ -1,4 +1,10 @@
-﻿# x00ab — 手元予測（Grab Keep·Blend·Snap）
+---
+id: x00ab
+slug: owned-prediction
+status: done
+---
+
+# x00ab — 手元予測（Grab Keep·Blend·Snap）
 
 > **ID:** `x00ab` · **slug:** `owned-prediction` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00aa]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 2

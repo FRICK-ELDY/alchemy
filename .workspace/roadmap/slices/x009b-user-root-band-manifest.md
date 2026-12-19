@@ -1,3 +1,9 @@
+---
+id: x009b
+slug: user-root-band-manifest
+status: done
+---
+
 # x009b — USER_ROOT 帯を Manifest 配（P2-13）
 
 > **ID:** `x009b` · **slug:** `user-root-band-manifest` · **status:** `done` · **area:** `[protocol, host, world, client, docs]` · **depends_on:** `[x004d]`  

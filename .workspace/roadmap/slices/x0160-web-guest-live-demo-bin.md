@@ -1,3 +1,9 @@
+---
+id: x0160
+slug: web-guest-live-demo-bin
+status: done
+---
+
 # x0160 — Web Guest ローカルライブ確認用 Gateway デモ bin
 
 > **ID:** `x0160` · **slug:** `web-guest-live-demo-bin` · **status:** `done` · **area:** `[relay, client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015f]`  

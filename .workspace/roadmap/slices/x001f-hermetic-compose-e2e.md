@@ -1,3 +1,9 @@
+---
+id: x001f
+slug: hermetic-compose-e2e
+status: done
+---
+
 # x001f — Hermetic Compose 縦 E2E
 
 > **ID:** `x001f` · **slug:** `hermetic-compose-e2e` · **status:** `done` · **area:** `[auth, world, assets, host, protocol, relay, ci, docs]` · **depends_on:** `[x001e]`

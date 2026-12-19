@@ -1,3 +1,9 @@
+---
+id: x0151
+slug: client-zenoh-voice-bus-and-fast-mute
+status: done
+---
+
 # x0151 — Zenoh 音声送受信バスと即時ローカルミュート（Fast Discard）
 
 > **ID:** `x0151` · **slug:** `client-zenoh-voice-bus-and-fast-mute` · **status:** `done` · **area:** `[client, zenoh, docs]` · **depends_on:** `[x014b, x014d, x014e, x014f, x0150]`

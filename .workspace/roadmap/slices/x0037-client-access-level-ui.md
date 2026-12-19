@@ -1,3 +1,9 @@
+---
+id: x0037
+slug: client-access-level-ui
+status: done
+---
+
 # x0037 — client アクセスレベル UI（新規ワールド作成・仮置き）
 
 > **ID:** `x0037` · **slug:** `client-access-level-ui` · **status:** `done` · **area:** `[client, world, docs]` · **depends_on:** `[x0034, x0036, x0018]`

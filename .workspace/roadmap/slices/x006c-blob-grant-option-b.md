@@ -1,3 +1,9 @@
+---
+id: x006c
+slug: blob-grant-option-b
+status: done
+---
+
 # x006c — BlobGrant 案 B（GET 常時 Grant / PlaceRead）
 
 > **ID:** `x006c` · **slug:** `blob-grant-option-b` · **status:** `done` · **area:** `[assets, client, docs]` · **depends_on:** `[x004f, x006b]`  

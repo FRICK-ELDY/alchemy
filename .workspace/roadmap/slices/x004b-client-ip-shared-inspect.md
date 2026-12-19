@@ -1,3 +1,9 @@
+---
+id: x004b
+slug: client-ip-shared-inspect
+status: done
+---
+
 # x004b — ClientIp 共有化・HTTP `inspect(reason)` 除去
 
 > **ID:** `x004b` · **slug:** `client-ip-shared-inspect` · **status:** `done` · **area:** `[auth, world, assets, docs]` · **depends_on:** `[x002e, x002f]`  

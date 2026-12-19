@@ -1,3 +1,9 @@
+---
+id: x00bd
+slug: spatial-panel-hit-stickiness
+status: done
+---
+
 # x00bd — 板ヒット + Stickiness 最小
 
 > **ID:** `x00bd` · **slug:** `spatial-panel-hit-stickiness` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00ba, x00bb]`  

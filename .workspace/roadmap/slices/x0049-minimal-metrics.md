@@ -1,3 +1,9 @@
+---
+id: x0049
+slug: minimal-metrics
+status: done
+---
+
 # x0049 — metrics 最小（依存なし・localhost Prometheus text）
 
 > **ID:** `x0049` · **slug:** `minimal-metrics` · **status:** `done` · **area:** `[host, client, assets, docs]` · **depends_on:** `[x0040, x0044, x003f]`  

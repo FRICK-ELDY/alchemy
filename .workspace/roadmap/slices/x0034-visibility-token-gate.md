@@ -1,3 +1,9 @@
+---
+id: x0034
+slug: visibility-token-gate
+status: done
+---
+
 # x0034 — Room visibility + Token 門番（private / friends / public）
 
 > **ID:** `x0034` · **slug:** `visibility-token-gate` · **status:** `done` · **area:** `[world, auth, docs]` · **depends_on:** `[x0033]`

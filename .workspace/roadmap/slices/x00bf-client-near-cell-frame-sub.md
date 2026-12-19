@@ -1,3 +1,9 @@
+---
+id: x00bf
+slug: client-near-cell-frame-sub
+status: done
+---
+
 # x00bf — Spatial Interest: client 近傍セル購読（opt-in / 併読）
 
 > **ID:** `x00bf` · **slug:** `client-near-cell-frame-sub` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x00be]`  

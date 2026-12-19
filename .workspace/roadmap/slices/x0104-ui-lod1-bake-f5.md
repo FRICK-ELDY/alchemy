@@ -1,3 +1,9 @@
+---
+id: x0104
+slug: ui-lod1-bake-f5
+status: done
+---
+
 # x0104 — Spatial UI LOD1 bake（foundation F5.2）
 
 > **ID:** `x0104` · **slug:** `ui-lod1-bake-f5` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0103, dash_ui_foundation]`  

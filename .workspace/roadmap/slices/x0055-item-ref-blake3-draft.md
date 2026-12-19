@@ -1,3 +1,9 @@
+---
+id: x0055
+slug: item-ref-blake3-draft
+status: done
+---
+
 # x0055 — ItemRef（blake3）草案
 
 > **ID:** `x0055` · **slug:** `item-ref-blake3-draft` · **status:** `done` · **area:** `[protocol, docs]` · **depends_on:** `[x0054]`  

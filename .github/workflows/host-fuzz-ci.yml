@@ -1,13 +1,9 @@
 name: Host cargo-fuzz
 
 on:
+  workflow_call:
   push:
-    branches: ["**"]
-    paths:
-      - "client/host-server/**"
-      - ".scripts/ci-fuzz.sh"
-      - ".github/workflows/host-fuzz-ci.yml"
-  pull_request:
+    branches: [main]
     paths:
       - "client/host-server/**"
       - ".scripts/ci-fuzz.sh"

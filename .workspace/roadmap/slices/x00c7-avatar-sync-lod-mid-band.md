@@ -1,3 +1,9 @@
+---
+id: x00c7
+slug: avatar-sync-lod-mid-band
+status: done
+---
+
 # x00c7 — Spatial Interest: Avatar sync LOD（中距離 `frame/lod` · 粗い格子）
 
 > **ID:** `x00c7` · **slug:** `avatar-sync-lod-mid-band` · **status:** `done` · **area:** `[protocol, relay, host, client, docs]` · **depends_on:** `[x00c6]`  

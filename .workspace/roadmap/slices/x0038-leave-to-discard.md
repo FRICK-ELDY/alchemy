@@ -1,3 +1,9 @@
+---
+id: x0038
+slug: leave-to-discard
+status: done
+---
+
 # x0038 — 検証失敗は破棄（leave→discard）+ 否定系 E2E
 
 > **ID:** `x0038` · **slug:** `leave-to-discard` · **status:** `done` · **area:** `[client, docs, ci]` · **depends_on:** `[x0026, x001f, x0037]`

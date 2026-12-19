@@ -1,3 +1,9 @@
+---
+id: x0081
+slug: control-plane-pop
+status: done
+---
+
 # x0081 — control plane PoP（session 署名 + world HTTP PoP）
 
 > **ID:** `x0081` · **slug:** `control-plane-pop` · **status:** `done` · **area:** `[protocol, world, host, client, docs]` · **depends_on:** `[x003e, x006d, x007b, x007e, x0080]`  

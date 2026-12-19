@@ -1,3 +1,9 @@
+---
+id: x005b
+slug: slot-session-undo
+status: done
+---
+
 # x005b — Slot 操作のセッション内 undo/redo
 
 > **ID:** `x005b` · **slug:** `slot-session-undo` · **status:** `done` · **area:** `[sim, host, client]` · **depends_on:** `[x005a]`  

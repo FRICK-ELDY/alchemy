@@ -1,3 +1,9 @@
+---
+id: x00f8
+slug: ui-instanced-f2
+status: done
+---
+
 # x00f8 — Dash UI 土台 F2（共通インスタンス描画）
 
 > **ID:** `x00f8` · **slug:** `ui-instanced-f2` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00f7, dash_ui_foundation]`  

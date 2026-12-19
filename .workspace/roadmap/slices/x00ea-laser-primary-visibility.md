@@ -1,3 +1,9 @@
+---
+id: x00ea
+slug: laser-primary-visibility
+status: done
+---
+
 # x00ea — Primary レーザー表示ゲート（L0）
 
 > **ID:** `x00ea` · **slug:** `laser-primary-visibility` · **status:** `done` · **area:** `[client]` · **surface:** `[vr]` · **depends_on:** `[x000e, x00bd]`  

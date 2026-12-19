@@ -1,3 +1,9 @@
+---
+id: x00c9
+slug: vcs-content-addressed
+status: done
+---
+
 # x00c9 — Spatial VCS 内容アドレス DB + promote + Port
 
 > **ID:** `x00c9` · **slug:** `vcs-content-addressed` · **status:** `done` · **area:** `[assets, protocol, docs]` · **depends_on:** `[x00c8, x0062, x0064, x0096, x0075, x008d]`  

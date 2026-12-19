@@ -1,3 +1,9 @@
+---
+id: x0021
+slug: p1-demo-gate
+status: done
+---
+
 # x0021 — P1 デモゲート
 
 > **ID:** `x0021` · **slug:** `p1-demo-gate` · **status:** `done` · **area:** `[client, host, world, auth]` · **depends_on:** `[x0020]`

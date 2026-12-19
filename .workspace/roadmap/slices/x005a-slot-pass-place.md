@@ -1,3 +1,9 @@
+---
+id: x005a
+slug: slot-pass-place
+status: done
+---
+
 # x005a — 渡す・置く（Slot 操作）
 
 > **ID:** `x005a` · **slug:** `slot-pass-place` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x0057, x0059]`  

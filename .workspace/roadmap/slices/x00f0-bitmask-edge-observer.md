@@ -1,3 +1,9 @@
+---
+id: x00f0
+slug: bitmask-edge-observer
+status: done
+---
+
 # x00f0 — bitmask edge Observer（F0-3）
 
 > **ID:** `x00f0` · **slug:** `bitmask-edge-observer` · **status:** `done` · **area:** `[sim, host, docs]` · **depends_on:** `[x00ef, x00da]`  

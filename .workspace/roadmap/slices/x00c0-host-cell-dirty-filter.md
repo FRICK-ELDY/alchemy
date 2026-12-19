@@ -1,3 +1,9 @@
+---
+id: x00c0
+slug: host-cell-dirty-filter
+status: done
+---
+
 # x00c0 — Spatial Interest: host セル別 dirty フィルタ（複数セル publish）
 
 > **ID:** `x00c0` · **slug:** `host-cell-dirty-filter` · **status:** `done` · **area:** `[host, client, protocol, docs]` · **depends_on:** `[x00bf]`  

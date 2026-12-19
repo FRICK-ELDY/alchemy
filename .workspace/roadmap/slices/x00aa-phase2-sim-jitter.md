@@ -1,4 +1,10 @@
-﻿# x00aa — Phase 2 sim_tick jitter + PublishedPair 配線
+---
+id: x00aa
+slug: phase2-sim-jitter
+status: done
+---
+
+# x00aa — Phase 2 sim_tick jitter + PublishedPair 配線
 
 > **ID:** `x00aa` · **slug:** `phase2-sim-jitter` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a9]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 2 / improvement-plan **P3-2**

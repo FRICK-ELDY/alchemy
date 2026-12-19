@@ -1,3 +1,9 @@
+---
+id: x003e
+slug: room-token-cnf
+status: done
+---
+
 # x003e — Room Token `cnf`（session_pub）（P1-4）
 
 > **ID:** `x003e` · **slug:** `room-token-cnf` · **status:** `done` · **area:** `[world, host, client, protocol, docs]` · **depends_on:** `[x0023, x0021]`  

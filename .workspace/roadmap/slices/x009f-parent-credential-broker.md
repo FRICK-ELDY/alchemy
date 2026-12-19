@@ -1,3 +1,9 @@
+---
+id: x009f
+slug: parent-credential-broker
+status: done
+---
+
 # x009f — 親 client 資格情報 broker（P0-2）
 
 > **ID:** `x009f` · **slug:** `parent-credential-broker` · **status:** `done` · **area:** `[client, host, protocol, docs]` · **depends_on:** `[x0032, x0025, x003d]`  

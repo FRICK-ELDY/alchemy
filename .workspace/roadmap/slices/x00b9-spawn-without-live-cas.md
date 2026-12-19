@@ -1,4 +1,10 @@
-﻿# x00b9 — Spawn 即 CAS 見直し（C）
+---
+id: x00b9
+slug: spawn-without-live-cas
+status: done
+---
+
+# x00b9 — Spawn 即 CAS 見直し（C）
 
 > **ID:** `x00b9` · **slug:** `spawn-without-live-cas` · **status:** `done` · **area:** `[host, world, client, docs]` · **depends_on:** `[x00b7, x00b8, x00b3, x00b5]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.7 VCS 負債の解消（案 B の例外を閉じる）  

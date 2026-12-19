@@ -1,3 +1,9 @@
+---
+id: x00f3
+slug: soft-lease-visibility
+status: done
+---
+
 # x00f3 — SoftLease 見える化（F1-2）
 
 > **ID:** `x00f3` · **slug:** `soft-lease-visibility` · **status:** `done` · **area:** `[protocol, host, client, docs]` · **depends_on:** `[x00e2, x00f2]`  

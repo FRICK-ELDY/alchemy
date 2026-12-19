@@ -1,3 +1,9 @@
+---
+id: x010f
+slug: auth-http-burst-rate-limit
+status: done
+---
+
 # x010f — auth / world HTTP 短長窓 rate limit（#363）
 
 > **ID:** `x010f` · **slug:** `auth-http-burst-rate-limit` · **status:** `done` · **area:** `[auth, world, docs]` · **depends_on:** `[x0071, x00d2, x0088]`  

@@ -1,3 +1,9 @@
+---
+id: x0096
+slug: origin-cert-content-hash
+status: done
+---
+
 # x0096 — Origin Cert に tree/content hash（v1 ペイロード固定）
 
 > **ID:** `x0096` · **slug:** `origin-cert-content-hash` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0065]`  

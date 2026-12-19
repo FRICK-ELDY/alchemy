@@ -1,3 +1,9 @@
+---
+id: x000d
+slug: vr-controller-animatable-nodes
+status: done
+---
+
 # x000d — コントローラ animatable node
 
 > **ID:** `x000d` · **slug:** `vr-controller-animatable-nodes` · **status:** done · **area:** `[client]` · **surface:** `[vr]` · **depends_on:** `[x000c]`

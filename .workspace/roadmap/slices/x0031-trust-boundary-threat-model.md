@@ -1,3 +1,9 @@
+---
+id: x0031
+slug: trust-boundary-threat-model
+status: done
+---
+
 # x0031 — trust-boundary threat model（P4-3）
 
 > **ID:** `x0031` · **slug:** `trust-boundary-threat-model` · **status:** `done` · **area:** `[docs, zenoh, host, client]` · **depends_on:** `[x0022, x0023, x0030]`

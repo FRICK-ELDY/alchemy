@@ -1,0 +1,405 @@
+name: CI Gate
+
+# Ruleset の "Require status checks to pass" に登録する唯一の必須チェック (`ci-gate`)。
+# pull_request / merge_group の両方でパスフィルタなしに常に起動し、
+# 変更ファイルに応じて該当する個別 CI（workflow_call）だけを実行して結果を集約する。
+#
+# 保証する:
+#   - 変更ファイル（リネームは移動元・移動先の両方、非 ASCII パスを含む）に対応する CI が必ず起動する
+#   - 差分取得に失敗した場合は全 CI を実行する（fail-closed）
+#   - detect ジョブ自体が失敗した場合は ci-gate が失敗する（個別 CI は skipped のままで、全 CI は実行しない）
+#   - このファイル自身が変更された場合は全 CI を実行する
+# 保証しない:
+#   - 個別 CI の内部テスト内容（各ワークフローの責務）
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+jobs:
+  detect:
+    name: "Detect changed paths"
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      protocol: ${{ steps.filter.outputs.protocol }}
+      auth: ${{ steps.filter.outputs.auth }}
+      world: ${{ steps.filter.outputs.world }}
+      assets: ${{ steps.filter.outputs.assets }}
+      alchemy_auth_client: ${{ steps.filter.outputs.alchemy_auth_client }}
+      alchemy_client_ip: ${{ steps.filter.outputs.alchemy_client_ip }}
+      alchemy_rate_limit: ${{ steps.filter.outputs.alchemy_rate_limit }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      prod_compose: ${{ steps.filter.outputs.prod_compose }}
+      host_fuzz: ${{ steps.filter.outputs.host_fuzz }}
+      wt_auth_world: ${{ steps.filter.outputs.wt_auth_world }}
+      wt_prod_gateway: ${{ steps.filter.outputs.wt_prod_gateway }}
+      wt_zenoh_push: ${{ steps.filter.outputs.wt_zenoh_push }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+
+          KEYS="rust protocol auth world assets alchemy_auth_client alchemy_client_ip alchemy_rate_limit e2e prod_compose host_fuzz wt_auth_world wt_prod_gateway wt_zenoh_push docs"
+
+          emit() {
+            # $1 = true/false をすべてのキーへ書き出す
+            for k in $KEYS; do
+              echo "${k}=$1" >> "$GITHUB_OUTPUT"
+            done
+          }
+
+          fail_closed() {
+            echo "::warning::$1; falling back to running all CI checks"
+            emit true
+            exit 0
+          }
+
+          # --no-renames: リネームは移動元・移動先の両方を列挙する（既定の rename 検出では移動元が落ちる）
+          # core.quotePath=false: 非 ASCII パスを引用符付きのエスケープ形式にしない
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            if [ -z "$MG_BASE_SHA" ] || [ -z "$MG_HEAD_SHA" ]; then
+              fail_closed "merge_group SHA unavailable"
+            fi
+            CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "$MG_BASE_SHA" "$MG_HEAD_SHA") \
+              || fail_closed "git diff failed for merge_group"
+          else
+            if [ -z "$PR_BASE_SHA" ] || [ -z "$PR_HEAD_SHA" ]; then
+              fail_closed "pull_request SHA unavailable"
+            fi
+            CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}") \
+              || fail_closed "git diff failed for pull_request"
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          rust=false
+          protocol=false
+          auth=false
+          world=false
+          assets=false
+          alchemy_auth_client=false
+          alchemy_client_ip=false
+          alchemy_rate_limit=false
+          e2e=false
+          prod_compose=false
+          host_fuzz=false
+          wt_auth_world=false
+          wt_prod_gateway=false
+          wt_zenoh_push=false
+          docs=false
+          gate_changed=false
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+
+            case "$f" in
+              .github/workflows/ci-gate.yml)
+                gate_changed=true ;;
+            esac
+
+            case "$f" in
+              client/*|relay-agent/*|wt-gateway/*|protocol/*|.scripts/check-web-guest-public-edge.sh|.github/workflows/rust-ci.yml)
+                rust=true ;;
+            esac
+
+            case "$f" in
+              protocol/*|.scripts/ci-fuzz.sh|.github/workflows/protocol-ci.yml)
+                protocol=true ;;
+            esac
+
+            case "$f" in
+              auth-server/*|shared/alchemy_client_ip/*|shared/alchemy_rate_limit/*|.github/workflows/auth-server-ci.yml)
+                auth=true ;;
+            esac
+
+            case "$f" in
+              world-server/*|shared/alchemy_auth_client/*|shared/alchemy_client_ip/*|shared/alchemy_rate_limit/*|protocol/*|.github/workflows/world-server-ci.yml)
+                world=true ;;
+            esac
+
+            case "$f" in
+              assets-server/*|shared/alchemy_auth_client/*|shared/alchemy_client_ip/*|shared/alchemy_rate_limit/*|protocol/*|.github/workflows/assets-server-ci.yml)
+                assets=true ;;
+            esac
+
+            case "$f" in
+              shared/alchemy_auth_client/*|.github/workflows/alchemy-auth-client-ci.yml)
+                alchemy_auth_client=true ;;
+            esac
+
+            case "$f" in
+              shared/alchemy_client_ip/*|.github/workflows/alchemy-client-ip-ci.yml)
+                alchemy_client_ip=true ;;
+            esac
+
+            case "$f" in
+              shared/alchemy_rate_limit/*|.github/workflows/alchemy-rate-limit-ci.yml)
+                alchemy_rate_limit=true ;;
+            esac
+
+            case "$f" in
+              docker-compose.e2e.yml|docker-compose.e2e.wan.yml|\
+              .scripts/smoke-compose-e2e.sh|.scripts/smoke-compose-wan-e2e.sh|\
+              .scripts/smoke-voice-wan-e2e.sh|.scripts/check-wan-acl-e2e-coverage.sh|\
+              .scripts/smoke-spawn-ticket-double-claim.sh|Makefile|\
+              client/Cargo.toml|client/Cargo.lock|\
+              client/e2e-probe/*|client/trust/*|client/host-server/*|client/app/*|\
+              client/voice-bus/*|client/voice-e2e-probe/*|client/audio-core/*|\
+              client/audio-io/*|client/voice-clip/*|client/zenoh-connect/*|\
+              protocol/*|auth-server/*|world-server/*|assets-server/*|\
+              shared/alchemy_auth_client/*|shared/alchemy_client_ip/*|shared/alchemy_rate_limit/*|\
+              relay-server/config.json5|relay-server/config.wan.json5|relay-server/config.wan.e2e.json5|\
+              relay-server/scripts/gen-wan-dev-certs.sh|.github/workflows/e2e-compose.yml)
+                e2e=true ;;
+            esac
+
+            case "$f" in
+              auth-server/docker-compose.prod.yml|auth-server/.env.prod.example|\
+              world-server/docker-compose.prod.yml|world-server/.env.prod.example|\
+              .scripts/smoke-prod-compose.sh|.github/workflows/prod-compose-smoke.yml)
+                prod_compose=true ;;
+            esac
+
+            case "$f" in
+              client/host-server/*|.scripts/ci-fuzz.sh|.github/workflows/host-fuzz-ci.yml)
+                host_fuzz=true ;;
+            esac
+
+            case "$f" in
+              wt-gateway/*|relay-agent/*|protocol/*|auth-server/*|world-server/*|\
+              client/web-guest/static/public/*|\
+              relay-server/config.wan.e2e.json5|relay-server/config.wan.json5|\
+              relay-server/scripts/gen-wan-dev-certs.sh|\
+              docker-compose.e2e.yml|docker-compose.e2e.wan.yml|\
+              docker-compose.e2e.web-guest.yml|docker-compose.e2e.relay-site.yml|\
+              .scripts/smoke-compose-wt-auth-world.sh|.github/workflows/wt-auth-world-compose.yml)
+                wt_auth_world=true ;;
+            esac
+
+            case "$f" in
+              wt-gateway/*|relay-agent/*|protocol/*|\
+              relay-server/config.wan.e2e.json5|relay-server/config.wan.json5|\
+              relay-server/scripts/gen-wan-dev-certs.sh|\
+              docker-compose.e2e.yml|docker-compose.e2e.wan.yml|docker-compose.e2e.relay-site.yml|\
+              .scripts/smoke-compose-wt-prod-gateway.sh|.github/workflows/wt-prod-gateway-compose.yml)
+                wt_prod_gateway=true ;;
+            esac
+
+            case "$f" in
+              wt-gateway/*|protocol/*|\
+              relay-server/config.wan.e2e.json5|relay-server/config.wan.json5|\
+              relay-server/scripts/gen-wan-dev-certs.sh|\
+              docker-compose.e2e.yml|docker-compose.e2e.wan.yml|\
+              .scripts/smoke-compose-wt-zenoh-push.sh|.github/workflows/wt-zenoh-push-compose.yml)
+                wt_zenoh_push=true ;;
+            esac
+
+            case "$f" in
+              world-server/*|auth-server/*|assets-server/*|shared/alchemy_auth_client/*|\
+              shared/alchemy_client_ip/*|shared/alchemy_rate_limit/*|client/*|protocol/*|\
+              relay-agent/*|wt-gateway/*|.github/workflows/docs.yml|.github/workflows/docs-build.yml)
+                docs=true ;;
+            esac
+          done <<< "$CHANGED"
+
+          # ci-gate 自身の変更は判定ロジックの変更なので、全 CI を実行して検証する
+          if [ "$gate_changed" = "true" ]; then
+            emit true
+            exit 0
+          fi
+
+          {
+            echo "rust=${rust}"
+            echo "protocol=${protocol}"
+            echo "auth=${auth}"
+            echo "world=${world}"
+            echo "assets=${assets}"
+            echo "alchemy_auth_client=${alchemy_auth_client}"
+            echo "alchemy_client_ip=${alchemy_client_ip}"
+            echo "alchemy_rate_limit=${alchemy_rate_limit}"
+            echo "e2e=${e2e}"
+            echo "prod_compose=${prod_compose}"
+            echo "host_fuzz=${host_fuzz}"
+            echo "wt_auth_world=${wt_auth_world}"
+            echo "wt_prod_gateway=${wt_prod_gateway}"
+            echo "wt_zenoh_push=${wt_zenoh_push}"
+            echo "docs=${docs}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  rust:
+    needs: detect
+    if: needs.detect.outputs.rust == 'true'
+    uses: ./.github/workflows/rust-ci.yml
+
+  protocol:
+    needs: detect
+    if: needs.detect.outputs.protocol == 'true'
+    uses: ./.github/workflows/protocol-ci.yml
+
+  auth:
+    needs: detect
+    if: needs.detect.outputs.auth == 'true'
+    uses: ./.github/workflows/auth-server-ci.yml
+
+  world:
+    needs: detect
+    if: needs.detect.outputs.world == 'true'
+    uses: ./.github/workflows/world-server-ci.yml
+
+  assets:
+    needs: detect
+    if: needs.detect.outputs.assets == 'true'
+    uses: ./.github/workflows/assets-server-ci.yml
+
+  alchemy_auth_client:
+    needs: detect
+    if: needs.detect.outputs.alchemy_auth_client == 'true'
+    uses: ./.github/workflows/alchemy-auth-client-ci.yml
+
+  alchemy_client_ip:
+    needs: detect
+    if: needs.detect.outputs.alchemy_client_ip == 'true'
+    uses: ./.github/workflows/alchemy-client-ip-ci.yml
+
+  alchemy_rate_limit:
+    needs: detect
+    if: needs.detect.outputs.alchemy_rate_limit == 'true'
+    uses: ./.github/workflows/alchemy-rate-limit-ci.yml
+
+  e2e:
+    needs: detect
+    if: needs.detect.outputs.e2e == 'true'
+    uses: ./.github/workflows/e2e-compose.yml
+
+  prod_compose:
+    needs: detect
+    if: needs.detect.outputs.prod_compose == 'true'
+    uses: ./.github/workflows/prod-compose-smoke.yml
+
+  host_fuzz:
+    needs: detect
+    if: needs.detect.outputs.host_fuzz == 'true'
+    uses: ./.github/workflows/host-fuzz-ci.yml
+
+  wt_auth_world:
+    needs: detect
+    if: needs.detect.outputs.wt_auth_world == 'true'
+    uses: ./.github/workflows/wt-auth-world-compose.yml
+
+  wt_prod_gateway:
+    needs: detect
+    if: needs.detect.outputs.wt_prod_gateway == 'true'
+    uses: ./.github/workflows/wt-prod-gateway-compose.yml
+
+  wt_zenoh_push:
+    needs: detect
+    if: needs.detect.outputs.wt_zenoh_push == 'true'
+    uses: ./.github/workflows/wt-zenoh-push-compose.yml
+
+  docs:
+    needs: detect
+    if: needs.detect.outputs.docs == 'true'
+    uses: ./.github/workflows/docs-build.yml
+
+  ci-gate:
+    name: ci-gate
+    # キャンセル（同一 PR の旧 run 等）時は起動しない。失敗・スキップは always 相当で集約する。
+    if: ${{ !cancelled() }}
+    needs:
+      - detect
+      - rust
+      - protocol
+      - auth
+      - world
+      - assets
+      - alchemy_auth_client
+      - alchemy_client_ip
+      - alchemy_rate_limit
+      - e2e
+      - prod_compose
+      - host_fuzz
+      - wt_auth_world
+      - wt_prod_gateway
+      - wt_zenoh_push
+      - docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate required CI results
+        shell: bash
+        env:
+          RES_DETECT: ${{ needs.detect.result }}
+          RES_RUST: ${{ needs.rust.result }}
+          RES_PROTOCOL: ${{ needs.protocol.result }}
+          RES_AUTH: ${{ needs.auth.result }}
+          RES_WORLD: ${{ needs.world.result }}
+          RES_ASSETS: ${{ needs.assets.result }}
+          RES_AUTH_CLIENT: ${{ needs.alchemy_auth_client.result }}
+          RES_CLIENT_IP: ${{ needs.alchemy_client_ip.result }}
+          RES_RATE_LIMIT: ${{ needs.alchemy_rate_limit.result }}
+          RES_E2E: ${{ needs.e2e.result }}
+          RES_PROD_COMPOSE: ${{ needs.prod_compose.result }}
+          RES_HOST_FUZZ: ${{ needs.host_fuzz.result }}
+          RES_WT_AUTH_WORLD: ${{ needs.wt_auth_world.result }}
+          RES_WT_PROD_GATEWAY: ${{ needs.wt_prod_gateway.result }}
+          RES_WT_ZENOH_PUSH: ${{ needs.wt_zenoh_push.result }}
+          RES_DOCS: ${{ needs.docs.result }}
+        run: |
+          set -euo pipefail
+
+          if [ "$RES_DETECT" != "success" ]; then
+            echo "::error::detect job did not succeed (result=${RES_DETECT})"
+            exit 1
+          fi
+
+          failed=0
+          for entry in \
+            "rust:${RES_RUST}" \
+            "protocol:${RES_PROTOCOL}" \
+            "auth:${RES_AUTH}" \
+            "world:${RES_WORLD}" \
+            "assets:${RES_ASSETS}" \
+            "alchemy_auth_client:${RES_AUTH_CLIENT}" \
+            "alchemy_client_ip:${RES_CLIENT_IP}" \
+            "alchemy_rate_limit:${RES_RATE_LIMIT}" \
+            "e2e:${RES_E2E}" \
+            "prod_compose:${RES_PROD_COMPOSE}" \
+            "host_fuzz:${RES_HOST_FUZZ}" \
+            "wt_auth_world:${RES_WT_AUTH_WORLD}" \
+            "wt_prod_gateway:${RES_WT_PROD_GATEWAY}" \
+            "wt_zenoh_push:${RES_WT_ZENOH_PUSH}" \
+            "docs:${RES_DOCS}"; do
+            name="${entry%%:*}"
+            res="${entry#*:}"
+            echo "  ${name}: ${res}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::${name} did not pass (result=${res})"
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All applicable CI checks passed."

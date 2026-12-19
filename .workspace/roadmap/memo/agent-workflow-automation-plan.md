@@ -1,0 +1,54 @@
+# AI 開発ワークフロー自動化・並列化メモ
+
+* **種別**: `memo/` 作業メモ（**正本ではない**）
+* **関連正本**: [`roadmap/README.md`](../README.md)、[`.cursor/rules/pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc)、[`.cursor/skills/ship-feature/SKILL.md`](../../../.cursor/skills/ship-feature/SKILL.md)
+* **作成日**: 2026-12-19
+* **目的**: 「1 スライス依頼 → 手動マージ → 次を聞く」の人間ボトルネック（直列ループ）を解消し、人間の役割を「何を作るかの決定・高リスク承認・実機確認・外部フィードバック投入」へ移行する。
+* **運用**: 自動パイプラインが定常稼働し、関連ルールへ反映し終えた時点で本メモを削除する。
+
+---
+
+## 決定事項（前提）
+
+- **GitHub Projects は使わない**（二重管理を防ぐため）
+- **進捗・依存の正本**: スライス文書（`.workspace/roadmap/slices/**/*.md`）の frontmatter（`status`, `depends_on`, `area`）に一本化する
+- **投入の許可**: GitHub Issue のラベル（例: `agent-ready`）を**人間のみ**が貼る（進捗は転記しない）
+- **一覧・可視化**: 必要時に frontmatter からスクリプトでその場生成する（生成物はコミットしない）
+- **停止・エスカレーション**: 自動解決不能・高リスク該当時は `needs-human` ラベルを貼って停止する
+
+---
+
+## やること一覧
+
+### 段階 1: 手動直列のボトルネック解消（土台）
+
+- [x] **自動マージのリスク分類化**: `.cursor/rules/pr-workflow.mdc` と `ship-feature` の「自動マージ一律禁止」を改定し、変更パスで Low Risk / High Risk を分ける
+  - **High Risk（人間承認必須）**: `protocol/`、`auth-server/`、暗号・署名まわり、`Cargo.toml` / `mix.exs` 等の依存変更、`.github/workflows/`、`.cursor/rules/`、`.cursor/skills/`
+  - **Low Risk（条件付き自動マージ）**: 上記以外で required CI 全緑・レビュー 🔴 ゼロ（`gh pr merge --auto --squash`）
+- [x] **集約 CI ゲート (`ci-gate`) 作成**: `.github/workflows/ci-gate.yml` を追加し、PR 系 14 ワークフローを `workflow_call` 化し、`docs.yml` の build を `docs-build.yml`（`workflow_call`・読み取りのみ）へ分離（`pull_request` / `merge_group` 両対応、同名 `test` ジョブ 6 件に一意 `name:` 付与）
+- [ ] **GitHub Auto-merge / Merge Queue 有効化**: リポジトリ設定で Allow auto-merge + Ruleset（必須チェック `ci-gate` 1 本・Required approvals `0`・Merge Queue `Build concurrency = 2`）を有効化する
+- [x] **スライス一覧・着火可能判定スクリプト作成**: `.scripts/slice-queue.ps1`（読み取り専用）。`-Mode stats | list | ready`。旧スライス 347 本への frontmatter（`status: done`）付与および `s-700` の `active` 統一まで完了し、全 389 本が解析可能
+- [ ] **`git worktree` 並列運用の試行**: `area` が被らないスライスを 2〜3 並列で回す
+
+### 段階 2: ディスパッチ〜マージ〜次着火の自動化
+
+- [ ] **実行方式の選定**:
+  - オーケストレータ: Cursor SDK（TypeScript / Python）で自前実装 vs Cursor Automations + GitHub Actions
+  - 実行環境: ローカル `git worktree` vs Cursor Cloud VM（PC を閉じても回る構成）
+- [ ] **DAG スケジューラ実装**: `agent-ready` かつ `status: planned` かつ `depends_on` 全完了・`area` 非衝突のスライスを最大 N 本抽出
+- [ ] **並列ワーカー起動**: 各ワーカーに `ship-feature` を完走させ、不能時は理由を Issue に書いて `needs-human` で終了
+- [ ] **完了フック配線**: `main` へのマージをトリガーに、依存が解除された次のスライスを自動着火する
+
+### 段階 3: 暴走防止・品質ゲート・意思決定の外向き化
+
+- [ ] **テキストレビュー上限の縮小**: `pr-workflow.mdc` のレビュー上限を 10 回 → **2 回**へ見直す（2 回で 🔴 が消えない場合は仕様曖昧・スコープ過大として `needs-human`）
+- [ ] **サーキットブレーカー導入**:
+  - CI 修正リトライ上限: 2〜3 回
+  - 同時並列数: 最初は 2〜3 並列から開始
+  - 日次の自動マージ上限・トークン予算上限を設定
+- [ ] **頻出指摘の CI 機械化**: LLM レビューに頼っている検証（`PROTOCOL_PIN` 異版互換、ファイル肥大化、`architecture/` 更新漏れ等）を CI チェックへ移行する
+- [ ] **入力源の外向き化**: 外部テスターからのフィードバック導線を作り、`agent-ready` に積む基準を「内部リファクタ」から「初見ユーザーが触って詰まった箇所・体験指標」へ切り替える
+- [ ] **人間の日次ルーチン固定**:
+  - **朝（15 分）**: `needs-human` 確認、High Risk PR 承認、当日の `agent-ready` 投入（3〜5 本）
+  - **日中**: 実装は工場に任せ、外部発信・テスター対応・体験設計に集中
+  - **夜（15 分）**: マージ済み成果物を実機（Windows Client / VR / Web Guest）で触り、体験上の課題を次 Issue 化

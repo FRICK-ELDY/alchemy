@@ -1,3 +1,9 @@
+---
+id: x0023
+slug: p2-session-frame
+status: done
+---
+
 # x0023 — P2 後半（session binding / Frame 検証 / snapshot）
 
 > **ID:** `x0023` · **slug:** `p2-session-frame` · **status:** `done` · **area:** `[protocol, host, client, docs]` · **depends_on:** `[x0022]`

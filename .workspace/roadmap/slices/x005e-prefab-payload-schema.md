@@ -1,3 +1,9 @@
+---
+id: x005e
+slug: prefab-payload-schema
+status: done
+---
+
 # x005e — Prefab ペイロードスキーマ（論理 Tree）
 
 > **ID:** `x005e` · **slug:** `prefab-payload-schema` · **status:** `done` · **area:** `[assets, protocol, docs]` · **depends_on:** `[x0055, x005d]`  

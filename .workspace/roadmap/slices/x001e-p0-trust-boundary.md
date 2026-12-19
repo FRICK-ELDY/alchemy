@@ -1,3 +1,9 @@
+---
+id: x001e
+slug: p0-trust-boundary
+status: done
+---
+
 # x001e — P0 信頼境界（Tunnel prod / host_control / seed / assets CI）
 
 > **ID:** `x001e` · **slug:** `p0-trust-boundary` · **status:** `done` · **area:** `[auth, world, assets, host, client, relay, docs, ci]` · **depends_on:** `[x001d]`

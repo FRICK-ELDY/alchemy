@@ -1,3 +1,9 @@
+---
+id: x004d
+slug: user-root-slots-manifest
+status: done
+---
+
 # x004d — USER_ROOT_SLOTS を Manifest へ
 
 > **ID:** `x004d` · **slug:** `user-root-slots-manifest` · **status:** `done` · **area:** `[protocol, host, world, docs]` · **depends_on:** `[x0030, x003b]`  

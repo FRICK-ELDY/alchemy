@@ -1,3 +1,9 @@
+---
+id: x0109
+slug: overlay-rev-canonical-reset
+status: done
+---
+
 # x0109 — overlay revision を canonical 更新時に 0 へ（P2-2）
 
 > **ID:** `x0109` · **slug:** `overlay-rev-canonical-reset` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x009e, x00b7]`  

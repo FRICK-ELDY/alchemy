@@ -1,3 +1,9 @@
+---
+id: x00cc
+slug: vcs-push
+status: done
+---
+
 # x00cc — push API（negotiate / push / ブランチ保護）
 
 > **ID:** `x00cc` · **slug:** `vcs-push` · **status:** `done` · **area:** `[assets, protocol, docs]` · **depends_on:** `[x00cb, x00ca, x00c9, x00b4]`  

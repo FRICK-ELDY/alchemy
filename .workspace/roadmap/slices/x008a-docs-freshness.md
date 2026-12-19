@@ -1,3 +1,9 @@
+---
+id: x008a
+slug: docs-freshness
+status: done
+---
+
 # x008a — docs 鮮度（client / wan / world 保証表 / vision）
 
 > **ID:** `x008a` · **slug:** `docs-freshness` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x0066, x0069, x007e, x0089]`  

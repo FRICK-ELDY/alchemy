@@ -1,3 +1,9 @@
+---
+id: x003d
+slug: credential-worker
+status: done
+---
+
 # x003d — host credential worker 分離（P1-3）
 
 > **ID:** `x003d` · **slug:** `credential-worker` · **status:** `done` · **area:** `[host, docs]` · **depends_on:** `[x0025, x0026, x0039]`  

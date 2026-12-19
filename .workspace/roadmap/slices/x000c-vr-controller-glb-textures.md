@@ -1,3 +1,9 @@
+---
+id: x000c
+slug: vr-controller-glb-textures
+status: done
+---
+
 # x000c — コントローラ GLB baseColor テクスチャ
 
 > **ID:** `x000c` · **slug:** `vr-controller-glb-textures` · **status:** done · **area:** `[client]` · **surface:** `[vr]` · **depends_on:** `[x000b]`

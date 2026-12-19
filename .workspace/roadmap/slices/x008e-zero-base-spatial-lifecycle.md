@@ -1,4 +1,10 @@
-﻿# x008e — Zero-Base Spatial Lifecycle（Tape / Topology / LBVH / XPBD / Bridge）
+---
+id: x008e
+slug: zero-base-spatial-lifecycle
+status: done
+---
+
+# x008e — Zero-Base Spatial Lifecycle（Tape / Topology / LBVH / XPBD / Bridge）
 
 > **ID:** `x008e` · **slug:** `zero-base-spatial-lifecycle` · **status:** `done` · **area:** `[sim, client, host]` · **depends_on:** `[x0030, x0056]`  
 > **正本仕様:** [alchemy_zero_base_spatial_lifecycle_architecture.md](../archive/2026-11-27/alchemy_zero_base_spatial_lifecycle_architecture.md)

@@ -1,3 +1,9 @@
+---
+id: x002d
+slug: p3-hygiene
+status: done
+---
+
 # x002d — P3 衛生（A+C）
 
 > **ID:** `x002d` · **slug:** `p3-hygiene` · **status:** `done` · **area:** `[auth, assets, protocol, ci, docs]` · **depends_on:** `[x002c]`

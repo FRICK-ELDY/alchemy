@@ -1,3 +1,9 @@
+---
+id: x0046
+slug: adversarial-e2e
+status: done
+---
+
 # x0046 — adversarial E2E（偽 Manifest / stale-rev / oversize）
 
 > **ID:** `x0046` · **slug:** `adversarial-e2e` · **status:** `done` · **area:** `[ci, host, protocol, docs]` · **depends_on:** `[x0038, x003a, x003b, x001f]`  

@@ -1,3 +1,9 @@
+---
+id: x0103
+slug: ui-spatial-lens-view-f5
+status: done
+---
+
 # x0103 — Spatial Lens AdaptedLayout view（foundation F5.1）
 
 > **ID:** `x0103` · **slug:** `ui-spatial-lens-view-f5` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00ff, x0100, dash_ui_foundation]`  

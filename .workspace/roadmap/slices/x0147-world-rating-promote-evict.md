@@ -1,3 +1,9 @@
+---
+id: x0147
+slug: world-rating-promote-evict
+status: done
+---
+
 # x0147 — レーティング昇格時の minor 退室
 
 > **ID:** `x0147` · **slug:** `world-rating-promote-evict` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0146]`

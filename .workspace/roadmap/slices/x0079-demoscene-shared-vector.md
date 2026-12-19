@@ -1,3 +1,9 @@
+---
+id: x0079
+slug: demoscene-shared-vector
+status: done
+---
+
 # x0079 — DemoScene 共有テストベクタ
 
 > **ID:** `x0079` · **slug:** `demoscene-shared-vector` · **status:** `done` · **area:** `[world, protocol, shared-sim, docs]` · **depends_on:** `[x0039, x0075]`

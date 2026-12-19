@@ -1,3 +1,9 @@
+---
+id: x0169
+slug: web-guest-integrated-demo-ops
+status: done
+---
+
 # x0169 — Web Guest 一体デモ運用（Compose KEEP + Chrome 手順）
 
 > **ID:** `x0169` · **slug:** `web-guest-integrated-demo-ops` · **status:** `done` · **area:** `[relay, docs]` · **surface:** `[web]` · **depends_on:** `[x0168]`  

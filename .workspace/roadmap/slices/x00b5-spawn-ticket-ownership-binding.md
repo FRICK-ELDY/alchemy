@@ -1,3 +1,9 @@
+---
+id: x00b5
+slug: spawn-ticket-ownership-binding
+status: done
+---
+
 # x00b5 — 配置時の所有権バインド（SpawnTicket）
 
 > **ID:** `x00b5` · **slug:** `spawn-ticket-ownership-binding` · **status:** `done` · **area:** `[assets, world, host, client, protocol, docs]` · **depends_on:** `[x006b, x007f, x009d, x009e, x00b2]`  

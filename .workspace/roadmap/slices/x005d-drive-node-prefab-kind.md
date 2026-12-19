@@ -1,3 +1,9 @@
+---
+id: x005d
+slug: drive-node-prefab-kind
+status: done
+---
+
 # x005d — DriveNode kind=prefab
 
 > **ID:** `x005d` · **slug:** `drive-node-prefab-kind` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x005c]`  

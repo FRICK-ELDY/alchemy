@@ -1,3 +1,9 @@
+---
+id: x0058
+slug: vault-personal-peel
+status: done
+---
+
 # x0058 — StorageVault Personal 薄皮
 
 > **ID:** `x0058` · **slug:** `vault-personal-peel` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x003f, x004f]`  

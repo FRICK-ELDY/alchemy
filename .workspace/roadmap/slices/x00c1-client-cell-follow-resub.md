@@ -1,3 +1,9 @@
+---
+id: x00c1
+slug: client-cell-follow-resub
+status: done
+---
+
 # x00c1 — Spatial Interest: 自位置追従の cell 購読切替
 
 > **ID:** `x00c1` · **slug:** `client-cell-follow-resub` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00c0]`  

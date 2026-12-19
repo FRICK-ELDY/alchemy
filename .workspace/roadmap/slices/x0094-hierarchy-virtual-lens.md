@@ -1,3 +1,9 @@
+---
+id: x0094
+slug: hierarchy-virtual-lens
+status: done
+---
+
 # x0094 — Hierarchy 仮想 Lens 最小（euler_order → Settings）
 
 > **ID:** `x0094` · **slug:** `hierarchy-virtual-lens` · **status:** `done` · **area:** `[client, system_ui, sim]` · **depends_on:** `[x008e, x0093]`  

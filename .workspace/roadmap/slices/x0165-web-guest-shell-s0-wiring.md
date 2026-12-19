@@ -1,3 +1,9 @@
+---
+id: x0165
+slug: web-guest-shell-s0-wiring
+status: done
+---
+
 # x0165 — Web Guest shell S0 結線（login → tokens → session_sk → lease）
 
 > **ID:** `x0165` · **slug:** `web-guest-shell-s0-wiring` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015a, x015d, x0163, x0164]`  

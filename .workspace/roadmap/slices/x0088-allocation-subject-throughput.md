@@ -1,3 +1,9 @@
+---
+id: x0088
+slug: allocation-subject-throughput
+status: done
+---
+
 # x0088 — Allocation 主体別 throughput（sub/IP 短長窓）
 
 > **ID:** `x0088` · **slug:** `allocation-subject-throughput` · **status:** `done` · **area:** `[relay-agent, ci, docs]` · **depends_on:** `[x0083, x007a]`  

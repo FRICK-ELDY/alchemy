@@ -1,3 +1,9 @@
+---
+id: x0056
+slug: shared-sim-held-slot
+status: done
+---
+
 # x0056 — shared-sim held Slot（root → held）
 
 > **ID:** `x0056` · **slug:** `shared-sim-held-slot` · **status:** `done` · **area:** `[sim]` · **depends_on:** `[x0030]`  

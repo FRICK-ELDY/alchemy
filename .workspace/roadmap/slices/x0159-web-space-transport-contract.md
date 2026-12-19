@@ -1,3 +1,9 @@
+---
+id: x0159
+slug: web-space-transport-contract
+status: done
+---
+
 # x0159 — Web SpaceTransport 契約（kind 規則・protocols）
 
 > **ID:** `x0159` · **slug:** `web-space-transport-contract` · **status:** `done` · **area:** `[client, protocol, docs]` · **depends_on:** `[x0155]` · **issue:** [#658](https://github.com/FRICK-ELDY/alchemy/issues/658)

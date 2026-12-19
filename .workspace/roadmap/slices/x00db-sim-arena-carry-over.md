@@ -1,3 +1,9 @@
+---
+id: x00db
+slug: sim-arena-carry-over
+status: done
+---
+
 # x00db — Sim Arena 2-Frame Dirty Carry-Over
 
 > **ID:** `x00db` · **slug:** `sim-arena-carry-over` · **status:** `done` · **area:** `[sim, client]` · **depends_on:** `[x00da]`  

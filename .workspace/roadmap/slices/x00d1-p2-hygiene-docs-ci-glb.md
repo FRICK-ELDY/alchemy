@@ -1,3 +1,9 @@
+---
+id: x00d1
+slug: p2-hygiene-docs-ci-glb
+status: done
+---
+
 # x00d1 — P2 衛生一括（docs/release · assets CI `_build` · GLB 寸法先読み）
 
 > **ID:** `x00d1` · **slug:** `p2-hygiene-docs-ci-glb` · **status:** `done` · **area:** `[docs, ci, client]` · **depends_on:** `[x0085, x008a, x0093, x00d0]`  

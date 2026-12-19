@@ -1,3 +1,9 @@
+---
+id: x00a0
+slug: kick-epoch-rotate
+status: done
+---
+
 # x00a0 — kick / friendship → Room key epoch（P1-1）
 
 > **ID:** `x00a0` · **slug:** `kick-epoch-rotate` · **status:** `done` · **area:** `[world, auth, docs]` · **depends_on:** `[x007e, x0033, x0034]`  

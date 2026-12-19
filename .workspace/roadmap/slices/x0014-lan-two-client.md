@@ -1,3 +1,9 @@
+---
+id: x0014
+slug: lan-two-client
+status: done
+---
+
 # x0014 — LAN 2-client presence（最小多人数）
 
 > **ID:** `x0014` · **slug:** `lan-two-client` · **status:** done · **area:** `[host, client, zenoh, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0013]`

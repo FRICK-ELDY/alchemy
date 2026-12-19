@@ -1,3 +1,9 @@
+---
+id: x006f
+slug: cas-access-grant-peel
+status: done
+---
+
 # x006f — CAS access → Grant/ref 移設
 
 > **ID:** `x006f` · **slug:** `cas-access-grant-peel` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x004f, x006c]`  

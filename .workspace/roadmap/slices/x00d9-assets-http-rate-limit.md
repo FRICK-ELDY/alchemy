@@ -1,3 +1,9 @@
+---
+id: x00d9
+slug: assets-http-rate-limit
+status: done
+---
+
 # x00d9 — assets HTTP rate limit（P0-3）
 
 > **ID:** `x00d9` · **slug:** `assets-http-rate-limit` · **status:** `done` · **area:** `[assets, shared, docs]` · **depends_on:** `[x004b, x0071, x00b5, x00cd]`  

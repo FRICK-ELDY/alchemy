@@ -1,3 +1,9 @@
+---
+id: x0138
+slug: step1-locale-shell-widen
+status: done
+---
+
 # x0138 — Step1 シェル拡幅・ロゴ拡大・翻訳切替モック
 
 > **ID:** `x0138` · **slug:** `step1-locale-shell-widen` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0137]`  

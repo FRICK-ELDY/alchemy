@@ -1,3 +1,9 @@
+---
+id: x00fd
+slug: ui-mainhub-room-inventory-f4
+status: done
+---
+
 # x00fd — Dash UI 土台 F4.3（MainHub / Room / Inventory / Step1 `view`）
 
 > **ID:** `x00fd` · **slug:** `ui-mainhub-room-inventory-f4` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00fc, dash_ui_foundation]`  

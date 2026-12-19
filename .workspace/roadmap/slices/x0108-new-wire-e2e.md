@@ -1,3 +1,9 @@
+---
+id: x0108
+slug: new-wire-e2e
+status: done
+---
+
 # x0108 — 新ワイヤ経路の E2E（P1-4）
 
 > **ID:** `x0108` · **slug:** `new-wire-e2e` · **status:** `done` · **area:** `[e2e, client, docs]` · **depends_on:** `[x00c6, x00c7, x0087, x00b5, x0107]`  

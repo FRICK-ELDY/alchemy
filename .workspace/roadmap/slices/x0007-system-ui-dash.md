@@ -1,3 +1,9 @@
+---
+id: x0007
+slug: system-ui-dash
+status: done
+---
+
 # x0007 — system_ui ダッシュ（自前 Canvas）（完了）
 
 > **ID:** `x0007` · **旧称:** Slice E · **slug:** `system-ui-dash` · **status:** done · **area:** `[client, system_ui]` · **surface:** `[desktop]` · **depends_on:** `[x0006]`

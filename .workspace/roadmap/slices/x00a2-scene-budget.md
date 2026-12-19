@@ -1,3 +1,9 @@
+---
+id: x00a2
+slug: scene-budget
+status: done
+---
+
 # x00a2 — SceneBudget（P1-5）
 
 > **ID:** `x00a2` · **slug:** `scene-budget` · **status:** `done` · **area:** `[world, protocol, docs]` · **depends_on:** `[x0082, x009e, x003b]`  

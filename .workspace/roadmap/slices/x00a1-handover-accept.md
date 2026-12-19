@@ -1,3 +1,9 @@
+---
+id: x00a1
+slug: handover-accept
+status: done
+---
+
 # x00a1 — handover 候補 accept 二段階（P1-4）
 
 > **ID:** `x00a1` · **slug:** `handover-accept` · **status:** `done` · **area:** `[world, client, docs]` · **depends_on:** `[x0080, x009e, x00a0]`  

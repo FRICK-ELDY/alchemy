@@ -1,3 +1,9 @@
+---
+id: x007a
+slug: metrics-jti-correlation
+status: done
+---
+
 # x007a — auth/world/relay metrics + Room Token `jti` 相関
 
 > **ID:** `x007a` · **slug:** `metrics-jti-correlation` · **status:** `done` · **area:** `[auth, world, relay-agent, host, client, docs]` · **depends_on:** `[x0049, x004e]`

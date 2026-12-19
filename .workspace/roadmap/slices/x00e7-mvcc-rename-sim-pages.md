@@ -1,3 +1,9 @@
+---
+id: x00e7
+slug: mvcc-rename-sim-pages
+status: done
+---
+
 # x00e7 — mvcc/ → sim_pages/ 改称
 
 > **ID:** `x00e7` · **slug:** `mvcc-rename-sim-pages` · **status:** `done` · **area:** `[sim, docs]` · **depends_on:** `[x00da]`  

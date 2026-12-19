@@ -1,3 +1,9 @@
+---
+id: x00f1
+slug: pending-local-ops-wire
+status: done
+---
+
 # x00f1 — PendingLocalOps を実操作へ（F0-4）
 
 > **ID:** `x00f1` · **slug:** `pending-local-ops-wire` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00e6, x00f0]`  

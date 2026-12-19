@@ -1,3 +1,9 @@
+---
+id: x0060
+slug: inventory-put-back
+status: done
+---
+
 # x0060 — インベントリ戻す（Prefab 保存）
 
 > **ID:** `x0060` · **slug:** `inventory-put-back` · **status:** `done` · **area:** `[host, assets, client]` · **depends_on:** `[x005d, x005e, x005f]`  

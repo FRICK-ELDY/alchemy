@@ -1,3 +1,9 @@
+---
+id: x00fc
+slug: ui-home-exit-view-f4
+status: done
+---
+
 # x00fc — Dash UI 土台 F4.2（Home / Exit `view`）
 
 > **ID:** `x00fc` · **slug:** `ui-home-exit-view-f4` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00fb, dash_ui_foundation]`  

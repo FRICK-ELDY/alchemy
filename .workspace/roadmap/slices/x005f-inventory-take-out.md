@@ -1,3 +1,9 @@
+---
+id: x005f
+slug: inventory-take-out
+status: done
+---
+
 # x005f — インベントリ取り出し（spawn）
 
 > **ID:** `x005f` · **slug:** `inventory-take-out` · **status:** `done` · **area:** `[host, assets, client]` · **depends_on:** `[x0057, x005e]`  

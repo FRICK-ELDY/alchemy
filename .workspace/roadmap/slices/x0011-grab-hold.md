@@ -1,3 +1,9 @@
+---
+id: x0011
+slug: grab-hold
+status: done
+---
+
 # x0011 — Grab hold（kinematic 追従）
 
 > **ID:** `x0011` · **slug:** `grab-hold` · **status:** done · **area:** `[host, client, protocol, sim]` · **surface:** `[vr]` · **depends_on:** `[x0010]`

@@ -1,3 +1,9 @@
+---
+id: x0053
+slug: xr-desktop-hotswitch
+status: done
+---
+
 # x0053 — XR ↔ Desktop ホットスイッチ
 
 > **ID:** `x0053` · **slug:** `xr-desktop-hotswitch` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0052]`  

@@ -1,3 +1,9 @@
+---
+id: x00f6
+slug: dash-plate-u0
+status: done
+---
+
 # x00f6 — U0 公式 Dash 板経路（シェル＋Chrome）
 
 > **ID:** `x00f6` · **slug:** `dash-plate-u0` · **status:** `reverted` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x000f, x00ba, x00ec, x00ed]`  

@@ -1,3 +1,9 @@
+---
+id: x001a
+slug: https-edge-tunnel
+status: done
+---
+
 # x001a — HTTPS 入口（Cloudflare Tunnel）
 
 > **ID:** `x001a` · **slug:** `https-edge-tunnel` · **status:** `done` · **area:** `[auth, world, assets, docs, relay]` · **depends_on:** `[x0019]`

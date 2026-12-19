@@ -1,3 +1,9 @@
+---
+id: x0044
+slug: client-world-jwks-cooldown
+status: done
+---
+
 # x0044 — client world_jwks SWR / hard stale / unknown-kid cooldown
 
 > **ID:** `x0044` · **slug:** `client-world-jwks-cooldown` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x0040, x0026]`  

@@ -1,3 +1,9 @@
+---
+id: x0162
+slug: web-guest-revoke-listener
+status: done
+---
+
 # x0162 — Web Guest: world→Gateway revoke HTTP listener プロセス結線
 
 > **ID:** `x0162` · **slug:** `web-guest-revoke-listener` · **status:** `done` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015c, x015f]`  

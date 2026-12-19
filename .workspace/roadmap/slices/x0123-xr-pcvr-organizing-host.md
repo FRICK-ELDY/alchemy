@@ -1,3 +1,9 @@
+---
+id: x0123
+slug: xr-pcvr-organizing-host
+status: done
+---
+
 # x0123 — PCVR XR Organizing: Create→Start + Host Rescue
 
 > **ID:** `x0123` · **slug:** `xr-pcvr-organizing-host` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0053, x007c, x007f, x00d5, x0101]`  

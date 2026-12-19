@@ -1,3 +1,9 @@
+---
+id: x0048
+slug: asset-placeholder-http-timeout
+status: done
+---
+
 # x0048 — fixture fallback debug 限定 + HTTP timeout + error placeholder
 
 > **ID:** `x0048` · **slug:** `asset-placeholder-http-timeout` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x003c]`  

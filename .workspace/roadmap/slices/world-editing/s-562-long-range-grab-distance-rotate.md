@@ -1,3 +1,9 @@
+---
+id: s-562
+slug: long-range-grab-distance-rotate
+status: done
+---
+
 # s-562: 遠距離グラブ対応とグラブ中の距離調整・回転操作
 
 - **Issue**: [#562](https://github.com/FRICK-ELDY/alchemy/issues/562)

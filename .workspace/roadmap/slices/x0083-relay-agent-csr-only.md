@@ -1,3 +1,9 @@
+---
+id: x0083
+slug: relay-agent-csr-only
+status: done
+---
+
 # x0083 — relay-agent CSR-only（秘密鍵をネットワークに出さない）
 
 > **ID:** `x0083` · **slug:** `relay-agent-csr-only` · **status:** `done` · **area:** `[relay, client, docs]` · **depends_on:** `[x004e, x0066, x0068]`  

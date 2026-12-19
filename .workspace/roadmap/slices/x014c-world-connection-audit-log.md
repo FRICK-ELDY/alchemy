@@ -1,3 +1,9 @@
+---
+id: x014c
+slug: world-connection-audit-log
+status: done
+---
+
 # x014c — 接続メタデータ監査ログと 90日自動パージ（`ConnectionAuditLog`）
 
 > **ID:** `x014c` · **slug:** `world-connection-audit-log` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0146]`

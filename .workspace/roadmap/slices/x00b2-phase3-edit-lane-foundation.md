@@ -1,4 +1,10 @@
-﻿# x00b2 — Phase 3: 確定レーン土台（`…/edit` + EditCommit + Spawn/Despawn 一般化）
+---
+id: x00b2
+slug: phase3-edit-lane-foundation
+status: done
+---
+
+# x00b2 — Phase 3: 確定レーン土台（`…/edit` + EditCommit + Spawn/Despawn 一般化）
 
 > **ID:** `x00b2` · **slug:** `phase3-edit-lane-foundation` · **status:** `done` · **area:** `[protocol, host, relay, client, docs]` · **depends_on:** `[x00b1]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.7 確定レーン（inventory 一般化）  

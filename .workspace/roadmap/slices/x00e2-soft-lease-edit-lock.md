@@ -1,3 +1,9 @@
+---
+id: x00e2
+slug: soft-lease-edit-lock
+status: done
+---
+
 # x00e2 — SoftLease 編集ロック（Phase 1c 枠）
 
 > **ID:** `x00e2` · **slug:** `soft-lease-edit-lock` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x00e1]`  

@@ -1,3 +1,9 @@
+---
+id: x000a
+slug: vr-thumbstick-noclip
+status: done
+---
+
 # x000a — VR 親指スティック Noclip
 
 > **ID:** `x000a` · **slug:** `vr-thumbstick-noclip` · **status:** done · **area:** `[client, host, protocol]` · **surface:** `[vr]` · **depends_on:** `[x0009]`

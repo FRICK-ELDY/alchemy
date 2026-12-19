@@ -1,4 +1,10 @@
-﻿# x00b7 — overlay→canonical 明示 Save（B）
+---
+id: x00b7
+slug: overlay-canonical-save
+status: done
+---
+
+# x00b7 — overlay→canonical 明示 Save（B）
 
 > **ID:** `x00b7` · **slug:** `overlay-canonical-save` · **status:** `done` · **area:** `[world, host, client, protocol, system_ui, docs]` · **depends_on:** `[x009e, x009d, x00b3, x00b6]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.7 明示 Save（箱の永続）  

@@ -1,3 +1,9 @@
+---
+id: x0042
+slug: zenoh-network-worker
+status: done
+---
+
 # x0042 — Zenoh network worker（P1-3 残り）
 
 > **ID:** `x0042` · **slug:** `zenoh-network-worker` · **status:** `done` · **area:** `[host, protocol, docs]` · **depends_on:** `[x003d, x0024, x0023]`  

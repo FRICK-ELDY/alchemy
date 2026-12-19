@@ -1,3 +1,9 @@
+---
+id: x0013
+slug: desktop-grab
+status: done
+---
+
 # x0013 — Desktop Grab（最小）
 
 > **ID:** `x0013` · **slug:** `desktop-grab` · **status:** done · **area:** `[client]` · **surface:** `[desktop]` · **depends_on:** `[x0011, x0012]`

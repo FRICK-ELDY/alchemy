@@ -1,3 +1,9 @@
+---
+id: x0163
+slug: web-guest-jwks-live-lease-timer
+status: done
+---
+
 # x0163 — Web Guest 本番 JWKS ライブ経路 + リースタイマー結線
 
 > **ID:** `x0163` · **slug:** `web-guest-jwks-live-lease-timer` · **status:** `done` · **area:** `[relay, client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015d, x015f, x0161]`  

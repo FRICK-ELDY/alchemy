@@ -1,3 +1,9 @@
+---
+id: x0033
+slug: friendship-follow
+status: done
+---
+
 # x0033 — Follow / Friendship（auth SSoT）
 
 > **ID:** `x0033` · **slug:** `friendship-follow` · **status:** `done` · **area:** `[auth, docs]` · **depends_on:** `[x0032]`

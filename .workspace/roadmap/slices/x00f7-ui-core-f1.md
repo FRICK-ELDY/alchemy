@@ -1,3 +1,9 @@
+---
+id: x00f7
+slug: ui-core-f1
+status: done
+---
+
 # x00f7 — Dash UI 土台 F1（ui-core 新設）
 
 > **ID:** `x00f7` · **slug:** `ui-core-f1` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr, web]` · **depends_on:** `[x00ec, dash_ui_foundation]`  

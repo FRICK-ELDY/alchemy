@@ -1,3 +1,9 @@
+---
+id: x0097
+slug: room-owner-cap-strict
+status: done
+---
+
 # x0097 — Room per-owner 上限の厳密化（並行 overshoot 封じ）
 
 > **ID:** `x0097` · **slug:** `room-owner-cap-strict` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0071]`  

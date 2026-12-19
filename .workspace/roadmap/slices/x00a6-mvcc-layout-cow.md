@@ -1,4 +1,10 @@
-﻿# x00a6 — MVCC レイアウト予約 + 真の CoW
+---
+id: x00a6
+slug: mvcc-layout-cow
+status: done
+---
+
+# x00a6 — MVCC レイアウト予約 + 真の CoW
 
 > **ID:** `x00a6` · **slug:** `mvcc-layout-cow` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a5]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 2 着手ゲート（レイアウト予約・真の CoW）

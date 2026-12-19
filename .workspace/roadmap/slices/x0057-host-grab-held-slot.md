@@ -1,3 +1,9 @@
+---
+id: x0057
+slug: host-grab-held-slot
+status: done
+---
+
 # x0057 — host Grab ↔ held Slot 同期
 
 > **ID:** `x0057` · **slug:** `host-grab-held-slot` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x0056, x0041]`  

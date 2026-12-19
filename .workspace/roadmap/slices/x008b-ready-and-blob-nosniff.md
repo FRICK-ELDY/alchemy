@@ -1,3 +1,9 @@
+---
+id: x008b
+slug: ready-and-blob-nosniff
+status: done
+---
+
 # x008b — `/ready`（Repo・Keys・Port）+ blob GET octet-stream/nosniff
 
 > **ID:** `x008b` · **slug:** `ready-and-blob-nosniff` · **status:** `done` · **area:** `[auth, world, assets, docs]` · **depends_on:** `[x0075]`  

@@ -1,3 +1,9 @@
+---
+id: x0064
+slug: vcs-branch-tag-minimal
+status: done
+---
+
 # x0064 — Vcs Branch / Tag 最小
 
 > **ID:** `x0064` · **slug:** `vcs-branch-tag-minimal` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x0062]`  

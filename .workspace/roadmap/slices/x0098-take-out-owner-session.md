@@ -1,3 +1,9 @@
+---
+id: x0098
+slug: take-out-owner-session
+status: done
+---
+
 # x0098 — take-out guest+session / owner_sub（遠隔 owner）
 
 > **ID:** `x0098` · **slug:** `take-out-owner-session` · **status:** `done` · **area:** `[world, host, client, docs]` · **depends_on:** `[x0080, x0081]`  

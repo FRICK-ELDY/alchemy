@@ -1,4 +1,10 @@
-﻿# x00b6 — Dash Room タブ（薄い B）
+---
+id: x00b6
+slug: dash-room-tab
+status: done
+---
+
+# x00b6 — Dash Room タブ（薄い B）
 
 > **ID:** `x00b6` · **slug:** `dash-room-tab` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x000f, x007c, x007f]`  
 > **優先度:** 明示 Save（後続）の器。Resonite Session タブ相当を **Room** と呼ぶ  

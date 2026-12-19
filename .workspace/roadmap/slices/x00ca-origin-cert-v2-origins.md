@@ -1,3 +1,9 @@
+---
+id: x00ca
+slug: origin-cert-v2-origins
+status: done
+---
+
 # x00ca — Origin Cert v2 + 原産地台帳
 
 > **ID:** `x00ca` · **slug:** `origin-cert-v2-origins` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x00c9, x0096, x0065]`  

@@ -1,3 +1,9 @@
+---
+id: x00cd
+slug: vcs-http-store
+status: done
+---
+
 # x00cd — HTTP negotiate/push + 最小 vcs-store
 
 > **ID:** `x00cd` · **slug:** `vcs-http-store` · **status:** `done` · **area:** `[assets, client, docs]` · **depends_on:** `[x00cc]`  

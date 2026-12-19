@@ -1,3 +1,9 @@
+---
+id: x0073
+slug: p3-hygiene-easy
+status: done
+---
+
 # x0073 — P3 衛生（軽い一括）
 
 > **ID:** `x0073` · **slug:** `p3-hygiene-easy` · **status:** `done` · **area:** `[auth, docs, ci, launcher, assets, world]` · **depends_on:** `[x0072, x0049, x0068]`

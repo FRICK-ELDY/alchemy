@@ -1,3 +1,9 @@
+---
+id: x0069
+slug: room-key-aead
+status: done
+---
+
 # x0069 — 部屋隔離（Room 鍵 AEAD）
 
 > **ID:** `x0069` · **slug:** `room-key-aead` · **status:** `done` · **area:** `[protocol, world, host, client, zenoh, docs]` · **depends_on:** `[x004e, x0066, x0068]`

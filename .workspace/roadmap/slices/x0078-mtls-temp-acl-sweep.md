@@ -1,3 +1,9 @@
+---
+id: x0078
+slug: mtls-temp-acl-sweep
+status: done
+---
+
 # x0078 — mTLS 鍵 temp の権限・掃除（Windows）
 
 > **ID:** `x0078` · **slug:** `mtls-temp-acl-sweep` · **status:** `done` · **area:** `[client, zenoh, docs]` · **depends_on:** `[x0066, x0068]`

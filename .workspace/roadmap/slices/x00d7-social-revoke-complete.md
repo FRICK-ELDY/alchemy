@@ -1,3 +1,9 @@
+---
+id: x00d7
+slug: social-revoke-complete
+status: done
+---
+
 # x00d7 — social revoke 完了（P0-1）
 
 > **ID:** `x00d7` · **slug:** `social-revoke-complete` · **status:** `done` · **area:** `[auth, world, docs]` · **depends_on:** `[x00a0, x0035]`  

@@ -1,3 +1,9 @@
+---
+id: x003c
+slug: assets-required-mesh
+status: done
+---
+
 # x003c — ZIP/launcher: Coin mesh は assets DL 必須
 
 > **ID:** `x003c` · **slug:** `assets-required-mesh` · **status:** `done` · **area:** `[client, assets, host, launcher, docs]` · **depends_on:** `[x0032, x0003, x0027]`  

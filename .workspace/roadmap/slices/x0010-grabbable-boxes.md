@@ -1,3 +1,9 @@
+---
+id: x0010
+slug: grabbable-boxes
+status: done
+---
+
 # x0010 — Grabbable ボックス最小（ワールド構成）
 
 > **ID:** `x0010` · **slug:** `grabbable-boxes` · **status:** done · **area:** `[host, client, sim]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0006, x000e]`

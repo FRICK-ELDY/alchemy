@@ -1,4 +1,10 @@
-﻿# x00a3 — MVCC×XPBD Phase 1 scaffold（着手）
+---
+id: x00a3
+slug: mvcc-phase1-scaffold
+status: done
+---
+
+# x00a3 — MVCC×XPBD Phase 1 scaffold（着手）
 
 > **ID:** `x00a3` · **slug:** `mvcc-phase1-scaffold` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a0, x00a1, x00a2]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 1 着手（P1-2 / P1-3 吸収の土台）  

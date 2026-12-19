@@ -1,3 +1,9 @@
+---
+id: x0089
+slug: rotten-smoke-shared-ci
+status: done
+---
+
 # x0089 — 腐った smoke 削除 + `ci.sh` に `shared/alchemy_*`
 
 > **ID:** `x0089` · **slug:** `rotten-smoke-shared-ci` · **status:** `done` · **area:** `[ci, docs, host, client]` · **depends_on:** `[x0073, x001f, x0071]`  

@@ -1,4 +1,10 @@
-﻿# x00a5 — SoA ホットパス Safe SIMD（`wide` / `glam`）
+---
+id: x00a5
+slug: soa-safe-simd
+status: done
+---
+
+# x00a5 — SoA ホットパス Safe SIMD（`wide` / `glam`）
 
 > **ID:** `x00a5` · **slug:** `soa-safe-simd` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a4]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §6 Q5 承認済み後続強化（Phase 1 DoD 後・host/app 本線は触らない）

@@ -1,3 +1,9 @@
+---
+id: x001c
+slug: assets-cas-r2
+status: done
+---
+
 # x001c — assets CAS → R2（S3 互換バックエンド）
 
 > **ID:** `x001c` · **slug:** `assets-cas-r2` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0003, x001a]`
