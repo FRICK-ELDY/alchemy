@@ -439,6 +439,8 @@ pub struct RoomSession {
     pub session_enter_logs: Vec<String>,
     /// Wall time when post-join Frame wait began (heartbeat elapsed).
     pub session_enter_wait_since: Option<std::time::Instant>,
+    /// Wall time when the first host Frame arrived during enter (gates Presence grace · s-828).
+    pub session_enter_first_frame_at: Option<std::time::Instant>,
     /// True after Manifest watermark observed during enter wait.
     pub session_enter_seen_manifest: bool,
     /// Last enter-wait detail / heartbeat log.
@@ -481,6 +483,7 @@ impl Default for RoomSession {
             session_enter_title: String::new(),
             session_enter_logs: Vec::new(),
             session_enter_wait_since: None,
+            session_enter_first_frame_at: None,
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
         }
@@ -1907,6 +1910,7 @@ impl DashState {
         self.set_session_enter_title(title);
         self.room.session_enter_logs.clear();
         self.room.session_enter_wait_since = None;
+        self.room.session_enter_first_frame_at = None;
         self.room.session_enter_seen_manifest = false;
         self.room.session_enter_last_detail_at = None;
     }
@@ -1975,6 +1979,7 @@ impl DashState {
     pub fn mark_session_enter_bus_bound(&mut self) {
         let now = std::time::Instant::now();
         self.room.session_enter_wait_since = Some(now);
+        self.room.session_enter_first_frame_at = None;
         self.room.session_enter_seen_manifest = false;
         self.room.session_enter_last_detail_at = Some(now);
         self.apply_session_enter_progress(
@@ -1991,6 +1996,7 @@ impl DashState {
         self.room.session_enter_title.clear();
         self.room.session_enter_logs.clear();
         self.room.session_enter_wait_since = None;
+        self.room.session_enter_first_frame_at = None;
         self.room.session_enter_seen_manifest = false;
         self.room.session_enter_last_detail_at = None;
     }

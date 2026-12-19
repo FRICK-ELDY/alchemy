@@ -96,6 +96,8 @@ pub struct SharedState {
     pub last_world_seal: Mutex<Option<String>>,
     /// Last accepted Presence watermark (x003a); generation must match Manifest.
     pub presence_gen_rev: Mutex<Option<alchemy_protocol::generation_gate::GenRev>>,
+    /// Latest decoded PresenceState awaiting Manifest `host_pub` attestation (s-828).
+    pub(crate) pending_presence: Mutex<crate::bus::presence::PendingPresenceSlot>,
     /// Zenoh liveliness token while joined (x0022 `sub`+`jti`). Drop/undeclare on leave.
     pub liveliness: Mutex<Option<zenoh::liveliness::LivelinessToken>>,
     /// Previous liveliness key retained one Intent put after refresh rebind (x0022).
@@ -703,6 +705,36 @@ impl SharedState {
         // Anchor changed — drop Redraw-frame eye cache until next begin_display_frame.
         if let Ok(mut slot) = self.eye_pose_cache.lock() {
             *slot = None;
+        }
+    }
+
+    /// Stash a decoded `PresenceState` that arrived before Manifest attested `host_pub` (s-828).
+    /// Replaces any older pending entry (bounded to 1 slot).
+    pub(crate) fn stash_pending_presence(
+        &self,
+        room_epoch: u64,
+        state: alchemy_protocol::PresenceState,
+    ) {
+        if let Ok(mut slot) = self.pending_presence.lock() {
+            slot.stash(room_epoch, state);
+        }
+    }
+
+    /// Take and clear any stashed `PresenceState` matching `current_room_epoch` (s-828).
+    pub(crate) fn take_pending_presence(
+        &self,
+        current_room_epoch: u64,
+    ) -> Option<crate::bus::presence::PendingPresence> {
+        self.pending_presence
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take_for_epoch(current_room_epoch))
+    }
+
+    /// Discard any stashed `PresenceState` (Leave / host-generation reset · s-828).
+    pub(crate) fn clear_pending_presence(&self) {
+        if let Ok(mut slot) = self.pending_presence.lock() {
+            slot.clear();
         }
     }
 
@@ -2106,6 +2138,7 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        self.clear_pending_presence();
         if let Ok(mut peers) = self.presence_peer_subs.lock() {
             peers.clear();
         }
@@ -2183,6 +2216,7 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        self.clear_pending_presence();
         // S16: clear edit watermark + op_chain_hash on host generation rotation so the new host's
         // commits do not collide with the prior generation's scene_rev / chain tip.
         if let Ok(mut edit_rev) = self.last_edit_scene_rev.lock() {
