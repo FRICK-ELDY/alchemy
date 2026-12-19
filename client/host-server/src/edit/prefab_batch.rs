@@ -61,6 +61,63 @@ pub(super) fn apply_spawn_prefab(
         ));
     }
 
+    // s-814: Prevent ownership laundering via StaticMesh components embedded in SpawnPrefab.
+    // Every non-empty StaticMesh blake3 must either already exist in the room SceneStore or be
+    // covered by a mesh child in the same Prefab (which undergoes SpawnTicket verification below).
+    {
+        let led = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+        let tip = led.tip;
+        for comp in &doc.prefab.components {
+            if comp.kind != alchemy_shared_sim::ComponentKind::StaticMesh {
+                continue;
+            }
+            for (prop_key, value) in &comp.props {
+                if *prop_key != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                    continue;
+                }
+                let PropValue::Bytes(raw) = value else {
+                    return Ok((
+                        Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                        None,
+                    ));
+                };
+                let Ok(uri) = core::str::from_utf8(raw.as_slice()) else {
+                    return Ok((
+                        Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                        None,
+                    ));
+                };
+                match alchemy_protocol::parse_asset_uri(uri) {
+                    Ok(alchemy_protocol::AssetUriRef::Empty) => {}
+                    Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) => {
+                        let covered_by_prefab_ticket = mesh_children
+                            .iter()
+                            .any(|(_, b, _)| b.eq_ignore_ascii_case(blake3_hex));
+                        if !covered_by_prefab_ticket
+                            && !alchemy_shared_sim::scene_contains_blob_blake3(
+                                led.store(),
+                                blake3_hex,
+                            )
+                        {
+                            return Ok((
+                                Some(reject_commit(proposal, edit_reject::AUTH, tip)),
+                                None,
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        return Ok((
+                            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     // Pre-check target parent before any world HTTP call.
     if p.parent_entity_id != 0 {
         let led = live_edit
@@ -167,6 +224,58 @@ pub(super) fn apply_spawn_prefab(
         }
     }
 
+    // s-814: Re-verify non-ticketed StaticMesh blake3 provenance under the final lock to close
+    // any TOCTOU window between the pre-HTTP check and commit.
+    let mut static_mesh_auth_failed = false;
+    for comp in &doc.prefab.components {
+        if comp.kind != alchemy_shared_sim::ComponentKind::StaticMesh {
+            continue;
+        }
+        for (prop_key, value) in &comp.props {
+            if *prop_key != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                continue;
+            }
+            if let PropValue::Bytes(raw) = value {
+                if let Ok(uri) = core::str::from_utf8(raw.as_slice()) {
+                    if let Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) =
+                        alchemy_protocol::parse_asset_uri(uri)
+                    {
+                        let covered_by_prefab_ticket = mesh_children
+                            .iter()
+                            .any(|(_, b, _)| b.eq_ignore_ascii_case(blake3_hex));
+                        if !covered_by_prefab_ticket
+                            && !alchemy_shared_sim::scene_contains_blob_blake3(
+                                led.store(),
+                                blake3_hex,
+                            )
+                        {
+                            static_mesh_auth_failed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if static_mesh_auth_failed {
+            break;
+        }
+    }
+    if static_mesh_auth_failed {
+        drop(led);
+        for eid in registered_world_ids.into_iter().rev() {
+            compensate_overlay_spawn_delete(
+                world_url,
+                room_id,
+                http_auth,
+                shared_scene,
+                live_edit,
+                None,
+                eid,
+            );
+        }
+        return Ok((Some(reject_commit(proposal, edit_reject::AUTH, tip)), None));
+    }
+
     let Some(plan) = led.prepare_spawn_prefab(&doc, p.parent_entity_id, &fixed_mesh_ids, max_eid)
     else {
         drop(led);
@@ -244,6 +353,22 @@ pub(super) fn apply_spawn_prefab(
     let mut commit_proposal = proposal.clone();
     let mut committed = p;
     committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
+                                    // s-814: align broadcast EditSpawnPrefab StaticMesh URI bytes with canonical SceneStore form.
+    for comp in &mut committed.components {
+        if comp.component_kind == alchemy_shared_sim::ComponentKind::StaticMesh as u32 {
+            for prop in &mut comp.props {
+                if prop.prop_key == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                    if let Some(alchemy_protocol::prefab_spawn_prop::Value::BytesVal(ref mut raw)) =
+                        prop.value
+                    {
+                        if let Some(canonical) = alchemy_protocol::decode_asset_uri(raw) {
+                            *raw = canonical.into_bytes();
+                        }
+                    }
+                }
+            }
+        }
+    }
     committed.new_root_entity_id = plan.remap.root_entity_id;
     committed.entity_remap = plan
         .remap
@@ -310,7 +435,7 @@ pub(super) fn apply_batch(
 
     for item in items {
         match item {
-            BatchSubOp::SetField(f) => {
+            BatchSubOp::SetField(mut f) => {
                 if !known_field_id(f.field_id) {
                     batch_err = Some(edit_reject::OP_UNSUPPORTED);
                     break;
@@ -346,6 +471,12 @@ pub(super) fn apply_batch(
                             break;
                         }
                     };
+                    if let Err(reason) =
+                        super::ops::check_static_mesh_uri_provenance(&led, f.field_id, &prop)
+                    {
+                        batch_err = Some(reason);
+                        break;
+                    }
                     if led.soft_lease_allows(owner, actor_id).is_err() {
                         reject_lease_holder = Some(
                             led.soft_lease_of(owner)
@@ -354,6 +485,11 @@ pub(super) fn apply_batch(
                         );
                         batch_err = Some(edit_reject::SOFT_LEASE);
                         break;
+                    }
+                    if f.field_id == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                        if let PropValue::Bytes(ref b) = prop {
+                            f.value = b.clone();
+                        }
                     }
                     let out = led.apply_set_component_field(f.component_id, f.field_id, prop);
                     if !out.is_success() {
@@ -424,6 +560,12 @@ pub(super) fn apply_batch(
                                 break;
                             }
                         };
+                        if let Err(reason) =
+                            super::ops::check_legacy_blake3_provenance(&led, f.field_id, &prop)
+                        {
+                            batch_err = Some(reason);
+                            break;
+                        }
                         let out = led.apply_set_field(f.entity_id, f.field_id, prop);
                         if !out.is_success() {
                             batch_err = Some(edit_reject_for_apply(out));

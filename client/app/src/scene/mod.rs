@@ -30,6 +30,7 @@ mod shared_state;
 
 pub use gpu::{create_depth_view, create_wgpu_for_window, SceneGpu};
 use mesh_gpu::{create_srgb_texture_bind_group, world_mesh_buffers, GpuWorldMesh};
+pub(crate) use pose_uniforms::MeshRemountJob;
 pub use pose_uniforms::{
     desktop_camera_position, desktop_display_eye, is_user_root_entity, AssetStatusUpdate, BoxDefs,
     CameraLook, DesktopPov, EntityPose, InventorySpawnBatch, MoveIntent, PendingWorldMeshState,

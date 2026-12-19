@@ -3025,3 +3025,447 @@ fn s787_host_quarantine_accepts_rigid_body_and_rejects_invalid_motion_or_mass() 
         })
     );
 }
+
+#[test]
+fn s814_static_mesh_quarantine_and_ownership_laundering_guard() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::ComponentKind;
+
+    let key = SigningKey::from_bytes(&[84u8; 32]);
+    let room_hex = "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
+    let foreign_hex = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    let live = crate::live_edit::new_shared_live_edit();
+    {
+        let mut led = live.lock().unwrap();
+        assert!(led.note_spawn_with_parent(1, 0, 0, [1.0, 1.0, 1.0, 1.0], room_hex.to_string(),));
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+    }
+
+    let mk_attach = |op_id: u64, cid: u64, kind: u32| {
+        let mut p = EditProposal {
+            room_id: "r".into(),
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::AttachComponent(EditAttachComponent {
+                    entity_id: 10,
+                    component_id: cid,
+                    component_kind: kind,
+                })),
+            }],
+            sig: vec![],
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+    let mk_set = |op_id: u64, cid: u64, fid: u32, val: &[u8]| {
+        let mut p = EditProposal {
+            room_id: "r".into(),
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    component_id: cid,
+                    field_id: fid,
+                    expected_value_hash: vec![],
+                    value: val.to_vec(),
+                })),
+            }],
+            sig: vec![],
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+
+    // 1) Attach StaticMesh (kind = 19) + Material (kind = 1) for cross-kind check.
+    let p_sm = mk_attach(1, 701, ComponentKind::StaticMesh.as_u16() as u32);
+    let ac = match &p_sm.ops[0].op {
+        Some(Op::AttachComponent(a)) => a.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, _) = apply_attach_component(&p_sm, ac, &live, 1).unwrap();
+    assert!(commit.unwrap().accepted, "Attach StaticMesh must succeed");
+
+    let p_mat = mk_attach(2, 702, ComponentKind::Material.as_u16() as u32);
+    let ac_mat = match &p_mat.ops[0].op {
+        Some(Op::AttachComponent(a)) => a.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, _) = apply_attach_component(&p_mat, ac_mat, &live, 1).unwrap();
+    assert!(commit.unwrap().accepted);
+
+    // 2) Valid URI referencing room-known blake3 (mixed case) -> accepted & canonicalized.
+    let valid_uri = format!(
+        "alch://Assets.Example.ORG/blob/{}",
+        room_hex.to_ascii_uppercase()
+    );
+    let p_ok = mk_set(
+        3,
+        701,
+        edit_field_id::STATIC_MESH_ASSET_URI,
+        valid_uri.as_bytes(),
+    );
+    let sf = match &p_ok.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, _) = apply_set_field(&p_ok, sf, &live, 1).unwrap();
+    let ok_commit = commit.expect("commit for valid StaticMesh URI");
+    assert!(ok_commit.accepted);
+    let expected_canon = format!("alch://assets.example.org/blob/{room_hex}");
+    match ok_commit.ops[0].op.as_ref() {
+        Some(Op::SetField(sf)) => assert_eq!(
+            sf.value,
+            expected_canon.as_bytes(),
+            "broadcast EditCommit must carry canonical lowercase URI"
+        ),
+        other => panic!("expected SetField in EditCommit, got {other:?}"),
+    }
+    {
+        let g = live.lock().unwrap();
+        let stored = alchemy_shared_sim::static_mesh_asset_uri(g.store(), 701);
+        assert_eq!(stored, Some(expected_canon.as_str()));
+    }
+
+    // 3) Empty string clears StaticMesh URI -> accepted.
+    let p_clear = mk_set(4, 701, edit_field_id::STATIC_MESH_ASSET_URI, b"");
+    let sf = match &p_clear.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, _) = apply_set_field(&p_clear, sf, &live, 1).unwrap();
+    assert!(commit.unwrap().accepted);
+    {
+        let g = live.lock().unwrap();
+        assert_eq!(
+            alchemy_shared_sim::static_mesh_asset_uri(g.store(), 701),
+            None
+        );
+    }
+
+    // 4) Foreign blake3 not present in the room -> rejected fail-closed with AUTH (ownership laundering guard).
+    let foreign_uri = format!("alch:///blob/{foreign_hex}");
+    let p_foreign = mk_set(
+        5,
+        701,
+        edit_field_id::STATIC_MESH_ASSET_URI,
+        foreign_uri.as_bytes(),
+    );
+    let sf = match &p_foreign.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, _) = apply_set_field(&p_foreign, sf, &live, 1).unwrap();
+    let c = commit.expect("reject commit for foreign blake3");
+    assert!(!c.accepted);
+    assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::AUTH);
+
+    // 5) Malformed / private-authority URIs -> rejected with PAYLOAD.
+    for (seq, bad) in [
+        (6u64, format!("https://assets.example.org/blob/{room_hex}")),
+        (7, format!("alch://localhost/blob/{room_hex}")),
+        (8, format!("alch://127.0.0.1/blob/{room_hex}")),
+        (9, format!("alch://assets.example.org:4004/blob/{room_hex}")),
+        (10, "alch:///blob/not-a-hex".to_string()),
+    ] {
+        let p_bad = mk_set(
+            seq,
+            701,
+            edit_field_id::STATIC_MESH_ASSET_URI,
+            bad.as_bytes(),
+        );
+        let sf = match &p_bad.ops[0].op {
+            Some(Op::SetField(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+        let (commit, _) = apply_set_field(&p_bad, sf, &live, 1).unwrap();
+        let c = commit.expect("reject commit for invalid URI");
+        assert!(!c.accepted, "invalid URI `{bad}` must be rejected");
+        assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+    }
+
+    // 6) Cross-kind (Material component) & component_id == 0 -> OP_UNSUPPORTED.
+    let rel_uri = format!("alch:///blob/{room_hex}");
+    for (seq, cid) in [(11u64, 702u64), (12, 0)] {
+        let p_unsup = mk_set(
+            seq,
+            cid,
+            edit_field_id::STATIC_MESH_ASSET_URI,
+            rel_uri.as_bytes(),
+        );
+        let sf = match &p_unsup.ops[0].op {
+            Some(Op::SetField(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+        let (commit, _) = apply_set_field(&p_unsup, sf, &live, 1).unwrap();
+        let c = commit.expect("reject commit for unsupported target");
+        assert!(!c.accepted);
+        assert_eq!(
+            c.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
+    }
+
+    // 7) Legacy SetField(BLAKE3) on node must also enforce room provenance (anti-laundering).
+    let p_legacy_foreign = mk_set(13, 0, edit_field_id::BLAKE3, foreign_hex.as_bytes());
+    let sf = match &p_legacy_foreign.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, ready) = apply_set_field(&p_legacy_foreign, sf, &live, 1).unwrap();
+    assert!(ready.is_none());
+    let c = commit.expect("reject commit for unapproved legacy BLAKE3");
+    assert!(!c.accepted);
+    assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::AUTH);
+
+    // Room-known blake3 succeeds via ReadyEdit::Live on legacy BLAKE3.
+    let p_legacy_ok = mk_set(14, 0, edit_field_id::BLAKE3, room_hex.as_bytes());
+    let sf = match &p_legacy_ok.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, ready) = apply_set_field(&p_legacy_ok, sf, &live, 1).unwrap();
+    assert!(commit.is_none());
+    assert!(
+        matches!(ready, Some(ReadyEdit::Live(_))),
+        "room-known legacy BLAKE3 must produce ReadyEdit::Live"
+    );
+
+    // Empty bytes on legacy BLAKE3 are rejected as PAYLOAD by decode_blake3_hex_prop (64-hex only).
+    let p_legacy_empty = mk_set(15, 0, edit_field_id::BLAKE3, b"");
+    let sf = match &p_legacy_empty.ops[0].op {
+        Some(Op::SetField(s)) => s.clone(),
+        _ => unreachable!(),
+    };
+    let (commit, ready) = apply_set_field(&p_legacy_empty, sf, &live, 1).unwrap();
+    assert!(ready.is_none());
+    let c = commit.expect("reject commit for empty legacy BLAKE3");
+    assert!(!c.accepted);
+    assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+}
+
+#[test]
+fn static_mesh_batch_and_spawn_prefab_provenance_and_canonicalization() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::ComponentKind;
+
+    let room_hex = "c".repeat(64);
+    let foreign_hex = "d".repeat(64);
+
+    let key = generate_signing_key();
+    let pop_key = generate_signing_key();
+    let http_auth = SharedHostHttpAuth::new("host".into(), pop_key.clone(), "sub".into());
+    let live = crate::live_edit::new_shared_live_edit();
+    {
+        let mut led = live.lock().unwrap();
+        assert!(led.note_spawn_with_parent(200, 0, 0, [1.0, 1.0, 1.0, 1.0], room_hex.clone(),));
+        assert!(led.note_spawn_with_parent(201, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        assert!(led
+            .apply_attach_component(201, 801, ComponentKind::StaticMesh)
+            .is_success());
+    }
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        components: vec![],
+        owner_sub: None,
+        locomotion: None,
+    }));
+
+    // 1) Batch attempting SetField(BLAKE3, foreign) + SetField(STATIC_MESH_ASSET_URI, foreign)
+    //    must be rejected with AUTH (no same-batch ownership laundering).
+    let ops_launder = vec![
+        BatchSubOp::SetField(EditSetField {
+            entity_id: 201,
+            field_id: edit_field_id::BLAKE3,
+            value: foreign_hex.as_bytes().to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        }),
+        BatchSubOp::SetField(EditSetField {
+            entity_id: 201,
+            field_id: edit_field_id::STATIC_MESH_ASSET_URI,
+            value: format!("alch:///blob/{foreign_hex}").into_bytes(),
+            expected_value_hash: vec![],
+            component_id: 801,
+        }),
+    ];
+    let prop_launder = EditProposal {
+        session_pub: public_key_bytes(&key),
+        control_seq: 1,
+        base_scene_rev: 0,
+        op_id: 1,
+        ops: vec![],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    let (rej, ready) = apply_batch(&prop_launder, ops_launder, &shared_scene, &live, 1).unwrap();
+    assert!(ready.is_none());
+    let rej = rej.expect("batch laundering must reject");
+    assert!(!rej.accepted);
+    assert_eq!(rej.reject_reason, alchemy_protocol::edit_reject::AUTH);
+
+    // 2) Batch with approved room hash in mixed-case StaticMesh URI succeeds & canonicalizes EditCommit.
+    let mixed_uri = format!(
+        "alch://Assets.Example.ORG/blob/{}",
+        room_hex.to_ascii_uppercase()
+    );
+    let expected_canon = format!("alch://assets.example.org/blob/{room_hex}");
+    let ops_ok = vec![BatchSubOp::SetField(EditSetField {
+        entity_id: 201,
+        field_id: edit_field_id::STATIC_MESH_ASSET_URI,
+        value: mixed_uri.as_bytes().to_vec(),
+        expected_value_hash: vec![],
+        component_id: 801,
+    })];
+    let prop_ok = EditProposal {
+        session_pub: public_key_bytes(&key),
+        control_seq: 2,
+        base_scene_rev: 0,
+        op_id: 2,
+        ops: vec![],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    let (imm_ok, _) = apply_batch(&prop_ok, ops_ok, &shared_scene, &live, 1).unwrap();
+    let ok_commit = imm_ok.expect("valid StaticMesh batch must commit");
+    assert!(ok_commit.accepted);
+    match ok_commit.ops[0].op.as_ref() {
+        Some(Op::SetField(sf)) => assert_eq!(sf.value, expected_canon.as_bytes()),
+        other => panic!("expected SetField in batch EditCommit, got {other:?}"),
+    }
+
+    // Helper to build a valid EditSpawnPrefab carrying a StaticMesh component with `uri`.
+    let mk_spawn = |uri: &str| {
+        let mut src = alchemy_shared_sim::SceneStore::new();
+        let ts = alchemy_shared_sim::OpTimestamp::new(1, 1);
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SpawnNode {
+                node: 10,
+                parent: None,
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::AttachComponent {
+                owner: 10,
+                component_id: 100,
+                kind: ComponentKind::StaticMesh,
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SetComponentProperty {
+                component_id: 100,
+                prop_key: edit_field_id::STATIC_MESH_ASSET_URI,
+                value: alchemy_shared_sim::PropValue::Bytes(uri.as_bytes().to_vec()),
+                ts,
+            })
+            .is_success());
+        let poses = std::collections::HashMap::from([(
+            10u32,
+            alchemy_shared_sim::PrefabNodeTrs::default(),
+        )]);
+        let doc = alchemy_shared_sim::export_subtree_prefab_document(&src, 10, |eid| {
+            poses.get(&eid).copied()
+        })
+        .expect("export StaticMesh prefab doc");
+        doc.to_edit_spawn_prefab(0, [0.0, 1.0, 0.0], String::new())
+    };
+
+    // 3) SpawnPrefab with unapproved StaticMesh URI (no ticket, not in room) -> AUTH.
+    let foreign_spawn = mk_spawn(&format!("alch:///blob/{foreign_hex}"));
+    let mut prop_sp_bad = EditProposal {
+        session_pub: public_key_bytes(&key),
+        control_seq: 3,
+        base_scene_rev: 1,
+        op_id: 3,
+        ops: vec![EditOp {
+            op: Some(Op::SpawnPrefab(foreign_spawn.clone())),
+        }],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    sign_edit_proposal(&key, &mut prop_sp_bad);
+    let (rej_sp, ready_sp) = apply_spawn_prefab(
+        &prop_sp_bad,
+        foreign_spawn,
+        "local",
+        "http://127.0.0.1:9",
+        "tok",
+        &pop_key,
+        &http_auth,
+        &shared_scene,
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(ready_sp.is_none());
+    let rej_sp = rej_sp.expect("unticketed foreign StaticMesh prefab must reject");
+    assert!(!rej_sp.accepted);
+    assert_eq!(rej_sp.reject_reason, alchemy_protocol::edit_reject::AUTH);
+
+    // 4) SpawnPrefab with room-known mixed-case StaticMesh URI succeeds and canonicalizes
+    //    both SceneStore and broadcast EditCommit payload.
+    let ok_spawn = mk_spawn(&mixed_uri);
+    let mut prop_sp_ok = EditProposal {
+        session_pub: public_key_bytes(&key),
+        control_seq: 4,
+        base_scene_rev: 1,
+        op_id: 4,
+        ops: vec![EditOp {
+            op: Some(Op::SpawnPrefab(ok_spawn.clone())),
+        }],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    sign_edit_proposal(&key, &mut prop_sp_ok);
+    let (imm_sp, ready_sp) = apply_spawn_prefab(
+        &prop_sp_ok,
+        ok_spawn,
+        "local",
+        "http://127.0.0.1:9",
+        "tok",
+        &pop_key,
+        &http_auth,
+        &shared_scene,
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(imm_sp.is_none());
+    let (commit_proposal, new_cid) = match ready_sp {
+        Some(ReadyEdit::Live(ReadyLiveEdit::SpawnPrefab { proposal, plan, .. })) => {
+            let cid = plan.remap.component_map[0].1;
+            (proposal, cid)
+        }
+        _ => panic!("expected ReadyLiveEdit::SpawnPrefab"),
+    };
+    match commit_proposal.ops[0].op.as_ref() {
+        Some(Op::SpawnPrefab(sp)) => {
+            let bytes = match sp.components[0].props[0].value.as_ref() {
+                Some(alchemy_protocol::prefab_spawn_prop::Value::BytesVal(b)) => b.as_slice(),
+                other => panic!("expected BytesVal in SpawnPrefab prop, got {other:?}"),
+            };
+            assert_eq!(
+                bytes,
+                expected_canon.as_bytes(),
+                "SpawnPrefab broadcast proposal must carry canonical lowercase URI"
+            );
+        }
+        other => panic!("expected SpawnPrefab in commit_proposal, got {other:?}"),
+    }
+    {
+        let g = live.lock().unwrap();
+        assert_eq!(
+            alchemy_shared_sim::static_mesh_asset_uri(g.store(), new_cid),
+            Some(expected_canon.as_str())
+        );
+    }
+}

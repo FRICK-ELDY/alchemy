@@ -18,7 +18,7 @@
 //! (uniform max-axis half-extent mirror); unlimited ancestor Collider scan
 //! outside ObjectRoot; auto-upgrade of Manifest-only cuboids to MeshRenderer.
 
-use alchemy_protocol::edit_field_id;
+use alchemy_protocol::{asset_uri_blob_blake3_bytes, edit_field_id, parse_asset_uri, AssetUriRef};
 
 use super::op::PropValue;
 use super::registry::{
@@ -233,8 +233,101 @@ pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<
             let view = MeshAssetView::Quad { width, depth };
             view.is_valid().then_some(view)
         }
+        ComponentKind::StaticMesh => {
+            let uri = static_mesh_asset_uri(store, component_id)?;
+            let blake3 = asset_uri_blob_blake3_bytes(uri)?;
+            let view = MeshAssetView::Static { blake3 };
+            view.is_valid().then_some(view)
+        }
         _ => None,
     }
+}
+
+/// Borrow the validated `alch://` Asset URI from a live, enabled [`ComponentKind::StaticMesh`]
+/// component (`None` when unset/empty, disabled, detached, trashed, or invalid · s-814).
+pub fn static_mesh_asset_uri(store: &SceneStore, component_id: ComponentId) -> Option<&str> {
+    let rec = store.component(component_id)?;
+    if !(rec.attached
+        && rec.enabled
+        && store.is_live(rec.owner)
+        && rec.kind == ComponentKind::StaticMesh)
+    {
+        return None;
+    }
+    let Some(PropValue::Bytes(bytes)) =
+        store.component_property(component_id, edit_field_id::STATIC_MESH_ASSET_URI)
+    else {
+        return None;
+    };
+    let uri = core::str::from_utf8(bytes).ok()?;
+    match parse_asset_uri(uri).ok()? {
+        AssetUriRef::Blob { .. } => Some(uri),
+        AssetUriRef::Empty => None,
+    }
+}
+
+/// True iff `blake3_hex` (case-insensitive 64-hex) is already referenced by any live node
+/// (`NODE_PROP_BLAKE3`) or live `StaticMesh` component in `store` (s-814 ownership-laundering
+/// quarantine helper).
+pub fn scene_contains_blob_blake3(store: &SceneStore, blake3_hex: &str) -> bool {
+    if blake3_hex.len() != 64 || !blake3_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    for &eid in store.entity_ids() {
+        if !store.is_live(eid) {
+            continue;
+        }
+        if let Some(hex) = store.node_blake3_hex(eid) {
+            if hex.eq_ignore_ascii_case(blake3_hex) {
+                return true;
+            }
+        }
+        for rec in store.entity_components(eid) {
+            if !(rec.attached && rec.kind == ComponentKind::StaticMesh) {
+                continue;
+            }
+            let Some(PropValue::Bytes(bytes)) =
+                store.component_property(rec.id, edit_field_id::STATIC_MESH_ASSET_URI)
+            else {
+                continue;
+            };
+            let Ok(uri) = core::str::from_utf8(bytes) else {
+                continue;
+            };
+            if let Ok(AssetUriRef::Blob {
+                blake3_hex: existing,
+                ..
+            }) = parse_asset_uri(uri)
+            {
+                if existing.eq_ignore_ascii_case(blake3_hex) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Collect `(entity_id, canonical_uri)` pairs for every live entity whose enabled `MeshRenderer`
+/// resolves to a valid [`ComponentKind::StaticMesh`] (s-814).
+pub fn collect_resolved_static_mesh_uris(store: &SceneStore) -> Vec<(EntityId, String)> {
+    let mut ids: Vec<EntityId> = store.entity_ids().to_vec();
+    ids.sort_unstable();
+    let mut out = Vec::new();
+    for eid in ids {
+        if !store.is_live(eid) {
+            continue;
+        }
+        let Some(view) = entity_renderer_view(store, eid) else {
+            continue;
+        };
+        if matches!(view.mesh, MeshAssetView::Static { .. }) {
+            if let Some(uri) = static_mesh_asset_uri(store, view.mesh_id) {
+                out.push((eid, uri.to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// Extract a [`ColliderAssetView`] from a live, enabled [`ComponentRole::Collider`] component (s-770 / s-772).
@@ -2261,5 +2354,110 @@ mod tests {
             store.component_projection_rev() > rev_after_mass,
             "RigidBody.MotionType edit must advance component_projection_rev"
         );
+    }
+
+    #[test]
+    fn s814_static_mesh_projection_and_known_blake3_scan() {
+        let mut store = SceneStore::new();
+        let hex_a = "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
+        let hex_b = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let uri_a = format!("alch:///blob/{hex_a}");
+        let uri_b = format!("alch://assets.example.org/blob/{hex_b}");
+
+        store.seed_node(50, Some(0));
+        for (cid, kind, lamport) in [
+            (5001, ComponentKind::StaticMesh, 2),
+            (5002, ComponentKind::Material, 3),
+            (5003, ComponentKind::MeshRenderer, 4),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: ts(lamport),
+                    component_id: cid,
+                    owner: 50,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(5),
+                component_id: 5003,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(5001),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(6),
+                component_id: 5003,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(5002),
+            })
+            .is_success());
+
+        // Unset URI -> fail-closed None (not drawn, not listed for remount).
+        assert_eq!(mesh_asset_view(&store, 5001), None);
+        assert_eq!(entity_projected_draw_mesh(&store, 50), None);
+        assert!(collect_resolved_static_mesh_uris(&store).is_empty());
+        assert!(!scene_contains_blob_blake3(&store, hex_a));
+
+        // Valid relative URI -> MeshAssetView::Static + known blake3 + resolved list.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(7),
+                component_id: 5001,
+                prop_key: edit_field_id::STATIC_MESH_ASSET_URI,
+                value: PropValue::Bytes(uri_a.as_bytes().to_vec()),
+            })
+            .is_success());
+        let expected_digest = alchemy_protocol::decode_blake3_hex_32(hex_a).unwrap();
+        assert_eq!(
+            mesh_asset_view(&store, 5001),
+            Some(MeshAssetView::Static {
+                blake3: expected_digest
+            })
+        );
+        assert_eq!(
+            entity_projected_draw_mesh(&store, 50),
+            Some(MeshAssetView::Static {
+                blake3: expected_digest
+            })
+        );
+        assert_eq!(static_mesh_asset_uri(&store, 5001), Some(uri_a.as_str()));
+        assert!(scene_contains_blob_blake3(&store, hex_a));
+        assert!(!scene_contains_blob_blake3(&store, hex_b));
+        assert_eq!(
+            collect_resolved_static_mesh_uris(&store),
+            vec![(50, uri_a.clone())]
+        );
+
+        // Federated URI also resolves and preserves authority for client-side gate.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(8),
+                component_id: 5001,
+                prop_key: edit_field_id::STATIC_MESH_ASSET_URI,
+                value: PropValue::Bytes(uri_b.as_bytes().to_vec()),
+            })
+            .is_success());
+        assert_eq!(
+            collect_resolved_static_mesh_uris(&store),
+            vec![(50, uri_b.clone())]
+        );
+        assert!(scene_contains_blob_blake3(&store, hex_b));
+        assert!(!scene_contains_blob_blake3(&store, hex_a));
+
+        // Disabled StaticMesh fails closed for draw but attached record still tracks known blake3.
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(9),
+                component_id: 5001,
+                enabled: false,
+            })
+            .is_success());
+        assert_eq!(entity_projected_draw_mesh(&store, 50), None);
+        assert!(collect_resolved_static_mesh_uris(&store).is_empty());
+        assert!(scene_contains_blob_blake3(&store, hex_b));
     }
 }

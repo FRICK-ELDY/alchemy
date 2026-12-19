@@ -37,6 +37,12 @@ pub struct BoxDefs {
     /// (s-735 ObjectRoot; Size from subtree Collider). Prefer over
     /// [`Self::half_extents`] for pick; does **not** feed GPU box draws.
     pub grab_half_extents: HashMap<u32, f32>,
+    /// Resolved `StaticMesh` component draw definitions (`entity_id` → canonical lowercase 64-hex
+    /// `blake3` shared via `Arc<str>` to avoid per-frame clones in `refresh_draw_pose_cache`) (s-814).
+    ///
+    /// Drawn with the entity's exact Transform and `Material` (without legacy coin tilt / auto-scale),
+    /// kept separate from legacy `SceneEntry.blake3` (`scene_meshes`) and procedural `draw_shapes`.
+    pub static_meshes: HashMap<u32, Arc<str>>,
 }
 
 impl BoxDefs {
@@ -642,6 +648,17 @@ pub struct WorldView {
     /// remove / replace / prune / LOD; Manifest-only initial seeds before first Frame stay absent
     /// and fall back to the distance heuristic; #558).
     pub entity_holders: std::collections::HashMap<u32, u32>,
+}
+
+/// Job sent to the `mesh-remount` background worker (`room.rs`) (x007d / #354 / s-814).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MeshRemountJob {
+    /// Legacy `SceneEntry.blake3` (64-hex; fetched from connected `assets_url`).
+    LegacyBlake3(String),
+    /// `StaticMesh` component `alch://` Asset URI (authority-checked before any HTTP GET).
+    StaticMeshUri { blake3: String, uri: String },
+    /// Room has neither legacy `SceneEntry.blake3` nor resolved `StaticMesh` URIs.
+    ClearMeshes(String),
 }
 
 /// Side effect for [`SharedState::try_apply_world_remount`] (x007d / #354).

@@ -2616,3 +2616,83 @@ fn s787_rigid_body_works_in_attach_browser_and_inspector_without_ui_changes() {
         })
     );
 }
+
+#[test]
+fn s814_inspector_static_mesh_asset_uri_display_inline_edit_and_fail_closed() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(10, None));
+    store.apply(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(1, 1),
+        owner: 10,
+        component_id: 901,
+        kind: ComponentKind::StaticMesh,
+    });
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let frame = FrameViewPair::new(None, std::sync::Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    // 1) Inspector exposes StaticMesh header + AssetUri field with placeholder when unset.
+    let mut insp_layout = crate::system_ui::paint::AdaptedLayout::default();
+    let _ = build_lens_view(&mut insp_layout, &mut state, &frame, &pending, &epoch);
+    let labels: Vec<&str> = insp_layout
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .collect();
+    assert!(
+        labels.iter().any(|t| t.contains("StaticMesh")),
+        "Inspector must display StaticMesh header; got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|t| t.contains("(alch:///blob/...)")),
+        "Unset AssetUri field must show alch placeholder; got {labels:?}"
+    );
+
+    // 2) Clicking the AssetUri primary control begins inline editing; valid mixed-case URI
+    //    commits normalized lowercase canonical bytes.
+    let sm_spec = ComponentSpec::lookup(ComponentKind::StaticMesh);
+    let uri_fi = sm_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::STATIC_MESH_ASSET_URI)
+        .expect("StaticMesh.AssetUri") as u16;
+    let uri_binding = comp_field_binding(0, uri_fi, COMP_FIELD_SUB_PRIMARY);
+
+    let (consumed, act) = state.handle_click_with_frame(uri_binding, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert!(act.is_none());
+    assert!(state.is_editing_name());
+
+    let mixed_uri = "alch://ASSETS.Example.COM/blob/FA24848FA7B971718CE6E8DC9BD2D211808FD64E4DDF555FEB66D4F82EE1E72A";
+    state.on_name_text_input(mixed_uri);
+    let committed = state.finish_name_edit();
+    assert_eq!(
+        committed,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 901,
+            field_id: edit_field_id::STATIC_MESH_ASSET_URI,
+            value: PropValue::Bytes(
+                "alch://assets.example.com/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+                    .as_bytes()
+                    .to_vec()
+            ),
+        })
+    );
+
+    // 3) Invalid URI (http:// or private IP) fails closed and emits None on commit.
+    let (consumed2, _) = state.handle_click_with_frame(uri_binding, &frame, &pending, &epoch);
+    assert!(consumed2);
+    state.on_name_text_input("https://evil.example.com/mesh.glb");
+    assert_eq!(state.finish_name_edit(), None);
+}

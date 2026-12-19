@@ -197,6 +197,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             .grab_half_extents
             .retain(|&eid, _| store.is_live(eid));
         box_defs.grabbable.retain(|&eid| store.is_live(eid));
+        box_defs.static_meshes.retain(|&eid, _| store.is_live(eid));
         scene_meshes.retain(|(eid, _)| store.is_live(*eid));
     }
 
@@ -212,6 +213,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
+            box_defs.static_meshes.remove(&eid);
             scene_meshes.retain(|(id, _)| *id != eid);
             continue;
         }
@@ -220,6 +222,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
+            box_defs.static_meshes.remove(&eid);
             if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
                 *existing = hex;
             } else {
@@ -239,22 +242,42 @@ pub(crate) fn project_render_defs_from_scene_store(
 
         match alchemy_shared_sim::entity_projected_draw_mesh(store, eid) {
             Some(alchemy_shared_sim::MeshAssetView::Box { half_extents, .. }) => {
+                box_defs.static_meshes.remove(&eid);
                 box_defs
                     .draw_shapes
                     .insert(eid, ProceduralDrawShape::Box { half_extents });
             }
             Some(alchemy_shared_sim::MeshAssetView::Sphere { radius, segments }) => {
+                box_defs.static_meshes.remove(&eid);
                 box_defs
                     .draw_shapes
                     .insert(eid, ProceduralDrawShape::Sphere { radius, segments });
             }
             Some(alchemy_shared_sim::MeshAssetView::Quad { width, depth }) => {
+                box_defs.static_meshes.remove(&eid);
                 box_defs
                     .draw_shapes
                     .insert(eid, ProceduralDrawShape::Quad { width, depth });
             }
+            Some(alchemy_shared_sim::MeshAssetView::Static { blake3 }) => {
+                // StaticMesh draws its GLB (or placeholder) directly via `static_meshes`
+                // rather than as a procedural box/sphere/quad (s-814).
+                box_defs.draw_shapes.remove(&eid);
+                box_defs.half_extents.remove(&eid);
+                let hex = alchemy_protocol::encode_blake3_hex_32(&blake3);
+                let needs_update = box_defs
+                    .static_meshes
+                    .get(&eid)
+                    .is_none_or(|existing| existing.as_ref() != hex.as_str());
+                if needs_update {
+                    box_defs
+                        .static_meshes
+                        .insert(eid, std::sync::Arc::<str>::from(hex));
+                }
+            }
             None => {
                 box_defs.draw_shapes.remove(&eid);
+                box_defs.static_meshes.remove(&eid);
             }
         }
 

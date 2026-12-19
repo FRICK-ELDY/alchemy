@@ -17,6 +17,37 @@ defmodule World.TestProtocolTestdata do
   @doc "`audio_dir/2` with the real env var and the repo-relative checkout path."
   def audio_dir, do: audio_dir(System.get_env(@env_var), @relative_testdata)
 
+  @doc "`file_path/3` with the real env var and the repo-relative checkout path."
+  @spec file_path(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def file_path(filename), do: file_path(filename, System.get_env(@env_var), @relative_testdata)
+
+  @doc """
+  Resolves `<testdata>/<filename>` with the same fail-explicit rules as `audio_dir/2`.
+  """
+  @spec file_path(String.t(), String.t() | nil, String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def file_path(filename, env_dir, relative_dir) when env_dir in [nil, ""] do
+    path = Path.join(relative_dir, filename)
+
+    if File.regular?(path) do
+      {:ok, path}
+    else
+      {:error,
+       "protocol testdata not found: #{@env_var} is unset and #{path} does not exist. " <>
+         "Set #{@env_var} to the protocol/testdata directory."}
+    end
+  end
+
+  def file_path(filename, env_dir, _relative_dir) do
+    path = Path.join(env_dir, filename)
+
+    if File.regular?(path) do
+      {:ok, path}
+    else
+      {:error, "#{@env_var}=#{env_dir} is set but #{path} is not a file"}
+    end
+  end
+
   @doc """
   Resolves `<testdata>/audio`:
 

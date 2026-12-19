@@ -247,6 +247,8 @@ fn main() -> Result<()> {
         pending_world_mesh: Mutex::new(scene::PendingWorldMeshState::empty_shell()),
         pending_mesh_epoch: AtomicU64::new(0),
         remounted_blake3: Mutex::new(std::collections::HashSet::new()),
+        mesh_remount_tx: Mutex::new(None),
+        remount_enqueued_static_uris: Mutex::new(std::collections::HashSet::new()),
         remount_generation: AtomicU64::new(0),
         auth_work_epoch: AtomicU64::new(0),
         look: Mutex::new(Default::default()),

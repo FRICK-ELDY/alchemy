@@ -123,6 +123,10 @@ pub struct SharedState {
     pub pending_mesh_epoch: AtomicU64,
     /// Successfully remounted blake3 set (multi-GLB); worker skips GET when hex is present.
     pub remounted_blake3: Mutex<HashSet<String>>,
+    /// Active `mesh-remount` worker channel while joined (s-814 live StaticMesh enqueue).
+    pub(crate) mesh_remount_tx: Mutex<Option<std::sync::mpsc::SyncSender<super::MeshRemountJob>>>,
+    /// `(blake3, uri)` pairs already enqueued to `mesh_remount_tx` in the current room session (s-814).
+    pub(crate) remount_enqueued_static_uris: Mutex<HashSet<(String, String)>>,
     /// Bumped on Leave and host-generation reset so in-flight remount GET results are discarded (x007d).
     pub remount_generation: AtomicU64,
     /// Bumped on Logout / Leave discard so in-flight auth-http workers abort before
@@ -412,13 +416,16 @@ impl SharedState {
         self.bump_remount_generation();
         self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         Self::apply_remounted_update(&self.remounted_blake3, remounted);
+        if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+            enqueued.clear();
+        }
         Self::apply_asset_status_update(&self.asset_status, asset_status);
         true
     }
 
-    /// Drop pending / remounted blake3s not in the current Manifest set (#354).
+    /// Drop pending / remounted blake3s not in the current Manifest + StaticMesh set (#354 / s-814).
     ///
-    /// Lock order matches remount apply: `pending_world_mesh` → `remounted_blake3`.
+    /// Lock order matches remount apply: `pending_world_mesh` → `remounted_blake3` → `remount_enqueued_static_uris`.
     pub fn prune_pending_world_meshes(&self, keep: &HashSet<String>) {
         let mut pending = self
             .pending_world_mesh
@@ -432,8 +439,110 @@ impl SharedState {
         if let Ok(mut remounted) = self.remounted_blake3.lock() {
             remounted.retain(|blake3| keep.contains(blake3));
         }
+        if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+            enqueued.retain(|(blake3, _)| keep.contains(blake3));
+        }
         if pending.meshes.len() != before {
             self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Install or clear the active `mesh-remount` worker sender (s-814).
+    ///
+    /// Installing a sender immediately enqueues any resolved `StaticMesh` URIs already present in
+    /// `scene_store` (e.g. from an initial snapshot received right as the bus starts).
+    pub(crate) fn set_mesh_remount_tx(
+        &self,
+        tx: Option<std::sync::mpsc::SyncSender<super::MeshRemountJob>>,
+    ) {
+        if let Ok(mut slot) = self.mesh_remount_tx.lock() {
+            *slot = tx;
+        }
+        if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+            enqueued.clear();
+        }
+        let store = self.scene_store.load();
+        self.enqueue_static_mesh_remounts_from_store(&store);
+    }
+
+    /// Collect resolved `(blake3, canonical_uri)` pairs for all live `StaticMesh` entities in `scene_store` (s-814).
+    pub(crate) fn static_mesh_remount_entries(&self) -> Vec<(String, String)> {
+        let store = self.scene_store.load();
+        alchemy_shared_sim::collect_resolved_static_mesh_uris(&store)
+            .into_iter()
+            .filter_map(|(_eid, uri)| {
+                let b3 = alchemy_protocol::asset_uri_blob_blake3_bytes(&uri)?;
+                Some((alchemy_protocol::encode_blake3_hex_32(&b3), uri))
+            })
+            .collect()
+    }
+
+    /// Enqueue download/authority-check jobs for any newly resolved `StaticMesh` URIs in `store` (s-814).
+    ///
+    /// Single source of truth for `StaticMesh` remount submission (Manifest / RoomSnapshot / live
+    /// EditCommit all route here). Holds `remount_enqueued_static_uris` across retain + check +
+    /// non-blocking `try_send` + insert so concurrent threads cannot double-enqueue and removed
+    /// URIs are cleaned up immediately for later re-add. Must be called without holding
+    /// `box_defs` or `scene_meshes` locks.
+    pub(crate) fn enqueue_static_mesh_remounts_from_store(
+        &self,
+        store: &alchemy_shared_sim::SceneStore,
+    ) {
+        let resolved: Vec<(String, String)> =
+            alchemy_shared_sim::collect_resolved_static_mesh_uris(store)
+                .into_iter()
+                .filter_map(|(_eid, uri)| {
+                    let b3_bytes = alchemy_protocol::asset_uri_blob_blake3_bytes(&uri)?;
+                    Some((alchemy_protocol::encode_blake3_hex_32(&b3_bytes), uri))
+                })
+                .collect();
+        if resolved.is_empty() {
+            if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+                enqueued.clear();
+            }
+            return;
+        }
+        // Check `remounted_blake3` once (deduped via `active_keys`) BEFORE acquiring
+        // `remount_enqueued_static_uris` so lock acquisition strictly follows
+        // `pending_world_mesh -> remounted_blake3 -> remount_enqueued_static_uris`.
+        let active_keys: HashSet<(String, String)> = resolved.into_iter().collect();
+        let pending_to_enqueue: Vec<(String, String)> = {
+            let remounted = self
+                .remounted_blake3
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            active_keys
+                .iter()
+                .filter(|(blake3, _)| !remounted.contains(blake3))
+                .cloned()
+                .collect()
+        };
+        let tx = match self.mesh_remount_tx.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => None,
+        };
+        let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() else {
+            return;
+        };
+        // Drop URIs no longer referenced by live StaticMesh components so re-adding them later retries.
+        enqueued.retain(|k| active_keys.contains(k));
+        let Some(tx) = tx else {
+            return;
+        };
+        for (blake3, uri) in pending_to_enqueue {
+            let key = (blake3.clone(), uri.clone());
+            if enqueued.contains(&key) {
+                continue;
+            }
+            match tx.try_send(super::MeshRemountJob::StaticMeshUri { blake3, uri }) {
+                Ok(()) => {
+                    enqueued.insert(key);
+                }
+                Err(err) => {
+                    log::warn!("StaticMesh remount channel full/closed: {err}");
+                    break;
+                }
+            }
         }
     }
 
@@ -1174,6 +1283,7 @@ impl SharedState {
                 half_extents,
                 draw_shapes: HashMap::new(),
                 grab_half_extents: HashMap::new(),
+                static_meshes: HashMap::new(),
             });
         }
         self.mesh_entity_id.store(mesh_id, Ordering::Relaxed);
@@ -1263,51 +1373,58 @@ impl SharedState {
             half_extents,
             draw_shapes: HashMap::new(),
             grab_half_extents: HashMap::new(),
+            static_meshes: HashMap::new(),
         };
         let mut next_meshes = scene_meshes;
-        // Lock order: `box_defs` -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
-        let (Ok(mut box_slot), Ok(mut mesh_slot)) =
-            (self.box_defs.lock(), self.scene_meshes.lock())
-        else {
-            return;
-        };
         let store = self.scene_store.load();
-        let first_mesh =
-            project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
-        let next_mesh_id = if next_meshes.iter().any(|(id, _)| *id == mesh_id) {
-            mesh_id
-        } else {
-            first_mesh.unwrap_or(0)
-        };
-        *box_slot = Arc::new(next_defs);
-        *mesh_slot = next_meshes;
-        self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
+        {
+            // Lock order: `box_defs` -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
+            let (Ok(mut box_slot), Ok(mut mesh_slot)) =
+                (self.box_defs.lock(), self.scene_meshes.lock())
+            else {
+                return;
+            };
+            let first_mesh =
+                project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
+            let next_mesh_id = if next_meshes.iter().any(|(id, _)| *id == mesh_id) {
+                mesh_id
+            } else {
+                first_mesh.unwrap_or(0)
+            };
+            *box_slot = Arc::new(next_defs);
+            *mesh_slot = next_meshes;
+            self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
+        }
+        self.enqueue_static_mesh_remounts_from_store(&store);
     }
 
     /// Project sparse `SceneStore` shape / mesh / grab definitions into `box_defs` and
     /// `scene_meshes` atomically so Late Join (`RoomSnapshot`) and live `EditCommit`
-    /// preserve unsaved duplicates and drop trashed or recycled entities (S12).
+    /// preserve unsaved duplicates and drop trashed or recycled entities (S12 / s-814).
     pub fn sync_render_defs_from_scene_store(&self) {
-        // Lock order: `box_defs` -> `scene_meshes` (serialized across manifest/frame/edit threads).
-        let (Ok(mut box_slot), Ok(mut mesh_slot)) =
-            (self.box_defs.lock(), self.scene_meshes.lock())
-        else {
-            return;
-        };
         let store = self.scene_store.load();
-        let mut next_defs = (**box_slot).clone();
-        let mut next_meshes = mesh_slot.clone();
-        let first_mesh =
-            project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
-        let cur_mid = self.mesh_entity_id.load(Ordering::Relaxed);
-        let next_mesh_id = if cur_mid != 0 && next_meshes.iter().any(|(id, _)| *id == cur_mid) {
-            cur_mid
-        } else {
-            first_mesh.unwrap_or(0)
-        };
-        *box_slot = Arc::new(next_defs);
-        *mesh_slot = next_meshes;
-        self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
+        {
+            // Lock order: `box_defs` -> `scene_meshes` (serialized across manifest/frame/edit threads).
+            let (Ok(mut box_slot), Ok(mut mesh_slot)) =
+                (self.box_defs.lock(), self.scene_meshes.lock())
+            else {
+                return;
+            };
+            let mut next_defs = (**box_slot).clone();
+            let mut next_meshes = mesh_slot.clone();
+            let first_mesh =
+                project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
+            let cur_mid = self.mesh_entity_id.load(Ordering::Relaxed);
+            let next_mesh_id = if cur_mid != 0 && next_meshes.iter().any(|(id, _)| *id == cur_mid) {
+                cur_mid
+            } else {
+                first_mesh.unwrap_or(0)
+            };
+            *box_slot = Arc::new(next_defs);
+            *mesh_slot = next_meshes;
+            self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
+        }
+        self.enqueue_static_mesh_remounts_from_store(&store);
     }
 
     /// Clear [`Self::scene_store`], [`Self::pending_edits`], and [`Self::undo_stack`] on room leave or host generation switch.
@@ -1419,6 +1536,12 @@ impl SharedState {
                 }
                 if next.grabbable.contains(&old_id) {
                     next.grabbable.insert(new_id);
+                    changed = true;
+                }
+                if let Some(hex) = next.static_meshes.get(&old_id).cloned() {
+                    next.static_meshes.insert(new_id, hex);
+                    changed = true;
+                } else if next.static_meshes.remove(&new_id).is_some() {
                     changed = true;
                 }
             }
@@ -2004,6 +2127,12 @@ impl SharedState {
         }
         self.mesh_entity_id.store(0, Ordering::Relaxed);
         self.set_scene_meshes(Vec::new());
+        if let Ok(mut tx) = self.mesh_remount_tx.lock() {
+            *tx = None;
+        }
+        if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+            enqueued.clear();
+        }
         // GPU unload is surface-owned; bump + clear remounted/status + empty shell under one lock (x007d).
         self.finish_leave_empty_shell();
         if let Ok(mut token) = self.liveliness.lock() {
@@ -2044,6 +2173,9 @@ impl SharedState {
         self.mesh_entity_id.store(0, Ordering::Relaxed);
         self.set_scene_meshes(Vec::new());
         self.reset_scene_store_mirror();
+        if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
+            enqueued.clear();
+        }
         self.invalidate_remount_for_host_generation();
         if let Ok(mut seal) = self.last_world_seal.lock() {
             *seal = None;
@@ -2482,8 +2614,14 @@ where
     F: FnMut(u32, EntityPose) -> EntityPose,
 {
     let mut hit_by_grab: HashMap<u32, EntityPose> = HashMap::new();
-    let mut draw_ids: Vec<u32> = defs.half_extents.keys().copied().collect();
+    let mut draw_ids: Vec<u32> = defs
+        .half_extents
+        .keys()
+        .chain(defs.static_meshes.keys())
+        .copied()
+        .collect();
     draw_ids.sort_unstable();
+    draw_ids.dedup();
 
     for draw_eid in draw_ids {
         let Some(&wire) = wires.get(&draw_eid) else {

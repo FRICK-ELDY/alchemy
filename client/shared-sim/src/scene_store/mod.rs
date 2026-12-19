@@ -86,9 +86,9 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use projection::{
-    collider_asset_view, entity_box_collider_half_extents, entity_box_mesh_half_extents,
-    entity_collider_asset_view, entity_collider_promote_target, entity_component_grabbable,
-    entity_enclosing_body_or_object_root, entity_enclosing_object_root,
+    collect_resolved_static_mesh_uris, collider_asset_view, entity_box_collider_half_extents,
+    entity_box_mesh_half_extents, entity_collider_asset_view, entity_collider_promote_target,
+    entity_component_grabbable, entity_enclosing_body_or_object_root, entity_enclosing_object_root,
     entity_enclosing_rigid_body, entity_first_enabled_component_by_role,
     entity_grab_hit_half_extent, entity_has_component_authoring_role, entity_has_enabled_kind,
     entity_has_enabled_role, entity_material_asset_view, entity_material_only_fallback_half_extent,
@@ -99,8 +99,8 @@ pub use projection::{
     entity_projected_draw_half_extent, entity_projected_draw_mesh, entity_renderer_view,
     entity_rigid_body_view, material_asset_view, mesh_asset_view, resolve_component_ref,
     resolve_component_ref_by_role, resolve_same_entity_component_ref,
-    resolve_same_entity_component_ref_by_role, rigid_body_view, uniform_half_extent,
-    MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+    resolve_same_entity_component_ref_by_role, rigid_body_view, scene_contains_blob_blake3,
+    static_mesh_asset_uri, uniform_half_extent, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
 };
 pub use registry::{
     categories_with_component_specs, category_path_children, category_path_children_from,
@@ -121,16 +121,16 @@ pub use registry::{
     RIGID_BODY_LINEAR_DAMPING_MIN, RIGID_BODY_MOTION_TYPE_LABELS, SPHERE_COLLIDER_COMPONENT_SPEC,
     SPHERE_COLLIDER_DEFAULT_RADIUS, SPHERE_MESH_COMPONENT_SPEC, SPHERE_MESH_DEFAULT_RADIUS,
     SPHERE_MESH_DEFAULT_SEGMENTS_PRESET, SPHERE_MESH_SEGMENT_COUNTS,
-    SPHERE_MESH_SEGMENT_PRESET_LABELS, UI_BUTTON_COMPONENT_SPEC, UI_BUTTON_DEFAULT_HOVER_COLOR,
-    UI_BUTTON_DEFAULT_PRESS_COLOR, UI_BUTTON_FIELD_SPECS, UI_CANVAS_COMPONENT_SPEC,
-    UI_CANVAS_DEFAULT_BG_COLOR, UI_CANVAS_DEFAULT_HEIGHT_M, UI_CANVAS_DEFAULT_RES_X,
-    UI_CANVAS_DEFAULT_RES_Y, UI_CANVAS_DEFAULT_WIDTH_M, UI_CANVAS_FIELD_SPECS,
-    UI_IMAGE_COMPONENT_SPEC, UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH,
-    UI_IMAGE_DEFAULT_COLOR, UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_IMAGE_FIELD_SPECS,
-    UI_LAYOUT_COMPONENT_SPEC, UI_LAYOUT_DEFAULT_PADDING, UI_LAYOUT_DEFAULT_SPACING,
-    UI_LAYOUT_FIELD_SPECS, UI_RECT_COMPONENT_SPEC, UI_RECT_DEFAULT_ANCHORS,
-    UI_RECT_DEFAULT_OFFSETS, UI_RECT_FIELD_SPECS, UI_TEXT_COMPONENT_SPEC, UI_TEXT_DEFAULT_COLOR,
-    UI_TEXT_DEFAULT_SIZE, UI_TEXT_FIELD_SPECS,
+    SPHERE_MESH_SEGMENT_PRESET_LABELS, STATIC_MESH_COMPONENT_SPEC, STATIC_MESH_FIELD_SPECS,
+    UI_BUTTON_COMPONENT_SPEC, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
+    UI_BUTTON_FIELD_SPECS, UI_CANVAS_COMPONENT_SPEC, UI_CANVAS_DEFAULT_BG_COLOR,
+    UI_CANVAS_DEFAULT_HEIGHT_M, UI_CANVAS_DEFAULT_RES_X, UI_CANVAS_DEFAULT_RES_Y,
+    UI_CANVAS_DEFAULT_WIDTH_M, UI_CANVAS_FIELD_SPECS, UI_IMAGE_COMPONENT_SPEC,
+    UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH, UI_IMAGE_DEFAULT_COLOR,
+    UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_IMAGE_FIELD_SPECS, UI_LAYOUT_COMPONENT_SPEC,
+    UI_LAYOUT_DEFAULT_PADDING, UI_LAYOUT_DEFAULT_SPACING, UI_LAYOUT_FIELD_SPECS,
+    UI_RECT_COMPONENT_SPEC, UI_RECT_DEFAULT_ANCHORS, UI_RECT_DEFAULT_OFFSETS, UI_RECT_FIELD_SPECS,
+    UI_TEXT_COMPONENT_SPEC, UI_TEXT_DEFAULT_COLOR, UI_TEXT_DEFAULT_SIZE, UI_TEXT_FIELD_SPECS,
 };
 pub use room_snapshot::{RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose};
 pub use snapshot::SceneStoreSnapshot;

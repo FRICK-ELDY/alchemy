@@ -555,8 +555,9 @@ pub(super) fn push_inspector_fields(
                         }
                         m.start_y = ry + ROW_H;
                     }
-                    FieldValueKind::Utf8Text => {
+                    FieldValueKind::Utf8Text | FieldValueKind::AssetUri => {
                         let ry = m.start_y;
+                        let is_asset_uri = matches!(field.kind, FieldValueKind::AssetUri);
                         if ry + ROW_H > clip_top && ry < clip_bottom {
                             let editing_this = name_editing
                                 && matches!(
@@ -604,7 +605,11 @@ pub(super) fn push_inspector_fields(
                             let hide_placeholder = editing_this && text_slice.is_empty();
                             if !hide_placeholder {
                                 let display_text = if text_slice.is_empty() {
-                                    LabelText::Static("(empty)")
+                                    LabelText::Static(if is_asset_uri {
+                                        "(alch:///blob/...)"
+                                    } else {
+                                        "(empty)"
+                                    })
                                 } else {
                                     LabelText::Owned(text_slice.to_owned())
                                 };

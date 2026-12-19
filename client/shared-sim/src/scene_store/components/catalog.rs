@@ -12,7 +12,7 @@
 
 use super::assets::{
     BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC,
-    SPHERE_MESH_COMPONENT_SPEC,
+    SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::GRABBABLE_COMPONENT_SPEC;
@@ -157,6 +157,8 @@ define_component_registry! {
     RigidBody = 17 => RIGID_BODY_COMPONENT_SPEC,
     /// Procedural XZ quad mesh params (`Width` + `Depth` · s-812).
     QuadMesh = 18 => QUAD_MESH_COMPONENT_SPEC,
+    /// Static content-addressed mesh via federated `alch://` Asset URI (s-814).
+    StaticMesh = 19 => STATIC_MESH_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

@@ -12,6 +12,7 @@ defmodule World.PlaceHashes do
 
   use GenServer
 
+  alias World.AssetUri
   alias World.Rooms
 
   @table __MODULE__
@@ -21,28 +22,51 @@ defmodule World.PlaceHashes do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Extract sorted unique non-empty blake3 hex strings from a scene map."
+  @doc "Extract sorted unique non-empty blake3 hex strings from a scene map (entries + StaticMesh components)."
   @spec from_scene(map()) :: [String.t()]
-  def from_scene(%{"entries" => entries}) when is_list(entries) do
-    entries
-    |> Enum.flat_map(fn
-      %{"blake3" => blake3} when is_binary(blake3) ->
-        down = String.downcase(String.trim(blake3))
+  def from_scene(scene) when is_map(scene) do
+    entries =
+      case Map.get(scene, "entries") || Map.get(scene, :entries) do
+        list when is_list(list) -> list
+        _ -> []
+      end
 
-        if down != "" and Regex.match?(~r/^[0-9a-f]{64}$/, down) do
-          [down]
-        else
+    entry_hashes =
+      Enum.flat_map(entries, fn
+        %{"blake3" => blake3} when is_binary(blake3) ->
+          valid_hex_list(blake3)
+
+        %{blake3: blake3} when is_binary(blake3) ->
+          valid_hex_list(blake3)
+
+        _ ->
           []
-        end
+      end)
 
-      _ ->
-        []
-    end)
+    components =
+      case Map.get(scene, "components") || Map.get(scene, :components) do
+        list when is_list(list) -> list
+        _ -> []
+      end
+
+    component_hashes = AssetUri.static_mesh_blake3s_from_components(components)
+
+    (entry_hashes ++ component_hashes)
     |> Enum.uniq()
     |> Enum.sort()
   end
 
   def from_scene(_), do: []
+
+  defp valid_hex_list(blake3) do
+    down = String.downcase(String.trim(blake3))
+
+    if down != "" and Regex.match?(~r/^[0-9a-f]{64}$/, down) do
+      [down]
+    else
+      []
+    end
+  end
 
   @doc "Load composed scene (x009e), require matching packed revision, return blake3 list."
   @spec scene_blake3s(String.t(), non_neg_integer()) ::

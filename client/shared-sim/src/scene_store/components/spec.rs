@@ -10,10 +10,10 @@
 //!   (see [`super::node_fields`]).
 
 use alchemy_protocol::{
-    decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
-    decode_f32x3, decode_flags, decode_node_name, decode_ui_text, encode_bool_u8,
+    decode_asset_uri, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
+    decode_f32, decode_f32x3, decode_flags, decode_node_name, decode_ui_text, encode_bool_u8,
     encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f32x3,
-    encode_flags, is_valid_node_name, is_valid_ui_text, primitive_kind,
+    encode_flags, is_valid_asset_uri, is_valid_node_name, is_valid_ui_text, primitive_kind,
 };
 
 use super::super::PropValue;
@@ -99,6 +99,8 @@ pub enum FieldValueKind {
     Utf8Name,
     /// UTF-8 World UI text label (≤ 256 bytes, no ASCII control characters).
     Utf8Text,
+    /// Federated `alch://` Asset URI (empty or `alch://[<authority>]/blob/<64-hex>`; ≤ 256 bytes · s-814).
+    AssetUri,
     /// Monotonic trigger pulse counter (`U32`, incremented via Fire button / interact; S15).
     TriggerPulse,
 }
@@ -304,6 +306,24 @@ pub(super) fn validate_ui_text(v: &PropValue) -> bool {
         return false;
     };
     std::str::from_utf8(b).is_ok_and(is_valid_ui_text)
+}
+
+pub(super) fn encode_asset_uri_prop(v: &PropValue) -> Option<Vec<u8>> {
+    let PropValue::Bytes(b) = v else {
+        return None;
+    };
+    decode_asset_uri(b).map(String::into_bytes)
+}
+
+pub(super) fn decode_asset_uri_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_asset_uri(bytes).map(|s| PropValue::Bytes(s.into_bytes()))
+}
+
+pub(super) fn validate_asset_uri(v: &PropValue) -> bool {
+    let PropValue::Bytes(b) = v else {
+        return false;
+    };
+    std::str::from_utf8(b).is_ok_and(is_valid_asset_uri)
 }
 
 pub(super) fn validate_primitive_kind(v: &PropValue) -> bool {
