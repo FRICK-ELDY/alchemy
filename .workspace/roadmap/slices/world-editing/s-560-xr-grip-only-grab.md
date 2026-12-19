@@ -1,3 +1,9 @@
+---
+id: s-560
+slug: xr-grip-only-grab
+status: done
+---
+
 # s-560: XR グラブのグリップ専用化・立ち上がりエッジ開始・手別解放・Index 力センサー化
 
 - **Issue**: [#560](https://github.com/FRICK-ELDY/alchemy/issues/560)

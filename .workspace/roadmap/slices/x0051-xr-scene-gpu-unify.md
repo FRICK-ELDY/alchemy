@@ -1,3 +1,9 @@
+---
+id: x0051
+slug: xr-scene-gpu-unify
+status: done
+---
+
 # x0051 — XR メッシュ描画を SceneGpu に一本化（P4-1 / 2/3）
 
 > **ID:** `x0051` · **slug:** `xr-scene-gpu-unify` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x0050]`  

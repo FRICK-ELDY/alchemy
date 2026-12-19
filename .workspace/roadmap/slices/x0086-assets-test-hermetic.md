@@ -1,3 +1,9 @@
+---
+id: x0086
+slug: assets-test-hermetic
+status: done
+---
+
 # x0086 — assets test hermetic（reaper/GC off + CAS tmp_dir）
 
 > **ID:** `x0086` · **slug:** `assets-test-hermetic` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0074, x001e]`  

@@ -1,3 +1,9 @@
+---
+id: x001b
+slug: zenoh-wan-conoha
+status: done
+---
+
 # x001b — Zenoh WAN（ConoHa zenohd）
 
 > **ID:** `x001b` · **slug:** `zenoh-wan-conoha` · **status:** `done` · **area:** `[zenoh, host, client, docs, relay]` · **depends_on:** `[x001a]`

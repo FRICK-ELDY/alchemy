@@ -1,3 +1,9 @@
+---
+id: x0095
+slug: wire-pose-double-buffer
+status: done
+---
+
 # x0095 — wire pose ダブルバッファ置換（P2-6 残り）
 
 > **ID:** `x0095` · **slug:** `wire-pose-double-buffer` · **status:** `done` · **area:** `[host]` · **depends_on:** `[x008f, x0093]`  

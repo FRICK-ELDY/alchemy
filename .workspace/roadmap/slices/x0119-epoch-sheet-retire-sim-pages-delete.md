@@ -1,3 +1,9 @@
+---
+id: x0119
+slug: epoch-sheet-retire-sim-pages-delete
+status: done
+---
+
 # x0119 — EpochSheet 引退 + sim_pages 削除（移行）
 
 > **ID:** `x0119` · **slug:** `epoch-sheet-retire-sim-pages-delete` · **status:** `planned` · **area:** `[shared-sim, host-server, docs]` · **depends_on:** `[x0118]`  

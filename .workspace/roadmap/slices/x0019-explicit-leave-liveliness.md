@@ -1,3 +1,9 @@
+---
+id: x0019
+slug: explicit-leave-liveliness
+status: done
+---
+
 # x0019 — 明示 Leave / Zenoh liveliness
 
 > **ID:** `x0019` · **slug:** `explicit-leave-liveliness` · **status:** `done` · **area:** `[host, client, protocol, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0018]`

@@ -1,3 +1,9 @@
+---
+id: x009e
+slug: session-overlay-eligible-host
+status: done
+---
+
 # x009e — session_overlay + eligible_host（P0-1 後半）
 
 > **ID:** `x009e` · **slug:** `session-overlay-eligible-host` · **status:** `done` · **area:** `[world, host, docs]` · **depends_on:** `[x009d, x0080, x0082]`  

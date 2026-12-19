@@ -1,4 +1,10 @@
-﻿# x00b3 — Phase 3: ライブ確定レーン（Reparent/SetField + FrameBridge・VCS 前提）
+---
+id: x00b3
+slug: phase3-edit-ops-live-bridge
+status: done
+---
+
+# x00b3 — Phase 3: ライブ確定レーン（Reparent/SetField + FrameBridge・VCS 前提）
 
 > **ID:** `x00b3` · **slug:** `phase3-edit-ops-live-bridge` · **status:** `done` · **area:** `[protocol, host, client, shared-sim, docs]` · **depends_on:** `[x00b2]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.7 案 B（ライブ tip / 明示 Save）  

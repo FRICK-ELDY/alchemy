@@ -1,3 +1,9 @@
+---
+id: x015d
+slug: web-guest-lease-renewal
+status: done
+---
+
 # x015d — Web Guest：セッションリース更新（公開／長時間前必須）
 
 > **ID:** `x015d` · **slug:** `web-guest-lease-renewal` · **status:** `done` · **area:** `[world, relay, client, docs]` · **surface:** `[web]` · **depends_on:** `[x015c]`  

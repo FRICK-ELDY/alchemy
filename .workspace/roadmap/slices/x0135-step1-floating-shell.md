@@ -1,3 +1,9 @@
+---
+id: x0135
+slug: step1-floating-shell
+status: done
+---
+
 # x0135 — Step1 フローティング・ガラスシェル
 
 > **ID:** `x0135` · **slug:** `step1-floating-shell` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0130, x0134]`  

@@ -1,3 +1,9 @@
+---
+id: x0154
+slug: client-voice-report-ui-and-wan-e2e
+status: done
+---
+
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
 > **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `done` · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`

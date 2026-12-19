@@ -1,3 +1,9 @@
+---
+id: x0155
+slug: world-wt-ticket-issue
+status: done
+---
+
 # x0155 — world-server：WebTransport ticket 発行
 
 > **ID:** `x0155` · **slug:** `world-wt-ticket-issue` · **status:** `done` · **area:** `[world, protocol, docs]` · **depends_on:** `[]` · **issue:** [#649](https://github.com/FRICK-ELDY/alchemy/issues/649)

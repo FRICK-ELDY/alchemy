@@ -1,3 +1,9 @@
+---
+id: x0133
+slug: theme-accent-teal
+status: done
+---
+
 # x0133 — Theme Accent ティール化
 
 > **ID:** `x0133` · **slug:** `theme-accent-teal` · **status:** `done` · **area:** `[client, ui-core, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0130]`  

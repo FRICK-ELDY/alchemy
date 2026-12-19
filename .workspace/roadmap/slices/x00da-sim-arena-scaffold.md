@@ -1,3 +1,9 @@
+---
+id: x00da
+slug: sim-arena-scaffold
+status: done
+---
+
 # x00da — Sim Arena scaffold（3 面骨格）
 
 > **ID:** `x00da` · **slug:** `sim-arena-scaffold` · **status:** `done` · **area:** `[sim, client, docs]` · **depends_on:** `[]`  

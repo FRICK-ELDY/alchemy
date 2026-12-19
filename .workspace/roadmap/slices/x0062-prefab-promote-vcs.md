@@ -1,3 +1,9 @@
+---
+id: x0062
+slug: prefab-promote-vcs
+status: done
+---
+
 # x0062 — Prefab → VcsRepo 昇格
 
 > **ID:** `x0062` · **slug:** `prefab-promote-vcs` · **status:** `done` · **area:** `[assets]` · **depends_on:** `[x0061]`  

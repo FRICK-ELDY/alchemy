@@ -1,4 +1,10 @@
-﻿# x00b8 — Save 時 parent / SetField 永続（A）
+---
+id: x00b8
+slug: save-parent-setfield-persist
+status: done
+---
+
+# x00b8 — Save 時 parent / SetField 永続（A）
 
 > **ID:** `x00b8` · **slug:** `save-parent-setfield-persist` · **status:** `done` · **area:** `[protocol, world, host, docs]` · **depends_on:** `[x00b7, x00b3]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) §4.7 案 B の非対称解消（箱は残る・親子は消える）  

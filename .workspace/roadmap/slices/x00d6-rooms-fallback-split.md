@@ -1,3 +1,9 @@
+---
+id: x00d6
+slug: rooms-fallback-split
+status: done
+---
+
 # x00d6 — Rooms / FallbackController 分割（P2-8）
 
 > **ID:** `x00d6` · **slug:** `rooms-fallback-split` · **status:** `done` · **area:** `[world-server, docs]` · **depends_on:** `[]`  

@@ -1,3 +1,9 @@
+---
+id: x0015
+slug: presence-slot-assign
+status: done
+---
+
 # x0015 — Presence 動的スロット割当（3人以上）
 
 > **ID:** `x0015` · **slug:** `presence-slot-assign` · **status:** done · **area:** `[host, client, protocol, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0014]`

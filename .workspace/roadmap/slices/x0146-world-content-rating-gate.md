@@ -1,3 +1,9 @@
+---
+id: x0146
+slug: world-content-rating-gate
+status: done
+---
+
 # x0146 — world 3段階レーティング門番（カタログ＋入室）
 
 > **ID:** `x0146` · **slug:** `world-content-rating-gate` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0144, x0145]`

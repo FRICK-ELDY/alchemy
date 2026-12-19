@@ -1,4 +1,10 @@
-﻿# x00d8 — LBVH O(n) + サブステップ refit（P0-2）
+---
+id: x00d8
+slug: lbvh-o-n-refit
+status: done
+---
+
+# x00d8 — LBVH O(n) + サブステップ refit（P0-2）
 
 > **ID:** `x00d8` · **slug:** `lbvh-o-n-refit` · **status:** `done` · **area:** `[shared-sim, docs]` · **depends_on:** `[x008e, x00a2, x00ad]`  
 > **優先度:** improvement-plan 2026-11-18 **P0-2**

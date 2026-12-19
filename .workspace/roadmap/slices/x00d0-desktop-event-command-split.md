@@ -1,3 +1,9 @@
+---
+id: x00d0
+slug: desktop-event-command-split
+status: done
+---
+
 # x00d0 — dash / desktop イベント→コマンド分割（P2-1）
 
 > **ID:** `x00d0` · **slug:** `desktop-event-command-split` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop]` · **depends_on:** `[x0053, x007c, x00ce]`  

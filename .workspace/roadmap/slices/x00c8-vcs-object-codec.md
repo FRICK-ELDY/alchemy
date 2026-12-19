@@ -1,3 +1,9 @@
+---
+id: x00c8
+slug: vcs-object-codec
+status: done
+---
+
 # x00c8 — Spatial VCS オブジェクト codec（決定的 CBOR）
 
 > **ID:** `x00c8` · **slug:** `vcs-object-codec` · **status:** `done` · **area:** `[protocol, docs]` · **depends_on:** `[x0062, x0075]`  

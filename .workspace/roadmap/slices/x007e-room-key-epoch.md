@@ -1,3 +1,9 @@
+---
+id: x007e
+slug: room-key-epoch
+status: done
+---
+
 # x007e — Room key epoch / revoke-driven rotation
 
 > **ID:** `x007e` · **slug:** `room-key-epoch` · **status:** `done` · **area:** `[protocol, world, host, client, docs]` · **depends_on:** `[x0069, x0034, x007c]`  

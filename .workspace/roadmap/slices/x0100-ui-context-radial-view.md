@@ -1,3 +1,9 @@
+---
+id: x0100
+slug: ui-context-radial-view
+status: done
+---
+
 # x0100 — context_radial `view` 化（AdaptedLayout 直構築）
 
 > **ID:** `x0100` · **slug:** `ui-context-radial-view` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00ff, dash_ui_foundation]`  

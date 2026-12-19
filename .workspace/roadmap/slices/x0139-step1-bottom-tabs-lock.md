@@ -1,3 +1,9 @@
+---
+id: x0139
+slug: step1-bottom-tabs-lock
+status: done
+---
+
 # x0139 — Step1/Sign in 下バー復活＋タブ無効化
 
 > **ID:** `x0139` · **slug:** `step1-bottom-tabs-lock` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0138]`  

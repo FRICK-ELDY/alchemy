@@ -1,3 +1,9 @@
+---
+id: x0028
+slug: room-persistence
+status: done
+---
+
 # x0028 — Room 永続（Ash + SQLite）
 
 > **ID:** `x0028` · **slug:** `room-persistence` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0027]`

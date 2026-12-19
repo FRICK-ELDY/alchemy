@@ -1,3 +1,9 @@
+---
+id: x0085
+slug: glb-decode-budget
+status: done
+---
+
 # x0085 — GLB decode budget（頂点・index・pixel・展開 bytes）
 
 > **ID:** `x0085` · **slug:** `glb-decode-budget` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x0004, x000c, x0048]`  

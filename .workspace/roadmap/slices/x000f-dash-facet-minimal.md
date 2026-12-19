@@ -1,3 +1,9 @@
+---
+id: x000f
+slug: dash-facet-minimal
+status: done
+---
+
 # x000f — Dash Facet 最小
 
 > **ID:** `x000f` · **slug:** `dash-facet-minimal` · **status:** done · **area:** `[client, system_ui]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0007, x000e]`

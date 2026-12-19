@@ -1,3 +1,9 @@
+---
+id: x007b
+slug: scene-despawn
+status: done
+---
+
 # x007b — scene despawn
 
 > **ID:** `x007b` · **slug:** `scene-despawn` · **status:** `done` · **area:** `[world, host, client, protocol, relay, docs]` · **depends_on:** `[x006d, x006e, x0069, x0039]`  

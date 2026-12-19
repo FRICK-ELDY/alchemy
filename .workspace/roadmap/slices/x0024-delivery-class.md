@@ -1,3 +1,9 @@
+---
+id: x0024
+slug: delivery-class
+status: done
+---
+
 # x0024 — 配送クラス契約（D1 + D3）
 
 > **ID:** `x0024` · **slug:** `delivery-class` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x0023]`

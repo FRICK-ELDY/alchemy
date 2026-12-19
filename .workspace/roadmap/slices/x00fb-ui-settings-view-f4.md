@@ -1,3 +1,9 @@
+---
+id: x00fb
+slug: ui-settings-view-f4
+status: done
+---
+
 # x00fb — Dash UI 土台 F4.1（Settings `view`・dirty・ヒット＝描画）
 
 > **ID:** `x00fb` · **slug:** `ui-settings-view-f4` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00fa, dash_ui_foundation]`  

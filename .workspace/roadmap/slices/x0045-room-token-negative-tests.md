@@ -1,3 +1,9 @@
+---
+id: x0045
+slug: room-token-negative-tests
+status: done
+---
+
 # x0045 — host Room Token 否定系テスト
 
 > **ID:** `x0045` · **slug:** `room-token-negative-tests` · **status:** `done` · **area:** `[host, docs]` · **depends_on:** `[x003e, x0040]`  

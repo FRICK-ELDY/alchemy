@@ -1,3 +1,9 @@
+---
+id: x0122
+slug: xr-emulator-script
+status: done
+---
+
 # x0122 — XR Emulator スクリプト再生・キャプチャ（P2）
 
 > **ID:** `x0122` · **slug:** `xr-emulator-script` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0121]`  

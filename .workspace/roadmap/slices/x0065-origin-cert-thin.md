@@ -1,3 +1,9 @@
+---
+id: x0065
+slug: origin-cert-thin
+status: done
+---
+
 # x0065 — Origin Certificate 薄皮
 
 > **ID:** `x0065` · **slug:** `origin-cert-thin` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0062, x0064]`  

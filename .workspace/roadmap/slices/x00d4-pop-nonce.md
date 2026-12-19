@@ -1,3 +1,9 @@
+---
+id: x00d4
+slug: pop-nonce
+status: done
+---
+
 # x00d4 — HTTP PoP nonce（P2-2 完了）
 
 > **ID:** `x00d4` · **slug:** `pop-nonce` · **status:** `done` · **area:** `[protocol, world, host, docs]` · **depends_on:** `[x0081, x00d2]`  

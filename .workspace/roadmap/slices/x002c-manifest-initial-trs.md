@@ -1,3 +1,9 @@
+---
+id: x002c
+slug: manifest-initial-trs
+status: done
+---
+
 # x002c — Manifest 初期 quat + scale
 
 > **ID:** `x002c` · **slug:** `manifest-initial-trs` · **status:** `done` · **area:** `[protocol, world, host, client, docs]` · **depends_on:** `[x0029, x0027]`

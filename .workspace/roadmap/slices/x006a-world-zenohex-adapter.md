@@ -1,3 +1,9 @@
+---
+id: x006a
+slug: world-zenohex-adapter
+status: done
+---
+
 # x006a — world-server へ Zenohex 導入（Adapter 隔離）
 
 > **ID:** `x006a` · **slug:** `world-zenohex-adapter` · **status:** `done` · **area:** `[world, zenoh, ci]` · **depends_on:** `[x004e, x0066]`

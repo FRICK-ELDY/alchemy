@@ -1,3 +1,9 @@
+---
+id: x0114
+slug: auth-world-ci-volumes
+status: done
+---
+
 # x0114 — auth / world CI 専用 volume（P1-3）
 
 > **ID:** `x0114` · **slug:** `auth-world-ci-volumes` · **status:** `done` · **area:** `[ci, auth, world]` · **depends_on:** `[x010b]`  

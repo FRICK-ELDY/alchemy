@@ -1,3 +1,9 @@
+---
+id: x0026
+slug: manifest-world-seal
+status: done
+---
+
 # x0026 — Manifest 全体の world 署名（T3 残・D4 残核）
 
 > **ID:** `x0026` · **slug:** `manifest-world-seal` · **status:** `done` · **area:** `[world, protocol, host, client, docs]` · **depends_on:** `[x0025]`

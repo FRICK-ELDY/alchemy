@@ -1,4 +1,10 @@
-﻿# x00ad — Phase 3 着手: host `SimBackend` + 接触オン
+---
+id: x00ad
+slug: phase3-host-sim-backend
+status: done
+---
+
+# x00ad — Phase 3 着手: host `SimBackend` + 接触オン
 
 > **ID:** `x00ad` · **slug:** `phase3-host-sim-backend` · **status:** `done` · **area:** `[host, sim, client, docs]` · **depends_on:** `[x00a8, x00ac]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 3 着手 / improvement-plan **P1-2（host 配線）**  

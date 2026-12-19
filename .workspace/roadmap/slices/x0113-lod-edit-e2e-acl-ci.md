@@ -1,3 +1,9 @@
+---
+id: x0113
+slug: lod-edit-e2e-acl-ci
+status: done
+---
+
 # x0113 — lod / edit runtime E2E + ACL CI 配線（P1-2）
 
 > **ID:** `x0113` · **slug:** `lod-edit-e2e-acl-ci` · **status:** `done` · **area:** `[e2e, client, docs]` · **depends_on:** `[x0108, x00c7, x00b2]`  

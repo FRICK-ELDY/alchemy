@@ -1,3 +1,9 @@
+---
+id: x0022
+slug: liveliness-wan-tls
+status: done
+---
+
 # x0022 — liveliness セッション紐付け + WAN TLS
 
 > **ID:** `x0022` · **slug:** `liveliness-wan-tls` · **status:** `done` · **area:** `[protocol, host, client, zenoh, docs]` · **depends_on:** `[x0021, x001b, x0019]`

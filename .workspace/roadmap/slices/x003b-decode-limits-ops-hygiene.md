@@ -1,3 +1,9 @@
+---
+id: x003b
+slug: decode-limits-ops-hygiene
+status: done
+---
+
 # x003b — decode limit + prod S2S + world テスト DB 隔離
 
 > **ID:** `x003b` · **slug:** `decode-limits-ops-hygiene` · **status:** `done` · **area:** `[protocol, host, client, world, auth, docs, ci]` · **depends_on:** `[x003a, x0034, x001e]`

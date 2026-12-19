@@ -1,3 +1,9 @@
+---
+id: x0150
+slug: client-audio-io-opus-backend
+status: done
+---
+
 # x0150 — 音声デバイス I/O と Opus コーデック境界（人間依存承認ゲート）
 
 > **ID:** `x0150` · **slug:** `client-audio-io-opus-backend` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x014e]`

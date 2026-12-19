@@ -1,3 +1,9 @@
+---
+id: x0115
+slug: trust-boundary-kick-outbox
+status: done
+---
+
 # x0115 — trust-boundary に kick / outbox 行（P1-4）
 
 > **ID:** `x0115` · **slug:** `trust-boundary-kick-outbox` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x0105, x010e, x00d7, x0111, x010a]`  

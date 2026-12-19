@@ -1,4 +1,10 @@
-﻿# x00af — Phase 3: PROTOCOL_PIN 一括（sim_tick / holder / release）
+---
+id: x00af
+slug: phase3-protocol-pin
+status: done
+---
+
+# x00af — Phase 3: PROTOCOL_PIN 一括（sim_tick / holder / release）
 
 > **ID:** `x00af` · **slug:** `phase3-protocol-pin` · **status:** `done` · **area:** `[protocol, host, client, docs]` · **depends_on:** `[x00ae]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 3 残り（PROTOCOL_PIN → `sim_state`）  

@@ -1,3 +1,9 @@
+---
+id: x0006
+slug: rapier-finite-tick
+status: done
+---
+
 # x0006 — Rapier 最小＋ `is_finite`（内部 60Hz / 配信 30Hz）（完了）
 
 > **ID:** `x0006` · **旧称:** Slice D · **slug:** `rapier-finite-tick` · **status:** done · **area:** `[host, sim]` · **depends_on:** `[x0005]`

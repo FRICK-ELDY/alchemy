@@ -1,3 +1,9 @@
+---
+id: x0124
+slug: xr-pcvr-worlds-http
+status: done
+---
+
 # x0124 — PCVR XR Worlds HTTP 全般委譲
 
 > **ID:** `x0124` · **slug:** `xr-pcvr-worlds-http` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0123]`  

@@ -1,3 +1,9 @@
+---
+id: x015b
+slug: web-guest-session-bounds
+status: done
+---
+
 # x015b — Web Guest：二重タブ境界（locks + HB UX）
 
 > **ID:** `x015b` · **slug:** `web-guest-session-bounds` · **status:** `done` · **area:** `[client, relay, docs]` · **surface:** `[web]` · **depends_on:** `[x015a]` · **issue:** [#662](https://github.com/FRICK-ELDY/alchemy/issues/662)  

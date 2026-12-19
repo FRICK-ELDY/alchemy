@@ -1,3 +1,9 @@
+---
+id: x0004
+slug: coin-glb-wgpu
+status: done
+---
+
 # x0004 — Coin GLB を wgpu 表示（完了）
 
 > **ID:** `x0004` · **旧称:** Slice C-B · **slug:** `coin-glb-wgpu` · **status:** done · **area:** `[client, assets]` · **depends_on:** `[x0003]`

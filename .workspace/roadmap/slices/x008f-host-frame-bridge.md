@@ -1,4 +1,10 @@
-﻿# x008f — host 60Hz FrameBridge 配線（Rapier 影並走）
+---
+id: x008f
+slug: host-frame-bridge
+status: done
+---
+
+# x008f — host 60Hz FrameBridge 配線（Rapier 影並走）
 
 > **ID:** `x008f` · **slug:** `host-frame-bridge` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x008e, x0006]`  
 > **優先度:** Zero-Base Spatial 本線（x008e の「次」）· improvement **P2-6**（tick 切り出し）を同帯で吸収可

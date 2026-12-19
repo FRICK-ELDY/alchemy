@@ -1,3 +1,9 @@
+---
+id: x0030
+slug: shared-sim-entity-kind
+status: done
+---
+
 # x0030 — shared-sim / EntityKind（P4-2）
 
 > **ID:** `x0030` · **slug:** `shared-sim-entity-kind` · **status:** `done` · **area:** `[sim, host, client, docs]` · **depends_on:** `[x0027]`

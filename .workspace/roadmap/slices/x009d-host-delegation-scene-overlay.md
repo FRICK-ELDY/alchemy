@@ -1,3 +1,9 @@
+---
+id: x009d
+slug: host-delegation-scene-overlay
+status: done
+---
+
 # x009d — canonical scene owner/editor 門番（P0-1 前半）
 
 > **ID:** `x009d` · **slug:** `host-delegation-scene-overlay` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0080, x0081, x0082, x0098]`  

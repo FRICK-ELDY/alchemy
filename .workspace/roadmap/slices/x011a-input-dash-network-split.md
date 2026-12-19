@@ -1,3 +1,9 @@
+---
+id: x011a
+slug: input-dash-network-split
+status: done
+---
+
 # x011a — system_ui / desktop 入力経路切り出し + dash/network 次段分割（P2-2）
 
 > **ID:** `x011a` · **slug:** `input-dash-network-split` · **status:** `done` · **area:** `[client, host-server, docs]` · **depends_on:** `[x010c, x010d]`  

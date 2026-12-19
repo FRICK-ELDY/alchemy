@@ -1,3 +1,9 @@
+---
+id: x0128
+slug: connection-recent-profiles
+status: done
+---
+
 # x0128 — 接続先 Recent（プロファイル一覧の永続）
 
 > **ID:** `x0128` · **slug:** `connection-recent-profiles` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126, x0127]`  

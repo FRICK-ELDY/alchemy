@@ -1,3 +1,9 @@
+---
+id: x0158
+slug: wt-gateway-zenoh-echo
+status: done
+---
+
 # x0158 — WT Gateway↔zenohd：案 A′ 結線と Stream/Datagram Echo
 
 > **ID:** `x0158` · **slug:** `wt-gateway-zenoh-echo` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0156, x0157]` · **issue:** [#656](https://github.com/FRICK-ELDY/alchemy/issues/656)

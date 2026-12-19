@@ -1,3 +1,9 @@
+---
+id: x0121
+slug: xr-emulator
+status: done
+---
+
 # x0121 — XR Emulator 起動・対話入力（P1）
 
 > **ID:** `x0121` · **slug:** `xr-emulator` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0120]`  

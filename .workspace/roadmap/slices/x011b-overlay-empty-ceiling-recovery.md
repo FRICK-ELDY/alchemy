@@ -1,3 +1,9 @@
+---
+id: x011b
+slug: overlay-empty-ceiling-recovery
+status: done
+---
+
 # x011b — empty overlay × stride 天井でも回復経路があることの確認（P2-3）
 
 > **ID:** `x011b` · **slug:** `overlay-empty-ceiling-recovery` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0109, x00b7]`  

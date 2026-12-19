@@ -1,3 +1,9 @@
+---
+id: x00d5
+slug: keystale-seamless-rejoin
+status: done
+---
+
 # x00d5 — KeyStale 無停止二相切替 + XR Rejoin（P2-4）
 
 > **ID:** `x00d5` · **slug:** `keystale-seamless-rejoin` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x007e, x00d2, x0053, x00b6]`  

@@ -1,3 +1,9 @@
+---
+id: x0130
+slug: step1-g0-glass-cards
+status: done
+---
+
 # x0130 — Step1 に G0 ガラス見た目を配線
 
 > **ID:** `x0130` · **slug:** `step1-g0-glass-cards` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x00ec, x00f8, x0126]`  

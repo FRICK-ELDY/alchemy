@@ -1,3 +1,9 @@
+---
+id: x0131
+slug: dash-g0-glass-followthrough
+status: done
+---
+
 # x0131 — Dash G0 ガラス横展開（push_field / Settings Conn / chrome）
 
 > **ID:** `x0131` · **slug:** `dash-g0-glass-followthrough` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0130]`  

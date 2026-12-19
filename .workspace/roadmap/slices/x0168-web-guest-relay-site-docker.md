@@ -1,3 +1,9 @@
+---
+id: x0168
+slug: web-guest-relay-site-docker
+status: done
+---
+
 # x0168 — relay-agent / wt-gateway Docker 常設（拠点 Compose）
 
 > **ID:** `x0168` · **slug:** `web-guest-relay-site-docker` · **status:** `done` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0167]`  

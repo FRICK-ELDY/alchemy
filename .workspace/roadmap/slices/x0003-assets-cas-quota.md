@@ -1,3 +1,9 @@
+---
+id: x0003
+slug: assets-cas-quota
+status: done
+---
+
 # x0003 — assets-server 最小（完了）
 
 > **ID:** `x0003` · **旧称:** Slice C-A · **slug:** `assets-cas-quota` · **status:** done · **area:** `[assets, auth]` · **depends_on:** `[x0002]`

@@ -1,3 +1,9 @@
+---
+id: x003a
+slug: generation-revision-gate
+status: done
+---
+
 # x003a — generation / revision 単調ゲート（replay 拒否）
 
 > **ID:** `x003a` · **slug:** `generation-revision-gate` · **status:** `done` · **area:** `[protocol, world, host, client, docs]` · **depends_on:** `[x0039]`

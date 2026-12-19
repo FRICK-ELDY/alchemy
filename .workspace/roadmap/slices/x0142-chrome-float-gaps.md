@@ -1,3 +1,9 @@
+---
+id: x0142
+slug: chrome-float-gaps
+status: done
+---
+
 # x0142 — 上下バー＋中央シェルの余白と角丸
 
 > **ID:** `x0142` · **slug:** `chrome-float-gaps` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0141]`  

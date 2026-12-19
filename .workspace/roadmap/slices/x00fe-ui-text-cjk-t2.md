@@ -1,3 +1,9 @@
+---
+id: x00fe
+slug: ui-text-cjk-t2
+status: done
+---
+
 # x00fe — Text T2 / E2-1（CJK Tier2 アトラス・案A・クライアント同梱）
 
 > **ID:** `x00fe` · **slug:** `ui-text-cjk-t2` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00f9, x00fa, dash_ui_foundation]`  

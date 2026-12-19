@@ -1,4 +1,10 @@
-﻿# x00a4 — MVCC×XPBD Phase 1 DoD（接触 / zero-alloc / リプレイ）
+---
+id: x00a4
+slug: mvcc-phase1-dod
+status: done
+---
+
+# x00a4 — MVCC×XPBD Phase 1 DoD（接触 / zero-alloc / リプレイ）
 
 > **ID:** `x00a4` · **slug:** `mvcc-phase1-dod` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a3]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 1 DoD（P1-2 / P1-3 吸収）

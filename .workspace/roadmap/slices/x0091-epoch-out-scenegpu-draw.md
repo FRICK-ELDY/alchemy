@@ -1,4 +1,10 @@
-﻿# x0091 — Epoch `out` → SceneGpu draw（vertex/storage）
+---
+id: x0091
+slug: epoch-out-scenegpu-draw
+status: done
+---
+
+# x0091 — Epoch `out` → SceneGpu draw（vertex/storage）
 
 > **ID:** `x0091` · **slug:** `epoch-out-scenegpu-draw` · **status:** `done` · **area:** `[client, sim]` · **depends_on:** `[x0090]`  
 > **優先度:** Zero-Base Spatial 本線（x0090 の「次」）

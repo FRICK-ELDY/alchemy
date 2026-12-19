@@ -1,3 +1,9 @@
+---
+id: x0039
+slug: canonical-manifest-seal
+status: done
+---
+
 # x0039 — canonical ManifestSeal（署名 oracle 廃止）
 
 > **ID:** `x0039` · **slug:** `canonical-manifest-seal` · **status:** `done` · **area:** `[world, host, protocol, docs]` · **depends_on:** `[x0026, x0027, x0028, x0038]`

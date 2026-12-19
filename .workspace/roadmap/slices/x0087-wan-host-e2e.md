@@ -1,3 +1,9 @@
+---
+id: x0087
+slug: wan-host-e2e
+status: done
+---
+
 # x0087 — 実 host WAN 一往復 E2E
 
 > **ID:** `x0087` · **slug:** `wan-host-e2e` · **status:** `done` · **area:** `[client, ci, zenoh, docs]` · **depends_on:** `[x0070, x0066, x0069, x003d]`  

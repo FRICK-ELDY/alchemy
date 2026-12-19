@@ -1,3 +1,9 @@
+---
+id: x0105
+slug: kick-deny-list
+status: done
+---
+
 # x0105 — kick 拒否リスト（P1-2）
 
 > **ID:** `x0105` · **slug:** `kick-deny-list` · **status:** `done` · **area:** `[world, client, docs]` · **depends_on:** `[x00a0, x00a1, x009e]`  

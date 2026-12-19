@@ -1,3 +1,9 @@
+---
+id: x00fa
+slug: ui-desktop-hit-f3
+status: done
+---
+
 # x00fa — Dash UI 土台 F3（Desktop 画素一致・hit 共有・IME 受け口）
 
 > **ID:** `x00fa` · **slug:** `ui-desktop-hit-f3` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00f9, dash_ui_foundation]`  

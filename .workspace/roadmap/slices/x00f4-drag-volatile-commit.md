@@ -1,3 +1,9 @@
+---
+id: x00f4
+slug: drag-volatile-commit
+status: done
+---
+
 # x00f4 — ドラッグ揮発 ↔ Commit 1 回（多軸まとめ）（F1-3）
 
 > **ID:** `x00f4` · **slug:** `drag-volatile-commit` · **status:** `done` · **area:** `[host, client, docs]` · **depends_on:** `[x00f2, x00f3]`  

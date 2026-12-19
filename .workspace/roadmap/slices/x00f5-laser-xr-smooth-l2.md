@@ -1,3 +1,9 @@
+---
+id: x00f5
+slug: laser-xr-smooth-l2
+status: done
+---
+
 # x00f5 — XR ビーム角度変調スムージング（L2）
 
 > **ID:** `x00f5` · **slug:** `laser-xr-smooth-l2` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x00ea, x00ee]`  

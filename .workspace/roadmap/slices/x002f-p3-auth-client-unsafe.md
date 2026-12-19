@@ -1,3 +1,9 @@
+---
+id: x002f
+slug: p3-auth-client-unsafe
+status: done
+---
+
 # x002f — P3 alchemy_auth_client + undocumented_unsafe
 
 > **ID:** `x002f` · **slug:** `p3-auth-client-unsafe` · **status:** `done` · **area:** `[shared, world, assets, client, docs]` · **depends_on:** `[x002e]`

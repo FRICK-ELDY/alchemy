@@ -1,3 +1,9 @@
+---
+id: x00ee
+slug: laser-settings-l1
+status: done
+---
+
 # x00ee — Settings ↔ InteractionLaserConfig（L1）
 
 > **ID:** `x00ee` · **slug:** `laser-settings-l1` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x00ea, x00bd]`  

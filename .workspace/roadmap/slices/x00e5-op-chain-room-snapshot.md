@@ -1,3 +1,9 @@
+---
+id: x00e5
+slug: op-chain-room-snapshot
+status: done
+---
+
 # x00e5 — op_chain_hash 口 ＋ RoomSnapshot 枠
 
 > **ID:** `x00e5` · **slug:** `op-chain-room-snapshot` · **status:** `done` · **area:** `[sim, host, world]` · **depends_on:** `[x00e1]`  

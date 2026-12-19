@@ -1,3 +1,9 @@
+---
+id: x0017
+slug: room-id-zenoh-keys
+status: done
+---
+
 # x0017 — ROOM_ID → Zenoh キー本配線
 
 > **ID:** `x0017` · **slug:** `room-id-zenoh-keys` · **status:** `done` · **area:** `[host, client, protocol, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0016]`

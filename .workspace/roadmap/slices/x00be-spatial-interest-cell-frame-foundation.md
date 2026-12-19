@@ -1,3 +1,9 @@
+---
+id: x00be
+slug: spatial-interest-cell-frame-foundation
+status: done
+---
+
 # x00be — Spatial Interest: cell frame 契約 + dual-publish 基盤
 
 > **ID:** `x00be` · **slug:** `spatial-interest-cell-frame-foundation` · **status:** `done` · **area:** `[protocol, relay, host, docs]` · **depends_on:** `[x00b1]`  

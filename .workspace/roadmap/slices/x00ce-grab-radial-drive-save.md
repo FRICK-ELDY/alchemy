@@ -1,3 +1,9 @@
+---
+id: x00ce
+slug: grab-radial-drive-save
+status: done
+---
+
 # x00ce — グラブ中 Prefab をラジアル Save → Drive
 
 > **ID:** `x00ce` · **slug:** `grab-radial-drive-save` · **status:** `done` · **area:** `[client, assets, docs]` · **depends_on:** `[x006e, x00b4, x00cd]`  

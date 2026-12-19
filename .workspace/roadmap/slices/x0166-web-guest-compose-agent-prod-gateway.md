@@ -1,3 +1,9 @@
+---
+id: x0166
+slug: web-guest-compose-agent-prod-gateway
+status: done
+---
+
 # x0166 — Compose 上の agent + 本番 gateway 結線スモーク
 
 > **ID:** `x0166` · **slug:** `web-guest-compose-agent-prod-gateway` · **status:** `done` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0161, x0163]`  

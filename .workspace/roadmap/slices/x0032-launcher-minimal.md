@@ -1,3 +1,9 @@
+---
+id: x0032
+slug: launcher-minimal
+status: done
+---
+
 # x0032 — launcher 最小実装（P4-4）
 
 > **ID:** `x0032` · **slug:** `launcher-minimal` · **status:** `done` · **area:** `[launcher, host, client, docs]` · **depends_on:** `[x001e, x0031]`

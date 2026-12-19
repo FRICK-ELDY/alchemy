@@ -1,3 +1,9 @@
+---
+id: x00e9
+slug: rigid-solver-boundary
+status: done
+---
+
 # x00e9 — RigidSolver 境界のみ（Phase 3 枠）
 
 > **ID:** `x00e9` · **slug:** `rigid-solver-boundary` · **status:** `done` · **area:** `[sim]` · **depends_on:** `[x00e8]`  

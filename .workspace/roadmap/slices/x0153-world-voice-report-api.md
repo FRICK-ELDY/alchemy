@@ -1,3 +1,9 @@
+---
+id: x0153
+slug: world-voice-report-api
+status: done
+---
+
 # x0153 — 当事者録音クリップ通報受付 API と送信者帰属検証・隔離保存
 
 > **ID:** `x0153` · **slug:** `world-voice-report-api` · **status:** `done` · **area:** `[world, protocol, docs]` · **depends_on:** `[x0149, x014c]`

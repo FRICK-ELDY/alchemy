@@ -1,17 +1,10 @@
 name: World Server CI
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "world-server/**"
-      - "shared/alchemy_auth_client/**"
-      - "shared/alchemy_client_ip/**"
-      - "shared/alchemy_rate_limit/**"
-      - "protocol/**"
-      - ".github/workflows/world-server-ci.yml"
-  pull_request:
     paths:
       - "world-server/**"
       - "shared/alchemy_auth_client/**"
@@ -26,6 +19,7 @@ concurrency:
 
 jobs:
   test:
+    name: "World Server — test"
     runs-on: ubuntu-latest
     defaults:
       run:

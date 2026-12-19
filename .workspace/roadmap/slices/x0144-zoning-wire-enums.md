@@ -1,3 +1,9 @@
+---
+id: x0144
+slug: zoning-wire-enums
+status: done
+---
+
 # x0144 — ゾーニングワイヤ列挙（AgeTier / ContentRating）
 
 > **ID:** `x0144` · **slug:** `zoning-wire-enums` · **status:** `done` · **area:** `[protocol, docs]` · **depends_on:** `[]`

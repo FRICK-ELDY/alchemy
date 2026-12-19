@@ -1,3 +1,9 @@
+---
+id: x000e
+slug: vr-ui-laser-pointer
+status: done
+---
+
 # x000e — VR UI レーザーポインタ（簡易）
 
 > **ID:** `x000e` · **slug:** `vr-ui-laser-pointer` · **status:** done · **area:** `[client]` · **surface:** `[vr]` · **depends_on:** `[x0008, x000b]`

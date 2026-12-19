@@ -1,3 +1,9 @@
+---
+id: x0020
+slug: desktop-handthrough
+status: done
+---
+
 # x0020 — Desktop client 手通し
 
 > **ID:** `x0020` · **slug:** `desktop-handthrough` · **status:** `done` · **area:** `[client, host, auth, world, docs, ci]` · **depends_on:** `[x001f]`

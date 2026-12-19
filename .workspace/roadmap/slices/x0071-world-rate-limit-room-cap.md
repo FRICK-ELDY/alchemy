@@ -1,3 +1,9 @@
+---
+id: x0071
+slug: world-rate-limit-room-cap
+status: done
+---
+
 # x0071 — world rate limit + Room per-owner cap
 
 > **ID:** `x0071` · **slug:** `world-rate-limit-room-cap` · **status:** `done` · **area:** `[world, auth, docs, ci]` · **depends_on:** `[x0043, x0021, x0028]`

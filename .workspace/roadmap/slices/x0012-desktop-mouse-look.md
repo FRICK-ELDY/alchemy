@@ -1,3 +1,9 @@
+---
+id: x0012
+slug: desktop-mouse-look
+status: done
+---
+
 # x0012 — Desktop マウスルック（Pointer Lock）
 
 > **ID:** `x0012` · **slug:** `desktop-mouse-look` · **status:** done · **area:** `[client]` · **surface:** `[desktop]` · **depends_on:** `[x0009]`

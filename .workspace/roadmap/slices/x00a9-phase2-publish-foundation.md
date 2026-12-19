@@ -1,4 +1,10 @@
-﻿# x00a9 — Phase 2 出版契約の土台（ArcSwap / sim_tick）
+---
+id: x00a9
+slug: phase2-publish-foundation
+status: done
+---
+
+# x00a9 — Phase 2 出版契約の土台（ArcSwap / sim_tick）
 
 > **ID:** `x00a9` · **slug:** `phase2-publish-foundation` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a6, x00a7, x00a8]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 2 / improvement-plan **P3-2**（着手）

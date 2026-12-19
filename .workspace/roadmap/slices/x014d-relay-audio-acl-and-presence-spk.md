@@ -1,3 +1,9 @@
+---
+id: x014d
+slug: relay-audio-acl-and-presence-spk
+status: done
+---
+
 # x014d — `zenohd` 音声トピック ACL と `PresenceAssignment.session_pub` 配信
 
 > **ID:** `x014d` · **slug:** `relay-audio-acl-and-presence-spk` · **status:** `done` · **area:** `[relay, host, client, zenoh, docs]` · **depends_on:** `[x0149]`

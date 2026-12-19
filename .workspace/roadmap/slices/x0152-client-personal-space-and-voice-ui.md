@@ -1,3 +1,9 @@
+---
+id: x0152
+slug: client-personal-space-and-voice-ui
+status: done
+---
+
 # x0152 — パーソナルスペース減衰連動と音声・ミュート Dash UI（未成年セーフティロック）
 
 > **ID:** `x0152` · **slug:** `client-personal-space-and-voice-ui` · **status:** `done` · **area:** `[client, system_ui, auth, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014e, x0151]`

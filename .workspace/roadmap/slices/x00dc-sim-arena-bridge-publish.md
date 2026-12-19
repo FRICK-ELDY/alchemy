@@ -1,3 +1,9 @@
+---
+id: x00dc
+slug: sim-arena-bridge-publish
+status: done
+---
+
 # x00dc — Sim Arena ↔ FrameBridge / 既存出版（Phase 1a 閉じ）
 
 > **ID:** `x00dc` · **slug:** `sim-arena-bridge-publish` · **status:** `done` · **area:** `[sim, host, client]` · **depends_on:** `[x00da, x00db]`  

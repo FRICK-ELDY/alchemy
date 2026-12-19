@@ -1,3 +1,9 @@
+---
+id: x010e
+slug: kick-active-host-revoke
+status: done
+---
+
 # x010e — kick × active-host 原子 revoke（P0-2）
 
 > **ID:** `x010e` · **slug:** `kick-active-host-revoke` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0105, x009e, x00a1]`  

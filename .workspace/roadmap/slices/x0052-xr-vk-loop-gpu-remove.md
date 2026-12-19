@@ -1,3 +1,9 @@
+---
+id: x0052
+slug: xr-vk-loop-gpu-remove
+status: done
+---
+
 # x0052 — XR `vk_loop` GPU 部削除（P4-1 / 3/3）
 
 > **ID:** `x0052` · **slug:** `xr-vk-loop-gpu-remove` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x0051]`  

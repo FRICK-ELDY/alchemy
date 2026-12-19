@@ -1,3 +1,9 @@
+---
+id: x006e
+slug: inventory-put-back-ui
+status: done
+---
+
 # x006e — Inventory put-back UI
 
 > **ID:** `x006e` · **slug:** `inventory-put-back-ui` · **status:** `done` · **area:** `[assets, client, docs]` · **depends_on:** `[x0060, x006d]`  

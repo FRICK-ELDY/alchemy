@@ -1,3 +1,9 @@
+---
+id: x010b
+slug: assets-ci-build-hermetic
+status: done
+---
+
 # x010b — assets CI `_build` の状態依存を潰す（P2-3）
 
 > **ID:** `x010b` · **slug:** `assets-ci-build-hermetic` · **status:** `done` · **area:** `[ci, assets]` · **depends_on:** `[x00d1]`  

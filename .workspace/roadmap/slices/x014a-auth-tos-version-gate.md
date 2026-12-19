@@ -1,3 +1,9 @@
+---
+id: x014a
+slug: auth-tos-version-gate
+status: done
+---
+
 # x014a — 利用規約バージョン強制と再同意ゲート（`tos_version`）
 
 > **ID:** `x014a` · **slug:** `auth-tos-version-gate` · **status:** `done` · **area:** `[auth, world, client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0145]`

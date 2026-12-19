@@ -1,3 +1,9 @@
+---
+id: x014f
+slug: client-voice-ring-buffer
+status: done
+---
+
 # x014f — クライアント 60秒オンメモリ音声リングバッファ（`VoiceClipRingBuffer`）
 
 > **ID:** `x014f` · **slug:** `client-voice-ring-buffer` · **status:** `done` · **area:** `[client, protocol, docs]` · **depends_on:** `[x0149]`

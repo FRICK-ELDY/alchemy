@@ -1,3 +1,9 @@
+---
+id: x010a
+slug: trust-boundary-edit-sim-spawn-vcs
+status: done
+---
+
 # x010a — trust-boundary に edit / sim_state / SpawnTicket / VCS 行（P2-6）
 
 > **ID:** `x010a` · **slug:** `trust-boundary-edit-sim-spawn-vcs` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x00b0, x00b2, x00b5, x00cc, x00d9, x0108]`  

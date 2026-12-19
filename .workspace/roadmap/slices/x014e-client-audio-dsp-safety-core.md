@@ -1,3 +1,9 @@
+---
+id: x014e
+slug: client-audio-dsp-safety-core
+status: done
+---
+
 # x014e — Pure Rust 音声 DSP セーフティコア（ハードリミッター・近接減衰・ジッターバッファ）
 
 > **ID:** `x014e` · **slug:** `client-audio-dsp-safety-core` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[]`

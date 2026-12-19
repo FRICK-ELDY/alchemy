@@ -1,3 +1,9 @@
+---
+id: x007d
+slug: live-manifest-mesh-remount
+status: done
+---
+
 # x007d — Live Manifest mesh remount
 
 > **ID:** `x007d` · **slug:** `live-manifest-mesh-remount` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x003c, x0048, x006c, x007c]`  

@@ -1,3 +1,9 @@
+---
+id: x0141
+slug: chrome-bar-density
+status: done
+---
+
 # x0141 — 上下バー高さ揃え・タブ横並び・時計中央
 
 > **ID:** `x0141` · **slug:** `chrome-bar-density` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0140]`  

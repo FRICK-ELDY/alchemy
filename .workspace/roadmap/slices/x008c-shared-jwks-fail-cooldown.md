@@ -1,3 +1,9 @@
+---
+id: x008c
+slug: shared-jwks-fail-cooldown
+status: done
+---
+
 # x008c — 共有 JWKS 失敗クールダウン（async miss refresh）
 
 > **ID:** `x008c` · **slug:** `shared-jwks-fail-cooldown` · **status:** `done` · **area:** `[shared, world, assets, docs]` · **depends_on:** `[x002f, x0044]`  

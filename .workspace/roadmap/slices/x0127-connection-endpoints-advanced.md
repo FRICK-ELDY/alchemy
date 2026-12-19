@@ -1,3 +1,9 @@
+---
+id: x0127
+slug: connection-endpoints-advanced
+status: done
+---
+
 # x0127 — 接続先 Advanced: auth / world / assets / relay 個別
 
 > **ID:** `x0127` · **slug:** `connection-endpoints-advanced` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126]`  

@@ -1,3 +1,9 @@
+---
+id: x0040
+slug: intent-rate-jwks-hard-stale
+status: done
+---
+
 # x0040 — Intent rate limit + JWKS hard stale（P1-5）
 
 > **ID:** `x0040` · **slug:** `intent-rate-jwks-hard-stale` · **status:** `done` · **area:** `[host, docs]` · **depends_on:** `[x0021, x0023, x003e]`  

@@ -1,3 +1,9 @@
+---
+id: x0043
+slug: internal-ingress-social-rl
+status: done
+---
+
 # x0043 — `/internal/*` ingress 404 + Social rate limit
 
 > **ID:** `x0043` · **slug:** `internal-ingress-social-rl` · **status:** `done` · **area:** `[auth, docs]` · **depends_on:** `[x0033, x001e]`  

@@ -1,3 +1,9 @@
+---
+id: x0008
+slug: openxr-dash-exit
+status: done
+---
+
 # x0008 — OpenXR 最小（ダッシュ＋Exit）
 
 > **ID:** `x0008` · **slug:** `openxr-dash-exit` · **status:** done · **area:** `[client, system_ui]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0007]`

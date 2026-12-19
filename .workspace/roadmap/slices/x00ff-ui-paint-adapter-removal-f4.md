@@ -1,3 +1,9 @@
+---
+id: x00ff
+slug: ui-paint-adapter-removal-f4
+status: done
+---
+
 # x00ff — Dash UI 土台 F4 完了（chrome / enter `view`・`paint_adapter` 削除）
 
 > **ID:** `x00ff` · **slug:** `ui-paint-adapter-removal-f4` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00fd, dash_ui_foundation]`  

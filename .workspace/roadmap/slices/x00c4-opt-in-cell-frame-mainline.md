@@ -1,3 +1,9 @@
+---
+id: x00c4
+slug: opt-in-cell-frame-mainline
+status: done
+---
+
 # x00c4 — Spatial Interest: opt-in cell 本線（Room frame 非購読）
 
 > **ID:** `x00c4` · **slug:** `opt-in-cell-frame-mainline` · **status:** `done` · **area:** `[protocol, client, docs]` · **depends_on:** `[x00c3]`  

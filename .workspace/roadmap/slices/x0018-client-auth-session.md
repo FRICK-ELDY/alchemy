@@ -1,3 +1,9 @@
+---
+id: x0018
+slug: client-auth-session
+status: done
+---
+
 # x0018 — client アカウント殻（login / logout / 最小 register）
 
 > **ID:** `x0018` · **slug:** `client-auth-session` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[desktop]` · **depends_on:** `[x0017]`

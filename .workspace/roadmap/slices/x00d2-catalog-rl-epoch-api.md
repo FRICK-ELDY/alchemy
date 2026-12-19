@@ -1,3 +1,9 @@
+---
+id: x00d2
+slug: catalog-rl-epoch-api
+status: done
+---
+
 # x00d2 — catalog RL + room_key_epoch 軽量 API（P2-2 残）
 
 > **ID:** `x00d2` · **slug:** `catalog-rl-epoch-api` · **status:** `done` · **area:** `[world, host, client, docs]` · **depends_on:** `[x0071, x007e, x00b5, x00d1]`  

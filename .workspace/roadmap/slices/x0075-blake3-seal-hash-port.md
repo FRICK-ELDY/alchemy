@@ -1,3 +1,9 @@
+---
+id: x0075
+slug: blake3-seal-hash-port
+status: done
+---
+
 # x0075 — BLAKE3 / seal-hash 常駐 Port
 
 > **ID:** `x0075` · **slug:** `blake3-seal-hash-port` · **status:** `done` · **area:** `[assets, world, protocol, ci]` · **depends_on:** `[x0073, x0074, x0039]`

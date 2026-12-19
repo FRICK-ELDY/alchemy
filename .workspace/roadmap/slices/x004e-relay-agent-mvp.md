@@ -1,3 +1,9 @@
+---
+id: x004e
+slug: relay-agent-mvp
+status: done
+---
+
 # x004e — Relay Agent MVP（P2-1）
 
 > **ID:** `x004e` · **slug:** `relay-agent-mvp` · **status:** `done` · **area:** `[zenoh, relay, protocol, world, host, client, docs]` · **depends_on:** `[x0022, x003e, x003b]`  

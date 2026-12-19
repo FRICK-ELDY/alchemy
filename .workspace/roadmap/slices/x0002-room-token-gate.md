@@ -1,3 +1,9 @@
+---
+id: x0002
+slug: room-token-gate
+status: done
+---
+
 # x0002 — Room Token 門番（done）
 
 > **ID:** `x0002` · **旧称:** Slice B · **slug:** `room-token-gate` · **status:** done · **area:** `[world, auth, host, client]` · **depends_on:** `[x0001]`

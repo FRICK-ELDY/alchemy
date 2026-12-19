@@ -1,15 +1,10 @@
 name: Auth Server CI
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "auth-server/**"
-      - "shared/alchemy_client_ip/**"
-      - "shared/alchemy_rate_limit/**"
-      - ".github/workflows/auth-server-ci.yml"
-  pull_request:
     paths:
       - "auth-server/**"
       - "shared/alchemy_client_ip/**"
@@ -22,6 +17,7 @@ concurrency:
 
 jobs:
   test:
+    name: "Auth Server — test"
     runs-on: ubuntu-latest
     defaults:
       run:

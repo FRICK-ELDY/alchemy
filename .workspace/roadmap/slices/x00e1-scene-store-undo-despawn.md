@@ -1,3 +1,9 @@
+---
+id: x00e1
+slug: scene-store-undo-despawn
+status: done
+---
+
 # x00e1 — scene_store Undo 接続 ＋ pending_despawns（Phase 1b 閉じ）
 
 > **ID:** `x00e1` · **slug:** `scene-store-undo-despawn` · **status:** `done` · **area:** `[host, sim, client]` · **depends_on:** `[x00e0]`  

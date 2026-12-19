@@ -1,3 +1,9 @@
+---
+id: x015e
+slug: web-guest-public-edge
+status: done
+---
+
 # x015e — Web Guest 公開入口（CSP・UDP 診断・版不一致）
 
 > **ID:** `x015e` · **slug:** `web-guest-public-edge` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015a]`  

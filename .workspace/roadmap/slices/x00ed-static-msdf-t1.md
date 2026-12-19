@@ -1,3 +1,9 @@
+---
+id: x00ed
+slug: static-msdf-t1
+status: done
+---
+
 # x00ed — T1 Static MSDF（ASCII / 数字 / アイコン）
 
 > **ID:** `x00ed` · **slug:** `static-msdf-t1` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00ba, x00bc]`  

@@ -1,3 +1,9 @@
+---
+id: x00dd
+slug: scene-store-sparseset
+status: done
+---
+
 # x00dd — scene_store SparseSet 骨格
 
 > **ID:** `x00dd` · **slug:** `scene-store-sparseset` · **status:** `done` · **area:** `[sim, client]` · **depends_on:** `[x00dc]`  

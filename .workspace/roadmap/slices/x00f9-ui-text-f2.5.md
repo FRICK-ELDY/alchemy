@@ -1,3 +1,9 @@
+---
+id: x00f9
+slug: ui-text-f2.5
+status: done
+---
+
 # x00f9 — Dash UI 土台 F2.5（ui-text T1）
 
 > **ID:** `x00f9` · **slug:** `ui-text-f2.5` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr, web]` · **depends_on:** `[x00f8, dash_ui_foundation]`  

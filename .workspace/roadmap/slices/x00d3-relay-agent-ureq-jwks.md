@@ -1,3 +1,9 @@
+---
+id: x00d3
+slug: relay-agent-ureq-jwks
+status: done
+---
+
 # x00d3 — relay-agent JWKS を ureq 化（P2-7）
 
 > **ID:** `x00d3` · **slug:** `relay-agent-ureq-jwks` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0083, x00d2]`  

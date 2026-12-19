@@ -1,3 +1,9 @@
+---
+id: x0072
+slug: launcher-discovery
+status: done
+---
+
 # x0072 — launcher discovery（host IPC 再通知）
 
 > **ID:** `x0072` · **slug:** `launcher-discovery` · **status:** `done` · **area:** `[launcher, client, protocol, docs]` · **depends_on:** `[x0032, x0047]`  

@@ -1,4 +1,10 @@
-﻿# x0093 — XPBD wire 権威へ収束（Rapier 影並走廃止）
+---
+id: x0093
+slug: xpbd-wire-authority
+status: done
+---
+
+# x0093 — XPBD wire 権威へ収束（Rapier 影並走廃止）
 
 > **ID:** `x0093` · **slug:** `xpbd-wire-authority` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x008f, x0092]`  
 > **優先度:** Zero-Base Spatial 本線（x008f 影並走の収束）

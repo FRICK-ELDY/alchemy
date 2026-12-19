@@ -1,3 +1,9 @@
+---
+id: x015c
+slug: web-gateway-kick-revoke
+status: done
+---
+
 # x015c — Web Gateway：Kick 即時 revoke（公開前必須）
 
 > **ID:** `x015c` · **slug:** `web-gateway-kick-revoke` · **status:** `done` · **area:** `[world, relay, docs]` · **depends_on:** `[x015a]`  

@@ -1,3 +1,9 @@
+---
+id: x0084
+slug: host-token-rate-limit
+status: done
+---
+
 # x0084 — host-token 操作別 rate limit
 
 > **ID:** `x0084` · **slug:** `host-token-rate-limit` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0071, x0081, x006b]`  

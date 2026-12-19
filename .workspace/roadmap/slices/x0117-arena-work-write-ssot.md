@@ -1,3 +1,9 @@
+---
+id: x0117
+slug: arena-work-write-ssot
+status: done
+---
+
 # x0117 — Arena Work 書き正本化（移行）
 
 > **ID:** `x0117` · **slug:** `arena-work-write-ssot` · **status:** `planned` · **area:** `[shared-sim, host-server]` · **depends_on:** `[x0116, x00dc, x00ef]`  

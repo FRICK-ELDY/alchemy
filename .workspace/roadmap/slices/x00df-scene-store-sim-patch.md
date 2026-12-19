@@ -1,3 +1,9 @@
+---
+id: x00df
+slug: scene-store-sim-patch
+status: done
+---
+
 # x00df — SimPatch キュー → Arena Drain
 
 > **ID:** `x00df` · **slug:** `scene-store-sim-patch` · **status:** `done` · **area:** `[sim, client]` · **depends_on:** `[x00de, x00dc]`  

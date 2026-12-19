@@ -1,3 +1,9 @@
+---
+id: x0070
+slug: headless-trust-wan-e2e
+status: done
+---
+
 # x0070 — headless client trust + WAN 否定系 E2E
 
 > **ID:** `x0070` · **slug:** `headless-trust-wan-e2e` · **status:** `done` · **area:** `[client, ci, zenoh, docs]` · **depends_on:** `[x0038, x003a, x0046, x0066, x0069]`

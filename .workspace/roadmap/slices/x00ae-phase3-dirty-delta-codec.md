@@ -1,4 +1,10 @@
-﻿# x00ae — Phase 3: dirty デルタ codec（`WireDirtyAccumulator`）
+---
+id: x00ae
+slug: phase3-dirty-delta-codec
+status: done
+---
+
+# x00ae — Phase 3: dirty デルタ codec（`WireDirtyAccumulator`）
 
 > **ID:** `x00ae` · **slug:** `phase3-dirty-delta-codec` · **status:** `done` · **area:** `[sim, docs]` · **depends_on:** `[x00ad]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 3 残り（dirty → PROTOCOL_PIN → `sim_state`）  

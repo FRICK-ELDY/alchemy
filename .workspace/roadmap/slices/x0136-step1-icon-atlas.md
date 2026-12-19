@@ -1,3 +1,9 @@
+---
+id: x0136
+slug: step1-icon-atlas
+status: done
+---
+
 # x0136 — Step1 アイコン atlas（link / server）
 
 > **ID:** `x0136` · **slug:** `step1-icon-atlas` · **status:** `done` · **area:** `[client, ui-text, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x00ed, x0135]`  

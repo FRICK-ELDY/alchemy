@@ -1,3 +1,9 @@
+---
+id: x009a
+slug: xr-loader-tempfile-pure
+status: done
+---
+
 # x009a — XR loader tempfile 純粋化（P2-12）
 
 > **ID:** `x009a` · **slug:** `xr-loader-tempfile-pure` · **status:** `done` · **area:** `[client]` · **depends_on:** `[x0008]`  

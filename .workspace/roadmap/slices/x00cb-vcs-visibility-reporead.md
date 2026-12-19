@@ -1,3 +1,9 @@
+---
+id: x00cb
+slug: vcs-visibility-reporead
+status: done
+---
+
 # x00cb — visibility / RepoRead / ItemRef / private 404
 
 > **ID:** `x00cb` · **slug:** `vcs-visibility-reporead` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x00ca, x00c9, x0063, x00b4]`  

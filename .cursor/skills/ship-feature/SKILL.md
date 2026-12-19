@@ -85,7 +85,9 @@ gh pr create --title "日本語のタイトル" --body "$( @'
 2. 失敗時はログを読み、本 PR 範囲で修正 → 検証 → commit → push
 3. 単発の原因切り分けに `ci-investigator` サブエージェントを使ってよい
 4. 継続トリアージには `autopilot` スキルの方針（conflict → comments → CI）を使ってよい
-5. **自動 merge しない**。緑になったら PR URL と「merge-ready」を報告して終了
+5. **リスク分類に従い終了**:
+   - **High Risk**（`protocol/`、`auth-server/`、暗号・署名まわり、`Cargo.toml` / `mix.exs` 等の依存変更、`.github/workflows/`、`.cursor/rules/`、`.cursor/skills/` を含む変更）：自動 merge せず、PR URL と「merge-ready（High Risk・人間承認待ち）」を報告して終了
+   - **Low Risk**（上記を含まない変更）：🔴 ゼロかつ required CI 緑を確認のうえ `gh pr merge --auto --squash` を実行し、PR URL と自動マージ予約／完了状態を報告して終了
 
 ### CI でやってはいけないこと
 

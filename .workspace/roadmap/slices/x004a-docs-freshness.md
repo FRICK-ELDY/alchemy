@@ -1,3 +1,9 @@
+---
+id: x004a
+slug: docs-freshness
+status: done
+---
+
 # x004a — README / roadmap / vision 鮮度
 
 > **ID:** `x004a` · **slug:** `docs-freshness` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x0049]`  

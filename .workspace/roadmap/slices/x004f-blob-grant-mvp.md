@@ -1,3 +1,9 @@
+---
+id: x004f
+slug: blob-grant-mvp
+status: done
+---
+
 # x004f — BlobGrant 最小（案 A＝移行、目標は案 B）
 
 > **ID:** `x004f` · **slug:** `blob-grant-mvp` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x003f]`  

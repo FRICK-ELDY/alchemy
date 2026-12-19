@@ -1,4 +1,10 @@
-﻿# x00b0 — Phase 3: `…/sim_state`（計画的 handover + crash fail-closed）
+---
+id: x00b0
+slug: phase3-sim-state
+status: done
+---
+
+# x00b0 — Phase 3: `…/sim_state`（計画的 handover + crash fail-closed）
 
 > **ID:** `x00b0` · **slug:** `phase3-sim-state` · **status:** `done` · **area:** `[protocol, host, relay, docs]` · **depends_on:** `[x00af]`
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) Phase 3 残り（`sim_state` → 並走可 `…/edit`）

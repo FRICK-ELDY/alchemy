@@ -1,3 +1,9 @@
+---
+id: x0112
+slug: verifier-ripple-b-plan
+status: done
+---
+
 # x0112 — Verifier を波及検証（B 案）へ（P1-1）
 
 > **ID:** `x0112` · **slug:** `verifier-ripple-b-plan` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x00e5]`  

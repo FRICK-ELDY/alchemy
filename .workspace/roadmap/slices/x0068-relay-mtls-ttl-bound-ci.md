@@ -1,3 +1,9 @@
+---
+id: x0068
+slug: relay-mtls-ttl-bound-ci
+status: done
+---
+
 # x0068 — relay 契約（NotAfter ≈ TTL / JWKS·body bound / CI）
 
 > **ID:** `x0068` · **slug:** `relay-mtls-ttl-bound-ci` · **status:** `done` · **area:** `[relay, world, host, client, ci, docs]` · **depends_on:** `[x004e, x0066]`

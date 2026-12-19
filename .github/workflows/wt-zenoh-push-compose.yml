@@ -1,18 +1,8 @@
 name: WT Zenoh push Compose (x0161)
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "wt-gateway/**"
-      - "protocol/**"
-      - "relay-server/config.wan.e2e.json5"
-      - "relay-server/config.wan.json5"
-      - "relay-server/scripts/gen-wan-dev-certs.sh"
-      - "docker-compose.e2e.yml"
-      - "docker-compose.e2e.wan.yml"
-      - ".scripts/smoke-compose-wt-zenoh-push.sh"
-      - ".github/workflows/wt-zenoh-push-compose.yml"
   push:
     branches: ["main"]
     paths:

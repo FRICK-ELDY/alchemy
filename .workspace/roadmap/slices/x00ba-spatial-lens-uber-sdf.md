@@ -1,3 +1,9 @@
+---
+id: x00ba
+slug: spatial-lens-uber-sdf
+status: done
+---
+
 # x00ba — Spatial Lens Uber-SDF / GpuUiPrim 最小
 
 > **ID:** `x00ba` · **slug:** `spatial-lens-uber-sdf` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x0094, x00ac]`  

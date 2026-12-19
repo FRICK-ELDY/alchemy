@@ -1,3 +1,9 @@
+---
+id: x00de
+slug: scene-store-lww-cycle
+status: done
+---
+
 # x00de — scene_store LWW ＋ 循環防止
 
 > **ID:** `x00de` · **slug:** `scene-store-lww-cycle` · **status:** `done` · **area:** `[sim, client]` · **depends_on:** `[x00dd]`  

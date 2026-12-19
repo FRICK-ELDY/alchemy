@@ -1,3 +1,9 @@
+---
+id: x0137
+slug: step1-stepper-logo
+status: done
+---
+
 # x0137 — Step1 ステッパー＋Alchemy ロゴ帯
 
 > **ID:** `x0137` · **slug:** `step1-stepper-logo` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0135, x0136]`  

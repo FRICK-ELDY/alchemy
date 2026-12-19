@@ -1,41 +1,8 @@
 name: E2E Compose (x001f / x0070 / x0087)
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "docker-compose.e2e.yml"
-      - "docker-compose.e2e.wan.yml"
-      - ".scripts/smoke-compose-e2e.sh"
-      - ".scripts/smoke-compose-wan-e2e.sh"
-      - ".scripts/smoke-voice-wan-e2e.sh"
-      - ".scripts/check-wan-acl-e2e-coverage.sh"
-      - ".scripts/smoke-spawn-ticket-double-claim.sh"
-      - "Makefile"
-      - "client/Cargo.toml"
-      - "client/Cargo.lock"
-      - "client/e2e-probe/**"
-      - "client/trust/**"
-      - "client/host-server/**"
-      - "client/app/**"
-      - "client/voice-bus/**"
-      - "client/voice-e2e-probe/**"
-      - "client/audio-core/**"
-      - "client/audio-io/**"
-      - "client/voice-clip/**"
-      - "client/zenoh-connect/**"
-      - "protocol/**"
-      - "auth-server/**"
-      - "world-server/**"
-      - "assets-server/**"
-      - "shared/alchemy_auth_client/**"
-      - "shared/alchemy_client_ip/**"
-      - "shared/alchemy_rate_limit/**"
-      - "relay-server/config.json5"
-      - "relay-server/config.wan.json5"
-      - "relay-server/config.wan.e2e.json5"
-      - "relay-server/scripts/gen-wan-dev-certs.sh"
-      - ".github/workflows/e2e-compose.yml"
   push:
     branches: ["main"]
     paths:

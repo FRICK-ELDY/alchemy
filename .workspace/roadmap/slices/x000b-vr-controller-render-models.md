@@ -1,3 +1,9 @@
+---
+id: x000b
+slug: vr-controller-render-models
+status: done
+---
+
 # x000b — OpenXR Render Model でコントローラ表示
 
 > **ID:** `x000b` · **slug:** `vr-controller-render-models` · **status:** done · **area:** `[client]` · **surface:** `[vr]` · **depends_on:** `[x000a]`

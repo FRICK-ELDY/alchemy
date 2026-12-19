@@ -1,3 +1,9 @@
+---
+id: x0074
+slug: reserved-reaper-orphan-cas-gc
+status: done
+---
+
 # x0074 — reserved reaper + orphan CAS GC（P2-1）
 
 > **ID:** `x0074` · **slug:** `reserved-reaper-orphan-cas-gc` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x003f, x0073]`

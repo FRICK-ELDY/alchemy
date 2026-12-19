@@ -1,3 +1,9 @@
+---
+id: x00e8
+slug: avatar-rig-buffer-xpbd
+status: done
+---
+
 # x00e8 — AvatarRigBuffer 揺れもの XPBD（Phase 2）
 
 > **ID:** `x00e8` · **slug:** `avatar-rig-buffer-xpbd` · **status:** `done` · **area:** `[sim, client]` · **depends_on:** `[x00e1]`  

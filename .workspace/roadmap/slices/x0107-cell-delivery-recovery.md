@@ -1,3 +1,9 @@
+---
+id: x0107
+slug: cell-delivery-recovery
+status: done
+---
+
 # x0107 — cell 配信の回復（P1-3）
 
 > **ID:** `x0107` · **slug:** `cell-delivery-recovery` · **status:** `done` · **area:** `[host-server, client, docs]` · **depends_on:** `[x00c6, x00c7, x00c2]`  

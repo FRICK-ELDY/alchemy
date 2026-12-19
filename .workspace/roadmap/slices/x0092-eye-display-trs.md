@@ -1,4 +1,10 @@
-﻿# x0092 — camera / loco eye → display TRS
+---
+id: x0092
+slug: eye-display-trs
+status: done
+---
+
+# x0092 — camera / loco eye → display TRS
 
 > **ID:** `x0092` · **slug:** `eye-display-trs` · **status:** `done` · **area:** `[client, sim]` · **depends_on:** `[x0091]`  
 > **優先度:** Zero-Base Spatial 本線（x0091 残レガシー撤廃）

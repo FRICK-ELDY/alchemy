@@ -1,3 +1,9 @@
+---
+id: x00e3
+slug: trash-uuid-gc
+status: done
+---
+
 # x00e3 — TRASH_UUID MoveNode ＋ Trash GC
 
 > **ID:** `x00e3` · **slug:** `trash-uuid-gc` · **status:** `done` · **area:** `[sim, host]` · **depends_on:** `[x00e1]`  

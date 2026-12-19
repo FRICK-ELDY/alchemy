@@ -1,3 +1,9 @@
+---
+id: x0149
+slug: audio-wire-contract
+status: done
+---
+
 # x0149 — 音声ワイヤ契約と送信者 Ed25519 署名（AudioFrame / Presence spk）
 
 > **ID:** `x0149` · **slug:** `audio-wire-contract` · **status:** `done` · **area:** `[protocol, docs]` · **depends_on:** `[x0144]`

@@ -1,3 +1,9 @@
+---
+id: x010c
+slug: dash-sim-network-split
+status: done
+---
+
 # x010c — dash / sim / network_worker 分割（P2-4）
 
 > **ID:** `x010c` · **slug:** `dash-sim-network-split` · **status:** `done` · **area:** `[client, host, docs]` · **depends_on:** `[x00d0, x00c0, x00c2, x00c7, x0107]`  

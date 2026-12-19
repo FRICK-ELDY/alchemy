@@ -1,4 +1,10 @@
-﻿# x00a8 — 不等式接触（引き寄せ禁止）
+---
+id: x00a8
+slug: inequality-contact
+status: done
+---
+
+# x00a8 — 不等式接触（引き寄せ禁止）
 
 > **ID:** `x00a8` · **slug:** `inequality-contact` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00a4]`  
 > **優先度:** [mvcc_xpbd.md](../archive/2026-11-27/mvcc_xpbd.md) P1-2 / 🚫6（等式距離流用禁止）

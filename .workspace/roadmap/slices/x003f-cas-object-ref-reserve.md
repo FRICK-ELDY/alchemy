@@ -1,3 +1,9 @@
+---
+id: x003f
+slug: cas-object-ref-reserve
+status: done
+---
+
 # x003f — CAS object/ref 分離 + put 補償（P1-2）
 
 > **ID:** `x003f` · **slug:** `cas-object-ref-reserve` · **status:** `done` · **area:** `[assets, docs]` · **depends_on:** `[x0003, x001c, x002d]`  

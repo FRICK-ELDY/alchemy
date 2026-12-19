@@ -1,3 +1,9 @@
+---
+id: x0059
+slug: slot-graph-general
+status: done
+---
+
 # x0059 — Slot グラフ一般化（任意 parent）
 
 > **ID:** `x0059` · **slug:** `slot-graph-general` · **status:** `done` · **area:** `[sim]` · **depends_on:** `[x0056]`  

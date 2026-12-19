@@ -1,3 +1,9 @@
+---
+id: x006b
+slug: place-read-capability
+status: done
+---
+
 # x006b — PlaceRead（場所スコープ読取能力）
 
 > **ID:** `x006b` · **slug:** `place-read-capability` · **status:** `done` · **area:** `[world, assets, docs]` · **depends_on:** `[x004f, x0039, x003a]`  

@@ -1,3 +1,9 @@
+---
+id: x0156
+slug: wt-gateway-auth-skeleton
+status: done
+---
+
 # x0156 — WT Gateway：1-RTT 認証骨格（Zenoh なし）
 
 > **ID:** `x0156` · **slug:** `wt-gateway-auth-skeleton` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0155]` · **issue:** [#652](https://github.com/FRICK-ELDY/alchemy/issues/652)

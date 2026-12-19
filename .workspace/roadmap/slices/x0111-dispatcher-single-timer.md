@@ -1,3 +1,9 @@
+---
+id: x0111
+slug: dispatcher-single-timer
+status: done
+---
+
 # x0111 — Dispatcher タイマー 1 本化 + outbox 滞留メトリクス（P0-4）
 
 > **ID:** `x0111` · **slug:** `dispatcher-single-timer` · **status:** `done` · **area:** `[auth]` · **depends_on:** `[x00d7]`  

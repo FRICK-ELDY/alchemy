@@ -1,3 +1,9 @@
+---
+id: x0036
+slug: lan-visibility
+status: done
+---
+
 # x0036 — lan 公開範囲（外部拒否）
 
 > **ID:** `x0036` · **slug:** `lan-visibility` · **status:** `done` · **area:** `[world, docs]` · **depends_on:** `[x0034]`

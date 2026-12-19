@@ -1,3 +1,9 @@
+---
+id: x00e0
+slug: live-edit-facade
+status: done
+---
+
 # x00e0 — LiveEditLedger → scene_store facade
 
 > **ID:** `x00e0` · **slug:** `live-edit-facade` · **status:** `done` · **area:** `[host, sim]` · **depends_on:** `[x00df]`  

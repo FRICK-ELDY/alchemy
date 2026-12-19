@@ -1,3 +1,9 @@
+---
+id: x0025
+slug: host-pub-attestation
+status: done
+---
+
 # x0025 — host_pub 証明（D4 + T3 残核）
 
 > **ID:** `x0025` · **slug:** `host-pub-attestation` · **status:** `done` · **area:** `[world, protocol, host, client, docs]` · **depends_on:** `[x0024]`

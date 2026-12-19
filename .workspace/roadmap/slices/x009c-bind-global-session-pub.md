@@ -1,3 +1,9 @@
+---
+id: x009c
+slug: bind-global-session-pub
+status: done
+---
+
 # x009c — bind 全体上限 + session_pub 起点（P2-14）
 
 > **ID:** `x009c` · **slug:** `bind-global-session-pub` · **status:** `done` · **area:** `[host, client, docs]` · **depends_on:** `[x0040, x0077]`  

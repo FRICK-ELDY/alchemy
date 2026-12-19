@@ -1,3 +1,9 @@
+---
+id: x00f2
+slug: inspector-setfield-commit
+status: done
+---
+
 # x00f2 — Inspector スクラブ → SetField Commit（F1-1）
 
 > **ID:** `x00f2` · **slug:** `inspector-setfield-commit` · **status:** `done` · **area:** `[protocol, host, client, docs]` · **depends_on:** `[x00bc, x00e2, x00f1]`  

@@ -1,3 +1,9 @@
+---
+id: x007f
+slug: prefab-multi-xr-inventory
+status: done
+---
+
 # x007f — Prefab 多子展開 + XR Inventory 薄皮
 
 > **ID:** `x007f` · **slug:** `prefab-multi-xr-inventory` · **status:** `done` · **area:** `[assets, client, system_ui, docs]` · **depends_on:** `[x005e, x006d, x006e, x007b, x007c]`  

@@ -1,3 +1,9 @@
+---
+id: x00ec
+slug: glass-material-g0
+status: done
+---
+
 # x00ec — G0 軽量ガラス語彙（ブラーなし）＋板経路布石
 
 > **ID:** `x00ec` · **slug:** `glass-material-g0` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[x00ba]`  
