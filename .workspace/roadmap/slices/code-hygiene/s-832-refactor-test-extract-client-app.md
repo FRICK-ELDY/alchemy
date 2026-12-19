@@ -1,7 +1,7 @@
 ---
 id: s-832
 slug: refactor-test-extract-client-app
-status: planned
+status: done
 area: [client]
 depends_on: []
 ---
