@@ -1,0 +1,65 @@
+name: Auto update PR branches
+
+# main への push（PR のマージ）後、auto-merge 予約済みかつ BEHIND の open PR を
+# 最新の main に取り込む（PR 画面の「Update branch」と同等）。
+#
+# 保証する:
+#   - auto-merge が予約されている PR だけを対象にする（予約していない PR には触れない）
+#   - 更新は専用トークン（secrets.UPDATE_BRANCH_TOKEN）で行う。GITHUB_TOKEN で作った更新コミットは
+#     CI（pull_request）を起動しないため、required check が保留のまま止まるので使わない
+#   - トークン未設定時は fail-closed（何も更新せず、ジョブを失敗させて可視化する）
+#   - 1 件の更新に失敗しても他の PR は処理し、失敗は warning として残す
+# 保証しない:
+#   - 更新後の CI 通過（通過判定は ci-gate の責務）
+#   - 競合の自動解消（競合する PR は更新できないため、人が解消する）
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: auto-update-branch
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update BEHIND auto-merge PRs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_BRANCH_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::secrets.UPDATE_BRANCH_TOKEN が未設定です（fail-closed: 何も更新しません）"
+            exit 1
+          fi
+
+          # auto-merge 予約済み かつ BEHIND の PR だけを対象にする
+          prs=$(gh pr list --repo "$REPO" --base main --state open \
+            --json number,mergeStateStatus,autoMergeRequest \
+            --jq '.[] | select(.autoMergeRequest != null and .mergeStateStatus == "BEHIND") | .number')
+
+          if [ -z "$prs" ]; then
+            echo "BEHIND かつ auto-merge 予約済みの PR はありません。"
+            exit 0
+          fi
+
+          failed=0
+          for n in $prs; do
+            echo "Updating PR #$n"
+            if ! gh api -X PUT "repos/$REPO/pulls/$n/update-branch" --silent; then
+              echo "::warning::PR #$n を更新できませんでした（競合の可能性。手動で解消してください）"
+              failed=1
+            fi
+          done
+
+          exit "$failed"
