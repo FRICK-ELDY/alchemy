@@ -1355,7 +1355,7 @@ pub(super) fn tick_worlds_session_ui(
         }
     }
     if ui.state.room.session_enter_active
-        && should_finish_session_enter(
+        && super::support::should_finish_session_enter(
             ui.state.room.session_enter_first_frame_at,
             shared.local_user_root(),
             now,
@@ -1455,24 +1455,6 @@ pub(super) fn tick_worlds_session_ui(
         ui.mark_dash_logic_dirty();
         ui.rebuild();
     }
-}
-
-/// Maximum grace after the first Frame to wait for Presence `local_user_root`
-/// before auto-closing the enter overlay (s-828). Prevents Box-only movement on
-/// frame 1 when Frame beats Presence by an RTT, while ensuring spectators / full
-/// rooms never stall on the enter modal.
-const SESSION_ENTER_PRESENCE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
-fn should_finish_session_enter(
-    first_frame_at: Option<std::time::Instant>,
-    local_user_root: u32,
-    now: std::time::Instant,
-) -> bool {
-    let Some(first_frame_at) = first_frame_at else {
-        return false;
-    };
-    local_user_root != crate::scene::LOCAL_USER_ROOT_UNSET
-        || now.duration_since(first_frame_at) >= SESSION_ENTER_PRESENCE_GRACE
 }
 
 /// Show enter modal on the dash (Create / Join / Host until first frame).
@@ -2795,35 +2777,6 @@ mod tests {
         }
         assert!(!ui.state.open);
         assert!(!ui.state.room.session_enter_active);
-    }
-
-    #[test]
-    fn session_enter_waits_for_local_user_root_or_presence_grace() {
-        let t0 = std::time::Instant::now();
-        // Before any Frame arrives, never close even if user_root were somehow set.
-        assert!(!super::should_finish_session_enter(
-            None,
-            alchemy_protocol::USER_ROOT_ENTITY_FIRST,
-            t0
-        ));
-        // Frame arrived, Presence not yet assigned: keep enter overlay up within grace.
-        assert!(!super::should_finish_session_enter(
-            Some(t0),
-            crate::scene::LOCAL_USER_ROOT_UNSET,
-            t0 + std::time::Duration::from_millis(50)
-        ));
-        // Presence assigned `local_user_root`: finish immediately so WASD moves camera + body.
-        assert!(super::should_finish_session_enter(
-            Some(t0),
-            alchemy_protocol::USER_ROOT_ENTITY_FIRST,
-            t0 + std::time::Duration::from_millis(50)
-        ));
-        // Spectator / full-room fallback: finish once Presence grace elapses.
-        assert!(super::should_finish_session_enter(
-            Some(t0),
-            crate::scene::LOCAL_USER_ROOT_UNSET,
-            t0 + super::SESSION_ENTER_PRESENCE_GRACE
-        ));
     }
 
     #[test]

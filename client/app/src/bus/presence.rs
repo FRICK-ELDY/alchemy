@@ -34,6 +34,33 @@ use super::GATE_LOG_INTERVAL;
 use crate::peer_presence::{build_peer_entities, build_peer_sessions};
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
 
+/// Latest decoded `PresenceState` received before Manifest attested `host_pub` (s-828).
+pub(crate) struct PendingPresence {
+    pub(crate) room_epoch: u64,
+    pub(crate) state: PresenceState,
+}
+
+/// Bounded 1-slot buffer for a `PresenceState` awaiting Manifest `host_pub` attestation.
+#[derive(Default)]
+pub(crate) struct PendingPresenceSlot {
+    entry: Option<PendingPresence>,
+}
+
+impl PendingPresenceSlot {
+    pub(crate) fn stash(&mut self, room_epoch: u64, state: PresenceState) {
+        self.entry = Some(PendingPresence { room_epoch, state });
+    }
+
+    pub(crate) fn take_for_epoch(&mut self, current_room_epoch: u64) -> Option<PendingPresence> {
+        let pending = self.entry.take()?;
+        (pending.room_epoch == current_room_epoch).then_some(pending)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PresenceApplyOutcome {
     Applied,
@@ -354,7 +381,6 @@ pub(crate) fn spawn_presence_subscriber(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::PendingPresenceSlot;
     use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes, sign_presence};
     use alchemy_protocol::{PresenceAssignment, USER_ROOT_ENTITY_FIRST};
 
@@ -397,38 +423,24 @@ mod tests {
         let host_key = generate_signing_key();
         let host_pub = public_key_bytes(&host_key);
         let mut slot = PendingPresenceSlot::default();
-
-        // Older rev=1 stashed before host_pub arrives, then superseded by rev=2.
-        slot.stash(
-            7,
-            signed_presence(&host_key, 1, 1, "alice", USER_ROOT_ENTITY_FIRST),
-        );
-        slot.stash(
-            7,
-            signed_presence(&host_key, 1, 2, "alice", USER_ROOT_ENTITY_FIRST + 1),
-        );
-
-        let drained = match slot.take_for_epoch(7) {
-            Some(p) => p,
-            None => panic!("expected stashed presence for matching room_epoch"),
+        let s1 = signed_presence(&host_key, 1, 1, "alice", USER_ROOT_ENTITY_FIRST);
+        let s2 = signed_presence(&host_key, 1, 2, "alice", USER_ROOT_ENTITY_FIRST + 1);
+        slot.stash(7, s1);
+        slot.stash(7, s2);
+        let Some(drained) = slot.take_for_epoch(7) else {
+            panic!("expected stashed presence for matching room_epoch");
         };
-        assert_eq!(drained.room_epoch, 7);
-        assert_eq!(drained.state.revision, 2);
-        // Slot is drained (one-shot).
+        assert_eq!((drained.room_epoch, drained.state.revision), (7, 2));
         assert!(slot.take_for_epoch(7).is_none());
-
-        // Once Manifest attests host_pub + manifest_gen, the drained sample verifies and
-        // assigns local_user_root immediately.
         assert!(verify_presence(&host_pub, &drained.state).is_ok());
-        let decision = decide_presence_gen_rev(
-            Some(1),
-            None,
-            GenRev {
-                host_generation: drained.state.host_generation,
-                revision: drained.state.revision,
-            },
+        let incoming = GenRev {
+            host_generation: drained.state.host_generation,
+            revision: drained.state.revision,
+        };
+        assert_eq!(
+            decide_presence_gen_rev(Some(1), None, incoming),
+            GenRevDecision::AcceptFirst
         );
-        assert_eq!(decision, GenRevDecision::AcceptFirst);
         assert_eq!(
             resolve_local_user_root(&drained.state, "alice"),
             Some(USER_ROOT_ENTITY_FIRST + 1)
@@ -439,17 +451,12 @@ mod tests {
     fn pending_slot_discards_stale_room_epoch_and_supports_clear() {
         let host_key = generate_signing_key();
         let mut slot = PendingPresenceSlot::default();
-
-        // Stashed in room_epoch=3, then Leave bumps room_epoch to 4.
         slot.stash(
             3,
             signed_presence(&host_key, 1, 1, "alice", USER_ROOT_ENTITY_FIRST),
         );
         assert!(slot.take_for_epoch(4).is_none());
-        // Consumed and dropped, so even querying the old epoch returns None.
         assert!(slot.take_for_epoch(3).is_none());
-
-        // Explicit clear (Leave / host-generation reset) empties the slot.
         slot.stash(
             5,
             signed_presence(&host_key, 1, 1, "alice", USER_ROOT_ENTITY_FIRST),
@@ -467,11 +474,9 @@ mod tests {
             1,
             signed_presence(&rogue_host, 1, 1, "alice", USER_ROOT_ENTITY_FIRST),
         );
-        let drained = match slot.take_for_epoch(1) {
-            Some(p) => p,
-            None => panic!("expected stashed presence"),
+        let Some(drained) = slot.take_for_epoch(1) else {
+            panic!("expected stashed presence");
         };
-        let real_pub = public_key_bytes(&real_host);
-        assert!(verify_presence(&real_pub, &drained.state).is_err());
+        assert!(verify_presence(&public_key_bytes(&real_host), &drained.state).is_err());
     }
 }
