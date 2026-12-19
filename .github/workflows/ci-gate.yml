@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-gate-${{ github.ref }}
@@ -323,12 +324,41 @@ jobs:
     if: needs.detect.outputs.docs == 'true'
     uses: ./.github/workflows/docs-build.yml
 
+  pr_hygiene:
+    name: "PR Hygiene — architecture / slice / license / size"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run PR hygiene checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+          FALLBACK_PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          # PR 本文編集後に Re-run したときも最新本文を評価できるよう API から取得する
+          # （on.pull_request に edited を付けると本文編集だけで重い全 CI が再走するため、Re-run での再評価を採る）
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            PR_BODY=$(gh pr view "$PR_NUMBER" --json body --jq '.body') || PR_BODY="$FALLBACK_PR_BODY"
+          else
+            PR_BODY="$FALLBACK_PR_BODY"
+          fi
+          export PR_BODY
+          bash .scripts/check-pr-hygiene.sh
+
   ci-gate:
     name: ci-gate
     # キャンセル（同一 PR の旧 run 等）時は起動しない。失敗・スキップは always 相当で集約する。
     if: ${{ !cancelled() }}
     needs:
       - detect
+      - pr_hygiene
       - rust
       - protocol
       - auth
@@ -350,6 +380,7 @@ jobs:
         shell: bash
         env:
           RES_DETECT: ${{ needs.detect.result }}
+          RES_PR_HYGIENE: ${{ needs.pr_hygiene.result }}
           RES_RUST: ${{ needs.rust.result }}
           RES_PROTOCOL: ${{ needs.protocol.result }}
           RES_AUTH: ${{ needs.auth.result }}
@@ -370,6 +401,10 @@ jobs:
 
           if [ "$RES_DETECT" != "success" ]; then
             echo "::error::detect job did not succeed (result=${RES_DETECT})"
+            exit 1
+          fi
+          if [ "$RES_PR_HYGIENE" != "success" ]; then
+            echo "::error::pr_hygiene job did not succeed (result=${RES_PR_HYGIENE})"
             exit 1
           fi
 

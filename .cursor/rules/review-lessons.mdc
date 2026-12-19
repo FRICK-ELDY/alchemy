@@ -1,0 +1,40 @@
+---
+description: コードレビューで繰り返し指摘された頻出パターンの学習ログ。実装時（implementation.mdc）とレビュー時（code-review.mdc）の両方で参照する。
+alwaysApply: false
+---
+
+# レビュー頻出指摘（Review Lessons）
+
+過去のコードレビュー（🔴 / 🟡）で繰り返し出たパターンを記録し、同じミスを実装段階で防ぐための学習ログ。
+
+## 運用ルール（肥大化防止）
+
+1. **追記条件**: 同系統の 🔴/🟡 が再発しそうな汎用パターンだけを 1〜2 行で追記する（個別バグの日記にしない）
+2. **卒業ルール**: **CI チェック（`.scripts/check-pr-hygiene.sh`・clippy・テスト等）へ機械化できた項目はここから削除する**
+3. **参照タイミング**:
+   - 親エージェント: 実装完了前（レビューに出す前のセルフチェック）
+   - レビューサブエージェント: 差分レビュー時の重点確認項目
+
+---
+
+## Rust
+
+- **ホットパス・テストでの `unwrap()` / `expect()` 禁止**: テストでも `Result<(), E>` 返しまたは明示 `match`＋`panic!` を使い、`clippy::unwrap_used` / `expect_used` を満たす
+- **境界条件の 0 扱い**: 「減少していない（横ばい・増加）」等の停止条件を書くときは、正常値（例: `0 → 0`）を誤検知しない前提（`count > 0` 等）を必ず明示する
+
+## Elixir
+
+- **Elixir 編集後の `mix format` 忘れ**: コミット前に必ず `mix format` を実行し、差分を含める
+
+## PowerShell（Windows 5.1 互換）
+
+- **日本語を含む `.ps1` は UTF-8 BOM 付きで保存する**: BOM なし UTF-8 は Windows PowerShell 5.1 でパースエラーになる
+- **空配列の返却は `return ,@($items)`**: `return @()` や `if (...) { $items }` の式出力は `$null` にアンロールされる
+- **`ConvertFrom-Json` は `-InputObject $json` を使う**: パイプ渡し＋`@(...)` は PowerShell 5.1 で配列を二重ラップする
+- **`$ErrorActionPreference = 'Stop'` 下で外部コマンドに `2>&1` / `2>$null` を直結しない**: stderr 出力が `NativeCommandError` で即終了する（終了コード `$LASTEXITCODE` で判定する）
+
+## Git / Worktree / ワークフロー
+
+- **linked worktree 内でのリポジトリルート解決**: `git rev-parse --show-toplevel` ではなく `--git-common-dir` を基準にしないと、worktree 内にネストした worktree を作ってしまう
+- **非対話 `gh pr merge --auto` は `--squash` を明示する**: Ruleset が Squash 限定でも、非対話環境ではマージ方式フラグ省略で失敗する
+- **ユーザー入力のパス・ブランチ名は検証する**: worktree 名等の入力はパストラバーサル（`..`・`/`・`\`）、Windows 予約名、`-` 始まりのオプション注入を拒否する

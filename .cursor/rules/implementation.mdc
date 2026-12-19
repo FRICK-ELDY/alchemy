@@ -144,6 +144,10 @@ def handle_info(msg, state) do
 
 ## 実装完了後のフロー
 
+### レビュー前の頻出指摘セルフチェック
+
+レビューへ出す前に [`.cursor/rules/review-lessons.mdc`](review-lessons.mdc) を確認し、過去の頻出指摘を再発させていないか点検する。同系統の指摘が繰り返し出た場合は `review-lessons.mdc` に追記し、CI で機械化できた項目は卒業（削除）させる。
+
 ### Elixir ファイルを変更した場合
 
 コミット前に必ず `mix format` を実行してフォーマットを統一する：
