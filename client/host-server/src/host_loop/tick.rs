@@ -569,10 +569,24 @@ impl HostLoop {
 
         let tick_now = Instant::now();
         let host_generation = pub_snap.host_generation;
-        let (by_slot, occupied, slot_count, presence_rev, presence_state, reclaimed, join_assist) = {
+        let (
+            by_slot,
+            occupied,
+            slot_count,
+            presence_rev,
+            presence_state,
+            reclaimed,
+            join_assist,
+            presence_join_assist,
+        ) = {
             let mut g = lock_or_fatal(&self.presence, "presence");
             let freed = g.drain_reclaims(tick_now, PRESENCE_SLOT_TTL);
             let join_assist = g.take_manifest_join_assist();
+            let presence_join_assist = if pub_snap.publish_allowed {
+                g.take_presence_join_assist()
+            } else {
+                false
+            };
             (
                 g.by_slot,
                 g.occupied_sub.clone(),
@@ -581,6 +595,7 @@ impl HostLoop {
                 g.to_presence_state(host_generation),
                 freed,
                 join_assist,
+                presence_join_assist,
             )
         };
         // Same snapshot as loco/grab apply — fill scratch now; Frame uses this on net ticks.
@@ -612,6 +627,7 @@ impl HostLoop {
 
         if pub_snap.publish_allowed
             && (presence_rev != self.last_presence_rev
+                || presence_join_assist
                 || self.last_presence.elapsed() >= PRESENCE_REPUBLISH)
         {
             let republish = presence_rev == self.last_presence_rev;

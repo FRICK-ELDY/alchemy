@@ -93,6 +93,9 @@ pub(crate) struct PresenceIntents {
     /// takes for Manifest join assist (x003c).
     /// Not set on reclaim/leave (those bump `revision` but are not joiners).
     manifest_join_assist: bool,
+    /// Set on session `jti` rotate for an already-occupied slot (s-828): revision did not
+    /// bump, so tick still republishes Presence immediately instead of waiting 5s.
+    presence_join_assist: bool,
 }
 
 impl PresenceIntents {
@@ -113,6 +116,7 @@ impl PresenceIntents {
             revision: 0,
             pending_removes: Vec::new(),
             manifest_join_assist: false,
+            presence_join_assist: false,
         }
     }
 
@@ -123,6 +127,12 @@ impl PresenceIntents {
     pub(crate) fn take_manifest_join_assist(&mut self) -> bool {
         let v = self.manifest_join_assist;
         self.manifest_join_assist = false;
+        v
+    }
+
+    pub(crate) fn take_presence_join_assist(&mut self) -> bool {
+        let v = self.presence_join_assist;
+        self.presence_join_assist = false;
         v
     }
 
@@ -158,8 +168,11 @@ impl PresenceIntents {
                 let jti_rotated = self.session_jti[i].as_deref() != Some(jti);
                 if jti_rotated {
                     self.pending_liveliness[i] = None;
-                    // Reconnect / Token refresh: same sub, new jti — late subscribe needs Manifest.
+                    // Reconnect / Token refresh: same sub, new jti — late subscribe needs Manifest
+                    // and an immediate Presence republish so the client assigns `local_user_root`
+                    // without waiting for PRESENCE_REPUBLISH (s-828).
                     self.manifest_join_assist = true;
+                    self.presence_join_assist = true;
                 }
                 self.session_jti[i] = Some(jti.to_string());
                 return Some(i);
@@ -443,6 +456,21 @@ mod presence_reclaim_tests {
         let _ = p.reclaim_sub("alice", "leave").expect("leave");
         assert!(!p.take_manifest_join_assist());
         assert!(p.revision >= 2);
+    }
+
+    #[test]
+    fn presence_join_assist_on_jti_rotate_not_first_assign_or_same_jti() {
+        let mut p = PresenceIntents::with_slots(USER_ROOT_SLOTS_MAX);
+        let t0 = Instant::now();
+        assert!(!p.take_presence_join_assist());
+        // First assign bumps revision directly; presence_join_assist is for same-sub jti rotate.
+        assert_eq!(p.assign_or_lookup("alice", "j1", t0), Some(0));
+        assert!(!p.take_presence_join_assist());
+        assert_eq!(p.assign_or_lookup("alice", "j1", t0), Some(0));
+        assert!(!p.take_presence_join_assist());
+        assert_eq!(p.assign_or_lookup("alice", "j2", t0), Some(0));
+        assert!(p.take_presence_join_assist());
+        assert!(!p.take_presence_join_assist());
     }
 
     #[test]

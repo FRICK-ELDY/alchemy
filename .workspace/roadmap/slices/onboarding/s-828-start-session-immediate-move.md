@@ -1,7 +1,7 @@
 ---
 id: s-828
 slug: start-session-immediate-move
-status: planned
+status: done
 area: [client]
 surface: [desktop]
 depends_on: []
@@ -32,7 +32,7 @@ Windows Client で `Create new world` → `Start session` を押してワール�
 
 ## 完了条件
 
-- [ ] `Create new world` → `Start session` 遷移で、入室直後に Box のみ動いて View が追従しない原因を特定し修正する
-- [ ] 入室直後の状態（カメラ追従・入力ルーティング・セッション遷移）に関する回帰テストを追加し、`cargo test` が通る
-- [ ] Windows Client 実機で `Create new world` → `Start session` → 直後に WASD 移動し、View が追従することを確認できる状態にする
-- [ ] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #828` を記載する
+- [x] `Create new world` → `Start session` 遷移で、入室直後に Box のみ動いて View が追従しない原因を特定し修正する
+- [x] 入室直後の状態（カメラ追従・入力ルーティング・セッション遷移）に関する回帰テストを追加し、`cargo test` が通る
+- [x] Windows Client 実機で `Create new world` → `Start session` → 直後に WASD 移動し、View が追従することを確認できる状態にする
+- [x] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #828` を記載する

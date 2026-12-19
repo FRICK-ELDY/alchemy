@@ -1340,34 +1340,51 @@ pub(super) fn tick_worlds_session_ui(
         if ui.state.room.worlds_seen_frame_tick != Some(t) {
             ui.state.room.worlds_seen_frame_tick = Some(t);
             ui.state.room.worlds_last_frame_at = Some(now);
-            if ui.state.room.worlds_waiting_host || ui.state.room.session_enter_active {
+            if ui.state.room.session_enter_active
+                && ui.state.room.session_enter_first_frame_at.is_none()
+            {
+                ui.state.room.session_enter_first_frame_at = Some(now);
+            }
+            if ui.state.room.worlds_waiting_host && !ui.state.room.session_enter_active {
                 ui.state.room.worlds_waiting_host = false;
                 ui.state.room.worlds_host_disconnect = false;
-                // Last enter-time status write (modal still up) — fold then end (#330).
                 ui.state
                     .set_enter_time_status("Live — host frames arriving");
-                if ui.state.room.session_enter_active {
-                    let waited = ui
-                        .state
-                        .room
-                        .session_enter_wait_since
-                        .map(|t0| now.duration_since(t0).as_secs())
-                        .unwrap_or(0);
-                    ui.state.set_session_enter_progress(1.0);
-                    ui.state.push_session_enter_log(format!(
-                        "Live — first Frame tick={t} after {waited}s"
-                    ));
-                    // Enter opened the dash; dismiss only if the user did not Esc/Menu
-                    // toggle in the meantime (#446).
-                    let close_dash = ui.state.room.session_enter_close_dash_on_live;
-                    ui.state.end_session_enter();
-                    if close_dash {
-                        ui.state.open = false;
-                    }
-                }
                 dirty = true;
             }
         }
+    }
+    if ui.state.room.session_enter_active
+        && super::support::should_finish_session_enter(
+            ui.state.room.session_enter_first_frame_at,
+            shared.local_user_root(),
+            now,
+        )
+    {
+        ui.state.room.worlds_waiting_host = false;
+        ui.state.room.worlds_host_disconnect = false;
+        // Last enter-time status write (modal still up) — fold then end (#330).
+        ui.state
+            .set_enter_time_status("Live — host frames arriving");
+        let waited = ui
+            .state
+            .room
+            .session_enter_wait_since
+            .map(|t0| now.duration_since(t0).as_secs())
+            .unwrap_or(0);
+        ui.state.set_session_enter_progress(1.0);
+        let tick_label = ui.state.room.worlds_seen_frame_tick.unwrap_or(0);
+        ui.state.push_session_enter_log(format!(
+            "Live — first Frame tick={tick_label} after {waited}s"
+        ));
+        // Enter opened the dash; dismiss only if the user did not Esc/Menu
+        // toggle in the meantime (#446).
+        let close_dash = ui.state.room.session_enter_close_dash_on_live;
+        ui.state.end_session_enter();
+        if close_dash {
+            ui.state.open = false;
+        }
+        dirty = true;
     }
     // Live stall / recovery: host skips empty Frame deltas without advancing
     // net_tick (x0024). Presence/Manifest keepalive must count as alive.
@@ -1509,7 +1526,9 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
             .room_bus_started
             .load(std::sync::atomic::Ordering::SeqCst);
         let host_key = shared.host_pub.lock().ok().is_some_and(|g| g.is_some());
-        let phase = if ui.state.room.session_enter_seen_manifest {
+        let phase = if ui.state.room.session_enter_first_frame_at.is_some() {
+            "Frame received — waiting for Presence user_root"
+        } else if ui.state.room.session_enter_seen_manifest {
             "host Frame not yet applied (tick)"
         } else if host_key {
             "host_pub set; Manifest watermark pending"

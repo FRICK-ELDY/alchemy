@@ -235,6 +235,7 @@ fn main() -> Result<()> {
         soft_lease_hints: Mutex::new(crate::sync::soft_lease_hint::SoftLeaseHintTable::default()),
         last_world_seal: Mutex::new(None),
         presence_gen_rev: Mutex::new(None),
+        pending_presence: Mutex::new(Default::default()),
         liveliness: Mutex::new(None),
         liveliness_prev: Mutex::new(None),
         world: Mutex::new(scene::WorldView::default()),
