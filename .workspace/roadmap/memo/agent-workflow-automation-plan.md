@@ -42,10 +42,10 @@
 ### 段階 3: 暴走防止・品質ゲート・意思決定の外向き化
 
 - [x] **テキストレビュー上限の縮小**: `pr-workflow.mdc` / `ship-feature` のレビュー上限を 10 回 → **最大 4 回**へ見直し（1〜2 回目は 🔴＋🟡、3 回目以降は 🔴 のみ修正し有用な 🟡 は `agent-ready` なしで別 Issue 化。2 回目以降で 🔴 残存かつ前回比非減少なら早期停止して `needs-human`）
-- [ ] **サーキットブレーカー導入**:
+- [x] **サーキットブレーカー導入**:
   - [x] CI 修正リトライ上限: 最大 3 回（`pr-workflow.mdc` / `ship-feature` 反映済み。超過時は `needs-human` で停止）
-  - [x] 同時並列数・日次上限: `slice-orchestrator watch` の `--max`（既定 2）・`--daily-cap`（既定 5）で制御
-  - [ ] トークン予算上限の運用ルール・計測を設定
+  - [x] 同時並列数・日次着火上限: `slice-orchestrator watch` の `--max`（既定 2）・`--daily-cap`（既定 15、JST 基準で `<wt-root>/.slice-orchestrator-daily.txt` に永続化）で制御
+  - [x] トークン予算の運用ルール: 個人 Ultra プランは使用率取得 API 非提供のため、朝の 15 分ルーチンで Grok Models 使用率を目視確認し、90% に近づいたら `slice-orchestrator pause` で新規着火を停止（解除は `resume`）
 - [ ] **頻出指摘の CI 機械化**: LLM レビューに頼っている検証（`PROTOCOL_PIN` 異版互換、ファイル肥大化、`architecture/` 更新漏れ等）を CI チェックへ移行する
 - [ ] **入力源の外向き化**: 外部テスターからのフィードバック導線を作り、`agent-ready` に積む基準を「内部リファクタ」から「初見ユーザーが触って詰まった箇所・体験指標」へ切り替える
 - [ ] **人間の日次ルーチン固定**:
