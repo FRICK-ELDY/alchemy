@@ -33,12 +33,11 @@
 
 ### 段階 2: ディスパッチ〜マージ〜次着火の自動化
 
-- [ ] **実行方式の選定**:
-  - オーケストレータ: Cursor SDK（TypeScript / Python）で自前実装 vs Cursor Automations + GitHub Actions
-  - 実行環境: ローカル `git worktree` vs Cursor Cloud VM（PC を閉じても回る構成）
-- [ ] **DAG スケジューラ実装**: `agent-ready` かつ `status: planned` かつ `depends_on` 全完了・`area` 非衝突のスライスを最大 N 本抽出
-- [ ] **並列ワーカー起動**: 各ワーカーに `ship-feature` を完走させ、不能時は理由を Issue に書いて `needs-human` で終了
-- [ ] **完了フック配線**: `main` へのマージをトリガーに、依存が解除された次のスライスを自動着火する
+- [x] **実行方式の選定**: ローカル `git worktree` ＋ 純 Rust 製ローカル CLI（`D:\github\frick\slice-orchestrator`、`std` のみ・Node/Python 不使用、`cargo install` 済み）に決定
+- [x] **ラベル＆疑似 Merge Queue**: GitHub ラベル `agent-ready` / `needs-human` を作成し、`.scripts/pr-queue-pump.ps1`（#822）および `slice-orchestrator pump` で `BEHIND` な Auto-merge PR 最古 1 件の自動追従を実装
+- [x] **DAG スケジューラ実装**: `slice-orchestrator plan`（`--require-label agent-ready` 指定時は `agent-ready` を必須とし、かつ `status: planned` かつ `depends_on` 全完了・`area` 非衝突を最大 N 件抽出。既定の `watch` は `agent-ready` 必須）
+- [x] **並列ワーカー起動**: `slice-orchestrator dispatch`（`dry-run` / `open-ide` / `headless` 対応。`headless` は異常終了時に Issue へ `needs-human` と理由を自動付与）
+- [x] **完了フック配線**: `slice-orchestrator watch`（`main` 同期 → `pump` → 稼働 worktree 数・日次上限 `--daily-cap` 確認 → 次スライス自動着火の監視ループ）
 
 ### 段階 3: 暴走防止・品質ゲート・意思決定の外向き化
 
