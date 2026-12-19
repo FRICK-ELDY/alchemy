@@ -15,6 +15,7 @@ body:
       description: 発生したプラットフォームを選んでください
       options:
         - Windows Client
+        - Linux Client
         - VR
         - Web Guest
         - その他

@@ -15,6 +15,7 @@ body:
       label: 環境
       options:
         - Windows Client
+        - Linux Client
         - VR
         - Web Guest
         - その他
