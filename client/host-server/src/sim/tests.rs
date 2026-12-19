@@ -5285,10 +5285,13 @@ fn s808_default_room_procedural_boxes_drive_3x3_with_avbd_and_keep_box_19_static
     world.sync_procedural_box_projection(&store);
 
     assert_eq!(world.boxes.len(), 10);
-    // Entity 20 (Directional Light · s-810) remains a transform-only empty node.
+    // Entity 20 (Directional Light · s-810) and 21 (QuadMesh floor · s-812) remain transform-only empty nodes.
     assert_eq!(
         world.empty_node_entity_ids(),
-        vec![alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID]
+        vec![
+            alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID,
+            alchemy_shared_sim::demo::DEMO_FLOOR_ENTITY_ID,
+        ]
     );
 
     // All 10 boxes are component-projected procedural boxes with half_extent = 0.25.
@@ -5388,10 +5391,11 @@ fn s810_default_room_light_entity_tracks_rot_quat_live_edit_and_stays_idle_empty
     world.sync_procedural_box_projection(&store);
 
     let light_id = alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID;
-    assert_eq!(world.empty_node_entity_ids(), vec![light_id]);
+    let floor_id = alchemy_shared_sim::demo::DEMO_FLOOR_ENTITY_ID;
+    assert_eq!(world.empty_node_entity_ids(), vec![light_id, floor_id]);
     assert!(
         !world.has_pending_procedural_box_empties(&store),
-        "idle Light empty node must not trigger per-tick O(scene) projection polling"
+        "idle Light & QuadMesh floor empty nodes must not trigger per-tick O(scene) projection polling"
     );
 
     let rot_z90 = [

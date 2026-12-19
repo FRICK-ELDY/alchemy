@@ -248,6 +248,11 @@ pub(crate) fn project_render_defs_from_scene_store(
                     .draw_shapes
                     .insert(eid, ProceduralDrawShape::Sphere { radius, segments });
             }
+            Some(alchemy_shared_sim::MeshAssetView::Quad { width, depth }) => {
+                box_defs
+                    .draw_shapes
+                    .insert(eid, ProceduralDrawShape::Quad { width, depth });
+            }
             None => {
                 box_defs.draw_shapes.remove(&eid);
             }

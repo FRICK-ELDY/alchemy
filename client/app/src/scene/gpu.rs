@@ -28,6 +28,7 @@ struct GpuPrimitiveMesh {
 enum PrimitiveMeshSlot {
     Cube,
     Sphere(usize),
+    Quad,
 }
 
 pub struct SceneGpu {
@@ -40,11 +41,12 @@ pub struct SceneGpu {
     world_meshes: HashMap<String, GpuWorldMesh>,
     /// Per-entity distance LOD hysteresis state with pass-generation pruning (S16 / S23).
     mesh_lod_state: MeshLodCache,
-    /// MainHub / Leave: skip floor + world GLB draw.
+    /// MainHub / Leave: skip world GLB draw.
     empty_shell: bool,
-    floor_vertex_buffer: wgpu::Buffer,
-    floor_index_buffer: wgpu::Buffer,
-    floor_index_count: u32,
+    /// Pre-uploaded unit XZ quad (`[-0.5, +0.5]`, `y = 0`, normal `+Y`) for `QuadMesh` (s-812).
+    quad_vertex_buffer: wgpu::Buffer,
+    quad_index_buffer: wgpu::Buffer,
+    quad_index_count: u32,
     box_vertex_buffer: wgpu::Buffer,
     box_index_buffer: wgpu::Buffer,
     box_index_count: u32,
@@ -486,46 +488,45 @@ impl SceneGpu {
             );
         }
 
-        let e = FLOOR_EXTENT;
-        let floor_n = crate::mesh::DEFAULT_NORMAL;
+        let quad_n = crate::mesh::DEFAULT_NORMAL;
         // +U = +X, +V = +Z, N = +Y → cross(N, T) = -Z = -V → handedness w = -1.0.
-        let floor_t = [1.0, 0.0, 0.0, -1.0];
-        let floor_verts = [
+        let quad_t = [1.0, 0.0, 0.0, -1.0];
+        let quad_verts = [
             MeshVertex {
-                position: [-e, 0.0, -e],
-                normal: floor_n,
-                tangent: floor_t,
+                position: [-0.5, 0.0, -0.5],
+                normal: quad_n,
+                tangent: quad_t,
                 uv0: [0.0, 0.0],
             },
             MeshVertex {
-                position: [e, 0.0, -e],
-                normal: floor_n,
-                tangent: floor_t,
+                position: [0.5, 0.0, -0.5],
+                normal: quad_n,
+                tangent: quad_t,
                 uv0: [1.0, 0.0],
             },
             MeshVertex {
-                position: [e, 0.0, e],
-                normal: floor_n,
-                tangent: floor_t,
+                position: [0.5, 0.0, 0.5],
+                normal: quad_n,
+                tangent: quad_t,
                 uv0: [1.0, 1.0],
             },
             MeshVertex {
-                position: [-e, 0.0, e],
-                normal: floor_n,
-                tangent: floor_t,
+                position: [-0.5, 0.0, 0.5],
+                normal: quad_n,
+                tangent: quad_t,
                 uv0: [0.0, 1.0],
             },
         ];
-        // CCW when viewed from +Y so geometric normal aligns with `floor_n = +Y`.
-        let floor_indices: [u32; 6] = [0, 3, 2, 0, 2, 1];
-        let floor_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("floor-vertices"),
-            contents: bytemuck::cast_slice(&floor_verts),
+        // CCW when viewed from +Y so geometric normal aligns with `quad_n = +Y`.
+        let quad_indices: [u32; 6] = [0, 3, 2, 0, 2, 1];
+        let quad_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad-vertices"),
+            contents: bytemuck::cast_slice(&quad_verts),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let floor_index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("floor-indices"),
-            contents: bytemuck::cast_slice(&floor_indices),
+        let quad_index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad-indices"),
+            contents: bytemuck::cast_slice(&quad_indices),
             usage: wgpu::BufferUsages::INDEX,
         });
 
@@ -586,9 +587,9 @@ impl SceneGpu {
             world_meshes,
             mesh_lod_state: MeshLodCache::default(),
             empty_shell,
-            floor_vertex_buffer,
-            floor_index_buffer,
-            floor_index_count: floor_indices.len() as u32,
+            quad_vertex_buffer,
+            quad_index_buffer,
+            quad_index_count: quad_indices.len() as u32,
             box_vertex_buffer,
             box_index_buffer,
             box_index_count: box_indices.len() as u32,
@@ -971,13 +972,7 @@ impl SceneGpu {
         self.draw_cache.toon_box_draws.clear();
         self.draw_cache.remote_draws.clear();
 
-        let floor_offset = if !self.empty_shell {
-            let floor_uniforms =
-                Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
-                    .with_encode_srgb(!self.surface_format.is_srgb())
-                    .with_camera_pos(camera_pos);
-            let floor_off = self.draw_uniforms.push(&floor_uniforms);
-
+        if !self.empty_shell {
             let mesh_tilt = glam::Quat::from_rotation_x(0.25);
             self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
             let pass_gen = self.mesh_lod_state.pass_gen;
@@ -1050,10 +1045,7 @@ impl SceneGpu {
             self.mesh_lod_state
                 .entries
                 .retain(|_, (_, gen)| *gen == pass_gen);
-            floor_off
-        } else {
-            None
-        };
+        }
 
         let identity_rot = glam::Quat::IDENTITY;
         for &(id, wire, shape) in &self.draw_cache.box_poses {
@@ -1076,6 +1068,9 @@ impl SceneGpu {
                         Vec3::splat(radius * 2.0),
                         PrimitiveMeshSlot::Sphere(preset_idx),
                     )
+                }
+                ProceduralDrawShape::Quad { width, depth } => {
+                    (Vec3::new(width, 1.0, depth), PrimitiveMeshSlot::Quad)
                 }
             };
             let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
@@ -1194,13 +1189,7 @@ impl SceneGpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
-            if let Some(floor_off) = floor_offset {
-                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[floor_off]);
-                pass.set_bind_group(1, &self.default_white_bg, &[0]);
-                pass.set_vertex_buffer(0, self.floor_vertex_buffer.slice(..));
-                pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
-
+            if !self.empty_shell {
                 for draw in &self.draw_cache.mesh_draws {
                     let (_, ref blake3, _) = self.draw_cache.mesh_poses[draw.pose_idx];
                     let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
@@ -1262,6 +1251,7 @@ impl SceneGpu {
                 let index_count = match slot {
                     PrimitiveMeshSlot::Cube => self.box_index_count,
                     PrimitiveMeshSlot::Sphere(idx) => self.sphere_meshes[idx].index_count,
+                    PrimitiveMeshSlot::Quad => self.quad_index_count,
                 };
                 if *bound != Some(slot) {
                     match slot {
@@ -1277,6 +1267,13 @@ impl SceneGpu {
                             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                             pass.set_index_buffer(
                                 mesh.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                        PrimitiveMeshSlot::Quad => {
+                            pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
+                            pass.set_index_buffer(
+                                self.quad_index_buffer.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
                         }

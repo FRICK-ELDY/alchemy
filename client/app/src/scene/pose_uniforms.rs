@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Procedural geometry selected for an entity's draw entry in [`BoxDefs`] (s-772).
+/// Procedural geometry selected for an entity's draw entry in [`BoxDefs`] (s-772 / s-812).
 ///
 /// Absent entry in [`BoxDefs::draw_shapes`] defaults to the legacy unit cube at
 /// [`BoxDefs::half_extents`], keeping Manifest / primitive / legacy paths unchanged.
@@ -18,6 +18,8 @@ pub enum ProceduralDrawShape {
     Box { half_extents: [f32; 3] },
     /// UV sphere scaled uniformly by `radius * 2.0` (`segments` = canonical longitude count).
     Sphere { radius: f32, segments: u32 },
+    /// XZ plane quad scaled by `(width, 1.0, depth)` (`QuadMesh` · s-812).
+    Quad { width: f32, depth: f32 },
 }
 
 /// Manifest cuboid / procedural draw defs shared by draw / Grab (Arc swap on Manifest apply).
@@ -192,8 +194,7 @@ pub(crate) fn clear_pending_unless_newer(pending: &mut Option<PendingRoomAead>, 
 pub fn is_user_root_entity(id: u32) -> bool {
     scene_entry_is_user_root(id)
 }
-/// Half-extent of Desktop floor (meters). Larger so loco is obvious.
-pub(super) const FLOOR_EXTENT: f32 = 20.0;
+
 /// Default standing eye height above virtual feet (meters).
 ///
 /// Desktop self-scale (s-699) pivots about feet: `display_eye.y = root.y + DEFAULT_EYE_Y * (s - 1)`.

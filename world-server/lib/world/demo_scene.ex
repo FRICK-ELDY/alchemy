@@ -3,7 +3,8 @@ defmodule World.DemoScene do
   Default room scene definition (x0027 / P4 minimal + x002c initial TRS / x004d).
 
   Guarantees: SSoT for demo entries + procedural box components (`components`, s-808) +
-  Directional Light entity (`entity_id = 20`, s-810) + locomotion assigned at room create;
+  Directional Light entity (`entity_id = 20`, s-810) + procedural QuadMesh floor entity
+  (`entity_id = 21`, s-812) + locomotion assigned at room create;
   `@user_roots` length is the room Presence capacity (contiguous user_root
   entity ids from `World.Protocol.user_root_entity_first/0`; spawn pose and
   tint are paired per entry).
@@ -31,6 +32,7 @@ defmodule World.DemoScene do
   @kind_mesh_renderer 7
   @kind_box_collider 8
   @kind_rigid_body 17
+  @kind_quad_mesh 18
 
   # FieldIds (mirror of `alchemy_protocol::edit_field_id`).
   @field_light_kind 20
@@ -41,6 +43,8 @@ defmodule World.DemoScene do
   @field_box_collider_size 65
   @field_rigid_body_motion_type 1700
   @field_rigid_body_mass 1701
+  @field_quad_mesh_width 1800
+  @field_quad_mesh_depth 1801
 
   # 45° yaw (xyzw) for center grabbable box — exercises Manifest→AVBD rotation.
   # Rust mirror: `alchemy_shared_sim::demo` uses post-normalize `f64::from_bits`
@@ -85,8 +89,9 @@ defmodule World.DemoScene do
       },
       "entries" =>
         coin_entry() ++
-          user_root_entries() ++ box_entries() ++ static_box_entry() ++ light_entry(),
-      "components" => box_components() ++ light_components()
+          user_root_entries() ++
+          box_entries() ++ static_box_entry() ++ light_entry() ++ floor_entry(),
+      "components" => box_components() ++ light_components() ++ floor_components()
     }
   end
 
@@ -238,6 +243,28 @@ defmodule World.DemoScene do
     ]
   end
 
+  # Procedural ground QuadMesh entity (s-812): replaces hardcoded SceneGpu floor.
+  defp floor_entry do
+    [
+      Map.merge(
+        %{
+          "entity_id" => 21,
+          "blake3" => "",
+          "x" => 0.0,
+          "y" => 0.0,
+          "z" => 0.0,
+          "half_extent" => 0.0,
+          "flags" => 0,
+          "r" => 0.22,
+          "g" => 0.24,
+          "b" => 0.28,
+          "a" => 1.0
+        },
+        identity_trs()
+      )
+    ]
+  end
+
   # Procedural box components for entities 10..19 (s-808):
   # - All 10 boxes: ObjectRoot, BoxMesh, Material (PBS Metallic), MeshRenderer (explicit refs), BoxCollider.
   # - 3x3 grid (10..18): additionally Grabbable + RigidBody (Dynamic, mass 1.0) for AVBD physics.
@@ -294,6 +321,24 @@ defmodule World.DemoScene do
       component_record(2001, 20, @kind_light, [
         prop_record(@field_light_kind, encode_u32_hex(1)),
         prop_record(@field_light_color_rgba, encode_f32x4_hex(1.0, 0.98, 0.94, 1.15))
+      ])
+    ]
+  end
+
+  # Procedural ground QuadMesh components on entity 21 (40m x 40m · s-812).
+  # Render-only ground plane (no Grab/Collider scope), so no ObjectRoot marker is needed.
+  defp floor_components do
+    floor_span_hex = encode_f32_hex(40.0)
+
+    [
+      component_record(2101, 21, @kind_quad_mesh, [
+        prop_record(@field_quad_mesh_width, floor_span_hex),
+        prop_record(@field_quad_mesh_depth, floor_span_hex)
+      ]),
+      component_record(2102, 21, @kind_material, []),
+      component_record(2103, 21, @kind_mesh_renderer, [
+        prop_record(@field_mesh_renderer_mesh, encode_u64_hex(2101)),
+        prop_record(@field_mesh_renderer_material, encode_u64_hex(2102))
       ])
     ]
   end
