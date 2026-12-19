@@ -69,7 +69,7 @@ defmodule World.Rooms.Scene.SavePatches do
     props_raw = patch_field(item, "props", :props, [])
 
     with :ok <- validate_component_header(cid, owner, kind, enabled),
-         {:ok, props} <- normalize_component_props(props_raw) do
+         {:ok, props} <- normalize_component_props(kind, props_raw) do
       {:ok,
        %{
          "component_id" => cid,
@@ -102,29 +102,42 @@ defmodule World.Rooms.Scene.SavePatches do
 
   defp pos_int_le?(v, max), do: is_integer(v) and v > 0 and v <= max
 
-  defp normalize_component_props(list) when is_list(list) do
+  defp normalize_component_props(kind, list) when is_list(list) do
     list
     |> Enum.reduce_while({:ok, []}, fn item, acc ->
-      accumulate_normalized_patch(item, acc, &normalize_component_prop/1)
+      accumulate_normalized_patch(item, acc, &normalize_component_prop(kind, &1))
     end)
     |> finish_patch_acc()
   end
 
-  defp normalize_component_props(_), do: {:error, :invalid_entry}
+  defp normalize_component_props(_kind, _), do: {:error, :invalid_entry}
 
-  defp normalize_component_prop(item) when is_map(item) do
+  defp normalize_component_prop(kind, item) when is_map(item) do
     key = Map.get(item, "prop_key") || Map.get(item, :prop_key)
     hex = Map.get(item, "value_hex") || Map.get(item, :value_hex)
 
     if is_integer(key) and key > 0 and key <= 0xFFFFFFFF and is_binary(hex) and
          rem(byte_size(hex), 2) == 0 and Regex.match?(~r/\A[0-9a-fA-F]*\z/, hex) do
-      {:ok, %{"prop_key" => key, "value_hex" => String.downcase(hex)}}
+      normalize_typed_component_prop(kind, key, String.downcase(hex))
     else
       {:error, :invalid_entry}
     end
   end
 
-  defp normalize_component_prop(_), do: {:error, :invalid_entry}
+  defp normalize_component_prop(_kind, _), do: {:error, :invalid_entry}
+
+  # s-814: fail-closed StaticMesh.asset_uri validation & canonicalization on Save.
+  defp normalize_typed_component_prop(kind, key, hex) do
+    if kind == World.AssetUri.kind_static_mesh() and
+         key == World.AssetUri.prop_static_mesh_asset_uri() do
+      case World.AssetUri.normalize_static_mesh_prop_hex(hex) do
+        {:ok, canonical_hex} -> {:ok, %{"prop_key" => key, "value_hex" => canonical_hex}}
+        {:error, _} -> {:error, :invalid_entry}
+      end
+    else
+      {:ok, %{"prop_key" => key, "value_hex" => hex}}
+    end
+  end
 
   defp normalize_parent_patches(list) when is_list(list) do
     list

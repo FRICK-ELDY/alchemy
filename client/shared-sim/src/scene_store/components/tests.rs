@@ -28,6 +28,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::UiButton,
         ComponentKind::RigidBody,
         ComponentKind::QuadMesh,
+        ComponentKind::StaticMesh,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -59,7 +60,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(19), None);
+    assert_eq!(ComponentKind::from_u16(20), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -165,6 +166,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::BoxMesh, "BoxMesh"),
             (ComponentKind::SphereMesh, "SphereMesh"),
             (ComponentKind::QuadMesh, "QuadMesh"),
+            (ComponentKind::StaticMesh, "StaticMesh"),
         ]
     );
     assert_eq!(
@@ -489,6 +491,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::UiButton, ComponentRole::Ui),
         (ComponentKind::RigidBody, ComponentRole::PhysicsBody),
         (ComponentKind::QuadMesh, ComponentRole::Mesh),
+        (ComponentKind::StaticMesh, ComponentRole::Mesh),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -686,6 +689,40 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
         assert!(!bad_q.is_valid());
         assert_eq!(bad_q.uniform_half_extent(), 0.0);
     }
+
+    // s-814: StaticMesh MeshAssetView bounds & codec validation.
+    let static_mesh = MeshAssetView::Static { blake3: [0xAB; 32] };
+    assert!(static_mesh.is_valid());
+    assert_eq!(static_mesh.bounding_half_extents(), [0.5, 0.5, 0.5]);
+    assert!((static_mesh.uniform_half_extent() - 0.5).abs() < 1e-6);
+    assert_eq!(static_mesh.corner_radius(), 0.0);
+
+    let sm_field = lookup_field_spec(edit_field_id::STATIC_MESH_ASSET_URI).unwrap();
+    assert_eq!(sm_field.kind, FieldValueKind::AssetUri);
+    let uri = "alch://Assets.Example.ORG/blob/FA24848FA7B971718CE6E8DC9BD2D211808FD64E4DDF555FEB66D4F82EE1E72A";
+    let decoded = sm_field
+        .decode_and_validate(uri.as_bytes())
+        .expect("valid federated URI");
+    assert_eq!(
+        decoded,
+        PropValue::Bytes(
+            b"alch://assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+                .to_vec()
+        )
+    );
+    assert!((sm_field.validate)(&decoded));
+    assert_eq!(
+        sm_field.decode_and_validate(b""),
+        Some(PropValue::Bytes(Vec::new()))
+    );
+    assert!(sm_field
+        .decode_and_validate(b"https://example.org/mesh.glb")
+        .is_none());
+    assert!(sm_field
+        .decode_and_validate(
+            b"alch://localhost/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+        )
+        .is_none());
 }
 
 #[test]
@@ -748,8 +785,16 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
     );
 
     let assets = category_path_children(&["Assets"]);
-    assert_eq!(assets.subcategories, vec!["Materials", "Procedural Meshes"]);
+    assert_eq!(
+        assets.subcategories,
+        vec!["Materials", "Procedural Meshes", "Static Meshes"]
+    );
     assert!(assets.components.is_empty());
+
+    let static_meshes = category_path_children(&["Assets", "Static Meshes"]);
+    assert!(static_meshes.subcategories.is_empty());
+    assert_eq!(static_meshes.components.len(), 1);
+    assert_eq!(static_meshes.components[0].kind, ComponentKind::StaticMesh);
 
     let proc_meshes = category_path_children(&["Assets", "Procedural Meshes"]);
     assert!(proc_meshes.subcategories.is_empty());

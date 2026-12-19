@@ -2128,4 +2128,82 @@ mod refresh_aead_tests {
         );
         assert!(!defs.grabbable.contains(&DEMO_FLOOR_ENTITY_ID));
     }
+
+    #[test]
+    fn s814_static_mesh_projects_into_box_defs_static_meshes_separately_from_legacy_and_procedural()
+    {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let hex = "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
+        let uri = format!("alch:///blob/{hex}");
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        assert!(store.seed_node(50, None));
+
+        // Legacy SceneEntry.blake3 entity (1) coexists with component-authored StaticMesh entity (50).
+        store.apply(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(1, 1),
+            node: 1,
+            prop_key: edit_field_id::BLAKE3,
+            value: PropValue::Bytes(hex.as_bytes().to_vec()),
+        });
+        for (idx, (cid, kind)) in [
+            (5001u64, ComponentKind::StaticMesh),
+            (5002u64, ComponentKind::MeshRenderer),
+            (5003u64, ComponentKind::Material),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store.apply(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(10 + idx as u64, 1),
+                owner: 50,
+                component_id: cid,
+                kind,
+            });
+        }
+        store.apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(20, 1),
+            component_id: 5001,
+            prop_key: edit_field_id::STATIC_MESH_ASSET_URI,
+            value: PropValue::Bytes(uri.into_bytes()),
+        });
+        store.apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(21, 1),
+            component_id: 5002,
+            prop_key: edit_field_id::MESH_RENDERER_MESH,
+            value: PropValue::ComponentRef(5001),
+        });
+        store.apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(22, 1),
+            component_id: 5002,
+            prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+            value: PropValue::ComponentRef(5003),
+        });
+
+        let mut defs = BoxDefs::default();
+        let mut legacy_meshes = Vec::new();
+        project_render_defs_from_scene_store(&store, &mut defs, &mut legacy_meshes);
+
+        // Entity 1 stays in legacy `scene_meshes`; entity 50 projects strictly to `static_meshes`.
+        assert_eq!(legacy_meshes, vec![(1, hex.to_string())]);
+        assert_eq!(
+            defs.static_meshes.get(&50).map(std::sync::Arc::as_ref),
+            Some(hex)
+        );
+        assert!(!defs.static_meshes.contains_key(&1));
+        assert!(!defs.draw_shapes.contains_key(&50));
+        assert!(!defs.half_extents.contains_key(&50));
+
+        // Disabling StaticMesh removes entity 50 from `static_meshes`.
+        store.apply(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(30, 1),
+            component_id: 5001,
+            enabled: false,
+        });
+        project_render_defs_from_scene_store(&store, &mut defs, &mut legacy_meshes);
+        assert!(!defs.static_meshes.contains_key(&50));
+    }
 }

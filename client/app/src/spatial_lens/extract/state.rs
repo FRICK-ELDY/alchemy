@@ -619,13 +619,26 @@ impl SpatialLensState {
                     }
                 }
                 Some(cid) => {
-                    if cid != 0 && alchemy_protocol::is_valid_ui_text(&text) {
-                        return Some(InspectorAction::SetComponentField {
-                            entity_id,
-                            component_id: cid,
-                            field_id,
-                            value: PropValue::Bytes(text.into_bytes()),
-                        });
+                    if cid != 0 {
+                        let is_asset_uri = alchemy_shared_sim::lookup_field_spec(field_id)
+                            .is_some_and(|s| matches!(s.kind, FieldValueKind::AssetUri));
+                        if is_asset_uri {
+                            if let Some(canonical) = alchemy_protocol::normalize_asset_uri(&text) {
+                                return Some(InspectorAction::SetComponentField {
+                                    entity_id,
+                                    component_id: cid,
+                                    field_id,
+                                    value: PropValue::Bytes(canonical.into_bytes()),
+                                });
+                            }
+                        } else if alchemy_protocol::is_valid_ui_text(&text) {
+                            return Some(InspectorAction::SetComponentField {
+                                entity_id,
+                                component_id: cid,
+                                field_id,
+                                value: PropValue::Bytes(text.into_bytes()),
+                            });
+                        }
                     }
                 }
             }
@@ -735,11 +748,17 @@ impl SpatialLensState {
             Some(InspectorDraft::Text {
                 entity_id,
                 component_id,
+                field_id,
                 text: cur,
-                ..
             }) if *entity_id == eid => {
                 let cap = if component_id.is_some() {
-                    alchemy_protocol::MAX_UI_TEXT_BYTES
+                    if alchemy_shared_sim::lookup_field_spec(*field_id)
+                        .is_some_and(|s| matches!(s.kind, FieldValueKind::AssetUri))
+                    {
+                        alchemy_protocol::MAX_ASSET_URI_BYTES
+                    } else {
+                        alchemy_protocol::MAX_UI_TEXT_BYTES
+                    }
                 } else {
                     MAX_ENTITY_NAME_LEN
                 };
@@ -1738,7 +1757,9 @@ impl SpatialLensState {
                             return (true, None);
                         }
                     }
-                    FieldValueKind::Utf8Text if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
+                    FieldValueKind::Utf8Text | FieldValueKind::AssetUri
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY =>
+                    {
                         self.finish_hierarchy_filter_edit();
                         let already_editing_this = self.name_editing
                             && matches!(
@@ -1808,7 +1829,8 @@ impl SpatialLensState {
         }
     }
 
-    /// True when `binding` targets a `FieldValueKind::Utf8Text` primary control on the selected entity.
+    /// True when `binding` targets a `FieldValueKind::Utf8Text` or `FieldValueKind::AssetUri`
+    /// primary control on the selected entity.
     fn is_utf8_text_field_binding(&self, binding: u32, frame: &FrameViewPair) -> bool {
         let Some(eid) = self.selected_entity_id else {
             return false;
@@ -1831,6 +1853,6 @@ impl SpatialLensState {
         cspec
             .fields
             .get(dec.field_idx as usize)
-            .is_some_and(|f| matches!(f.kind, FieldValueKind::Utf8Text))
+            .is_some_and(|f| matches!(f.kind, FieldValueKind::Utf8Text | FieldValueKind::AssetUri))
     }
 }

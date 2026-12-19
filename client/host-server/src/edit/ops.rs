@@ -330,6 +330,9 @@ pub(super) fn apply_set_field(
         Ok(ok) => ok,
         Err(reason) => return Ok((Some(reject_commit(proposal, reason, tip)), None)),
     };
+    if let Err(reason) = check_legacy_blake3_provenance(&led, f.field_id, &prop) {
+        return Ok((Some(reject_commit(proposal, reason, tip)), None));
+    }
     finish_set_field_ready(proposal, f, &mut led, actor_id, tip, prev_value, prop)
 }
 
@@ -378,6 +381,64 @@ pub(super) fn validate_and_decode_set_field(
         return Err(edit_reject::PAYLOAD);
     };
     Ok((cur, prop))
+}
+
+/// Fail-closed ownership-laundering guard for `StaticMesh.asset_uri` live edits (s-814).
+///
+/// Permits clearing (`""`) or referencing a BLAKE3 digest already present in the live room
+/// (`SceneStore` node `BLAKE3` or existing `StaticMesh` component); rejects unauthenticated
+/// foreign digests with `edit_reject::AUTH`.
+pub(super) fn check_static_mesh_uri_provenance(
+    led: &LiveEditLedger,
+    field_id: u32,
+    prop: &PropValue,
+) -> std::result::Result<(), u32> {
+    if field_id != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+        return Ok(());
+    }
+    let PropValue::Bytes(raw) = prop else {
+        return Err(edit_reject::PAYLOAD);
+    };
+    let Ok(uri) = core::str::from_utf8(raw) else {
+        return Err(edit_reject::PAYLOAD);
+    };
+    match alchemy_protocol::parse_asset_uri(uri) {
+        Ok(alchemy_protocol::AssetUriRef::Empty) => Ok(()),
+        Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) => {
+            if alchemy_shared_sim::scene_contains_blob_blake3(led.store(), blake3_hex) {
+                Ok(())
+            } else {
+                Err(edit_reject::AUTH)
+            }
+        }
+        Err(_) => Err(edit_reject::PAYLOAD),
+    }
+}
+
+/// Prevent ownership laundering via legacy node `SetField(component_id=0, field_id=BLAKE3)` (s-814).
+///
+/// Rejects writing any non-empty 64-hex `BLAKE3` not already present in the live room `SceneStore`,
+/// closing the bypass where an attacker could inject an unauthorized hash via `NODE_PROP_BLAKE3`
+/// (single `SetField` or earlier op in the same `Batch`) before referencing it in `StaticMesh`.
+pub(super) fn check_legacy_blake3_provenance(
+    led: &LiveEditLedger,
+    field_id: u32,
+    prop: &PropValue,
+) -> std::result::Result<(), u32> {
+    if field_id != alchemy_protocol::edit_field_id::BLAKE3 {
+        return Ok(());
+    }
+    let PropValue::Bytes(raw) = prop else {
+        return Err(edit_reject::PAYLOAD);
+    };
+    let Ok(hex) = core::str::from_utf8(raw) else {
+        return Err(edit_reject::PAYLOAD);
+    };
+    if alchemy_shared_sim::scene_contains_blob_blake3(led.store(), hex) {
+        Ok(())
+    } else {
+        Err(edit_reject::AUTH)
+    }
 }
 
 /// Inspector world-position SetField batch (x00f2 / x00f4). SoftLease once; Epoch hash at queue.
@@ -769,9 +830,22 @@ pub(super) fn apply_set_component_field(
         Ok(ok) => ok,
         Err(reason) => return Ok((Some(reject_commit(proposal, reason, tip)), None)),
     };
+    if let Err(reason) = check_static_mesh_uri_provenance(&led, f.field_id, &prop) {
+        return Ok((Some(reject_commit(proposal, reason, tip)), None));
+    }
     if led.soft_lease_allows(owner, actor_id).is_err() {
         return Ok((Some(reject_soft_lease(proposal, tip, &led, owner)), None));
     }
+    let canonical_asset_uri_bytes =
+        if f.field_id == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+            if let PropValue::Bytes(ref b) = prop {
+                Some(b.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     let outcome = led.apply_set_component_field(f.component_id, f.field_id, prop);
     if !outcome.is_success() {
         return Ok((
@@ -781,6 +855,15 @@ pub(super) fn apply_set_component_field(
     }
     let _ = led.try_acquire_soft_lease(owner, actor_id);
     let mut commit = accept_commit(proposal, 0);
+    if let Some(bytes) = canonical_asset_uri_bytes {
+        for op in &mut commit.ops {
+            if let Some(alchemy_protocol::edit_op::Op::SetField(ref mut sf)) = op.op {
+                if sf.component_id == f.component_id && sf.field_id == f.field_id {
+                    sf.value = bytes.clone();
+                }
+            }
+        }
+    }
     commit.lease_holder_actor_id = actor_id;
     let commit = led.bump_tip_sign_and_log(commit);
     Ok((Some(commit), None))

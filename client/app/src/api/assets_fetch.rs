@@ -148,6 +148,98 @@ fn debug_fixture_or_placeholder(kind: &str, err: &anyhow::Error) -> AuthMeshLoad
     }
 }
 
+/// Extract the ASCII hostname from an `http://` or `https://` base URL (fail-closed).
+///
+/// Rejects embedded credentials (`@`), non-HTTP(S) schemes, malformed ports, trailing garbage
+/// after bracketed IPv6 literals, and empty hostnames so an unexpected `assets_url` format can
+/// never accidentally match an external `alch://` authority.
+fn extract_http_url_host(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")?;
+    let scheme = &url[..scheme_end];
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let rest = &url[scheme_end + 3..];
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        let host = &bracketed[..end];
+        let after = &bracketed[end + 1..];
+        let port_ok = after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        return (!host.is_empty() && port_ok).then_some(host);
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => {
+            if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(host)
+        }
+        None => Some(authority),
+    }
+}
+
+/// Fail-closed authority gate for `alch://` Asset URIs (s-814).
+///
+/// - `None` (relative `alch:///blob/<blake3>`) is always allowed and resolves against the
+///   connected `assets_url`.
+/// - `Some(authority)` is allowed **only** when it matches the connected `assets_url` host
+///   case-insensitively (no implicit cross-origin HTTP GET, preventing Bearer leakage and
+///   IP-grabber probes to attacker-controlled domains).
+pub(crate) fn asset_uri_authority_allowed(authority: Option<&str>, assets_url: &str) -> bool {
+    match authority {
+        None => true,
+        Some(auth) => extract_http_url_host(assets_url)
+            .is_some_and(|connected_host| auth.eq_ignore_ascii_case(connected_host)),
+    }
+}
+
+/// Authenticated `StaticMesh` `alch://` URI download with fail-closed authority gate (s-814).
+///
+/// Never performs an HTTP request when the URI is invalid or targets an authority other than
+/// the connected `assets_url` host (returns a distinct placeholder without fixture fallback).
+pub(crate) fn load_auth_mesh_for_asset_uri(
+    assets_url: &str,
+    uri: &str,
+    auth_token: &str,
+    place_read: Option<&str>,
+) -> AuthMeshLoad {
+    match alchemy_protocol::parse_asset_uri(uri) {
+        Ok(alchemy_protocol::AssetUriRef::Blob {
+            authority,
+            blake3_hex,
+        }) => {
+            if !asset_uri_authority_allowed(authority, assets_url) {
+                let status = format!(
+                    "Asset URI authority `{}` is not permitted — placeholder",
+                    authority.unwrap_or_default()
+                );
+                log::warn!("{status} (connected assets_url={assets_url})");
+                return AuthMeshLoad::Placeholder {
+                    mesh: placeholder_error_mesh(),
+                    status,
+                };
+            }
+            let hex = blake3_hex.to_ascii_lowercase();
+            load_auth_mesh(assets_url, &hex, auth_token, place_read)
+        }
+        Ok(alchemy_protocol::AssetUriRef::Empty) => AuthMeshLoad::Placeholder {
+            mesh: placeholder_error_mesh(),
+            status: "StaticMesh Asset URI is empty — placeholder".to_string(),
+        },
+        Err(err) => AuthMeshLoad::Placeholder {
+            mesh: placeholder_error_mesh(),
+            status: format!("Invalid Asset URI ({err}) — placeholder"),
+        },
+    }
+}
+
 /// Authenticated Manifest mesh download (x003c / x007d remount).
 pub(crate) fn load_auth_mesh(
     assets_url: &str,
@@ -251,5 +343,70 @@ mod tests {
             out,
             AuthMeshLoad::Ready(_) | AuthMeshLoad::Placeholder { .. }
         ));
+    }
+
+    #[test]
+    fn asset_uri_authority_gate_allows_relative_and_connected_host_only() {
+        assert!(asset_uri_authority_allowed(
+            None,
+            "https://assets.example.com"
+        ));
+        assert!(asset_uri_authority_allowed(None, "http://127.0.0.1:4002/"));
+        assert!(asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "https://assets.example.com:8443/prefix"
+        ));
+        assert!(asset_uri_authority_allowed(
+            Some("ASSETS.EXAMPLE.COM"),
+            "https://assets.example.com"
+        ));
+        // Unknown external domain must be rejected (no Bearer leak / IP grabber).
+        assert!(!asset_uri_authority_allowed(
+            Some("evil.example.org"),
+            "https://assets.example.com"
+        ));
+        assert!(!asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "http://127.0.0.1:4002"
+        ));
+        // Malformed / userinfo / bad port / trailing-garbage IPv6 assets_url fails closed.
+        assert!(!asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "https://user@assets.example.com"
+        ));
+        assert!(!asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "ftp://assets.example.com"
+        ));
+        assert!(!asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "https://assets.example.com:notaport"
+        ));
+        assert!(asset_uri_authority_allowed(
+            Some("assets.example.com"),
+            "HTTPS://assets.example.com:443/"
+        ));
+        assert_eq!(extract_http_url_host("http://[::1]foo"), None);
+        assert_eq!(extract_http_url_host("http://[::1]:4002"), Some("::1"));
+    }
+
+    #[test]
+    fn load_auth_mesh_for_asset_uri_rejects_external_authority_without_http() {
+        let uri = "alch://evil.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
+        let out = load_auth_mesh_for_asset_uri(
+            "https://assets.example.com",
+            uri,
+            "secret-bearer-token",
+            None,
+        );
+        match out {
+            AuthMeshLoad::Placeholder { status, .. } => {
+                assert!(
+                    status.contains("not permitted"),
+                    "unexpected status: {status}"
+                );
+            }
+            AuthMeshLoad::Ready(_) => panic!("external authority must fail closed"),
+        }
     }
 }

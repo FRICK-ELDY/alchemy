@@ -352,7 +352,13 @@ pub fn is_procedural_quad_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere + World UI + s-787 RigidBody + s-812 QuadMesh).
+/// True when `field_id` is a `StaticMesh` component property (band `1900..=1999` · s-814).
+#[inline]
+pub fn is_static_mesh_field_id(field_id: u32) -> bool {
+    matches!(field_id, edit_field_id::STATIC_MESH_ASSET_URI)
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -375,6 +381,7 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_ui_field_id(field_id)
         || is_rigid_body_field_id(field_id)
         || is_procedural_quad_field_id(field_id)
+        || is_static_mesh_field_id(field_id)
 }
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
@@ -669,14 +676,23 @@ mod tests {
             assert!(is_procedural_quad_field_id(id));
         }
 
+        // StaticMesh component band (`k=19` → `1900..=1999`; s-814).
+        let static_mesh_fields = [(19u16, edit_field_id::STATIC_MESH_ASSET_URI)];
+        for (kind_disc, id) in static_mesh_fields {
+            assert!(!edit_field_id::is_legacy_frozen(id));
+            assert!(edit_field_id::is_in_component_band(kind_disc, id));
+            assert!(known_field_id(id), "expected known_field_id({id})");
+            assert!(is_static_mesh_field_id(id));
+        }
+
         // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-        // component band (900..=1899).
+        // component band (900..=1999).
         assert!(!known_field_id(0));
-        for id in 1..=2000 {
+        for id in 1..=2100 {
             if known_field_id(id) {
                 assert!(
                     edit_field_id::is_legacy_frozen(id)
-                        || (9u16..=18u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                        || (9u16..=19u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                     "known_field_id({id}) outside frozen 1..=99 and registered component bands"
                 );
             }

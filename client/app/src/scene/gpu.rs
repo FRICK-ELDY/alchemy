@@ -806,6 +806,7 @@ impl SceneGpu {
     /// never locks `shared.world` or allocates per-eye `Vec`s (S23).
     fn refresh_draw_pose_cache(&mut self) {
         self.draw_cache.mesh_poses.clear();
+        self.draw_cache.static_mesh_poses.clear();
         self.draw_cache.box_poses.clear();
         self.draw_cache.remote_poses.clear();
 
@@ -829,7 +830,11 @@ impl SceneGpu {
             }
 
             for (&id, &pose) in &w.entities {
-                if let Some(shape) = box_defs.draw_shape(id) {
+                if let Some(blake3) = box_defs.static_meshes.get(&id) {
+                    self.draw_cache
+                        .static_mesh_poses
+                        .push((id, Arc::clone(blake3), pose));
+                } else if let Some(shape) = box_defs.draw_shape(id) {
                     self.draw_cache.box_poses.push((id, pose, shape));
                 }
                 if is_user_root_entity(id)
@@ -968,14 +973,16 @@ impl SceneGpu {
         // fixed 16-slot cap and zero `shared.world.lock()` inside `draw_world` (S23).
         self.draw_uniforms.begin_pass();
         self.draw_cache.mesh_draws.clear();
+        self.draw_cache.static_mesh_draws.clear();
         self.draw_cache.pbs_box_draws.clear();
         self.draw_cache.toon_box_draws.clear();
         self.draw_cache.remote_draws.clear();
 
+        self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
+        let pass_gen = self.mesh_lod_state.pass_gen;
+
         if !self.empty_shell {
             let mesh_tilt = glam::Quat::from_rotation_x(0.25);
-            self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
-            let pass_gen = self.mesh_lod_state.pass_gen;
 
             for (pose_idx, &(id, ref blake3, wire)) in self.draw_cache.mesh_poses.iter().enumerate()
             {
@@ -1042,10 +1049,77 @@ impl SceneGpu {
                     presence_mode,
                 });
             }
-            self.mesh_lod_state
-                .entries
-                .retain(|_, (_, gen)| *gen == pass_gen);
         }
+
+        // s-814: Component-authored `StaticMesh` + `MeshRenderer` + `Material` draws.
+        // Kept outside `if !self.empty_shell` (like `box_poses`; `leave_room_local` clears
+        // `box_defs`) so StaticMesh-only rooms still render loading placeholders before the
+        // first GLB download finishes. Uses exact entity Transform (no legacy coin tilt or
+        // auto-scale) and white uniform base when a GLB baseColorTexture is bound.
+        for (pose_idx, &(id, ref blake3, wire)) in
+            self.draw_cache.static_mesh_poses.iter().enumerate()
+        {
+            let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
+            if !display.is_draw_safe() {
+                continue;
+            }
+            let gpu_mesh = (!self.empty_shell)
+                .then(|| self.world_meshes.get(blake3.as_ref()))
+                .flatten()
+                .filter(|m| m.index_count > 0);
+            let dist_m = Vec3::new(display.x, display.y, display.z).distance(camera_pos);
+            let entry = self.mesh_lod_state.entries.entry(id).or_default();
+            let lod = crate::asset_decode_budget::select_mesh_lod(dist_m, entry.0);
+            *entry = (lod, pass_gen);
+            let use_proxy_box =
+                gpu_mesh.is_none() || lod == crate::asset_decode_budget::MeshLodLevel::ProxyBox;
+            let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+            let has_base_color_tex = gpu_mesh.is_some_and(|m| m.base_color_bg.is_some());
+            // Toon binds `toon_default_bg` (white 1x1) rather than `gpu_mesh.base_color_bg`,
+            // so preserve `wire.color()` for Toon materials even when the GLB has a texture.
+            let mut color = if !use_proxy_box && !entity_is_toon && has_base_color_tex {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                wire.color()
+            };
+            let highlighted =
+                highlight_entity.is_some_and(|h| self.shared.grab_highlight_matches_drawn(h, id));
+            if highlighted {
+                color = [
+                    (color[0] * 0.35 + 0.65).min(1.0),
+                    (color[1] * 0.35 + 0.65).min(1.0),
+                    (color[2] * 0.35 + 0.65).min(1.0),
+                    1.0,
+                ];
+            }
+            let presence_mode = presence_outline_mode(self.coedit_presence_buf.get(&id).copied());
+            let mesh_uniforms = self
+                .draw_uniforms_for(
+                    view_proj,
+                    camera_pos,
+                    id,
+                    display,
+                    pred_override,
+                    Vec3::ONE,
+                    glam::Quat::IDENTITY,
+                    color,
+                )
+                .with_presence_outline(presence_mode);
+            let Some(uniform_offset) = self.draw_uniforms.push(&mesh_uniforms) else {
+                break;
+            };
+            self.draw_cache.static_mesh_draws.push(PreparedMeshDraw {
+                pose_idx,
+                uniform_offset,
+                entity_is_toon,
+                mat_offset,
+                use_proxy_box,
+                presence_mode,
+            });
+        }
+        self.mesh_lod_state
+            .entries
+            .retain(|_, (_, gen)| *gen == pass_gen);
 
         let identity_rot = glam::Quat::IDENTITY;
         for &(id, wire, shape) in &self.draw_cache.box_poses {
@@ -1241,6 +1315,59 @@ impl SceneGpu {
                         pass.set_pipeline(&self.toon_outline_pipeline);
                         pass.draw_indexed(0..draw_index_count, 0, 0..1);
                     }
+                }
+            }
+
+            // s-814: Render resolved `StaticMesh` draws outside `if !self.empty_shell` so
+            // loading placeholder boxes remain visible while GLB downloads are in flight.
+            for draw in &self.draw_cache.static_mesh_draws {
+                let (_, ref blake3, _) = self.draw_cache.static_mesh_poses[draw.pose_idx];
+                let gpu_mesh = (!self.empty_shell && !draw.use_proxy_box)
+                    .then(|| self.world_meshes.get(blake3.as_ref()))
+                    .flatten()
+                    .filter(|m| m.index_count > 0);
+                let use_box = gpu_mesh.is_none();
+                pass.set_pipeline(if draw.entity_is_toon {
+                    &self.toon_pipeline
+                } else {
+                    &self.pipeline
+                });
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                pass.set_bind_group(
+                    1,
+                    if draw.entity_is_toon {
+                        &self.toon_default_bg
+                    } else if let Some(gm) = gpu_mesh {
+                        gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
+                    } else {
+                        &self.default_white_bg
+                    },
+                    &[draw.mat_offset],
+                );
+                let draw_index_count = if use_box {
+                    pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        self.box_index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    self.box_index_count
+                } else if let Some(gm) = gpu_mesh {
+                    pass.set_vertex_buffer(0, gm.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    gm.index_count
+                } else {
+                    continue;
+                };
+                pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                if draw.entity_is_toon || draw.presence_mode > 0.5 {
+                    let outline_offset = if draw.entity_is_toon {
+                        draw.mat_offset
+                    } else {
+                        0
+                    };
+                    pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
+                    pass.set_pipeline(&self.toon_outline_pipeline);
+                    pass.draw_indexed(0..draw_index_count, 0, 0..1);
                 }
             }
 
@@ -1734,9 +1861,11 @@ struct PreparedMeshDraw {
 #[derive(Default)]
 struct DrawFrameCache {
     mesh_poses: Vec<(u32, String, EntityPose)>,
+    static_mesh_poses: Vec<(u32, Arc<str>, EntityPose)>,
     box_poses: Vec<(u32, EntityPose, ProceduralDrawShape)>,
     remote_poses: Vec<(u32, EntityPose)>,
     mesh_draws: Vec<PreparedMeshDraw>,
+    static_mesh_draws: Vec<PreparedMeshDraw>,
     pbs_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
     toon_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
     remote_draws: Vec<u32>,

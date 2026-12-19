@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "max_bytes": 256,
+  "valid": [
+    {
+      "name": "empty_unset",
+      "input": "",
+      "canonical": "",
+      "kind": "empty",
+      "authority": null,
+      "blake3": null
+    },
+    {
+      "name": "relative_blob_lowercase",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "canonical": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "kind": "blob",
+      "authority": null,
+      "blake3": "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "relative_blob_uppercase_hex_normalized",
+      "input": "alch:///blob/FA24848FA7B971718CE6E8DC9BD2D211808FD64E4DDF555FEB66D4F82EE1E72A",
+      "canonical": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "kind": "blob",
+      "authority": null,
+      "blake3": "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "federated_blob_domain",
+      "input": "alch://assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "canonical": "alch://assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "kind": "blob",
+      "authority": "assets.example.org",
+      "blake3": "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "federated_blob_uppercase_authority_and_hex_normalized",
+      "input": "alch://Assets-01.Example.ORG/blob/0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "canonical": "alch://assets-01.example.org/blob/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "kind": "blob",
+      "authority": "assets-01.example.org",
+      "blake3": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "max_256_bytes_and_63_char_dns_labels_valid",
+      "input": "alch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccc.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "canonical": "alch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccc.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a",
+      "kind": "blob",
+      "authority": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccc.org",
+      "blake3": "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "raw_hex_without_scheme",
+      "input": "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "https_scheme_forbidden",
+      "input": "https://assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "uppercase_scheme_rejected",
+      "input": "ALCH:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "missing_third_slash",
+      "input": "alch://blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "reserved_vcs_not_yet_accepted_as_blob_uri",
+      "input": "alch://assets.example.org/vcs/repo-1@main"
+    },
+    {
+      "name": "short_blake3_hex",
+      "input": "alch:///blob/fa24848fa7b97171"
+    },
+    {
+      "name": "long_blake3_hex",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72aa"
+    },
+    {
+      "name": "non_hex_blake3",
+      "input": "alch:///blob/zzzz848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "trailing_slash",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a/"
+    },
+    {
+      "name": "query_forbidden",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a?v=1"
+    },
+    {
+      "name": "fragment_forbidden",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a#sub"
+    },
+    {
+      "name": "authority_localhost",
+      "input": "alch://localhost/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_sub_localhost",
+      "input": "alch://assets.localhost/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_dot_local",
+      "input": "alch://mybox.local/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_dot_internal",
+      "input": "alch://assets.internal/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_dot_lan",
+      "input": "alch://nas.lan/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_dot_arpa",
+      "input": "alch://1.0.0.127.in-addr.arpa/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_ipv4_loopback",
+      "input": "alch://127.0.0.1/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_ipv4_private",
+      "input": "alch://192.168.1.10/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_ipv6_loopback",
+      "input": "alch://[::1]/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_port_forbidden",
+      "input": "alch://assets.example.org:4004/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_userinfo_forbidden",
+      "input": "alch://user@assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_trailing_dot_forbidden",
+      "input": "alch://assets.example.org./blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_leading_hyphen_forbidden",
+      "input": "alch://-assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_single_label_forbidden",
+      "input": "alch://intranet/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "whitespace_forbidden",
+      "input": " alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "control_char_forbidden",
+      "input": "alch:///blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a\n"
+    },
+    {
+      "name": "percent_encoding_forbidden",
+      "input": "alch://assets%2eexample.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "exceeds_256_bytes_257_rejected",
+      "input": "alch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccc.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "dns_label_64_chars_rejected",
+      "input": "alch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_trailing_hyphen_forbidden",
+      "input": "alch://assets-.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_leading_dot_forbidden",
+      "input": "alch://.assets.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_consecutive_dots_forbidden",
+      "input": "alch://assets..example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_one_char_tld_forbidden",
+      "input": "alch://assets.example.a/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "authority_numeric_tld_forbidden",
+      "input": "alch://assets.example.123/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "backslash_forbidden",
+      "input": "alch://assets.example.org\\blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "non_ascii_authority_forbidden",
+      "input": "alch://ä.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "mixed_case_reserved_local_tld_forbidden",
+      "input": "alch://Assets.LOCAL/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    },
+    {
+      "name": "mixed_case_reserved_localhost_tld_forbidden",
+      "input": "alch://Foo.LOCALHOST/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 
 mod materials;
 mod procedural_meshes;
+mod static_meshes;
 
 pub use materials::{MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
 pub use procedural_meshes::{
@@ -13,3 +14,4 @@ pub use procedural_meshes::{
     SPHERE_MESH_COMPONENT_SPEC, SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
     SPHERE_MESH_SEGMENT_COUNTS, SPHERE_MESH_SEGMENT_PRESET_LABELS,
 };
+pub use static_meshes::{STATIC_MESH_COMPONENT_SPEC, STATIC_MESH_FIELD_SPECS};

@@ -941,13 +941,23 @@ pub fn subtree_prefab_from_edit_spawn_prefab(
         let mut props = Vec::with_capacity(c.props.len());
         let mut prop_keys = HashSet::with_capacity(c.props.len());
         for p in &c.props {
-            let (k, v) = prop_value_from_spawn_proto(p)?;
+            let (k, mut v) = prop_value_from_spawn_proto(p)?;
             if !prop_keys.insert(k) {
                 return None;
             }
             if let Some(spec) = comp_spec.field(k) {
                 if !(spec.validate)(&v) {
                     return None;
+                }
+                // s-814: canonicalize AssetUri props (lowercase authority + 64-hex) so SpawnPrefab
+                // matches SetField normalization identically.
+                if matches!(spec.kind, super::components::FieldValueKind::AssetUri) {
+                    if let PropValue::Bytes(raw) = &v {
+                        let canonical = alchemy_protocol::decode_asset_uri(raw)?;
+                        v = PropValue::Bytes(canonical.into_bytes());
+                    } else {
+                        return None;
+                    }
                 }
             } else if !matches!(v, PropValue::EntityRef(_) | PropValue::ComponentRef(_)) {
                 return None;

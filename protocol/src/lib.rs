@@ -68,6 +68,7 @@
 
 pub use prost::Message;
 
+pub mod asset_uri;
 pub mod audio_wire;
 pub mod control_plane;
 pub mod decode_limits;
@@ -91,6 +92,13 @@ pub mod wt_control;
 pub mod wt_lease;
 pub mod wt_ticket;
 
+pub use asset_uri::{
+    asset_uri_blob_blake3_bytes, decode_asset_uri, decode_blake3_hex_32, encode_asset_uri,
+    encode_blake3_hex_32, format_relative_blob_uri, is_valid_asset_uri,
+    is_valid_public_dns_authority, normalize_asset_uri, parse_asset_uri, AssetUriError,
+    AssetUriRef, ASSET_URI_SCHEME_PREFIX, MAX_ASSET_URI_BYTES,
+};
+
 pub use edit_field::{
     blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
     decode_f32, decode_f32x3, decode_f64, decode_flags, decode_node_name, decode_quat_f64,
@@ -100,10 +108,11 @@ pub use edit_field::{
     hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_logic_field_id,
     is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
     is_procedural_quad_field_id, is_procedural_sphere_field_id, is_rigid_body_field_id,
-    is_rot_field_id, is_scale_field_id, is_transform_field_id, is_ui_field_id, is_valid_node_name,
-    is_valid_ui_text, known_field_id, pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS,
-    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
-    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    is_rot_field_id, is_scale_field_id, is_static_mesh_field_id, is_transform_field_id,
+    is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id, pos_field_axis,
+    scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS,
+    MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH,
+    UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -383,6 +392,10 @@ pub mod edit_field_id {
     /// QuadMesh full depth along local Z in meters (`f32` LE, finite `> 0`; default `1.0` · s-812).
     pub const QUAD_MESH_DEPTH: u32 = 1801;
 
+    // --- StaticMesh (ComponentKind = 19 → band 1900..=1999; s-814) ---
+    /// StaticMesh federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-814).
+    pub const STATIC_MESH_ASSET_URI: u32 = 1900;
+
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
         assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
@@ -459,6 +472,10 @@ pub mod edit_field_id {
         ));
         assert!(matches!(component_field_id(18, 0), Some(QUAD_MESH_WIDTH)));
         assert!(matches!(component_field_id(18, 1), Some(QUAD_MESH_DEPTH)));
+        assert!(matches!(
+            component_field_id(19, 0),
+            Some(STATIC_MESH_ASSET_URI)
+        ));
     };
 }
 

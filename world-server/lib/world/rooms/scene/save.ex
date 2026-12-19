@@ -246,6 +246,11 @@ defmodule World.Rooms.Scene.Save do
            SavePatches.apply_save_duplicates(after_spawns, duplicates, merged_entries ++ spawns),
          {:ok, patched_entries} <-
            SavePatches.apply_save_patches(after_duplicates, parents, fields),
+         # s-814: prevent ownership laundering via arbitrary blake3s in Save `fields` patches or
+         # `StaticMesh` components (must exist in pre-save room or this Save's ticketed `spawns`).
+         allowed_blake3s = allowed_room_blake3s(merged, spawns),
+         :ok <- verify_fields_blake3_provenance(fields, allowed_blake3s),
+         :ok <- verify_static_mesh_provenance(components, allowed_blake3s),
          next_scene =
            merged
            |> Map.put("entries", patched_entries)
@@ -255,6 +260,48 @@ defmodule World.Rooms.Scene.Save do
          {:ok, fresh} <- fetch_room(room_id, :save_overlay_to_canonical) do
       Storage.compose_room_scene(fresh)
     end
+  end
+
+  defp verify_fields_blake3_provenance(fields, allowed) when is_list(fields) do
+    requested =
+      Enum.flat_map(fields, fn
+        %{blake3: b} when is_binary(b) and b != "" -> [String.downcase(b)]
+        %{"blake3" => b} when is_binary(b) and b != "" -> [String.downcase(b)]
+        _ -> []
+      end)
+
+    if Enum.all?(requested, &MapSet.member?(allowed, &1)), do: :ok, else: {:error, :invalid_entry}
+  end
+
+  defp verify_fields_blake3_provenance(_, _allowed), do: :ok
+
+  defp verify_static_mesh_provenance(nil, _allowed), do: :ok
+
+  defp verify_static_mesh_provenance(components, allowed) when is_list(components) do
+    requested = World.AssetUri.static_mesh_blake3s_from_components(components)
+
+    if requested == [] do
+      :ok
+    else
+      if Enum.all?(requested, &MapSet.member?(allowed, &1)) do
+        :ok
+      else
+        {:error, :invalid_entry}
+      end
+    end
+  end
+
+  defp allowed_room_blake3s(merged, spawns) do
+    existing = World.PlaceHashes.from_scene(merged)
+
+    spawn_hashes =
+      Enum.flat_map(spawns, fn
+        %{"blake3" => b} when is_binary(b) -> [String.downcase(b)]
+        %{blake3: b} when is_binary(b) -> [String.downcase(b)]
+        _ -> []
+      end)
+
+    MapSet.new(existing ++ spawn_hashes)
   end
 
   defp maybe_put_components(scene, nil), do: scene

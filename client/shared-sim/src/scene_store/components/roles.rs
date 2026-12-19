@@ -130,7 +130,7 @@ fn all_finite_positive_3(v: [f32; 3]) -> bool {
         && v[2] > 0.0
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772 / s-812).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772 / s-812 / s-814).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MeshAssetView {
     /// Axis-aligned procedural box (`BoxMesh`).
@@ -142,6 +142,8 @@ pub enum MeshAssetView {
     Sphere { radius: f32, segments: u32 },
     /// Procedural XZ plane quad (`QuadMesh`; full `width` along X and `depth` along Z).
     Quad { width: f32, depth: f32 },
+    /// Content-addressed static mesh (`StaticMesh`; 32-byte BLAKE3 digest decoded from `alch://` URI).
+    Static { blake3: [u8; 32] },
 }
 
 impl MeshAssetView {
@@ -161,6 +163,7 @@ impl MeshAssetView {
             Self::Quad { width, depth } => {
                 width.is_finite() && width > 0.0 && depth.is_finite() && depth > 0.0
             }
+            Self::Static { .. } => true,
         }
     }
 
@@ -171,6 +174,7 @@ impl MeshAssetView {
             Self::Box { half_extents, .. } => half_extents,
             Self::Sphere { radius, .. } => [radius, radius, radius],
             Self::Quad { width, depth } => [width * 0.5, 0.0, depth * 0.5],
+            Self::Static { .. } => [0.5, 0.5, 0.5],
         }
     }
 
@@ -187,11 +191,11 @@ impl MeshAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/quads, `radius` for spheres).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/quads/static meshes, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
-            Self::Box { .. } | Self::Quad { .. } => 0.0,
+            Self::Box { .. } | Self::Quad { .. } | Self::Static { .. } => 0.0,
             Self::Sphere { radius, .. } => radius,
         }
     }
