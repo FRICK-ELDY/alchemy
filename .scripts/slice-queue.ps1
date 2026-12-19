@@ -29,6 +29,7 @@
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .scripts\slice-queue.ps1 -Mode ready
+  # 候補が出たら .scripts\wt.ps1 new <id> で並列用 worktree を作成できる
 #>
 param(
     [ValidateSet('list', 'ready', 'stats')]
