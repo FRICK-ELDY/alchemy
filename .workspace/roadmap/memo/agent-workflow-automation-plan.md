@@ -52,7 +52,7 @@
 - [x] **入力源の外向き化（第 1 弾: Issue Form）**: `.github/ISSUE_TEMPLATE/` に `bug_report.yml`（不具合報告）と `ux_feedback.yml`（体験フィードバック）を追加し、空白 Issue を禁止（`blank_issues_enabled: false`）。自動付与ラベルは `feedback` / `needs-triage` のみ。`agent-ready` は人間がトリアージ後に付与する（外部本文をそのままエージェントへ渡さない）
   - [ ] 第 2 弾（保留）: Discord Webhook によるフィードバック中継
   - [ ] 基準の切り替え: `agent-ready` の積み基準を「内部リファクタ」から「初見ユーザーが詰まった箇所・体験指標」へ移行する（テスター運用が回ってから判断）
-- [ ] **人間の日次ルーチン固定**:
-  - **朝（15 分）**: `needs-human` 確認、High Risk PR 承認、当日の `agent-ready` 投入（3〜5 本）
-  - **日中**: 実装は工場に任せ、外部発信・テスター対応・体験設計に集中
-  - **夜（15 分）**: マージ済み成果物を実機（Windows Client / VR / Web Guest）で触り、体験上の課題を次 Issue 化
+- [x] **人間の日次ルーチン固定**:
+  - **朝（15 分）**: `needs-human` と `needs-triage` の確認、High Risk PR の承認、当日の `agent-ready` 付与（3〜5 本）
+  - **日中**: 実装は工場に任せ、外部発信やテスター対応
+  - **夜（15 分）**: 成果物を実機（Windows / Linux / VR / Web Guest）で触り、課題を Issue 化
