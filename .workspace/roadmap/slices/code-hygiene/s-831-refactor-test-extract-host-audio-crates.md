@@ -1,7 +1,7 @@
 ---
 id: s-831
 slug: refactor-test-extract-host-audio-crates
-status: planned
+status: done
 area: [host, audio, voice]
 depends_on: []
 ---
