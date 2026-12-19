@@ -46,5 +46,19 @@ fn main() -> ExitCode {
         "YAW45_QW: f64 = f64::from_bits(0x{:x});",
         center.qw.to_bits()
     );
+    if let Some(light) = manifest.entries.iter().find(|e| e.entity_id == 20) {
+        println!(
+            "LIGHT_QX: f64 = f64::from_bits(0x{:x});",
+            light.qx.to_bits()
+        );
+        println!(
+            "LIGHT_QZ: f64 = f64::from_bits(0x{:x});",
+            light.qz.to_bits()
+        );
+        println!(
+            "LIGHT_QW: f64 = f64::from_bits(0x{:x});",
+            light.qw.to_bits()
+        );
+    }
     ExitCode::SUCCESS
 }

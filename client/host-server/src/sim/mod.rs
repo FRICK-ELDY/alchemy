@@ -380,11 +380,13 @@ pub fn demo_entries_for_test() -> Vec<SceneEntry> {
     alchemy_shared_sim::demo::demo_scene_entries()
 }
 
-/// Legacy Manifest box fixture (`half_extent = 0.25`, `flags = GRABBABLE` on 10..=18) for
-/// compatibility tests that specifically exercise pre-s-808 component-less Manifest boxes (s-773).
+/// Legacy Manifest box fixture (`half_extent = 0.25`, `flags = GRABBABLE` on 10..=18, without
+/// s-810 Light entity 20) for compatibility tests that specifically exercise pre-s-808
+/// component-less Manifest boxes (s-773).
 #[cfg(test)]
 pub fn legacy_demo_entries_for_test() -> Vec<SceneEntry> {
     let mut entries = demo_entries_for_test();
+    entries.retain(|e| e.entity_id != alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID);
     for e in &mut entries {
         if (10..=19).contains(&e.entity_id) {
             e.half_extent = alchemy_shared_sim::DEFAULT_BOX_HALF_EXTENT;

@@ -1,4 +1,4 @@
-//! Default room scene mirror of Elixir `World.DemoScene` (x0030 / x0079 / s-773 / s-808).
+//! Default room scene mirror of Elixir `World.DemoScene` (x0030 / x0079 / s-773 / s-808 / s-810).
 //!
 //! Guarantees:
 //! - [`demo_scene_entries`] mirrors `World.DemoScene.build()["entries"]` bit-for-bit so the
@@ -6,6 +6,9 @@
 //! - The 10 demo boxes (`entity_id = 10..=19`) carry `half_extent = 0.0, flags = 0` on
 //!   `SceneEntry`; shape, material, collider, grab, and AVBD rigid-body dynamics are authored
 //!   via first-class components mirrored by [`seed_demo_scene_components`].
+//! - Entity `20` ([`DEMO_LIGHT_ENTITY_ID`]) is a transform-only node carrying the primary
+//!   Directional `Light` component (`component_id = 2001`), whose world rotation drives
+//!   `FrameLights` sun direction.
 //!
 //! Non-guarantees:
 //! - Runtime edits after room create, or migration of previously persisted rooms.
@@ -29,6 +32,9 @@ pub const DEMO_MESH_ENTITY_ID: u32 = 1;
 /// First grabbable box entity id; boxes are `DEMO_BOX_ENTITY_BASE + 0..8` → 10..=18.
 pub const DEMO_BOX_ENTITY_BASE: u32 = 10;
 
+/// Primary Directional Light entity id in DemoScene (s-810).
+pub const DEMO_LIGHT_ENTITY_ID: u32 = 20;
+
 /// Coin blake3 hex used by DemoScene (assets fixture).
 pub const DEMO_COIN_BLAKE3: &str =
     "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
@@ -40,6 +46,12 @@ pub const DEMO_COIN_BLAKE3: &str =
 /// (`mix run world-server/scripts/regen_demo_scene_vector.exs`).
 const YAW45_QY: f64 = f64::from_bits(0x3fd8_7de2_a6ae_a963);
 const YAW45_QW: f64 = f64::from_bits(0x3fed_906b_cf32_8d47);
+
+/// Default Directional Light rotation (xyzw): rotates `+Y` onto `normalize(0.45, 0.85, 0.35)`,
+/// matching `WorldLightsUniform::default().dir_direction` (s-810).
+const LIGHT_QX: f64 = f64::from_bits(0x3fc6_e088_68a4_0425);
+const LIGHT_QZ: f64 = f64::from_bits(0xbfcd_69d3_f440_979d);
+const LIGHT_QW: f64 = f64::from_bits(0x3fee_9d30_6b8c_5c5c);
 
 /// Rust mirror of `World.DemoScene.build()["entries"]` (x0027 / x002c / x004d / x0079).
 ///
@@ -187,20 +199,51 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         e
     };
 
+    // Primary Directional Light entity (s-810): rotation controls FrameLights dir_direction.
+    let light = {
+        let mut e = SceneEntry {
+            entity_id: DEMO_LIGHT_ENTITY_ID,
+            blake3: String::new(),
+            x: 0.0,
+            y: 6.0,
+            z: 0.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 1.0,
+            g: 0.98,
+            b: 0.94,
+            a: 1.0,
+            qx: LIGHT_QX,
+            qy: 0.0,
+            qz: LIGHT_QZ,
+            qw: LIGHT_QW,
+            sx: ENTITY_SCALE_ONE[0],
+            sy: ENTITY_SCALE_ONE[1],
+            sz: ENTITY_SCALE_ONE[2],
+            parent_entity_id: 0,
+        };
+        normalize_scene_entry_trs(&mut e);
+        e
+    };
+
     std::iter::once(coin)
         .chain(roots)
         .chain(boxes)
         .chain(std::iter::once(static_box))
+        .chain(std::iter::once(light))
         .collect()
 }
 
-/// Seed the 10 procedural demo box components into `store` (mirror of `World.DemoScene` · s-808).
+/// Seed the 10 procedural demo box components and the primary Directional Light component
+/// into `store` (mirror of `World.DemoScene` · s-808 / s-810).
 ///
 /// Guarantees:
 /// - Attaches `ObjectRoot`, `BoxMesh`, `Material`, `MeshRenderer` (explicit refs), and `BoxCollider`
 ///   to live box entities `10..=19` using deterministic `component_id = entity_id * 100 + slot`.
 /// - Additionally attaches `Grabbable` and `RigidBody` (`Dynamic`, `mass = 1.0`) to the 3x3 grid
 ///   (`10..=18`); entity `19` remains a static procedural box.
+/// - Attaches Directional `Light` (`component_id = 2001`, `LIGHT_KIND = 1`, default sun color)
+///   to live [`DEMO_LIGHT_ENTITY_ID`] (`20`).
 /// - Skips any entity id that is not currently live in `store`.
 ///
 /// Non-guarantees:
@@ -315,6 +358,32 @@ pub fn seed_demo_scene_components(store: &mut SceneStore) {
             let _ = store.apply(op);
         }
     }
+
+    if store.is_live(DEMO_LIGHT_ENTITY_ID) {
+        let light_cid = u64::from(DEMO_LIGHT_ENTITY_ID) * 100 + 1;
+        for op in [
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: light_cid,
+                owner: DEMO_LIGHT_ENTITY_ID,
+                kind: ComponentKind::Light,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: light_cid,
+                prop_key: edit_field_id::LIGHT_KIND,
+                value: PropValue::U32(1),
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: light_cid,
+                prop_key: edit_field_id::LIGHT_COLOR_RGBA,
+                value: PropValue::F32x4([1.0, 0.98, 0.94, 1.15]),
+            },
+        ] {
+            let _ = store.apply(op);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -366,5 +435,21 @@ mod tests {
                 assert!(entity_rigid_body_view(&store, eid).is_none());
             }
         }
+
+        let light = store
+            .component(u64::from(super::DEMO_LIGHT_ENTITY_ID) * 100 + 1)
+            .expect("default room must attach a Light component to DEMO_LIGHT_ENTITY_ID");
+        assert_eq!(light.owner, super::DEMO_LIGHT_ENTITY_ID);
+        assert_eq!(light.kind, crate::scene_store::ComponentKind::Light);
+        assert_eq!(
+            light.property(alchemy_protocol::edit_field_id::LIGHT_KIND),
+            Some(&crate::scene_store::PropValue::U32(1))
+        );
+        assert_eq!(
+            light.property(alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA),
+            Some(&crate::scene_store::PropValue::F32x4([
+                1.0, 0.98, 0.94, 1.15
+            ]))
+        );
     }
 }

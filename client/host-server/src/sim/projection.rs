@@ -28,10 +28,12 @@ impl PhysicsWorld {
         !self.empty_nodes.is_empty()
     }
 
-    /// True when some Empty still needs Collider→Cuboid / body-root promote polling (s-728 / s-735 / s-788).
+    /// True when some Empty still needs Collider→Cuboid / body-root promote polling (s-728 / s-735 / s-788 / s-810).
     ///
-    /// Empties under an **already projected** `RigidBody` or `ObjectRoot` are idle (transform-only /
-    /// asset slots) and must **not** keep `sync_procedural_box_projection` on every tick.
+    /// Transform-only Empties without a collider (e.g. Directional `Light` entity 20) and Empties
+    /// under an **already projected** `RigidBody` or `ObjectRoot` are idle and must **not** keep
+    /// `sync_procedural_box_projection` running on every tick; later `AttachComponent` edits still
+    /// wake projection via `component_projection_rev`.
     pub fn has_pending_procedural_box_empties(
         &self,
         store: &alchemy_shared_sim::SceneStore,
@@ -48,8 +50,14 @@ impl PhysicsWorld {
                 // Enclosing RigidBody / ObjectRoot scope exists but Cuboid not projected yet — keep polling.
                 return true;
             }
-            // Phase1 (no enclosing RigidBody / ObjectRoot): any Empty may still receive Attach → promote.
-            return true;
+            // Standalone Empty without enclosing RigidBody / ObjectRoot: only poll when a valid
+            // collider is attached and awaiting Cuboid promotion (matches Pass 2 gate · s-810).
+            if alchemy_shared_sim::entity_collider_asset_view(store, eid).is_some_and(|view| {
+                let half = view.uniform_half_extent();
+                half.is_finite() && half > 0.0
+            }) {
+                return true;
+            }
         }
         false
     }
