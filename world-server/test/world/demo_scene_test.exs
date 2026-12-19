@@ -7,7 +7,7 @@ defmodule World.DemoSceneTest do
     scene = DemoScene.build()
     assert scene["revision"] == 1
     assert scene["locomotion"]["mode"] == "noclip"
-    assert length(scene["entries"]) == 1 + 4 + 9 + 1
+    assert length(scene["entries"]) == 1 + 4 + 9 + 1 + 1
 
     coin = Enum.find(scene["entries"], &(&1["entity_id"] == 1))
     assert is_binary(coin["blake3"])
@@ -17,14 +17,36 @@ defmodule World.DemoSceneTest do
     assert length(boxes) == 10
     assert Enum.all?(boxes, fn e -> e["half_extent"] == 0.0 and e["flags"] == 0 end)
 
+    light = Enum.find(scene["entries"], &(&1["entity_id"] == 20))
+    assert light["blake3"] == ""
+    assert light["half_extent"] == 0.0
+    assert light["flags"] == 0
+    assert_in_delta light["qx"], 0.1787271986904965, 1.0e-9
+    assert_in_delta light["qy"], 0.0, 1.0e-9
+    assert_in_delta light["qz"], -0.22979211260206692, 1.0e-9
+    assert_in_delta light["qw"], 0.9566881275703838, 1.0e-9
+
     components = scene["components"]
     assert is_list(components)
 
-    # 9 boxes * 7 components (ObjectRoot, BoxMesh, Material, MeshRenderer, BoxCollider, Grabbable, RigidBody)
-    # + 1 static box * 5 components = 68 components.
-    assert length(components) == 9 * 7 + 5
+    # 9 boxes * 7 components + 1 static box * 5 components + 1 directional light * 1 component = 69 components.
+    assert length(components) == 9 * 7 + 5 + 1
 
     by_owner = Enum.group_by(components, & &1["owner_entity_id"])
+
+    [light_comp] = by_owner[20]
+    assert light_comp["component_id"] == 2001
+    assert light_comp["kind"] == 2
+    assert light_comp["enabled"] == true
+    light_props = Map.new(light_comp["props"], &{&1["prop_key"], &1["value_hex"]})
+    assert light_props[20] == Base.encode16(<<1::little-unsigned-32>>, case: :lower)
+
+    assert light_props[21] ==
+             Base.encode16(
+               <<1.0::little-float-32, 0.98::little-float-32, 0.94::little-float-32,
+                 1.15::little-float-32>>,
+               case: :lower
+             )
 
     for eid <- 10..19 do
       kinds = by_owner[eid] |> Enum.map(& &1["kind"]) |> Enum.sort()

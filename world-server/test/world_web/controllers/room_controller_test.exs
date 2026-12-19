@@ -1335,7 +1335,7 @@ defmodule WorldWeb.RoomControllerTest do
     assert canon == 1
     assert overlay >= 0
     assert is_list(body["entries"])
-    assert length(body["entries"]) == 15
+    assert length(body["entries"]) == 16
     assert body["locomotion"]["mode"] == "noclip"
   end
 

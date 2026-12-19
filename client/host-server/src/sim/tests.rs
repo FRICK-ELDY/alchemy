@@ -635,7 +635,10 @@ fn s728_attach_patches_before_spawn_then_resync_promotes() {
     // Live race: patches apply while entity_rows missing → discarded.
     let _ = world.apply_sim_patches(&patches);
     world.sync_procedural_box_projection(&store);
-    assert!(!world.has_empty_nodes(), "physics not spawned yet");
+    assert!(
+        !world.empty_node_entity_ids().contains(&eid),
+        "physics not spawned yet"
+    );
     assert!(!world.boxes.entity_ids.contains(&eid));
 
     world
@@ -5282,7 +5285,11 @@ fn s808_default_room_procedural_boxes_drive_3x3_with_avbd_and_keep_box_19_static
     world.sync_procedural_box_projection(&store);
 
     assert_eq!(world.boxes.len(), 10);
-    assert!(world.empty_node_entity_ids().is_empty());
+    // Entity 20 (Directional Light · s-810) remains a transform-only empty node.
+    assert_eq!(
+        world.empty_node_entity_ids(),
+        vec![alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID]
+    );
 
     // All 10 boxes are component-projected procedural boxes with half_extent = 0.25.
     for eid in 10u32..=19 {
@@ -5368,4 +5375,45 @@ fn s808_default_room_procedural_boxes_drive_3x3_with_avbd_and_keep_box_19_static
     assert_eq!(recovered.grab_entity_id(0), Some(14));
     let r14_rec = recovered.entity_row(14).unwrap().row_id;
     assert!(recovered.rigid_body_rows.contains(&r14_rec));
+}
+
+/// s-810: Default room's Directional Light entity (`entity_id = 20`) remains an idle
+/// transform-only empty node (does not keep `has_pending_procedural_box_empties` polling)
+/// and reflects live `ROT_QUAT` edits into `empty_pose_for(20)`.
+#[test]
+fn s810_default_room_light_entity_tracks_rot_quat_live_edit_and_stays_idle_empty() {
+    let entries = demo_entries_for_test();
+    let store = demo_store_for_entries(&entries);
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    world.sync_procedural_box_projection(&store);
+
+    let light_id = alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID;
+    assert_eq!(world.empty_node_entity_ids(), vec![light_id]);
+    assert!(
+        !world.has_pending_procedural_box_empties(&store),
+        "idle Light empty node must not trigger per-tick O(scene) projection polling"
+    );
+
+    let rot_z90 = [
+        0.0f64,
+        0.0,
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ];
+    let val = alchemy_protocol::encode_quat_f64(rot_z90);
+    world
+        .queue_live_set_field(
+            light_id,
+            alchemy_protocol::edit_field_id::ROT_QUAT,
+            &val,
+            &[],
+        )
+        .expect("queue ROT_QUAT edit on Light entity");
+    world.step_dt(1.0 / 60.0).expect("step_dt");
+
+    let (_pos, rot) = world
+        .empty_pose_for(light_id)
+        .expect("Light entity pose present after ROT_QUAT edit");
+    assert!((rot[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+    assert!((rot[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
 }

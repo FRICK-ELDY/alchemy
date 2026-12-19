@@ -527,4 +527,92 @@ mod tests {
         assert!((packer.world().dir_color_intensity[3] - 3.25).abs() < 1e-5);
         assert_eq!(frame.scene.mutation_rev(), rev_before);
     }
+
+    #[test]
+    fn s810_default_room_light_entity_matches_default_sun_and_tracks_rotation() {
+        use crate::sync::epoch_view::build_display_frame_with_alpha;
+        use alchemy_shared_sim::demo::{
+            demo_scene_entries, seed_demo_scene_components, DEMO_LIGHT_ENTITY_ID,
+        };
+        use alchemy_shared_sim::{EpochFaces, EpochSheet, SceneStore, WorldTransformf64};
+        use std::sync::Arc;
+
+        let entries = demo_scene_entries();
+        let mut store = SceneStore::new();
+        for e in &entries {
+            let parent = (e.parent_entity_id != 0).then_some(e.parent_entity_id);
+            assert!(store.seed_node(e.entity_id, parent));
+        }
+        seed_demo_scene_components(&mut store);
+        let store = Arc::new(store);
+
+        let light_entry = entries
+            .iter()
+            .find(|e| e.entity_id == DEMO_LIGHT_ENTITY_ID)
+            .expect("DemoScene must contain DEMO_LIGHT_ENTITY_ID");
+
+        let make_frame = |rot: [f32; 4]| {
+            let mut sheet = EpochSheet::with_capacity(DEMO_LIGHT_ENTITY_ID as usize + 1);
+            sheet.ensure_len_append(DEMO_LIGHT_ENTITY_ID as usize + 1);
+            sheet
+                .write_fixed_slot(
+                    DEMO_LIGHT_ENTITY_ID,
+                    alchemy_shared_sim::ReadinessMask(
+                        alchemy_shared_sim::ReadinessMask::ALLOCATED
+                            | alchemy_shared_sim::ReadinessMask::TRANSFORM,
+                    ),
+                    WorldTransformf64 {
+                        position: [light_entry.x, light_entry.y, light_entry.z],
+                        rotation: rot,
+                        scale: [1.0, 1.0, 1.0],
+                        ..Default::default()
+                    },
+                    alchemy_shared_sim::ColliderShape::default(),
+                )
+                .expect("write light slot");
+            sheet.set_active(DEMO_LIGHT_ENTITY_ID, true);
+            sheet.owner_scope[DEMO_LIGHT_ENTITY_ID as usize] = DEMO_LIGHT_ENTITY_ID;
+            let sheet = Arc::new(sheet);
+            let faces = Arc::new(EpochFaces {
+                prev: Arc::clone(&sheet),
+                curr: sheet,
+                published_at_ns: 0,
+            });
+            let display = build_display_frame_with_alpha(faces, 1.0);
+            crate::spatial_lens::FrameViewPair::new(Some(display), Arc::clone(&store))
+        };
+
+        // 1) Initial DemoScene rotation matches WorldLightsUniform::default().dir_direction & color.
+        let init_rot = [
+            light_entry.qx as f32,
+            light_entry.qy as f32,
+            light_entry.qz as f32,
+            light_entry.qw as f32,
+        ];
+        let mut packer = FrameLightsPacker::new_default();
+        packer.pack_from_frame(&make_frame(init_rot));
+        let default_world = WorldLightsUniform::default();
+        for i in 0..3 {
+            assert!(
+                (packer.world().dir_direction[i] - default_world.dir_direction[i]).abs() < 1e-5,
+                "initial light dir[{i}] mismatch: got={} expected={}",
+                packer.world().dir_direction[i],
+                default_world.dir_direction[i]
+            );
+        }
+        for i in 0..4 {
+            assert!(
+                (packer.world().dir_color_intensity[i] - default_world.dir_color_intensity[i])
+                    .abs()
+                    < 1e-5
+            );
+        }
+
+        // 2) Rotating entity 20 by 90° around Z rotates +Y to -X.
+        let rot_z90 = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        packer.pack_from_frame(&make_frame(rot_z90.to_array()));
+        assert!((packer.world().dir_direction[0] - (-1.0)).abs() < 1e-5);
+        assert!(packer.world().dir_direction[1].abs() < 1e-5);
+        assert!(packer.world().dir_direction[2].abs() < 1e-5);
+    }
 }

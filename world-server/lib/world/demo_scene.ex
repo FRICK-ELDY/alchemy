@@ -3,7 +3,7 @@ defmodule World.DemoScene do
   Default room scene definition (x0027 / P4 minimal + x002c initial TRS / x004d).
 
   Guarantees: SSoT for demo entries + procedural box components (`components`, s-808) +
-  locomotion assigned at room create;
+  Directional Light entity (`entity_id = 20`, s-810) + locomotion assigned at room create;
   `@user_roots` length is the room Presence capacity (contiguous user_root
   entity ids from `World.Protocol.user_root_entity_first/0`; spawn pose and
   tint are paired per entry).
@@ -24,6 +24,7 @@ defmodule World.DemoScene do
 
   # ComponentKind discriminants (mirror of `alchemy_shared_sim::ComponentKind`).
   @kind_material 1
+  @kind_light 2
   @kind_object_root 4
   @kind_grabbable 5
   @kind_box_mesh 6
@@ -32,6 +33,8 @@ defmodule World.DemoScene do
   @kind_rigid_body 17
 
   # FieldIds (mirror of `alchemy_protocol::edit_field_id`).
+  @field_light_kind 20
+  @field_light_color_rgba 21
   @field_box_mesh_size 61
   @field_mesh_renderer_mesh 63
   @field_mesh_renderer_material 64
@@ -44,6 +47,12 @@ defmodule World.DemoScene do
   # (Jason decimal ≠ Rust literal by 1 ULP; regenerate via scripts/regen_demo_scene_vector.exs).
   @yaw45_qy 0.3826834323650898
   @yaw45_qw 0.9238795325112867
+
+  # Default Directional Light rotation (xyzw): rotates +Y onto normalize(0.45, 0.85, 0.35),
+  # matching `WorldLightsUniform::default().dir_direction` (s-810).
+  @light_qx 0.1787271986904965
+  @light_qz -0.22979211260206692
+  @light_qw 0.9566881275703838
 
   @box_palette [
     {0.90, 0.35, 0.30},
@@ -74,8 +83,10 @@ defmodule World.DemoScene do
         "mode" => "noclip",
         "move_speed" => 4.0
       },
-      "entries" => coin_entry() ++ user_root_entries() ++ box_entries() ++ static_box_entry(),
-      "components" => box_components()
+      "entries" =>
+        coin_entry() ++
+          user_root_entries() ++ box_entries() ++ static_box_entry() ++ light_entry(),
+      "components" => box_components() ++ light_components()
     }
   end
 
@@ -201,6 +212,32 @@ defmodule World.DemoScene do
     ]
   end
 
+  # Primary Directional Light entity (s-810): entity rotation controls `FrameLights` dir_direction.
+  defp light_entry do
+    [
+      %{
+        "entity_id" => 20,
+        "blake3" => "",
+        "x" => 0.0,
+        "y" => 6.0,
+        "z" => 0.0,
+        "half_extent" => 0.0,
+        "flags" => 0,
+        "r" => 1.0,
+        "g" => 0.98,
+        "b" => 0.94,
+        "a" => 1.0,
+        "qx" => @light_qx,
+        "qy" => 0.0,
+        "qz" => @light_qz,
+        "qw" => @light_qw,
+        "sx" => 1.0,
+        "sy" => 1.0,
+        "sz" => 1.0
+      }
+    ]
+  end
+
   # Procedural box components for entities 10..19 (s-808):
   # - All 10 boxes: ObjectRoot, BoxMesh, Material (PBS Metallic), MeshRenderer (explicit refs), BoxCollider.
   # - 3x3 grid (10..18): additionally Grabbable + RigidBody (Dynamic, mass 1.0) for AVBD physics.
@@ -251,6 +288,16 @@ defmodule World.DemoScene do
     end)
   end
 
+  # Primary Directional Light component on entity 20 (s-810).
+  defp light_components do
+    [
+      component_record(2001, 20, @kind_light, [
+        prop_record(@field_light_kind, encode_u32_hex(1)),
+        prop_record(@field_light_color_rgba, encode_f32x4_hex(1.0, 0.98, 0.94, 1.15))
+      ])
+    ]
+  end
+
   defp component_record(cid, owner, kind, props) do
     %{
       "component_id" => cid,
@@ -272,6 +319,13 @@ defmodule World.DemoScene do
   defp encode_f32x3_hex(x, y, z) do
     Base.encode16(
       <<x::little-float-32, y::little-float-32, z::little-float-32>>,
+      case: :lower
+    )
+  end
+
+  defp encode_f32x4_hex(r, g, b, a) do
+    Base.encode16(
+      <<r::little-float-32, g::little-float-32, b::little-float-32, a::little-float-32>>,
       case: :lower
     )
   end
