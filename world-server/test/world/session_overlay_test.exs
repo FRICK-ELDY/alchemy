@@ -706,7 +706,7 @@ defmodule World.SessionOverlayTest do
 
     box_src =
       Enum.find(composed0["entries"], fn e ->
-        (e["blake3"] || "") == "" and (e["half_extent"] || 0.0) > 0.0
+        e["entity_id"] == 10 and (e["blake3"] || "") == ""
       end)
 
     mesh_src =
@@ -782,7 +782,7 @@ defmodule World.SessionOverlayTest do
 
     box_src =
       Enum.find(composed0["entries"], fn e ->
-        (e["blake3"] || "") == "" and (e["half_extent"] || 0.0) > 0.0
+        e["entity_id"] == 10 and (e["blake3"] || "") == ""
       end)
 
     mesh_src =

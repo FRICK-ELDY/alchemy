@@ -221,6 +221,7 @@ impl PhysicsWorld {
         let mut scales: HashMap<u32, [f32; 3]> = HashMap::new();
         let mut boxes = CuboidBoxes::empty();
         let mut meshes: Vec<u32> = Vec::new();
+        let mut empty_nodes: HashSet<u32> = HashSet::new();
         let mut user_root_spawns = [(0.0_f32, 1.6_f32, 6.0_f32); USER_ROOT_SLOTS_MAX];
         let mut user_root_quats = [[0.0_f32, 0.0, 0.0, 1.0]; USER_ROOT_SLOTS_MAX];
         let mut roots_seen = [false; USER_ROOT_SLOTS_MAX];
@@ -254,9 +255,12 @@ impl PhysicsWorld {
                             entry.entity_id
                         );
                     }
-                    if meshes.contains(&entry.entity_id) {
+                    if entry.entity_id == 0
+                        || meshes.contains(&entry.entity_id)
+                        || entity_rows.contains_key(&entry.entity_id)
+                    {
                         log::warn!(
-                            "duplicate mesh entity_id {}; skipping collider",
+                            "duplicate/zero mesh entity_id {}; skipping collider",
                             entry.entity_id
                         );
                         continue;
@@ -274,6 +278,13 @@ impl PhysicsWorld {
                     meshes.push(entry.entity_id);
                 }
                 EntityKind::Box => {
+                    if entry.entity_id == 0 || entity_rows.contains_key(&entry.entity_id) {
+                        log::warn!(
+                            "duplicate/zero box entity_id {}; skipping collider",
+                            entry.entity_id
+                        );
+                        continue;
+                    }
                     let he = entry.half_extent;
                     let can_grab = alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(
                         entry.flags,
@@ -301,7 +312,23 @@ impl PhysicsWorld {
                     boxes.grabbable.push(can_grab);
                     boxes.half_extents.push(he);
                 }
-                EntityKind::Ignored => {}
+                EntityKind::Ignored => {
+                    // Component-authored / empty transform nodes (no legacy `blake3` or
+                    // `half_extent`; e.g. DemoScene procedural boxes in s-808 or saved
+                    // component entities) allocate a transform-only row so
+                    // `sync_procedural_box_projection` can promote them on boot.
+                    if entry.entity_id != 0 && !entity_rows.contains_key(&entry.entity_id) {
+                        let handle = world.curr.alloc_row();
+                        let xf = xf_at(pos, rot, scale, 0.0);
+                        let _ = world.curr.set_transform(handle.row_id, xf);
+                        world.curr.colliders[handle.row_id as usize] = ColliderShape::default();
+                        world.curr.readiness[handle.row_id as usize] =
+                            ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                        world.curr.owner_scope[handle.row_id as usize] = entry.entity_id;
+                        entity_rows.insert(entry.entity_id, handle);
+                        empty_nodes.insert(entry.entity_id);
+                    }
+                }
             }
         }
 
@@ -386,7 +413,7 @@ impl PhysicsWorld {
             snapshots,
             entity_rows,
             meshes,
-            empty_nodes: HashSet::new(),
+            empty_nodes,
             component_projected_boxes: HashSet::new(),
             component_authored_entities: HashSet::new(),
             trashed_backups: HashMap::new(),

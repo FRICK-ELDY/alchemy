@@ -2,24 +2,44 @@ defmodule World.DemoScene do
   @moduledoc """
   Default room scene definition (x0027 / P4 minimal + x002c initial TRS / x004d).
 
-  Guarantees: SSoT for demo entries + locomotion assigned at room create;
+  Guarantees: SSoT for demo entries + procedural box components (`components`, s-808) +
+  locomotion assigned at room create;
   `@user_roots` length is the room Presence capacity (contiguous user_root
   entity ids from `World.Protocol.user_root_entity_first/0`; spawn pose and
   tint are paired per entry).
   Non-guarantees: UGC editing; shared-sim; EntityKind taxonomy; collider scale;
   runtime resize of slots after host boot.
 
-  Rust mirror: `alchemy_shared_sim::demo::demo_scene_entries`. Drift is caught by
-  the shared ManifestSeal blake3 vector (`World.DemoSceneVector` / x0079).
+  Rust mirror: `alchemy_shared_sim::demo::demo_scene_entries` (`entries` drift is
+  caught by the shared ManifestSeal blake3 vector `World.DemoSceneVector` / x0079)
+  and `alchemy_shared_sim::demo::seed_demo_scene_components` (`components` are not
+  hashed in ManifestSeal; keep both definitions in lockstep manually / via unit tests).
   Band constants live in `World.Protocol` (not here).
   """
 
   @coin_blake3 "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a"
-  @flag_grabbable 1
   @box_half 0.25
   @box_spacing 0.8
   @box_center_z 3.5
-  # 45° yaw (xyzw) for center grabbable box — exercises Manifest→Rapier rotation.
+
+  # ComponentKind discriminants (mirror of `alchemy_shared_sim::ComponentKind`).
+  @kind_material 1
+  @kind_object_root 4
+  @kind_grabbable 5
+  @kind_box_mesh 6
+  @kind_mesh_renderer 7
+  @kind_box_collider 8
+  @kind_rigid_body 17
+
+  # FieldIds (mirror of `alchemy_protocol::edit_field_id`).
+  @field_box_mesh_size 61
+  @field_mesh_renderer_mesh 63
+  @field_mesh_renderer_material 64
+  @field_box_collider_size 65
+  @field_rigid_body_motion_type 1700
+  @field_rigid_body_mass 1701
+
+  # 45° yaw (xyzw) for center grabbable box — exercises Manifest→AVBD rotation.
   # Rust mirror: `alchemy_shared_sim::demo` uses post-normalize `f64::from_bits`
   # (Jason decimal ≠ Rust literal by 1 ULP; regenerate via scripts/regen_demo_scene_vector.exs).
   @yaw45_qy 0.3826834323650898
@@ -54,7 +74,8 @@ defmodule World.DemoScene do
         "mode" => "noclip",
         "move_speed" => 4.0
       },
-      "entries" => coin_entry() ++ user_root_entries() ++ box_entries() ++ static_box_entry()
+      "entries" => coin_entry() ++ user_root_entries() ++ box_entries() ++ static_box_entry(),
+      "components" => box_components()
     }
   end
 
@@ -146,8 +167,8 @@ defmodule World.DemoScene do
           "x" => x,
           "y" => @box_half,
           "z" => z,
-          "half_extent" => @box_half,
-          "flags" => @flag_grabbable,
+          "half_extent" => 0.0,
+          "flags" => 0,
           "r" => r,
           "g" => g,
           "b" => b,
@@ -158,7 +179,7 @@ defmodule World.DemoScene do
     end)
   end
 
-  # Static (non-physics / non-grabbable) box for Inspector POS + Undo/Redo verification.
+  # Static (non-physics / non-grabbable) procedural box for Inspector POS + Undo/Redo verification.
   defp static_box_entry do
     [
       Map.merge(
@@ -168,7 +189,7 @@ defmodule World.DemoScene do
           "x" => 1.8,
           "y" => @box_half,
           "z" => @box_center_z,
-          "half_extent" => @box_half,
+          "half_extent" => 0.0,
           "flags" => 0,
           "r" => 0.85,
           "g" => 0.85,
@@ -178,5 +199,80 @@ defmodule World.DemoScene do
         identity_trs()
       )
     ]
+  end
+
+  # Procedural box components for entities 10..19 (s-808):
+  # - All 10 boxes: ObjectRoot, BoxMesh, Material (PBS Metallic), MeshRenderer (explicit refs), BoxCollider.
+  # - 3x3 grid (10..18): additionally Grabbable + RigidBody (Dynamic, mass 1.0) for AVBD physics.
+  # - Static box (19): no Grabbable / RigidBody.
+  defp box_components do
+    size_hex = encode_f32x3_hex(@box_half, @box_half, @box_half)
+    dynamic_hex = encode_u32_hex(0)
+    mass_hex = encode_f32_hex(1.0)
+
+    Enum.flat_map(10..19, fn eid ->
+      base = eid * 100
+      object_root_cid = base + 1
+      box_mesh_cid = base + 2
+      material_cid = base + 3
+      mesh_renderer_cid = base + 4
+      box_collider_cid = base + 5
+
+      common = [
+        component_record(object_root_cid, eid, @kind_object_root, []),
+        component_record(box_mesh_cid, eid, @kind_box_mesh, [
+          prop_record(@field_box_mesh_size, size_hex)
+        ]),
+        component_record(material_cid, eid, @kind_material, []),
+        component_record(mesh_renderer_cid, eid, @kind_mesh_renderer, [
+          prop_record(@field_mesh_renderer_mesh, encode_u64_hex(box_mesh_cid)),
+          prop_record(@field_mesh_renderer_material, encode_u64_hex(material_cid))
+        ]),
+        component_record(box_collider_cid, eid, @kind_box_collider, [
+          prop_record(@field_box_collider_size, size_hex)
+        ])
+      ]
+
+      if eid <= 18 do
+        grabbable_cid = base + 6
+        rigid_body_cid = base + 7
+
+        common ++
+          [
+            component_record(grabbable_cid, eid, @kind_grabbable, []),
+            component_record(rigid_body_cid, eid, @kind_rigid_body, [
+              prop_record(@field_rigid_body_motion_type, dynamic_hex),
+              prop_record(@field_rigid_body_mass, mass_hex)
+            ])
+          ]
+      else
+        common
+      end
+    end)
+  end
+
+  defp component_record(cid, owner, kind, props) do
+    %{
+      "component_id" => cid,
+      "owner_entity_id" => owner,
+      "kind" => kind,
+      "enabled" => true,
+      "props" => props
+    }
+  end
+
+  defp prop_record(key, value_hex) do
+    %{"prop_key" => key, "value_hex" => value_hex}
+  end
+
+  defp encode_u32_hex(v), do: Base.encode16(<<v::little-unsigned-32>>, case: :lower)
+  defp encode_u64_hex(v), do: Base.encode16(<<v::little-unsigned-64>>, case: :lower)
+  defp encode_f32_hex(v), do: Base.encode16(<<v::little-float-32>>, case: :lower)
+
+  defp encode_f32x3_hex(x, y, z) do
+    Base.encode16(
+      <<x::little-float-32, y::little-float-32, z::little-float-32>>,
+      case: :lower
+    )
   end
 end

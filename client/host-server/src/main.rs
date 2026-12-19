@@ -1502,13 +1502,21 @@ fn main() -> Result<()> {
             cold_manifest: true,
             ..
         } => {
-            let physics = PhysicsWorld::from_entries_with_backend(
+            let mut physics = PhysicsWorld::from_entries_with_backend(
                 &room_scene.entries,
                 loco_mode,
                 move_speed,
                 sim_backend,
             )
             .map_err(anyhow::Error::msg)?;
+            // Project canonical seeded components (e.g. procedural boxes / RigidBody in DemoScene · s-808)
+            // immediately at cold boot so tick 0 already has CuboidBoxes and RigidSolver bodies.
+            {
+                let led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                physics.sync_procedural_box_projection(led.store());
+            }
             (physics, 0u64, None)
         }
         sim_state::BootDecision::Start {
@@ -1576,15 +1584,21 @@ fn main() -> Result<()> {
                 (state, None)
             };
             let resume = state_for_physics.sim_tick;
-            let physics = PhysicsWorld::from_sim_state_with_backend(
-                &room_scene.entries,
-                loco_mode,
-                move_speed,
-                sim_backend,
-                &state_for_physics,
-                import,
-            )
-            .map_err(anyhow::Error::msg)?;
+            let physics = {
+                let led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                PhysicsWorld::from_sim_state_with_backend_and_fallback_store(
+                    &room_scene.entries,
+                    loco_mode,
+                    move_speed,
+                    sim_backend,
+                    &state_for_physics,
+                    import,
+                    Some(led.store()),
+                )
+                .map_err(anyhow::Error::msg)?
+            };
             (physics, resume, restored_dual_ast)
         }
         sim_state::BootDecision::Start { .. } => {
