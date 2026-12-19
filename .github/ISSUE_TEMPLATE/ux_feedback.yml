@@ -1,0 +1,42 @@
+name: 体験フィードバック
+description: 迷った・違和感があった・こうなると嬉しい、などの体験上の気づきを共有します
+title: "[体験] "
+labels: ["feedback", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        操作に迷った箇所や「もっとこうだと良い」という気づきを歓迎します。
+        内容は人間が確認し、必要に応じて改善項目として扱います。
+        **秘密情報（トークン・パスワード・個人情報）は貼らないでください。**
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 環境
+      options:
+        - Windows Client
+        - VR
+        - Web Guest
+        - その他
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: どの場面で迷いましたか？
+      description: 画面・操作・タイミングを具体的に書いてください
+    validations:
+      required: true
+  - type: textarea
+    id: feeling
+    attributes:
+      label: 何が起きて、どう感じましたか？
+      description: 例「ボタンが見つからず数分止まった」「操作の結果が分からなかった」
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: こうなると良い、という案（任意）
+    validations:
+      required: false

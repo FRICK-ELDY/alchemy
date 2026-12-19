@@ -49,7 +49,9 @@
 - [x] **頻出指摘の CI 機械化＆レビュー学習ログ**:
   - `.scripts/check-pr-hygiene.sh` を追加し、`ci-gate.yml` の `pr_hygiene` ジョブとして常時実行（PR 本文 `architecture/` 欄チェック、スライス frontmatter 検証、ライセンス境界検証、ソースファイル肥大化ガード。`PROTOCOL_PIN` 異版互換は既存の `protocol-ci.yml` `render-frame-pin-compat` で運用中）
   - `.cursor/rules/review-lessons.mdc` を新設し、`implementation.mdc` と `code-review.mdc` から参照（CI へ機械化できた項目は卒業させる運用）
-- [ ] **入力源の外向き化**: 外部テスターからのフィードバック導線を作り、`agent-ready` に積む基準を「内部リファクタ」から「初見ユーザーが触って詰まった箇所・体験指標」へ切り替える
+- [x] **入力源の外向き化（第 1 弾: Issue Form）**: `.github/ISSUE_TEMPLATE/` に `bug_report.yml`（不具合報告）と `ux_feedback.yml`（体験フィードバック）を追加し、空白 Issue を禁止（`blank_issues_enabled: false`）。自動付与ラベルは `feedback` / `needs-triage` のみ。`agent-ready` は人間がトリアージ後に付与する（外部本文をそのままエージェントへ渡さない）
+  - [ ] 第 2 弾（保留）: Discord Webhook によるフィードバック中継
+  - [ ] 基準の切り替え: `agent-ready` の積み基準を「内部リファクタ」から「初見ユーザーが詰まった箇所・体験指標」へ移行する（テスター運用が回ってから判断）
 - [ ] **人間の日次ルーチン固定**:
   - **朝（15 分）**: `needs-human` 確認、High Risk PR 承認、当日の `agent-ready` 投入（3〜5 本）
   - **日中**: 実装は工場に任せ、外部発信・テスター対応・体験設計に集中
