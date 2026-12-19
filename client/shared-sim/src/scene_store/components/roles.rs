@@ -130,7 +130,7 @@ fn all_finite_positive_3(v: [f32; 3]) -> bool {
         && v[2] > 0.0
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772 / s-812).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MeshAssetView {
     /// Axis-aligned procedural box (`BoxMesh`).
@@ -140,6 +140,8 @@ pub enum MeshAssetView {
     },
     /// Procedural UV sphere (`SphereMesh`; `segments` is the canonical longitude count).
     Sphere { radius: f32, segments: u32 },
+    /// Procedural XZ plane quad (`QuadMesh`; full `width` along X and `depth` along Z).
+    Quad { width: f32, depth: f32 },
 }
 
 impl MeshAssetView {
@@ -156,6 +158,9 @@ impl MeshAssetView {
                     && radius > 0.0
                     && sphere_preset_index_for_segments(segments).is_some()
             }
+            Self::Quad { width, depth } => {
+                width.is_finite() && width > 0.0 && depth.is_finite() && depth > 0.0
+            }
         }
     }
 
@@ -165,6 +170,7 @@ impl MeshAssetView {
         match self {
             Self::Box { half_extents, .. } => half_extents,
             Self::Sphere { radius, .. } => [radius, radius, radius],
+            Self::Quad { width, depth } => [width * 0.5, 0.0, depth * 0.5],
         }
     }
 
@@ -181,11 +187,11 @@ impl MeshAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes, `radius` for spheres).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/quads, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
-            Self::Box { .. } => 0.0,
+            Self::Box { .. } | Self::Quad { .. } => 0.0,
             Self::Sphere { radius, .. } => radius,
         }
     }

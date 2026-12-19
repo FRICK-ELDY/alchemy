@@ -2098,4 +2098,34 @@ mod refresh_aead_tests {
         assert!(grab_highlight_matches_drawn_in_store(&store, body, render));
         assert!(!grab_highlight_matches_drawn_in_store(&store, root, render));
     }
+
+    #[test]
+    fn s812_default_room_floor_projects_procedural_quad_draw_shape() {
+        use super::{project_render_defs_from_scene_store, BoxDefs, ProceduralDrawShape};
+        use alchemy_shared_sim::demo::{
+            demo_scene_entries, seed_demo_scene_components, DEMO_FLOOR_ENTITY_ID, DEMO_FLOOR_SPAN_M,
+        };
+        use alchemy_shared_sim::SceneStore;
+
+        let entries = demo_scene_entries();
+        let mut store = SceneStore::new();
+        for e in &entries {
+            let parent = (e.parent_entity_id != 0).then_some(e.parent_entity_id);
+            assert!(store.seed_node(e.entity_id, parent));
+        }
+        seed_demo_scene_components(&mut store);
+
+        let mut defs = BoxDefs::default();
+        let mut meshes = Vec::new();
+        project_render_defs_from_scene_store(&store, &mut defs, &mut meshes);
+
+        assert_eq!(
+            defs.draw_shape(DEMO_FLOOR_ENTITY_ID),
+            Some(ProceduralDrawShape::Quad {
+                width: DEMO_FLOOR_SPAN_M,
+                depth: DEMO_FLOOR_SPAN_M,
+            })
+        );
+        assert!(!defs.grabbable.contains(&DEMO_FLOOR_ENTITY_ID));
+    }
 }

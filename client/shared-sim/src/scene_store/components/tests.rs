@@ -27,6 +27,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::UiText,
         ComponentKind::UiButton,
         ComponentKind::RigidBody,
+        ComponentKind::QuadMesh,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -58,7 +59,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(18), None);
+    assert_eq!(ComponentKind::from_u16(19), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -163,6 +164,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::Material, "PBS Metallic"),
             (ComponentKind::BoxMesh, "BoxMesh"),
             (ComponentKind::SphereMesh, "SphereMesh"),
+            (ComponentKind::QuadMesh, "QuadMesh"),
         ]
     );
     assert_eq!(
@@ -486,6 +488,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::UiText, ComponentRole::Ui),
         (ComponentKind::UiButton, ComponentRole::Ui),
         (ComponentKind::RigidBody, ComponentRole::PhysicsBody),
+        (ComponentKind::QuadMesh, ComponentRole::Mesh),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -658,6 +661,31 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
         assert!(!bad_sm.is_valid());
         assert_eq!(bad_sm.uniform_half_extent(), 0.0);
     }
+
+    // s-812: QuadMesh MeshAssetView bounds & fail-closed validation.
+    let quad_mesh = MeshAssetView::Quad {
+        width: 40.0,
+        depth: 10.0,
+    };
+    assert!(quad_mesh.is_valid());
+    assert_eq!(quad_mesh.bounding_half_extents(), [20.0, 0.0, 5.0]);
+    assert!((quad_mesh.uniform_half_extent() - 20.0).abs() < 1e-6);
+    assert_eq!(quad_mesh.corner_radius(), 0.0);
+
+    for (w, d) in [
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (-2.0, 1.0),
+        (1.0, -2.0),
+        (f32::NAN, 1.0),
+        (1.0, f32::NAN),
+        (f32::INFINITY, 1.0),
+        (1.0, f32::NEG_INFINITY),
+    ] {
+        let bad_q = MeshAssetView::Quad { width: w, depth: d };
+        assert!(!bad_q.is_valid());
+        assert_eq!(bad_q.uniform_half_extent(), 0.0);
+    }
 }
 
 #[test]
@@ -725,9 +753,10 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
 
     let proc_meshes = category_path_children(&["Assets", "Procedural Meshes"]);
     assert!(proc_meshes.subcategories.is_empty());
-    assert_eq!(proc_meshes.components.len(), 2);
+    assert_eq!(proc_meshes.components.len(), 3);
     assert_eq!(proc_meshes.components[0].kind, ComponentKind::BoxMesh);
-    assert_eq!(proc_meshes.components[1].kind, ComponentKind::SphereMesh);
+    assert_eq!(proc_meshes.components[1].kind, ComponentKind::QuadMesh);
+    assert_eq!(proc_meshes.components[2].kind, ComponentKind::SphereMesh);
 
     let colliders = category_path_children(&["Physics", "Colliders"]);
     assert!(colliders.subcategories.is_empty());

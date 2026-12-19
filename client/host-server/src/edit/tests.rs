@@ -2327,7 +2327,7 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
     assert!(commit.expect("attach commit").accepted);
     assert!(ready.is_none());
 
-    let p_bad_kind = mk_attach(3, 503, 18);
+    let p_bad_kind = mk_attach(3, 503, 99);
     let (commit, ready) = apply_attach_component(
         &p_bad_kind,
         match &p_bad_kind.ops[0].op {
@@ -2338,16 +2338,98 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
         1,
     )
     .unwrap();
-    let bad_commit = commit.expect("reject commit for unknown kind 18");
+    let bad_commit = commit.expect("reject commit for unknown kind 99");
     assert!(
         !bad_commit.accepted,
-        "unknown ComponentKind 18 must be rejected"
+        "unknown ComponentKind 99 must be rejected"
     );
     assert_eq!(
         bad_commit.reject_reason,
         alchemy_protocol::edit_reject::PAYLOAD
     );
     assert!(ready.is_none());
+
+    let p_quad = mk_attach(10, 504, ComponentKind::QuadMesh.as_u16() as u32);
+    let (commit, ready) = apply_attach_component(
+        &p_quad,
+        match &p_quad.ops[0].op {
+            Some(Op::AttachComponent(a)) => *a,
+            _ => unreachable!(),
+        },
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(commit.expect("QuadMesh attach commit").accepted);
+    assert!(ready.is_none());
+
+    // Valid QuadMesh Width (1800) and Depth (1801) -> accepted.
+    for (op_id, fid, val) in [
+        (11, edit_field_id::QUAD_MESH_WIDTH, 40.0f32),
+        (12, edit_field_id::QUAD_MESH_DEPTH, 25.0f32),
+    ] {
+        let p = mk_set(op_id, 504, fid, encode_f32(val).to_vec());
+        let (commit, _) = apply_set_field(
+            &p,
+            match &p.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        assert!(commit.expect("QuadMesh valid SetField").accepted);
+    }
+
+    // Invalid QuadMesh Width/Depth (0.0, negative, NaN) -> PAYLOAD reject.
+    for (idx, bad) in [0.0f32, -1.0, f32::NAN].into_iter().enumerate() {
+        let p = mk_set(
+            20 + idx as u64,
+            504,
+            edit_field_id::QUAD_MESH_WIDTH,
+            encode_f32(bad).to_vec(),
+        );
+        let (commit, _) = apply_set_field(
+            &p,
+            match &p.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let c = commit.expect("QuadMesh invalid payload commit");
+        assert!(!c.accepted);
+        assert_eq!(c.reject_reason, alchemy_protocol::edit_reject::PAYLOAD);
+    }
+
+    // Cross-kind (QuadMesh field on SphereCollider 502) and node-direct (component_id == 0) -> OP_UNSUPPORTED.
+    for (op_id, target_cid) in [(30u64, 502u64), (31u64, 0u64)] {
+        let p = mk_set(
+            op_id,
+            target_cid,
+            edit_field_id::QUAD_MESH_WIDTH,
+            encode_f32(10.0).to_vec(),
+        );
+        let (commit, _) = apply_set_field(
+            &p,
+            match &p.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let c = commit.expect("QuadMesh mismatched target commit");
+        assert!(!c.accepted);
+        assert_eq!(
+            c.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
+    }
 
     // 2) Valid SphereMesh Radius (900), Segments (901), and SphereCollider Radius (1000) -> accepted.
     for (op_id, cid, fid, bytes) in [

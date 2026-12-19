@@ -9,6 +9,8 @@
 //! - Entity `20` ([`DEMO_LIGHT_ENTITY_ID`]) is a transform-only node carrying the primary
 //!   Directional `Light` component (`component_id = 2001`), whose world rotation drives
 //!   `FrameLights` sun direction.
+//! - Entity `21` ([`DEMO_FLOOR_ENTITY_ID`]) is a procedural `QuadMesh` ground plane (`40m × 40m`,
+//!   `QuadMesh` + `Material` + `MeshRenderer`, s-812) replacing the legacy hardcoded `SceneGpu` floor.
 //!
 //! Non-guarantees:
 //! - Runtime edits after room create, or migration of previously persisted rooms.
@@ -34,6 +36,12 @@ pub const DEMO_BOX_ENTITY_BASE: u32 = 10;
 
 /// Primary Directional Light entity id in DemoScene (s-810).
 pub const DEMO_LIGHT_ENTITY_ID: u32 = 20;
+
+/// Procedural ground QuadMesh entity id in DemoScene (s-812).
+pub const DEMO_FLOOR_ENTITY_ID: u32 = 21;
+
+/// Default ground QuadMesh full width & depth in meters (`40m × 40m` → `[-20, +20]` · s-812).
+pub const DEMO_FLOOR_SPAN_M: f32 = 40.0;
 
 /// Coin blake3 hex used by DemoScene (assets fixture).
 pub const DEMO_COIN_BLAKE3: &str =
@@ -226,11 +234,39 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         e
     };
 
+    // Procedural ground QuadMesh entity (s-812): replaces hardcoded SceneGpu floor.
+    let floor = {
+        let mut e = SceneEntry {
+            entity_id: DEMO_FLOOR_ENTITY_ID,
+            blake3: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 0.22,
+            g: 0.24,
+            b: 0.28,
+            a: 1.0,
+            qx: ENTITY_QUAT_IDENTITY[0],
+            qy: ENTITY_QUAT_IDENTITY[1],
+            qz: ENTITY_QUAT_IDENTITY[2],
+            qw: ENTITY_QUAT_IDENTITY[3],
+            sx: ENTITY_SCALE_ONE[0],
+            sy: ENTITY_SCALE_ONE[1],
+            sz: ENTITY_SCALE_ONE[2],
+            parent_entity_id: 0,
+        };
+        normalize_scene_entry_trs(&mut e);
+        e
+    };
+
     std::iter::once(coin)
         .chain(roots)
         .chain(boxes)
         .chain(std::iter::once(static_box))
         .chain(std::iter::once(light))
+        .chain(std::iter::once(floor))
         .collect()
 }
 
@@ -384,6 +420,59 @@ pub fn seed_demo_scene_components(store: &mut SceneStore) {
             let _ = store.apply(op);
         }
     }
+
+    if store.is_live(DEMO_FLOOR_ENTITY_ID) {
+        let base = u64::from(DEMO_FLOOR_ENTITY_ID) * 100;
+        let quad_mesh_cid = base + 1;
+        let material_cid = base + 2;
+        let mesh_renderer_cid = base + 3;
+        for op in [
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: quad_mesh_cid,
+                owner: DEMO_FLOOR_ENTITY_ID,
+                kind: ComponentKind::QuadMesh,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: quad_mesh_cid,
+                prop_key: edit_field_id::QUAD_MESH_WIDTH,
+                value: PropValue::F32(DEMO_FLOOR_SPAN_M),
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: quad_mesh_cid,
+                prop_key: edit_field_id::QUAD_MESH_DEPTH,
+                value: PropValue::F32(DEMO_FLOOR_SPAN_M),
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: material_cid,
+                owner: DEMO_FLOOR_ENTITY_ID,
+                kind: ComponentKind::Material,
+            },
+            CrdtOp::AttachComponent {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                owner: DEMO_FLOOR_ENTITY_ID,
+                kind: ComponentKind::MeshRenderer,
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(quad_mesh_cid),
+            },
+            CrdtOp::SetComponentProperty {
+                ts: next_ts(),
+                component_id: mesh_renderer_cid,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(material_cid),
+            },
+        ] {
+            let _ = store.apply(op);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -451,5 +540,20 @@ mod tests {
                 1.0, 0.98, 0.94, 1.15
             ]))
         );
+
+        let floor_mesh =
+            crate::scene_store::entity_projected_draw_mesh(&store, super::DEMO_FLOOR_ENTITY_ID);
+        assert_eq!(
+            floor_mesh,
+            Some(crate::scene_store::MeshAssetView::Quad {
+                width: super::DEMO_FLOOR_SPAN_M,
+                depth: super::DEMO_FLOOR_SPAN_M,
+            })
+        );
+        assert!(!entity_component_grabbable(
+            &store,
+            super::DEMO_FLOOR_ENTITY_ID
+        ));
+        assert!(entity_rigid_body_view(&store, super::DEMO_FLOOR_ENTITY_ID).is_none());
     }
 }

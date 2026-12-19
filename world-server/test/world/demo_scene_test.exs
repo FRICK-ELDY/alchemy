@@ -7,7 +7,7 @@ defmodule World.DemoSceneTest do
     scene = DemoScene.build()
     assert scene["revision"] == 1
     assert scene["locomotion"]["mode"] == "noclip"
-    assert length(scene["entries"]) == 1 + 4 + 9 + 1 + 1
+    assert length(scene["entries"]) == 1 + 4 + 9 + 1 + 1 + 1
 
     coin = Enum.find(scene["entries"], &(&1["entity_id"] == 1))
     assert is_binary(coin["blake3"])
@@ -26,13 +26,33 @@ defmodule World.DemoSceneTest do
     assert_in_delta light["qz"], -0.22979211260206692, 1.0e-9
     assert_in_delta light["qw"], 0.9566881275703838, 1.0e-9
 
+    floor = Enum.find(scene["entries"], &(&1["entity_id"] == 21))
+    assert floor["blake3"] == ""
+    assert floor["half_extent"] == 0.0
+    assert floor["flags"] == 0
+    assert_in_delta floor["r"], 0.22, 1.0e-6
+    assert_in_delta floor["g"], 0.24, 1.0e-6
+    assert_in_delta floor["b"], 0.28, 1.0e-6
+
     components = scene["components"]
     assert is_list(components)
 
-    # 9 boxes * 7 components + 1 static box * 5 components + 1 directional light * 1 component = 69 components.
-    assert length(components) == 9 * 7 + 5 + 1
+    # 9 boxes * 7 + 1 static box * 5 + 1 light * 1 + 1 floor * 3 = 72 components.
+    assert length(components) == 9 * 7 + 5 + 1 + 3
 
     by_owner = Enum.group_by(components, & &1["owner_entity_id"])
+
+    floor_kinds = by_owner[21] |> Enum.map(& &1["kind"]) |> Enum.sort()
+    assert floor_kinds == [1, 7, 18]
+    quad_comp = Enum.find(by_owner[21], &(&1["kind"] == 18))
+    quad_props = Map.new(quad_comp["props"], &{&1["prop_key"], &1["value_hex"]})
+    span_hex = Base.encode16(<<40.0::little-float-32>>, case: :lower)
+    assert quad_props[1800] == span_hex
+    assert quad_props[1801] == span_hex
+    floor_renderer = Enum.find(by_owner[21], &(&1["kind"] == 7))
+    floor_r_props = Map.new(floor_renderer["props"], &{&1["prop_key"], &1["value_hex"]})
+    assert floor_r_props[63] == Base.encode16(<<2101::little-unsigned-64>>, case: :lower)
+    assert floor_r_props[64] == Base.encode16(<<2102::little-unsigned-64>>, case: :lower)
 
     [light_comp] = by_owner[20]
     assert light_comp["component_id"] == 2001

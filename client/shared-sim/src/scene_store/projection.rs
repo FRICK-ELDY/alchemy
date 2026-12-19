@@ -24,8 +24,9 @@ use super::op::PropValue;
 use super::registry::{
     sphere_segment_count_for_preset, ColliderAssetView, ComponentKind, ComponentRole,
     MaterialAssetView, MeshAssetView, ResolvedRendererView, RigidBodyMotionType, RigidBodyView,
-    RIGID_BODY_DEFAULT_GRAVITY_SCALE, RIGID_BODY_DEFAULT_LINEAR_DAMPING, RIGID_BODY_DEFAULT_MASS,
-    RIGID_BODY_DEFAULT_MOTION_TYPE, SPHERE_COLLIDER_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_RADIUS,
+    QUAD_MESH_DEFAULT_DEPTH, QUAD_MESH_DEFAULT_WIDTH, RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+    RIGID_BODY_DEFAULT_LINEAR_DAMPING, RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE,
+    SPHERE_COLLIDER_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_RADIUS,
     SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
 };
 use super::store::SceneStore;
@@ -214,6 +215,22 @@ pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<
                 };
             let segments = sphere_segment_count_for_preset(preset)?;
             let view = MeshAssetView::Sphere { radius, segments };
+            view.is_valid().then_some(view)
+        }
+        ComponentKind::QuadMesh => {
+            let width = match store.component_property(component_id, edit_field_id::QUAD_MESH_WIDTH)
+            {
+                Some(PropValue::F32(w)) => *w,
+                None => QUAD_MESH_DEFAULT_WIDTH,
+                Some(_) => return None,
+            };
+            let depth = match store.component_property(component_id, edit_field_id::QUAD_MESH_DEPTH)
+            {
+                Some(PropValue::F32(d)) => *d,
+                None => QUAD_MESH_DEFAULT_DEPTH,
+                Some(_) => return None,
+            };
+            let view = MeshAssetView::Quad { width, depth };
             view.is_valid().then_some(view)
         }
         _ => None,

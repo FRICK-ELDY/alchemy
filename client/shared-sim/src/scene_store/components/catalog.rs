@@ -10,7 +10,10 @@
 //! Non-guarantees:
 //! - Dynamic/runtime registration of untrusted third-party component kinds.
 
-use super::assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC};
+use super::assets::{
+    BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC,
+    SPHERE_MESH_COMPONENT_SPEC,
+};
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::GRABBABLE_COMPONENT_SPEC;
 use super::node_fields::NODE_FIELD_SPECS;
@@ -152,6 +155,8 @@ define_component_registry! {
     UiButton = 16 => UI_BUTTON_COMPONENT_SPEC,
     /// Physics dynamics body (`MotionType` + `Mass`; Ring 2 `COMP_RIGID_BODY` · s-787).
     RigidBody = 17 => RIGID_BODY_COMPONENT_SPEC,
+    /// Procedural XZ quad mesh params (`Width` + `Depth` · s-812).
+    QuadMesh = 18 => QUAD_MESH_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

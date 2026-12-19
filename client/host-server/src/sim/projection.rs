@@ -51,7 +51,7 @@ impl PhysicsWorld {
                 return true;
             }
             // Standalone Empty without enclosing RigidBody / ObjectRoot: only poll when a valid
-            // collider is attached and awaiting Cuboid promotion (matches Pass 2 gate · s-810).
+            // collider is attached and awaiting Cuboid promotion (skips Light / QuadMesh Empties · s-810 / s-812).
             if alchemy_shared_sim::entity_collider_asset_view(store, eid).is_some_and(|view| {
                 let half = view.uniform_half_extent();
                 half.is_finite() && half > 0.0

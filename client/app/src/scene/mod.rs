@@ -37,7 +37,7 @@ pub use pose_uniforms::{
     DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET, MAX_DRAW_UNIFORM_CAPACITY,
     MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
-use pose_uniforms::{scale_mul_draw_safe, MeshVertex, FLOOR_EXTENT};
+use pose_uniforms::{scale_mul_draw_safe, MeshVertex};
 pub use shared_state::SharedState;
 
 #[cfg(test)]

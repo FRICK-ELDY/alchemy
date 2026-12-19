@@ -99,11 +99,11 @@ pub use edit_field::{
     encode_ui_text, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_component_ref,
     hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_logic_field_id,
     is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
-    is_procedural_sphere_field_id, is_rigid_body_field_id, is_rot_field_id, is_scale_field_id,
-    is_transform_field_id, is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id,
-    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
-    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
-    MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    is_procedural_quad_field_id, is_procedural_sphere_field_id, is_rigid_body_field_id,
+    is_rot_field_id, is_scale_field_id, is_transform_field_id, is_ui_field_id, is_valid_node_name,
+    is_valid_ui_text, known_field_id, pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS,
+    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
+    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -377,6 +377,12 @@ pub mod edit_field_id {
     /// RigidBody linear velocity damping (`f32` LE, finite in `[0.0, 1.0]` [1/s]; default `0.0` · s-789).
     pub const RIGID_BODY_LINEAR_DAMPING: u32 = 1703;
 
+    // --- QuadMesh (ComponentKind = 18 → band 1800..=1899; s-812) ---
+    /// QuadMesh full width along local X in meters (`f32` LE, finite `> 0`; default `1.0` · s-812).
+    pub const QUAD_MESH_WIDTH: u32 = 1800;
+    /// QuadMesh full depth along local Z in meters (`f32` LE, finite `> 0`; default `1.0` · s-812).
+    pub const QUAD_MESH_DEPTH: u32 = 1801;
+
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
         assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
@@ -451,6 +457,8 @@ pub mod edit_field_id {
             component_field_id(17, 3),
             Some(RIGID_BODY_LINEAR_DAMPING)
         ));
+        assert!(matches!(component_field_id(18, 0), Some(QUAD_MESH_WIDTH)));
+        assert!(matches!(component_field_id(18, 1), Some(QUAD_MESH_DEPTH)));
     };
 }
 
