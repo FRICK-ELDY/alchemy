@@ -8,8 +8,8 @@
 #      必須項目（id / status）を満たし、記述された任意項目（slug / area / depends_on）が
 #      構文・非空契約を満たすこと（fail-closed。既存スライスおよび roadmap/README.md 仕様と整合）
 #   3. 変更された Cargo.toml / mix.exs が Alchemy Multi-License 階層境界に違反しないこと
-#   4. 変更されたソースファイル（.rs / .ex、テスト除外）が新規に 800 行超へ肥大化、
-#      または既存 800 行超ファイルへ純増 +50 行超の肥大化を起こしていないこと
+#   4. 変更されたソースファイル（.rs / .ex、テスト除外）が新規に 500 行超へ肥大化、
+#      または既存 500 行超ファイルへ純増 +50 行超の肥大化を起こしていないこと
 #
 # 保証しない:
 #   - 既存ファイルの未変更部分に対する遡及検査
@@ -24,7 +24,7 @@ BASE_SHA="${BASE_SHA:-}"
 HEAD_SHA="${HEAD_SHA:-HEAD}"
 EVENT_NAME="${EVENT_NAME:-pull_request}"
 PR_BODY="${PR_BODY:-}"
-MAX_SOURCE_LINES="${MAX_SOURCE_LINES:-800}"
+MAX_SOURCE_LINES="${MAX_SOURCE_LINES:-500}"
 MAX_EXISTING_NET_GROWTH="${MAX_EXISTING_NET_GROWTH:-50}"
 
 errors=0
