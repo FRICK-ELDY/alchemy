@@ -1,7 +1,7 @@
 ---
 id: s-700
 slug: desktop-pov-f5-toggle
-status: active
+status: planned
 area: [client]
 surface: [desktop]
 depends_on: []
