@@ -46,7 +46,9 @@
   - [x] CI 修正リトライ上限: 最大 3 回（`pr-workflow.mdc` / `ship-feature` 反映済み。超過時は `needs-human` で停止）
   - [x] 同時並列数・日次着火上限: `slice-orchestrator watch` の `--max`（既定 2）・`--daily-cap`（既定 15、JST 基準で `<wt-root>/.slice-orchestrator-daily.txt` に永続化）で制御
   - [x] トークン予算の運用ルール: 個人 Ultra プランは使用率取得 API 非提供のため、朝の 15 分ルーチンで Grok Models 使用率を目視確認し、90% に近づいたら `slice-orchestrator pause` で新規着火を停止（解除は `resume`）
-- [ ] **頻出指摘の CI 機械化**: LLM レビューに頼っている検証（`PROTOCOL_PIN` 異版互換、ファイル肥大化、`architecture/` 更新漏れ等）を CI チェックへ移行する
+- [x] **頻出指摘の CI 機械化＆レビュー学習ログ**:
+  - `.scripts/check-pr-hygiene.sh` を追加し、`ci-gate.yml` の `pr_hygiene` ジョブとして常時実行（PR 本文 `architecture/` 欄チェック、スライス frontmatter 検証、ライセンス境界検証、ソースファイル肥大化ガード。`PROTOCOL_PIN` 異版互換は既存の `protocol-ci.yml` `render-frame-pin-compat` で運用中）
+  - `.cursor/rules/review-lessons.mdc` を新設し、`implementation.mdc` と `code-review.mdc` から参照（CI へ機械化できた項目は卒業させる運用）
 - [ ] **入力源の外向き化**: 外部テスターからのフィードバック導線を作り、`agent-ready` に積む基準を「内部リファクタ」から「初見ユーザーが触って詰まった箇所・体験指標」へ切り替える
 - [ ] **人間の日次ルーチン固定**:
   - **朝（15 分）**: `needs-human` 確認、High Risk PR 承認、当日の `agent-ready` 投入（3〜5 本）
