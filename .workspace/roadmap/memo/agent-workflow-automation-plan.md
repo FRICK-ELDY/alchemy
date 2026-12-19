@@ -26,7 +26,8 @@
   - **High Risk（人間承認必須）**: `protocol/`、`auth-server/`、暗号・署名まわり、`Cargo.toml` / `mix.exs` 等の依存変更、`.github/workflows/`、`.cursor/rules/`、`.cursor/skills/`
   - **Low Risk（条件付き自動マージ）**: 上記以外で required CI 全緑・レビュー 🔴 ゼロ（`gh pr merge --auto --squash`）
 - [x] **集約 CI ゲート (`ci-gate`) 作成**: `.github/workflows/ci-gate.yml` を追加し、PR 系 14 ワークフローを `workflow_call` 化し、`docs.yml` の build を `docs-build.yml`（`workflow_call`・読み取りのみ）へ分離（`pull_request` / `merge_group` 両対応、同名 `test` ジョブ 6 件に一意 `name:` 付与）
-- [ ] **GitHub Auto-merge / Merge Queue 有効化**: リポジトリ設定で Allow auto-merge + Ruleset（必須チェック `ci-gate` 1 本・Required approvals `0`・Merge Queue `Build concurrency = 2`）を有効化する
+- [x] **GitHub Auto-merge 有効化**: Allow auto-merge ON、Ruleset `Branch`（Active・対象 `~DEFAULT_BRANCH`・必須チェック `ci-gate` 1 本・Required approvals `0`・Require branches up to date ON・Squash のみ）を設定済み（2026-12-19 確認）
+- [ ] **Merge Queue**: 個人アカウントのリポジトリでは Ruleset に項目が出ないため見送り。Organization 移管後に検討（`ci-gate` は `merge_group` 対応済み）
 - [x] **スライス一覧・着火可能判定スクリプト作成**: `.scripts/slice-queue.ps1`（読み取り専用）。`-Mode stats | list | ready`。旧スライス 347 本への frontmatter（`status: done`）付与および `s-700` の `active` 統一まで完了し、全 389 本が解析可能
 - [ ] **`git worktree` 並列運用の試行**: `area` が被らないスライスを 2〜3 並列で回す
 
