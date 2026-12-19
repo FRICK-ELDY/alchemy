@@ -29,7 +29,7 @@
 - [x] **GitHub Auto-merge 有効化**: Allow auto-merge ON、Ruleset `Branch`（Active・対象 `~DEFAULT_BRANCH`・必須チェック `ci-gate` 1 本・Required approvals `0`・Require branches up to date ON・Squash のみ）を設定済み（2026-12-19 確認）
 - [ ] **Merge Queue**: 個人アカウントのリポジトリでは Ruleset に項目が出ないため見送り。Organization 移管後に検討（`ci-gate` は `merge_group` 対応済み）
 - [x] **スライス一覧・着火可能判定スクリプト作成**: `.scripts/slice-queue.ps1`（読み取り専用）。`-Mode stats | list | ready`。旧スライス 347 本への frontmatter（`status: done`）付与および `s-700` の `active` 統一まで完了し、全 389 本が解析可能
-- [ ] **`git worktree` 並列運用の試行**: `area` が被らないスライスを 2〜3 並列で回す
+- [x] **`git worktree` 並列運用の試行**: `.scripts/wt.ps1`（#819）を追加し、2 並列 worktree からの同時 PR → `ci-gate` → 自動マージを確認済み
 
 ### 段階 2: ディスパッチ〜マージ〜次着火の自動化
 
