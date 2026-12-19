@@ -21,6 +21,38 @@ use super::gpu::{
 use super::mesh_gpu::project_render_defs_from_scene_store;
 use super::pose_uniforms::*;
 
+/// Latest decoded `PresenceState` received before Manifest attested `host_pub` (s-828).
+///
+/// Verified through the exact same `host_pub` signature and `(host_generation, revision)`
+/// gates once Manifest arrives; tagged with `room_epoch` (Leave-only counter) so a stale
+/// sample from a previous room can never apply after Leave, while seamless in-room AEAD
+/// key rotations do not spuriously drop it.
+pub(crate) struct PendingPresence {
+    pub(crate) room_epoch: u64,
+    pub(crate) state: alchemy_protocol::PresenceState,
+}
+
+/// Bounded 1-slot buffer for a `PresenceState` awaiting Manifest `host_pub` attestation.
+#[derive(Default)]
+pub(crate) struct PendingPresenceSlot {
+    entry: Option<PendingPresence>,
+}
+
+impl PendingPresenceSlot {
+    pub(crate) fn stash(&mut self, room_epoch: u64, state: alchemy_protocol::PresenceState) {
+        self.entry = Some(PendingPresence { room_epoch, state });
+    }
+
+    pub(crate) fn take_for_epoch(&mut self, current_room_epoch: u64) -> Option<PendingPresence> {
+        let pending = self.entry.take()?;
+        (pending.room_epoch == current_room_epoch).then_some(pending)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
 pub struct SharedState {
     /// Local camera / aim follows this host entity (`LOCAL_USER_ROOT_UNSET` until Presence).
     pub local_user_root: AtomicU32,
@@ -96,6 +128,8 @@ pub struct SharedState {
     pub last_world_seal: Mutex<Option<String>>,
     /// Last accepted Presence watermark (x003a); generation must match Manifest.
     pub presence_gen_rev: Mutex<Option<alchemy_protocol::generation_gate::GenRev>>,
+    /// Latest decoded PresenceState awaiting Manifest `host_pub` attestation (s-828).
+    pub(crate) pending_presence: Mutex<PendingPresenceSlot>,
     /// Zenoh liveliness token while joined (x0022 `sub`+`jti`). Drop/undeclare on leave.
     pub liveliness: Mutex<Option<zenoh::liveliness::LivelinessToken>>,
     /// Previous liveliness key retained one Intent put after refresh rebind (x0022).
@@ -703,6 +737,33 @@ impl SharedState {
         // Anchor changed — drop Redraw-frame eye cache until next begin_display_frame.
         if let Ok(mut slot) = self.eye_pose_cache.lock() {
             *slot = None;
+        }
+    }
+
+    /// Stash a decoded `PresenceState` that arrived before Manifest attested `host_pub` (s-828).
+    /// Replaces any older pending entry (bounded to 1 slot).
+    pub(crate) fn stash_pending_presence(
+        &self,
+        room_epoch: u64,
+        state: alchemy_protocol::PresenceState,
+    ) {
+        if let Ok(mut slot) = self.pending_presence.lock() {
+            slot.stash(room_epoch, state);
+        }
+    }
+
+    /// Take and clear any stashed `PresenceState` matching `current_room_epoch` (s-828).
+    pub(crate) fn take_pending_presence(&self, current_room_epoch: u64) -> Option<PendingPresence> {
+        self.pending_presence
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take_for_epoch(current_room_epoch))
+    }
+
+    /// Discard any stashed `PresenceState` (Leave / host-generation reset · s-828).
+    pub(crate) fn clear_pending_presence(&self) {
+        if let Ok(mut slot) = self.pending_presence.lock() {
+            slot.clear();
         }
     }
 
@@ -2106,6 +2167,7 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        self.clear_pending_presence();
         if let Ok(mut peers) = self.presence_peer_subs.lock() {
             peers.clear();
         }
@@ -2183,6 +2245,7 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        self.clear_pending_presence();
         // S16: clear edit watermark + op_chain_hash on host generation rotation so the new host's
         // commits do not collide with the prior generation's scene_rev / chain tip.
         if let Ok(mut edit_rev) = self.last_edit_scene_rev.lock() {

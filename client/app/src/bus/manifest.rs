@@ -196,6 +196,9 @@ fn ingest_manifest_envelope(
         last_sent_blake3s,
         snapshot_ok,
     );
+    // s-828: if Presence arrived before Manifest attested `host_pub`, verify and apply it
+    // immediately so `local_user_root` does not wait for the next 5s PRESENCE_REPUBLISH.
+    crate::bus::presence::drain_pending_presence(shared);
     true
 }
 

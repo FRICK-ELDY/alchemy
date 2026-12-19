@@ -1340,34 +1340,51 @@ pub(super) fn tick_worlds_session_ui(
         if ui.state.room.worlds_seen_frame_tick != Some(t) {
             ui.state.room.worlds_seen_frame_tick = Some(t);
             ui.state.room.worlds_last_frame_at = Some(now);
-            if ui.state.room.worlds_waiting_host || ui.state.room.session_enter_active {
+            if ui.state.room.session_enter_active
+                && ui.state.room.session_enter_first_frame_at.is_none()
+            {
+                ui.state.room.session_enter_first_frame_at = Some(now);
+            }
+            if ui.state.room.worlds_waiting_host && !ui.state.room.session_enter_active {
                 ui.state.room.worlds_waiting_host = false;
                 ui.state.room.worlds_host_disconnect = false;
-                // Last enter-time status write (modal still up) — fold then end (#330).
                 ui.state
                     .set_enter_time_status("Live — host frames arriving");
-                if ui.state.room.session_enter_active {
-                    let waited = ui
-                        .state
-                        .room
-                        .session_enter_wait_since
-                        .map(|t0| now.duration_since(t0).as_secs())
-                        .unwrap_or(0);
-                    ui.state.set_session_enter_progress(1.0);
-                    ui.state.push_session_enter_log(format!(
-                        "Live — first Frame tick={t} after {waited}s"
-                    ));
-                    // Enter opened the dash; dismiss only if the user did not Esc/Menu
-                    // toggle in the meantime (#446).
-                    let close_dash = ui.state.room.session_enter_close_dash_on_live;
-                    ui.state.end_session_enter();
-                    if close_dash {
-                        ui.state.open = false;
-                    }
-                }
                 dirty = true;
             }
         }
+    }
+    if ui.state.room.session_enter_active
+        && should_finish_session_enter(
+            ui.state.room.session_enter_first_frame_at,
+            shared.local_user_root(),
+            now,
+        )
+    {
+        ui.state.room.worlds_waiting_host = false;
+        ui.state.room.worlds_host_disconnect = false;
+        // Last enter-time status write (modal still up) — fold then end (#330).
+        ui.state
+            .set_enter_time_status("Live — host frames arriving");
+        let waited = ui
+            .state
+            .room
+            .session_enter_wait_since
+            .map(|t0| now.duration_since(t0).as_secs())
+            .unwrap_or(0);
+        ui.state.set_session_enter_progress(1.0);
+        let tick_label = ui.state.room.worlds_seen_frame_tick.unwrap_or(0);
+        ui.state.push_session_enter_log(format!(
+            "Live — first Frame tick={tick_label} after {waited}s"
+        ));
+        // Enter opened the dash; dismiss only if the user did not Esc/Menu
+        // toggle in the meantime (#446).
+        let close_dash = ui.state.room.session_enter_close_dash_on_live;
+        ui.state.end_session_enter();
+        if close_dash {
+            ui.state.open = false;
+        }
+        dirty = true;
     }
     // Live stall / recovery: host skips empty Frame deltas without advancing
     // net_tick (x0024). Presence/Manifest keepalive must count as alive.
@@ -1440,6 +1457,24 @@ pub(super) fn tick_worlds_session_ui(
     }
 }
 
+/// Maximum grace after the first Frame to wait for Presence `local_user_root`
+/// before auto-closing the enter overlay (s-828). Prevents Box-only movement on
+/// frame 1 when Frame beats Presence by an RTT, while ensuring spectators / full
+/// rooms never stall on the enter modal.
+const SESSION_ENTER_PRESENCE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn should_finish_session_enter(
+    first_frame_at: Option<std::time::Instant>,
+    local_user_root: u32,
+    now: std::time::Instant,
+) -> bool {
+    let Some(first_frame_at) = first_frame_at else {
+        return false;
+    };
+    local_user_root != crate::scene::LOCAL_USER_ROOT_UNSET
+        || now.duration_since(first_frame_at) >= SESSION_ENTER_PRESENCE_GRACE
+}
+
 /// Show enter modal on the dash (Create / Join / Host until first frame).
 fn begin_enter_ui(ui: &mut SystemUi, title: &str, first_log: &str) {
     ui.state.begin_session_enter(title);
@@ -1509,7 +1544,9 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
             .room_bus_started
             .load(std::sync::atomic::Ordering::SeqCst);
         let host_key = shared.host_pub.lock().ok().is_some_and(|g| g.is_some());
-        let phase = if ui.state.room.session_enter_seen_manifest {
+        let phase = if ui.state.room.session_enter_first_frame_at.is_some() {
+            "Frame received — waiting for Presence user_root"
+        } else if ui.state.room.session_enter_seen_manifest {
             "host Frame not yet applied (tick)"
         } else if host_key {
             "host_pub set; Manifest watermark pending"
@@ -2758,6 +2795,35 @@ mod tests {
         }
         assert!(!ui.state.open);
         assert!(!ui.state.room.session_enter_active);
+    }
+
+    #[test]
+    fn session_enter_waits_for_local_user_root_or_presence_grace() {
+        let t0 = std::time::Instant::now();
+        // Before any Frame arrives, never close even if user_root were somehow set.
+        assert!(!super::should_finish_session_enter(
+            None,
+            alchemy_protocol::USER_ROOT_ENTITY_FIRST,
+            t0
+        ));
+        // Frame arrived, Presence not yet assigned: keep enter overlay up within grace.
+        assert!(!super::should_finish_session_enter(
+            Some(t0),
+            crate::scene::LOCAL_USER_ROOT_UNSET,
+            t0 + std::time::Duration::from_millis(50)
+        ));
+        // Presence assigned `local_user_root`: finish immediately so WASD moves camera + body.
+        assert!(super::should_finish_session_enter(
+            Some(t0),
+            alchemy_protocol::USER_ROOT_ENTITY_FIRST,
+            t0 + std::time::Duration::from_millis(50)
+        ));
+        // Spectator / full-room fallback: finish once Presence grace elapses.
+        assert!(super::should_finish_session_enter(
+            Some(t0),
+            crate::scene::LOCAL_USER_ROOT_UNSET,
+            t0 + super::SESSION_ENTER_PRESENCE_GRACE
+        ));
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub use pose_uniforms::{
     MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
 use pose_uniforms::{scale_mul_draw_safe, MeshVertex};
+pub(crate) use shared_state::PendingPresenceSlot;
 pub use shared_state::SharedState;
 
 #[cfg(test)]
