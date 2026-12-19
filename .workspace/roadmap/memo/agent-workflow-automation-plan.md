@@ -24,7 +24,7 @@
 
 - [x] **自動マージのリスク分類化**: `.cursor/rules/pr-workflow.mdc` と `ship-feature` の「自動マージ一律禁止」を改定し、変更パスで Low Risk / High Risk を分ける
   - **High Risk（人間承認必須）**: `protocol/`、`auth-server/`、暗号・署名まわり、`Cargo.toml` / `mix.exs` 等の依存変更、`.github/workflows/`、`.cursor/rules/`、`.cursor/skills/`
-  - **Low Risk（条件付き自動マージ）**: 上記以外で required CI 全緑・レビュー 🔴 ゼロ（`gh pr merge --auto --squash`）
+  - **Low Risk（条件付き自動マージ）**: 上記以外で required CI 全緑・レビュー 🔴 ゼロ（`gh pr merge --auto --squash`。非対話環境では Ruleset が squash 限定でも `--squash` の明示が必須であることを #817 で確認済み）
 - [x] **集約 CI ゲート (`ci-gate`) 作成**: `.github/workflows/ci-gate.yml` を追加し、PR 系 14 ワークフローを `workflow_call` 化し、`docs.yml` の build を `docs-build.yml`（`workflow_call`・読み取りのみ）へ分離（`pull_request` / `merge_group` 両対応、同名 `test` ジョブ 6 件に一意 `name:` 付与）
 - [x] **GitHub Auto-merge 有効化**: Allow auto-merge ON、Ruleset `Branch`（Active・対象 `~DEFAULT_BRANCH`・必須チェック `ci-gate` 1 本・Required approvals `0`・Require branches up to date ON・Squash のみ）を設定済み（2026-12-19 確認）
 - [ ] **Merge Queue**: 個人アカウントのリポジトリでは Ruleset に項目が出ないため見送り。Organization 移管後に検討（`ci-gate` は `merge_group` 対応済み）
