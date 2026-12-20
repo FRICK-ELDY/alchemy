@@ -1,0 +1,297 @@
+//! Room Leave, KeyStale Rejoin, owner Kick, operator endpoint retarget, and mTLS/Zenoh reopen.
+//!
+//! Guarantees: Leave bumps auth epoch, hands over local host before closing Zenoh, and refreshes
+//! the Worlds catalog; Rejoin leaves and re-binds cleanly; operator endpoint switch clears prior
+//! cluster tokens/Zenoh; `poll_mtls_reopen` reopens rotated or closed joined sessions.
+//! Non-guarantees: per-frame Waiting/stall ticks (see `session_tick.rs`).
+
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+
+use crate::api::world;
+use crate::prefs;
+use crate::prefs::operator::{endpoints_for, OperatorKind};
+use crate::room::install_host_inventory_token;
+use crate::scene::SharedState;
+use crate::system_ui::{DashTab, MainHubTab, OnboardingShell, SystemUi};
+use crate::{bind_room_after_join, close_zenoh, join_room_with_access, leave_room};
+
+use super::room_bind::{apply_join_result, JoinUiOpts, RoomBindDefer};
+use super::session_tick::clear_worlds_session_shell;
+use super::worlds_catalog::{clear_worlds_catalog, start_worlds_catalog_refresh};
+use super::worlds_host::maybe_handover_before_leave;
+use crate::surface::desktop::job::{discard_auth_job, AuthJobOutcome};
+use crate::surface::desktop::support::stop_supervised_host;
+
+/// Leave the room (handover first when this client runs the local host).
+pub(in crate::surface::desktop) fn worlds_leave(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+    zenoh: &mut Option<zenoh::Session>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    mut room_bind: RoomBindDefer<'_>,
+) {
+    // Invalidate in-flight Join/Host so Leave status is not overwritten by Auth busy.
+    // #434: after Leave, re-fetch catalog (auth_job is free post-discard) so kicked /
+    // ended rooms do not linger as joinable rows. Brief Auth busy is preferred over ghosts.
+    let aborting_enter = ui.state.room.session_enter_active && !ui.state.room.worlds_in_room;
+    let local_host = shared.host_supervisor.owns_local_host();
+    discard_auth_job(ui, shared, auth_job);
+    room_bind.clear();
+    // x0080: local compute host Leave must handover (or dormant) then stop host.
+    if local_host && !aborting_enter {
+        maybe_handover_before_leave(shared);
+    }
+    leave_room(shared, zenoh);
+    // Abort mid-Create/Join: stop in-flight local host.
+    // Live Leave while local host: stop after handover (no longer keep host for re-Host).
+    if aborting_enter || local_host {
+        stop_supervised_host(shared);
+    }
+    clear_worlds_session_shell(ui);
+    ui.state.connection.home_status = if aborting_enter {
+        "Enter cancelled — back to Main hub".into()
+    } else if local_host {
+        "Left as host — session dormant".into()
+    } else {
+        "Left session — back to Main hub".into()
+    };
+    ui.state.tab = DashTab::Home;
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.main_hub_tab = MainHubTab::Participation;
+    ui.mark_dash_chrome_dirty();
+    // Clear stale rows immediately, then replace via GET (status set by refresh helper).
+    clear_worlds_catalog(ui, shared);
+    start_worlds_catalog_refresh(ui, shared, auth_job);
+    ui.rebuild();
+}
+
+/// KeyStale Rejoin: Leave + synchronous join, then deferred room bus bind.
+pub(in crate::surface::desktop) fn worlds_rejoin(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+    zenoh: &mut Option<zenoh::Session>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    mut room_bind: RoomBindDefer<'_>,
+) {
+    let room_id = shared.get_room_id().to_string();
+    let (access, restore_host_inventory) = {
+        let Ok(auth) = shared.auth.lock() else {
+            ui.state.room.worlds_status = "Rejoin failed: auth lock".into();
+            ui.rebuild();
+            return;
+        };
+        (auth.access_token.clone(), auth.host_room_token.is_some())
+    };
+    discard_auth_job(ui, shared, auth_job);
+    room_bind.clear();
+    leave_room(shared, zenoh);
+    clear_worlds_session_shell(ui);
+    let Some(access) = access else {
+        ui.state.room.worlds_status = "Rejoin failed: not signed in".into();
+        ui.state.tab = DashTab::Home;
+        ui.state.connection.shell = OnboardingShell::MainHub;
+        ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
+        ui.rebuild();
+        return;
+    };
+    if room_id.is_empty() {
+        ui.state.room.worlds_status = "Rejoin failed: no room".into();
+        ui.state.tab = DashTab::Home;
+        ui.state.connection.shell = OnboardingShell::MainHub;
+        ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
+        ui.rebuild();
+        return;
+    }
+    shared.set_room_id(std::sync::Arc::<str>::from(room_id));
+    let epoch = shared.auth_work_epoch();
+    let join = match join_room_with_access(shared, &access, epoch) {
+        Ok(()) => {
+            if restore_host_inventory {
+                if let Err(err) = install_host_inventory_token(shared, &access) {
+                    log::warn!("host inventory Token after Rejoin failed: {err:#}");
+                }
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("{e:#}")),
+    };
+    apply_join_result(
+        ui,
+        room_bind.pending,
+        room_bind.painted,
+        join,
+        JoinUiOpts {
+            ok_status: "Rejoined — waiting for host frames",
+            ok_log: "KeyStale rejoin ok",
+            enter_waiting_shell: true,
+            can_host_rescue_on_ok: false,
+        },
+    );
+    ui.state.room.worlds_key_stale = false;
+    ui.mark_dash_chrome_dirty();
+    ui.rebuild();
+}
+
+/// x0105: owner kick from Room → Users (deny + rotate). Marks key stale so Rejoin refreshes Token.
+pub(in crate::surface::desktop) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
+    let target = ui.state.room_kick_sub.trim().to_string();
+    if target.is_empty() {
+        ui.state.room_kick_status = "Enter a target sub to kick".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
+    let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
+    let Some(access) = access else {
+        ui.state.room_kick_status = "Kick failed: not signed in".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    };
+    let room_id = shared.get_room_id();
+    if room_id.is_empty() {
+        ui.state.room_kick_status = "Kick failed: not in a room".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
+    let world_url = shared.get_world_url();
+    let (tx, rx) = mpsc::channel();
+    let target_job = target.clone();
+    std::thread::spawn(move || {
+        let result = world::kick_member(&world_url, &access, room_id.as_ref(), &target_job);
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            ui.state.room_kick_status = format!("Kicked {target} (key rotated; Rejoin if needed)");
+            // #405: local host must stop accepting the target immediately (Presence + key sync).
+            if let Err(err) = shared.host_supervisor.request_kick_evict(&target) {
+                log::warn!("KICK_EVICT after kick HTTP failed (probe fallback): {err:#}");
+            }
+            // Drive Rejoin via shared; tick_worlds_session_ui mirrors key_stale() each frame.
+            // Do not set worlds_key_stale here — that would hide the false→true transition.
+            shared.set_key_stale(true);
+            ui.state.room_kick_sub.clear();
+        }
+        Ok(Err(err)) => {
+            ui.state.room_kick_status = format!("Kick failed: {err:#}");
+        }
+        Err(_) => {
+            ui.state.room_kick_status = "Kick timed out (5s)".into();
+        }
+    }
+    ui.mark_dash_form_dirty();
+    ui.rebuild();
+}
+
+/// Step1 / Settings Apply: retarget endpoints + drop stale Zenoh so the next join uses
+/// the new cluster. When a login session exists (Settings switch · x0129), clear tokens
+/// and remember-me so re-auth targets the new Auth URL (no hot-swap).
+pub(in crate::surface::desktop) fn apply_operator_endpoints(
+    ui: &mut SystemUi,
+    shared: &SharedState,
+    zenoh: &mut Option<zenoh::Session>,
+) {
+    if ui.state.connection.operator == OperatorKind::Federation {
+        return;
+    }
+    let had_access = shared
+        .auth
+        .lock()
+        .ok()
+        .is_some_and(|g| g.access_token.is_some());
+    let custom_ep = ui.state.custom_endpoints();
+    let ep = endpoints_for(
+        ui.state.connection.operator,
+        &ui.state.connection.custom_host,
+        ui.state.connection.custom_endpoints_manual,
+        &custom_ep,
+    );
+    shared.apply_endpoints(&ep);
+    // A Terms prompt belongs to the previous auth server / account (x014a).
+    ui.state.room.tos_reconsent = None;
+    // Drop any pre-join / stale session so join opens the new endpoint.
+    close_zenoh(zenoh);
+    shared
+        .room_bus_started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if had_access {
+        if let Ok(mut gate) = shared.auth.lock() {
+            gate.clear_session();
+        }
+        let key = prefs::operator::clear_session_rmw();
+        prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
+    }
+    // A different operator is a different account namespace: local voice policy and report drafts
+    // do not carry over, signed in or not (x0151).
+    shared.voice.on_sign_out();
+    let operator = ui.state.connection.operator;
+    let custom_host = ui.state.connection.custom_host.clone();
+    let custom_manual = ui.state.connection.custom_endpoints_manual;
+    // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
+    prefs::operator::update_prefs(|prefs| {
+        prefs.operator_chosen = true;
+        prefs.operator = operator;
+        prefs.custom_host = custom_host.clone();
+        // Individual mode is Custom-only; Official must not leave the flag set (x0127).
+        prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
+        prefs.apply_endpoints(&ep);
+        // Recent history (x0128): Custom only; FRICK public stays a preset row.
+        if operator == OperatorKind::Custom {
+            let name = prefs::operator::display_name_for_connection(&custom_host, &ep);
+            prefs.upsert_recent_profile(name, &ep);
+        }
+    });
+    ui.state.reload_connection_profiles();
+    log::info!(
+        "operator endpoints applied: auth={} world={} zenoh={}",
+        ep.auth_url,
+        ep.world_url,
+        ep.zenoh_connect
+    );
+}
+
+/// x0068 / #525: while joined, reopen + rebind the room bus when mTLS PEMs rotated
+/// (`mtls_reopen_pending`) **or** the held session is already closed.
+///
+/// Name keeps the historical mTLS entry point; closed-session recovery and Err retry
+/// (pending restored after `Some(closed)` failure) share this poll. Join-time `None`
+/// is not treated as dead here — deferred bind owns that slot until first open.
+pub(in crate::surface::desktop) fn poll_mtls_reopen(
+    shared: &Arc<SharedState>,
+    zenoh: &mut Option<zenoh::Session>,
+) {
+    let joined = shared
+        .auth
+        .lock()
+        .ok()
+        .map(|g| g.is_joined())
+        .unwrap_or(false);
+    if !joined {
+        return;
+    }
+    let mtls_pending = shared
+        .mtls_reopen_pending
+        .load(std::sync::atomic::Ordering::SeqCst);
+    // Only `Some(closed)` — not bare `None`. Join leaves `None` until deferred bind
+    // paints "Binding…"; treating None as dead would race that path every frame.
+    // Failed closed-recovery restores `mtls_reopen_pending` so retry still works after
+    // `close_zenoh` left None (see `bind_room_after_join`).
+    let session_closed = zenoh.as_ref().is_some_and(zenoh::Session::is_closed);
+    if !mtls_pending && !session_closed {
+        return;
+    }
+    match bind_room_after_join(shared, zenoh) {
+        Ok(()) => {
+            if mtls_pending {
+                log::info!("mTLS refresh: Zenoh reopened + room bus rebound");
+            } else {
+                log::info!("zenoh closed while joined: session reopened + room bus rebound");
+            }
+        }
+        // pending restore is owned by bind_room_after_join (leave_room clears it).
+        Err(err) => log::warn!("zenoh reopen while joined failed (will retry): {err:#}"),
+    }
+}

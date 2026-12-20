@@ -1,0 +1,355 @@
+//! Desktop keyboard input handling (shortcuts, text input, Gizmo/Lens keys, PTT/SafeMode).
+//!
+//! Guarantees: routes physical key transitions and text commits respecting Dash/Lens text focus,
+//! IME echo suppression, Companion XR emulator forwarding, and shortcut chords.
+//! Non-guarantees: mouse/wheel handling or wgpu rendering.
+
+use winit::event::{ElementState, KeyEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+use crate::scene::DesktopPov;
+use crate::surface::hotswitch::DesktopRole;
+use crate::system_ui::UiAction;
+
+use super::ui_action::handle_ui_action;
+use crate::surface::desktop::grab_laser::{escape_toggles_dash, is_shortcut_chord};
+use crate::surface::desktop::session_flow::RoomBindDefer;
+use crate::surface::desktop::App;
+
+impl App {
+    pub(super) fn handle_keyboard_input(
+        &mut self,
+        event: KeyEvent,
+        is_synthetic: bool,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let pressed = event.state == ElementState::Pressed;
+        if !is_synthetic && !self.ui.state.open {
+            self.hud_help.note_activity(std::time::Instant::now());
+        }
+        let physical_code = match event.physical_key {
+            PhysicalKey::Code(code) => {
+                if pressed {
+                    self.keys_down.insert(code);
+                } else {
+                    self.keys_down.remove(&code);
+                }
+                Some(code)
+            }
+            _ => None,
+        };
+        let shortcut_chord = is_shortcut_chord(self.modifiers, &self.keys_down);
+        if let Some(code) = physical_code {
+            // Safe Mode (x0152 Phase 3): F6 works with Dash closed (panic without Voice panel).
+            // Ignore synthetic focus-restore presses (same as Escape). Text focus must not
+            // block a panic key (F6 is not a character).
+            if pressed
+                && !event.repeat
+                && !is_synthetic
+                && code == KeyCode::F6
+                && self.owns_input()
+                && !shortcut_chord
+            {
+                use crate::system_ui::voice_ui::{self, VoiceUiOp};
+                voice_ui::apply_op(&self.shared.voice.control, VoiceUiOp::ToggleSafeMode, None);
+            }
+            // Half-speed toggle (s-694): Z edge; ignore while typing / synthetic / chords.
+            if pressed
+                && !event.repeat
+                && !is_synthetic
+                && code == KeyCode::KeyZ
+                && self.owns_input()
+                && !shortcut_chord
+                && !self.ui.accepts_text_input()
+                && !self.lens.is_editing_text()
+            {
+                self.half_speed = !self.half_speed;
+                log::info!(
+                    "desktop half-speed {}",
+                    if self.half_speed { "ON" } else { "OFF" }
+                );
+            }
+            // POV toggle (s-700): F5 edge; Grab/WASD stay first-person eye.
+            if pressed
+                && !event.repeat
+                && !is_synthetic
+                && code == KeyCode::F5
+                && self.owns_input()
+                && !shortcut_chord
+            {
+                self.desktop_pov = match self.desktop_pov {
+                    DesktopPov::FirstPerson => DesktopPov::ThirdPerson,
+                    DesktopPov::ThirdPerson => DesktopPov::FirstPerson,
+                };
+                log::info!(
+                    "desktop POV {}",
+                    match self.desktop_pov {
+                        DesktopPov::FirstPerson => "first-person",
+                        DesktopPov::ThirdPerson => "third-person",
+                    }
+                );
+            }
+            // Talk binding (x0152): V while Dash is not accepting text (paste keeps V).
+            // Hold: press unmute+approve, release clears. Toggle: edge ToggleMic.
+            // Release always clears Hold so Ctrl/text-focus mid-press cannot stick transmit.
+            if code == KeyCode::KeyV {
+                if pressed
+                    && self.owns_input()
+                    && !shortcut_chord
+                    && !self.ui.accepts_text_input()
+                    && !self.lens.is_editing_text()
+                {
+                    use crate::system_ui::voice_ui::{self, VoiceUiOp};
+                    use crate::voice::control::TalkMode;
+                    match self.shared.voice.control.talk_mode() {
+                        // Ignore OS key-repeat: release_ptt from focus/device loss must
+                        // not be undone by a repeat while V is still physically down.
+                        TalkMode::Hold if !event.repeat => {
+                            self.shared.voice.control.set_ptt_held(true);
+                        }
+                        TalkMode::Toggle if !event.repeat => {
+                            voice_ui::apply_op(
+                                &self.shared.voice.control,
+                                VoiceUiOp::ToggleMic,
+                                None,
+                            );
+                        }
+                        TalkMode::Hold | TalkMode::Toggle => {}
+                    }
+                } else if !pressed {
+                    self.shared.voice.control.release_ptt();
+                }
+            }
+            if pressed && shortcut_chord && !event.repeat && self.ui.accepts_text_input() {
+                // Ignore key-repeat: avoids redundant rebuilds on Ctrl+A and
+                // duplicate clipboard appends on Ctrl+V (#362 / #432).
+                match code {
+                    KeyCode::KeyA => self.ui.on_select_all(),
+                    KeyCode::KeyV => {
+                        if let Some(text) = crate::clipboard::read_text() {
+                            self.ui.on_text_input(&text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Name / Hierarchy-filter capture (I-1 / P2-2): consume key *presses* only.
+            // Releases fall through so held-key state (movement, PTT, grab) still clears.
+            if pressed
+                && !is_synthetic
+                && !shortcut_chord
+                && self.owns_input()
+                && !self.ui.state.open
+                && self.lens.is_editing_text()
+            {
+                if self.lens.is_editing_hierarchy_filter() {
+                    match code {
+                        KeyCode::Enter | KeyCode::NumpadEnter => {
+                            self.lens.finish_hierarchy_filter_edit();
+                        }
+                        KeyCode::Escape => {
+                            self.lens.cancel_hierarchy_filter_edit();
+                        }
+                        KeyCode::Backspace => {
+                            self.lens.on_backspace();
+                        }
+                        _ => {
+                            if let Some(text) = event.text.as_deref() {
+                                if !self.take_ime_commit_echo(text) {
+                                    self.lens.on_text_input(text);
+                                }
+                            }
+                        }
+                    }
+                } else if self.lens.is_editing_name() {
+                    match code {
+                        KeyCode::Enter | KeyCode::NumpadEnter => {
+                            if let Some(act) = self.lens.finish_name_edit() {
+                                self.dispatch_inspector_action(act);
+                            }
+                        }
+                        KeyCode::Escape => {
+                            self.lens.cancel_name_edit();
+                        }
+                        KeyCode::Backspace => {
+                            self.lens.on_backspace();
+                        }
+                        _ => {
+                            if let Some(text) = event.text.as_deref() {
+                                if !self.take_ime_commit_echo(text) {
+                                    self.lens.on_text_input(text);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.sync_ime_allowed();
+                return;
+            }
+            if pressed && !event.repeat && code == KeyCode::F8 {
+                self.toggle_hotswitch_manual();
+                return;
+            }
+            #[cfg(feature = "xr-emulator")]
+            if pressed && !event.repeat && code == KeyCode::F9 {
+                if let Some(emu) = self.emu.as_ref() {
+                    if self.shared.presentation.xr_session_started() {
+                        emu.request_capture("f9");
+                        log::info!("xr-emu: F9 capture requested");
+                    }
+                    return;
+                }
+            }
+            #[cfg(feature = "xr-emulator")]
+            if self.forward_emu_input() {
+                // Skip OS key-repeat for edge toggles (Tab / 1 / 2); holds still update.
+                let edge_only = matches!(code, KeyCode::Tab | KeyCode::Digit1 | KeyCode::Digit2);
+                if !(edge_only && event.repeat) {
+                    if let Some(emu) = self.emu.as_ref() {
+                        if let Ok(mut input) = emu.input.lock() {
+                            input.on_key(code, pressed);
+                        }
+                    }
+                }
+                return;
+            }
+            if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
+                self.toggle_spatial_lens();
+            }
+            if pressed
+                && !event.repeat
+                && code == KeyCode::KeyF
+                && self.lens.is_visible()
+                && !self.ui.state.open
+            {
+                self.activate_spatial_lens_binding();
+            }
+            // S14: Desktop 3D Gizmo shortcuts (1=Move, 2=Rotate, 3=Scale, X=World/Local, G=Snap).
+            if pressed
+                && !event.repeat
+                && self.lens.is_visible()
+                && !self.ui.state.open
+                && !self.context_radial.open
+                && !self.lens.is_editing_text()
+                && !self.modifiers.control_key()
+                && !self.modifiers.alt_key()
+                && !self.modifiers.super_key()
+                && !self.modifiers.shift_key()
+            {
+                match code {
+                    KeyCode::Digit1 => {
+                        self.lens.state.gizmo_mode =
+                            alchemy_client_core::gizmo::GizmoMode::Translate;
+                    }
+                    KeyCode::Digit2 => {
+                        self.lens.state.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Rotate;
+                    }
+                    KeyCode::Digit3 => {
+                        self.lens.state.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Scale;
+                    }
+                    KeyCode::KeyX => {
+                        self.lens.state.gizmo_space = self.lens.state.gizmo_space.toggle();
+                    }
+                    KeyCode::KeyG => {
+                        let mode = self.lens.state.gizmo_mode;
+                        self.lens.state.gizmo_snap.cycle_for_mode(mode);
+                    }
+                    _ => {}
+                }
+            }
+            if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
+                if self.lens.state.cancel_ref_bind() {
+                    log::info!("spatial lens ref-bind cancelled (Esc)");
+                } else if self.context_radial.open {
+                    self.close_context_radial();
+                    log::info!("context radial closed (Esc)");
+                } else {
+                    self.ui.toggle();
+                    if self.ui.state.open {
+                        self.release_look_for_dash();
+                    } else {
+                        self.ui.on_ime_disabled();
+                    }
+                    self.sync_ime_allowed();
+                    log::info!("system_ui open={}", self.ui.state.open);
+                }
+            }
+            if pressed
+                && !event.repeat
+                && code == KeyCode::KeyT
+                && self.owns_input()
+                && !self.ui.state.open
+            {
+                self.toggle_context_radial();
+            }
+            if pressed {
+                match code {
+                    KeyCode::Backspace if self.ui.accepts_text_input() => {
+                        self.ui.on_home_backspace();
+                    }
+                    KeyCode::Tab if self.ui.state.open => {
+                        self.ui.on_home_tab_key();
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter
+                        if !event.repeat && self.ui.state.open =>
+                    {
+                        let action = self.ui.on_home_enter();
+                        if action != UiAction::None {
+                            handle_ui_action(
+                                action,
+                                &mut self.ui,
+                                &self.shared,
+                                &mut self.zenoh,
+                                &mut self.auth_job,
+                                RoomBindDefer {
+                                    pending: &mut self.pending_room_bind,
+                                    painted: &mut self.room_bind_progress_painted,
+                                },
+                                event_loop,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if pressed {
+            if let Some(text) = event.text.as_ref() {
+                if self.ui.accepts_text_input()
+                    && !shortcut_chord
+                    && text != "\u{8}"
+                    && text != "\t"
+                    && text != "\r"
+                    && text != "\n"
+                {
+                    // Composing → skip. Commit echo → skip. Non-ASCII+IME → Commit SoT.
+                    // Companion + IMM **open**: XR VK romanji must not ASCII-dump via
+                    // KeyEvent (Preedit/Commit are SSoT). Companion + IMM **closed**:
+                    // accept ASCII KeyEvent (ImeToggle OFF = Latin). Solo unchanged.
+                    if !self.ui.ime_preedit().is_empty() {
+                        // skip
+                    } else if self.take_ime_commit_echo(text) {
+                        // One-shot: consume Commit echo suppress (cleared here).
+                    } else if self.role == DesktopRole::Companion
+                        && self.ime_allowed_latched
+                        && self.shared.ime_bridge.ime_open()
+                    {
+                        // skip — wait for Ime::Preedit / Ime::Commit
+                    } else if self.ime_allowed_latched && !text.is_ascii() {
+                        // skip — wait for Ime::Commit
+                    } else {
+                        self.ui.on_text_input(text);
+                    }
+                }
+            }
+        }
+        // Tab / Enter / shell advances can grant focus without a click.
+        if self.ui.state.open {
+            self.sync_ime_allowed();
+        }
+        // Mid-frame Grab: `ensure_display_frame` reuses last Redraw freeze
+        // (what is still on screen) until the next `begin_display_frame`.
+        self.rebuild_intent();
+    }
+}
