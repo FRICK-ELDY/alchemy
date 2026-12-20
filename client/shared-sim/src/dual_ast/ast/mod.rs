@@ -1,0 +1,25 @@
+//! Dual-AST representation for deterministic sandboxed reactive Logic (S15).
+//!
+//! Guarantees:
+//! - Deterministic graph extraction from [`crate::scene_store::SceneStore`] (`ComponentKind::Logic`) ordered by
+//!   `component_id` ascending and bounded by [`MAX_LOGIC_NODES_PER_TICK`].
+//! - Kahn topological ordering with explicit cycle detection (`cycle_nodes`) so evaluation
+//!   cannot loop infinitely even on hostile cyclic references.
+//! - Bidirectional canonical text DSL representation (`to_dsl_text` / `parse_dsl_text`)
+//!   with strict finite-number and size bounds (no dynamic code execution / `eval`).
+//!
+//! Non-guarantees:
+//! - Turing-complete scripting, arbitrary heap allocation, or external I/O.
+
+#![forbid(unsafe_code)]
+
+mod dsl;
+mod graph;
+mod nodes;
+
+pub use dsl::parse_dsl_text;
+pub use graph::LogicGraph;
+pub use nodes::{
+    DslParseError, LogicCompareOp, LogicGraphNode, LogicNodeKind, LogicTargetOp,
+    MAX_DSL_TEXT_BYTES, MAX_LOGIC_NODES_PER_TICK,
+};
