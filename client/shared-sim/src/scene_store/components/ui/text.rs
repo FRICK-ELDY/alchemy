@@ -1,4 +1,4 @@
-//! `UiText` component specification (`UI / Graphics` category, band `1500..=1599`).
+//! `Text` component specification (`UI / Graphics` category, band `1500..=1599`).
 //!
 //! Guarantees:
 //! - Defines UTF-8 text content (`<= MAX_UI_TEXT_BYTES`, no ASCII control characters),
@@ -18,7 +18,7 @@ use crate::scene_store::components::spec::{
 };
 use crate::scene_store::PropValue;
 
-/// Default foreground RGBA for [`ComponentKind::UiText`].
+/// Default foreground RGBA for [`ComponentKind::Text`].
 pub const UI_TEXT_DEFAULT_COLOR: [f32; 4] = [0.95, 0.96, 0.98, 1.0];
 /// Default font size in virtual pixels.
 pub const UI_TEXT_DEFAULT_SIZE: f32 = 20.0;
@@ -33,7 +33,7 @@ fn validate_text_align(v: &PropValue) -> bool {
     matches!(v, PropValue::U32(a) if *a <= 2)
 }
 
-/// Sparse field specifications for [`ComponentKind::UiText`].
+/// Sparse field specifications for [`ComponentKind::Text`].
 pub static UI_TEXT_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::UI_TEXT_CONTENT,
@@ -78,10 +78,10 @@ pub static UI_TEXT_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
-/// Static component specification for [`ComponentKind::UiText`].
+/// Static component specification for [`ComponentKind::Text`].
 pub static UI_TEXT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
-    kind: ComponentKind::UiText,
-    title: "UI Text",
+    kind: ComponentKind::Text,
+    title: "Text",
     role: ComponentRole::Ui,
     category: ComponentCategory::UI,
     category_path: &["UI", "Graphics"],

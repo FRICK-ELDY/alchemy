@@ -51,24 +51,24 @@ fn vertical_and_horizontal_stack_layout_positions_children_deterministically() {
     spawn(&mut store, 11, Some(10), 2);
     spawn(&mut store, 12, Some(10), 3);
 
-    attach(&mut store, 100, 10, ComponentKind::UiCanvas, 4);
-    attach(&mut store, 101, 10, ComponentKind::UiLayout, 5);
+    attach(&mut store, 100, 10, ComponentKind::Canvas, 4);
+    attach(&mut store, 101, 10, ComponentKind::VerticalLayout, 5);
     set_prop(
         &mut store,
         101,
-        edit_field_id::UI_LAYOUT_PADDING,
+        edit_field_id::VERTICAL_LAYOUT_PADDING,
         PropValue::F32x4([10.0, 10.0, 10.0, 10.0]),
         6,
     );
     set_prop(
         &mut store,
         101,
-        edit_field_id::UI_LAYOUT_SPACING,
+        edit_field_id::VERTICAL_LAYOUT_SPACING,
         PropValue::F32(20.0),
         7,
     );
-    attach(&mut store, 102, 11, ComponentKind::UiImage, 8);
-    attach(&mut store, 103, 12, ComponentKind::UiImage, 9);
+    attach(&mut store, 102, 11, ComponentKind::Image, 8);
+    attach(&mut store, 103, 12, ComponentKind::Image, 9);
 
     let mut out = Vec::new();
     compute_canvas_layout(&store, 10, 420.0, 240.0, &mut out);
@@ -93,13 +93,28 @@ fn vertical_and_horizontal_stack_layout_positions_children_deterministically() {
         }
     );
 
-    // Switch to Horizontal.
+    // Disable VerticalLayout and attach HorizontalLayout.
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: ts(10),
+            component_id: 101,
+            enabled: false,
+        })
+        .is_success());
+    attach(&mut store, 104, 10, ComponentKind::HorizontalLayout, 11);
     set_prop(
         &mut store,
-        101,
-        edit_field_id::UI_LAYOUT_DIRECTION,
-        PropValue::U32(1),
-        10,
+        104,
+        edit_field_id::HORIZONTAL_LAYOUT_PADDING,
+        PropValue::F32x4([10.0, 10.0, 10.0, 10.0]),
+        12,
+    );
+    set_prop(
+        &mut store,
+        104,
+        edit_field_id::HORIZONTAL_LAYOUT_SPACING,
+        PropValue::F32(20.0),
+        13,
     );
     compute_canvas_layout(&store, 10, 420.0, 240.0, &mut out);
     assert_eq!(out.len(), 2);
@@ -129,9 +144,9 @@ fn anchored_rect_resolves_normalized_bounds_and_offsets() {
     let mut store = SceneStore::new();
     spawn(&mut store, 10, None, 1);
     spawn(&mut store, 11, Some(10), 2);
-    attach(&mut store, 100, 10, ComponentKind::UiCanvas, 3);
-    attach(&mut store, 101, 11, ComponentKind::UiRect, 4);
-    attach(&mut store, 102, 11, ComponentKind::UiImage, 5);
+    attach(&mut store, 100, 10, ComponentKind::Canvas, 3);
+    attach(&mut store, 101, 11, ComponentKind::RectTransform, 4);
+    attach(&mut store, 102, 11, ComponentKind::Image, 5);
     set_prop(
         &mut store,
         101,
@@ -166,9 +181,9 @@ fn dirty_cache_skips_rebuild_when_scene_and_hover_are_unchanged() {
     let mut store = SceneStore::new();
     spawn(&mut store, 10, None, 1);
     spawn(&mut store, 11, Some(10), 2);
-    attach(&mut store, 100, 10, ComponentKind::UiCanvas, 3);
-    attach(&mut store, 101, 11, ComponentKind::UiButton, 4);
-    attach(&mut store, 102, 11, ComponentKind::UiText, 5);
+    attach(&mut store, 100, 10, ComponentKind::Canvas, 3);
+    attach(&mut store, 101, 11, ComponentKind::Button, 4);
+    attach(&mut store, 102, 11, ComponentKind::Text, 5);
 
     let mut cache = WorldUiCache::new();
     cache.sync(&store, None, WorldUiHoverState::default(), false, None);
@@ -210,8 +225,8 @@ fn ray_hits_world_ui_button_and_respects_interactable_flag() {
     let mut store = SceneStore::new();
     spawn(&mut store, 10, None, 1);
     spawn(&mut store, 11, Some(10), 2);
-    attach(&mut store, 100, 10, ComponentKind::UiCanvas, 3);
-    attach(&mut store, 101, 11, ComponentKind::UiButton, 4);
+    attach(&mut store, 100, 10, ComponentKind::Canvas, 3);
+    attach(&mut store, 101, 11, ComponentKind::Button, 4);
     set_prop(
         &mut store,
         101,
@@ -253,7 +268,7 @@ fn ray_hits_world_ui_button_and_respects_interactable_flag() {
 fn layout_enforces_max_nodes_per_canvas_ceiling() {
     let mut store = SceneStore::new();
     spawn(&mut store, 1, None, 1);
-    attach(&mut store, 1, 1, ComponentKind::UiCanvas, 2);
+    attach(&mut store, 1, 1, ComponentKind::Canvas, 2);
     for i in 0..(MAX_NODES_PER_CANVAS as u32 + 40) {
         let eid = 100 + i;
         spawn(&mut store, eid, Some(1), 10 + u64::from(i));
@@ -261,7 +276,7 @@ fn layout_enforces_max_nodes_per_canvas_ceiling() {
             &mut store,
             1000 + u64::from(i),
             eid,
-            ComponentKind::UiImage,
+            ComponentKind::Image,
             500 + u64::from(i),
         );
     }

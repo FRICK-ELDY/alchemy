@@ -202,10 +202,15 @@ impl SpatialLensController {
             }
             if let Some(s) = self.state.scalar_scrub {
                 if let Some((uv, _)) = panel_hit {
+                    let pending = shared
+                        .pending_edits
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     let du_px = uv[0] - s.start_u;
                     self.state.apply_scalar_drag_for_binding(
                         s.field_binding,
                         frame,
+                        &pending,
                         s.base_value,
                         s.start_u,
                         du_px,

@@ -41,7 +41,7 @@ pub enum ComponentRole {
     Logic = 7,
     /// Structural / scope marker (e.g. `ObjectRoot`).
     Marker = 8,
-    /// World-space component-driven UI element or canvas (e.g. `UiCanvas`, `UiText`, `UiButton`).
+    /// World-space component-driven UI element or canvas (e.g. `Canvas`, `Text`, `Button`).
     Ui = 9,
     /// Physics dynamics body provider (e.g. `RigidBody` · s-787).
     PhysicsBody = 10,

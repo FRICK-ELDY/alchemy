@@ -230,7 +230,14 @@ fn two_same_kind_lights_drag_draft_and_release_commit_independently() {
     let base = state
         .scalar_value_for_binding(light_a_range, &frame, &pending, &epoch)
         .expect("Light A range");
-    assert!(state.apply_scalar_drag_for_binding(light_a_range, &frame, base, 100.0, 50.0));
+    assert!(state.apply_scalar_drag_for_binding(
+        light_a_range,
+        &frame,
+        &pending,
+        base,
+        100.0,
+        50.0,
+    ));
     // Published SceneStore is never mutated during drag.
     assert_eq!(
         frame
@@ -2272,7 +2279,7 @@ fn ui_text_utf8_field_inline_edit_supports_utf8_cap_commit_and_cancel() {
         ts: OpTimestamp::new(2, 1),
         owner: 10,
         component_id: 100,
-        kind: ComponentKind::UiText,
+        kind: ComponentKind::Text,
     });
 
     let frame = FrameViewPair {
@@ -2285,12 +2292,12 @@ fn ui_text_utf8_field_inline_edit_supports_utf8_cap_commit_and_cancel() {
     state.visible = true;
     state.select_entity(10, &epoch);
 
-    let text_spec = ComponentSpec::lookup(ComponentKind::UiText);
+    let text_spec = ComponentSpec::lookup(ComponentKind::Text);
     let content_fi = text_spec
         .fields
         .iter()
         .position(|f| f.field_id == edit_field_id::UI_TEXT_CONTENT)
-        .expect("UiText.UI_TEXT_CONTENT") as u16;
+        .expect("Text.UI_TEXT_CONTENT") as u16;
     let content_binding = comp_field_binding(0, content_fi, COMP_FIELD_SUB_PRIMARY);
 
     // Pack exposes clickable binding for Utf8Text field.
@@ -2306,7 +2313,7 @@ fn ui_text_utf8_field_inline_edit_supports_utf8_cap_commit_and_cancel() {
     );
     assert!(
         prims.iter().any(|p| p.binding_id == content_binding),
-        "UiText.UI_TEXT_CONTENT row must expose clickable binding"
+        "Text.UI_TEXT_CONTENT row must expose clickable binding"
     );
 
     // Clicking the Utf8Text field starts inline edit with default "Label".
@@ -2367,13 +2374,13 @@ fn utf8_text_and_node_name_one_click_focus_transitions_and_reclick_retention() {
         ts: OpTimestamp::new(2, 1),
         owner: 10,
         component_id: 100,
-        kind: ComponentKind::UiText,
+        kind: ComponentKind::Text,
     });
     let _ = store.apply_sparse(CrdtOp::AttachComponent {
         ts: OpTimestamp::new(3, 1),
         owner: 10,
         component_id: 101,
-        kind: ComponentKind::UiText,
+        kind: ComponentKind::Text,
     });
 
     let frame = FrameViewPair {
@@ -2386,12 +2393,12 @@ fn utf8_text_and_node_name_one_click_focus_transitions_and_reclick_retention() {
     state.visible = true;
     state.select_entity(10, &epoch);
 
-    let text_spec = ComponentSpec::lookup(ComponentKind::UiText);
+    let text_spec = ComponentSpec::lookup(ComponentKind::Text);
     let content_fi = text_spec
         .fields
         .iter()
         .position(|f| f.field_id == edit_field_id::UI_TEXT_CONTENT)
-        .expect("UiText.UI_TEXT_CONTENT") as u16;
+        .expect("Text.UI_TEXT_CONTENT") as u16;
     let text_a = comp_field_binding(0, content_fi, COMP_FIELD_SUB_PRIMARY);
     let text_b = comp_field_binding(1, content_fi, COMP_FIELD_SUB_PRIMARY);
 
@@ -2604,7 +2611,14 @@ fn s787_rigid_body_works_in_attach_browser_and_inspector_without_ui_changes() {
         .scalar_value_for_binding(mass_binding, &frame, &pending, &epoch)
         .expect("Mass F32Positive row must support scalar drag");
     assert!((base_mass - 1.0).abs() < 1e-6);
-    assert!(state.apply_scalar_drag_for_binding(mass_binding, &frame, base_mass, 0.0, 15.0));
+    assert!(state.apply_scalar_drag_for_binding(
+        mass_binding,
+        &frame,
+        &pending,
+        base_mass,
+        0.0,
+        15.0,
+    ));
     let mass_act = state.finish_scalar_drag(&epoch);
     assert_eq!(
         mass_act,
@@ -2695,4 +2709,264 @@ fn s814_inspector_static_mesh_asset_uri_display_inline_edit_and_fail_closed() {
     assert!(consumed2);
     state.on_name_text_input("https://evil.example.com/mesh.glb");
     assert_eq!(state.finish_name_edit(), None);
+}
+
+#[test]
+fn s866_inspector_f32x4_displays_four_slots_edits_and_rejects_out_of_range() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 10,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(2, 1),
+        component_id: 201,
+        owner: 10,
+        kind: ComponentKind::RectTransform,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(3, 1),
+        component_id: 202,
+        owner: 10,
+        kind: ComponentKind::VerticalLayout,
+    });
+
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    // 1) Inspector emits 4 distinct sub-slot bindings (0..=3) for Anchors, Offsets, and Padding.
+    let mut insp_layout = crate::system_ui::paint::AdaptedLayout::default();
+    let _ = build_lens_view(&mut insp_layout, &mut state, &frame, &pending, &epoch);
+
+    let rect_spec = ComponentSpec::lookup(ComponentKind::RectTransform);
+    let Some(anchors_fi) = rect_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::UI_RECT_ANCHORS)
+    else {
+        panic!("missing RectTransform.Anchors");
+    };
+    let Some(offsets_fi) = rect_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::UI_RECT_OFFSETS)
+    else {
+        panic!("missing RectTransform.Offsets");
+    };
+    let vlayout_spec = ComponentSpec::lookup(ComponentKind::VerticalLayout);
+    let Some(pad_fi) = vlayout_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::VERTICAL_LAYOUT_PADDING)
+    else {
+        panic!("missing VerticalLayout.Padding");
+    };
+
+    for (comp_slot, fi) in [(0u16, anchors_fi as u16), (0u16, offsets_fi as u16)] {
+        for sub in 0..4u8 {
+            let b = comp_field_binding(comp_slot, fi, sub);
+            assert!(
+                insp_layout.paint.prims.iter().any(|p| p.key.0 == b),
+                "expected 4-element F32x4 binding comp={comp_slot} fi={fi} sub={sub}"
+            );
+        }
+    }
+
+    // Scroll Inspector down to bring VerticalLayout.Padding into viewport and verify 4 slots.
+    state.inspector_scroll = 240.0;
+    let mut insp_scrolled = crate::system_ui::paint::AdaptedLayout::default();
+    let _ = build_lens_view(&mut insp_scrolled, &mut state, &frame, &pending, &epoch);
+    for sub in 0..4u8 {
+        let b = comp_field_binding(1, pad_fi as u16, sub);
+        assert!(
+            insp_scrolled.paint.prims.iter().any(|p| p.key.0 == b),
+            "expected 4-element F32x4 binding comp=1 fi={pad_fi} sub={sub}"
+        );
+    }
+
+    // 2) Valid edit on Anchors X0 (sub_slot 0): 0.0 -> 0.25 commits PropValue::F32x4([0.25, 0.0, 1.0, 1.0]).
+    let anchor_x0 = comp_field_binding(0, anchors_fi as u16, 0);
+    let Some(base_x0) = state.scalar_value_for_binding(anchor_x0, &frame, &pending, &epoch) else {
+        panic!("expected scalar_value_for_binding for Anchors.X0");
+    };
+    assert!((base_x0 - 0.0).abs() < 1e-6);
+    assert!(state.apply_scalar_drag_for_binding(anchor_x0, &frame, &pending, base_x0, 0.0, 50.0));
+    assert_eq!(
+        state.finish_scalar_drag(&epoch),
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 201,
+            field_id: edit_field_id::UI_RECT_ANCHORS,
+            value: PropValue::F32x4([0.25, 0.0, 1.0, 1.0]),
+        })
+    );
+
+    // 3) Out-of-range drag on Anchors X0 (negative / > 1.0) and Padding (< 0 / > 512) fails closed.
+    assert!(!state.apply_scalar_drag_for_binding(anchor_x0, &frame, &pending, 0.0, 0.0, -20.0));
+    assert!(!state.apply_scalar_drag_for_binding(anchor_x0, &frame, &pending, 0.0, 0.0, 500.0));
+    assert_eq!(state.finish_scalar_drag(&epoch), None);
+
+    // 4) Pending-overlay preservation & inverted Anchors (min_x > max_x / min_y > max_y) fail closed.
+    let mut pending_anchors = PendingEditOverlay::default();
+    pending_anchors.push(
+        401,
+        alchemy_client_core::pending_edits::PendingEditOp::SetComponentField {
+            entity_id: 10,
+            component_id: 201,
+            field_id: edit_field_id::UI_RECT_ANCHORS,
+            value: PropValue::F32x4([0.4, 0.2, 0.8, 0.7]),
+        },
+    );
+    // Dragging X0 from 0.4 to 0.9 (> X1=0.8) fails closed.
+    assert!(!state.apply_scalar_drag_for_binding(
+        anchor_x0,
+        &frame,
+        &pending_anchors,
+        0.4,
+        0.0,
+        100.0,
+    ));
+    // Dragging Y0 from 0.2 to 0.8 (> Y1=0.7) fails closed.
+    let anchor_y0 = comp_field_binding(0, anchors_fi as u16, 1);
+    assert!(!state.apply_scalar_drag_for_binding(
+        anchor_y0,
+        &frame,
+        &pending_anchors,
+        0.2,
+        0.0,
+        120.0,
+    ));
+    assert_eq!(state.finish_scalar_drag(&epoch), None);
+    // Valid drag on Y0 from 0.2 -> 0.3 preserves pending X0=0.4, X1=0.8, Y1=0.7.
+    assert!(state.apply_scalar_drag_for_binding(
+        anchor_y0,
+        &frame,
+        &pending_anchors,
+        0.2,
+        0.0,
+        20.0,
+    ));
+    assert_eq!(
+        state.finish_scalar_drag(&epoch),
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 201,
+            field_id: edit_field_id::UI_RECT_ANCHORS,
+            value: PropValue::F32x4([0.4, 0.3, 0.8, 0.7]),
+        })
+    );
+
+    let pad_top = comp_field_binding(1, pad_fi as u16, 0);
+    let Some(base_pad) = state.scalar_value_for_binding(pad_top, &frame, &pending, &epoch) else {
+        panic!("expected scalar_value_for_binding for Padding.T");
+    };
+    assert!((base_pad - 12.0).abs() < 1e-6);
+    assert!(!state.apply_scalar_drag_for_binding(pad_top, &frame, &pending, base_pad, 0.0, -100.0));
+    assert!(!state.apply_scalar_drag_for_binding(pad_top, &frame, &pending, base_pad, 0.0, 2000.0));
+    assert_eq!(state.finish_scalar_drag(&epoch), None);
+
+    // Valid Padding edit: 12.0 + 20 * 0.5 = 22.0.
+    assert!(state.apply_scalar_drag_for_binding(pad_top, &frame, &pending, base_pad, 0.0, 20.0));
+    assert_eq!(
+        state.finish_scalar_drag(&epoch),
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 202,
+            field_id: edit_field_id::VERTICAL_LAYOUT_PADDING,
+            value: PropValue::F32x4([22.0, 12.0, 12.0, 12.0]),
+        })
+    );
+}
+
+#[test]
+fn s866_inspector_bool_component_field_toggles_layout_element_and_mask() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 20,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(2, 1),
+        component_id: 301,
+        owner: 20,
+        kind: ComponentKind::LayoutElement,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(3, 1),
+        component_id: 302,
+        owner: 20,
+        kind: ComponentKind::Mask,
+    });
+
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(20),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    let le_spec = ComponentSpec::lookup(ComponentKind::LayoutElement);
+    let Some(ignore_fi) = le_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT)
+    else {
+        panic!("missing LayoutElement.IgnoreLayout");
+    };
+    let mask_spec = ComponentSpec::lookup(ComponentKind::Mask);
+    let Some(show_fi) = mask_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MASK_SHOW_MASK_GRAPHIC)
+    else {
+        panic!("missing Mask.ShowMaskGraphic");
+    };
+
+    // LayoutElement.IgnoreLayout defaults to false -> click toggles to true.
+    let ignore_binding = comp_field_binding(0, ignore_fi as u16, COMP_FIELD_SUB_PRIMARY);
+    assert_eq!(
+        state.handle_click_with_frame(ignore_binding, &frame, &pending, &epoch),
+        (
+            true,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 20,
+                component_id: 301,
+                field_id: edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT,
+                value: PropValue::Bool(true),
+            })
+        )
+    );
+
+    // Mask.ShowMaskGraphic defaults to true -> click toggles to false.
+    let show_binding = comp_field_binding(1, show_fi as u16, COMP_FIELD_SUB_PRIMARY);
+    assert_eq!(
+        state.handle_click_with_frame(show_binding, &frame, &pending, &epoch),
+        (
+            true,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 20,
+                component_id: 302,
+                field_id: edit_field_id::MASK_SHOW_MASK_GRAPHIC,
+                value: PropValue::Bool(false),
+            })
+        )
+    );
 }

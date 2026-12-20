@@ -49,30 +49,52 @@ impl SpatialLensState {
         let spec = ComponentSpec::lookup(comp.kind)
             .fields
             .get(dec.field_idx as usize)?;
-        if !matches!(
-            spec.kind,
-            FieldValueKind::F32Range { .. } | FieldValueKind::F32Positive
-        ) {
-            return None;
-        }
-        match resolve_component_field(
-            &frame.scene,
-            pending,
-            self.draft.as_ref(),
-            eid,
-            comp.id,
-            spec,
-        ) {
-            PropValue::F32(v) => Some(v),
+        match spec.kind {
+            FieldValueKind::F32Range { .. } | FieldValueKind::F32Positive => {
+                match resolve_component_field(
+                    &frame.scene,
+                    pending,
+                    self.draft.as_ref(),
+                    eid,
+                    comp.id,
+                    spec,
+                ) {
+                    PropValue::F32(v) => Some(v),
+                    _ => None,
+                }
+            }
+            FieldValueKind::F32x4 { .. } => {
+                let axis = usize::from(dec.sub_slot);
+                if axis >= 4 {
+                    return None;
+                }
+                match resolve_component_field(
+                    &frame.scene,
+                    pending,
+                    self.draft.as_ref(),
+                    eid,
+                    comp.id,
+                    spec,
+                ) {
+                    PropValue::F32x4(v) => v.get(axis).copied(),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
 
-    /// Apply horizontal drag delta (px) to a ComponentField Float or SlotAttr Rot/Scale draft (S7 / S13).
+    /// Apply horizontal drag delta (px) to a ComponentField Float/F32x4 or SlotAttr Rot/Scale draft (S7 / S13 / S866).
+    ///
+    /// For `FieldValueKind::F32x4`, `base_vec` is resolved via `resolve_component_field`
+    /// (`Pending > Published > Default`) so in-flight pending edits on other axes are preserved.
+    /// Out-of-range or validator-rejected candidates fail closed (`false`) without overwriting
+    /// any previously valid draft (if no valid draft exists yet, release commits nothing).
     pub fn apply_scalar_drag_for_binding(
         &mut self,
         binding: u32,
         frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
         base_value: f32,
         start_u: f32,
         du_px: f32,
@@ -146,6 +168,65 @@ impl SpatialLensState {
         let (step, min_v, max_v) = match spec.kind {
             FieldValueKind::F32Range { min, max } => (0.005_f32, min, max),
             FieldValueKind::F32Positive => (0.1_f32, 0.5_f32, 100.0_f32),
+            FieldValueKind::F32x4 { min, max, .. } => {
+                let axis = usize::from(dec.sub_slot);
+                if axis >= 4 {
+                    return false;
+                }
+                let mut base_vec = match self.draft {
+                    Some(InspectorDraft::F32x4Element {
+                        entity_id: d_eid,
+                        component_id: d_cid,
+                        field_id: d_fid,
+                        sub_slot: d_sub,
+                        base_vec,
+                        ..
+                    }) if d_eid == eid
+                        && d_cid == comp.id
+                        && d_fid == spec.field_id
+                        && d_sub == dec.sub_slot =>
+                    {
+                        base_vec
+                    }
+                    _ => match resolve_component_field(
+                        &frame.scene,
+                        pending,
+                        None,
+                        eid,
+                        comp.id,
+                        spec,
+                    ) {
+                        PropValue::F32x4(arr) => arr,
+                        _ => return false,
+                    },
+                };
+                base_vec[axis] = base_value;
+                let step = if (max - min) <= 2.0 {
+                    0.005_f32
+                } else {
+                    0.5_f32
+                };
+                let candidate = base_value + du_px * step;
+                if !candidate.is_finite() || candidate < min || candidate > max {
+                    return false;
+                }
+                let mut next_vec = base_vec;
+                next_vec[axis] = candidate;
+                if !(spec.validate)(&PropValue::F32x4(next_vec)) {
+                    return false;
+                }
+                self.draft = Some(InspectorDraft::F32x4Element {
+                    entity_id: eid,
+                    component_id: comp.id,
+                    field_id: spec.field_id,
+                    sub_slot: dec.sub_slot,
+                    binding,
+                    start_u,
+                    base_vec,
+                    current_vec: next_vec,
+                });
+                return true;
+            }
             _ => return false,
         };
         let clamped = (base_value + du_px * step).clamp(min_v, max_v);
@@ -167,6 +248,28 @@ impl SpatialLensState {
         self.scalar_scrub = None;
         let draft = self.draft.take()?;
         match draft {
+            InspectorDraft::F32x4Element {
+                entity_id,
+                component_id,
+                field_id,
+                base_vec,
+                current_vec,
+                ..
+            } if current_vec
+                .iter()
+                .zip(base_vec.iter())
+                .any(|(a, b)| (a - b).abs() > 1e-6) =>
+            {
+                let value = PropValue::F32x4(current_vec);
+                let valid = alchemy_shared_sim::lookup_field_spec(field_id)
+                    .is_some_and(|spec| (spec.validate)(&value));
+                valid.then_some(InspectorAction::SetComponentField {
+                    entity_id,
+                    component_id,
+                    field_id,
+                    value,
+                })
+            }
             InspectorDraft::Scalar {
                 entity_id,
                 component_id: Some(component_id),

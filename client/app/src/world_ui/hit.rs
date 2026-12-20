@@ -1,9 +1,9 @@
-//! 3D ray → `UiCanvas` OBB → 2D `UiButton` hit resolution.
+//! 3D ray → `Canvas` OBB → 2D `Button` hit resolution.
 //!
 //! Guarantees:
 //! - Uses the same `ray_dash_canvas_uv` OBB math as Dash / Spatial Lens so visual boards and
 //!   clickable regions match exactly.
-//! - Respects `UiCanvas.interactable` and `UiRectPx` clip bounds; top-most button in DFS draw
+//! - Respects `Canvas.interactable` and `UiRectPx` clip bounds; top-most button in DFS draw
 //!   order wins on overlap, and nearest canvas along the ray wins across canvases.
 //!
 //! Non-guarantees:
@@ -20,7 +20,7 @@ use crate::world_hit::Ray;
 
 use super::bake::BakedWorldCanvas;
 
-/// Result of hitting a world-space `UiButton` with a 3D laser / pointer ray.
+/// Result of hitting a world-space `Button` with a 3D laser / pointer ray.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldUiButtonHit {
     pub canvas_entity_id: EntityId,
@@ -31,7 +31,7 @@ pub struct WorldUiButtonHit {
     pub canvas_uv: [f32; 2],
 }
 
-/// Find the nearest interactable `UiButton` hit by `ray` across `canvases`.
+/// Find the nearest interactable `Button` hit by `ray` across `canvases`.
 pub fn pick_world_ui_button(ray: Ray, canvases: &[BakedWorldCanvas]) -> Option<WorldUiButtonHit> {
     let mut best: Option<WorldUiButtonHit> = None;
 

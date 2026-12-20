@@ -1,4 +1,4 @@
-//! Dirty-gated `UiCanvas` baker producing `GpuPanelHeader` + `GpuUiPrim` slices for `SpatialLensGpu`.
+//! Dirty-gated `Canvas` baker producing `GpuPanelHeader` + `GpuUiPrim` slices for `SpatialLensGpu`.
 //!
 //! Guarantees:
 //! - Skips layout and primitive rebuild when `(scene.mutation_rev(), scene.len(), max_lamport, first_canvas_id)`

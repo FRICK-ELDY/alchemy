@@ -77,7 +77,7 @@ impl LogicGraph {
                 Some(PropValue::U32(p)) => *p,
                 _ => 0,
             };
-            // Allow a live attached `UiButton` referenced via `LOGIC_SOURCE_COMPONENT`
+            // Allow a live attached `Button` referenced via `LOGIC_SOURCE_COMPONENT`
             // to trigger this Logic node without conflating detach/disable with a click.
             let source_button_pulse = if source_component != 0 {
                 store
@@ -86,7 +86,7 @@ impl LogicGraph {
                         src_comp.attached
                             && src_comp.enabled
                             && store.is_live(src_comp.owner)
-                            && src_comp.kind == ComponentKind::UiButton
+                            && src_comp.kind == ComponentKind::Button
                     })
                     .map(
                         |src_comp| match src_comp.property(edit_field_id::UI_BUTTON_PULSE) {

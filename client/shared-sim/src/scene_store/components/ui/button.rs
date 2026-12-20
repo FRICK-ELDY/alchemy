@@ -1,4 +1,4 @@
-//! `UiButton` component specification (`UI / Interaction` category, band `1600..=1699`).
+//! `Button` component specification (`UI / Interaction` category, band `1600..=1699`).
 //!
 //! Guarantees:
 //! - Defines hover/press highlight colors and a monotonic `TriggerPulse` counter
@@ -18,12 +18,12 @@ use crate::scene_store::components::spec::{
 };
 use crate::scene_store::PropValue;
 
-/// Default hover highlight RGBA for [`ComponentKind::UiButton`].
+/// Default hover highlight RGBA for [`ComponentKind::Button`].
 pub const UI_BUTTON_DEFAULT_HOVER_COLOR: [f32; 4] = [0.28, 0.36, 0.52, 1.0];
-/// Default press highlight RGBA for [`ComponentKind::UiButton`].
+/// Default press highlight RGBA for [`ComponentKind::Button`].
 pub const UI_BUTTON_DEFAULT_PRESS_COLOR: [f32; 4] = [0.20, 0.52, 0.88, 1.0];
 
-/// Sparse field specifications for [`ComponentKind::UiButton`].
+/// Sparse field specifications for [`ComponentKind::Button`].
 pub static UI_BUTTON_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::UI_BUTTON_HOVER_COLOR,
@@ -54,10 +54,10 @@ pub static UI_BUTTON_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
-/// Static component specification for [`ComponentKind::UiButton`].
+/// Static component specification for [`ComponentKind::Button`].
 pub static UI_BUTTON_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
-    kind: ComponentKind::UiButton,
-    title: "UI Button",
+    kind: ComponentKind::Button,
+    title: "Button",
     role: ComponentRole::Ui,
     category: ComponentCategory::UI,
     category_path: &["UI", "Interaction"],

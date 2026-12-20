@@ -44,7 +44,7 @@ pub enum SpatialLensCommand {
     },
     /// Final atomic Transform commit on 3D Gizmo / VR two-hand release (S14).
     CommitGizmoEntries(Vec<alchemy_client_core::gizmo::GizmoCommitEntry>),
-    /// World UI `UiButton` laser click (CAS-protected `UI_BUTTON_PULSE` increment, non-undoable).
+    /// World UI `Button` laser click (CAS-protected `UI_BUTTON_PULSE` increment, non-undoable).
     WorldUiButtonPulse(crate::world_ui::WorldUiButtonHit),
 }
 
@@ -259,7 +259,10 @@ impl SpatialLensController {
             shared.pending_local.clear(prev.entity_id);
         }
         self.state.scalar_scrub = None;
-        if matches!(self.state.draft, Some(InspectorDraft::Scalar { .. })) {
+        if matches!(
+            self.state.draft,
+            Some(InspectorDraft::Scalar { .. } | InspectorDraft::F32x4Element { .. })
+        ) {
             self.state.draft = None;
         }
         self.state.hovered_binding = 0;

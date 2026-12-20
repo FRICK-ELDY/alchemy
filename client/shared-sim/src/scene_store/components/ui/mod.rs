@@ -1,9 +1,9 @@
-//! World-space UIX-style component specifications (`UI` category).
+//! World-space UIX component specifications (`UI` category · s-866).
 //!
 //! Guarantees:
 //! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
-//! - Exports all Phase 1 World UI `ComponentSpec` tables (`UiCanvas`, `UiRect`, `UiLayout`,
-//!   `UiImage`, `UiText`, `UiButton`).
+//! - Exports all Wave 1 UIX `ComponentSpec` tables (`Canvas`, `RectTransform`, `VerticalLayout`,
+//!   `HorizontalLayout`, `LayoutElement`, `Image`, `Text`, `Mask`, `Button`).
 //!
 //! Non-guarantees:
 //! - Runtime 2D layout solving or GPU packing (lives in `client/app/src/world_ui`).
@@ -12,6 +12,8 @@ mod button;
 mod canvas;
 mod image;
 mod layout;
+mod layout_element;
+mod mask;
 mod rect;
 mod text;
 
@@ -29,9 +31,14 @@ pub use image::{
     UI_IMAGE_DEFAULT_COLOR, UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_IMAGE_FIELD_SPECS,
 };
 pub use layout::{
-    UI_LAYOUT_COMPONENT_SPEC, UI_LAYOUT_DEFAULT_PADDING, UI_LAYOUT_DEFAULT_SPACING,
-    UI_LAYOUT_FIELD_SPECS,
+    HORIZONTAL_LAYOUT_COMPONENT_SPEC, HORIZONTAL_LAYOUT_FIELD_SPECS, UI_LAYOUT_DEFAULT_PADDING,
+    UI_LAYOUT_DEFAULT_SPACING, VERTICAL_LAYOUT_COMPONENT_SPEC, VERTICAL_LAYOUT_FIELD_SPECS,
 };
+pub use layout_element::{
+    LAYOUT_ELEMENT_COMPONENT_SPEC, LAYOUT_ELEMENT_FIELD_SPECS, LAYOUT_ELEMENT_MAX_FLEX,
+    LAYOUT_ELEMENT_MAX_SIZE_PX, LAYOUT_ELEMENT_UNSET,
+};
+pub use mask::{MASK_COMPONENT_SPEC, MASK_FIELD_SPECS};
 pub use rect::{
     UI_RECT_COMPONENT_SPEC, UI_RECT_DEFAULT_ANCHORS, UI_RECT_DEFAULT_OFFSETS, UI_RECT_FIELD_SPECS,
 };

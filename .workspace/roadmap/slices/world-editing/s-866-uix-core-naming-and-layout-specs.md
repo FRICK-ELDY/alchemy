@@ -1,7 +1,7 @@
 ---
 id: s-866
 slug: uix-core-naming-and-layout-specs
-status: planned
+status: done
 area: [protocol, shared-sim, client]
 surface: [desktop, vr]
 ---
@@ -27,13 +27,13 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/mod.rs` に `11..=16` 再編と `20..=22`（`HorizontalLayout` / `LayoutElement` / `Mask`）の定数・`is_ui_field_id`・コンパイル時バンド検証が揃っている
-- [ ] `client/shared-sim/src/scene_store/components/ui/` の各 spec が Resonite 準拠の `title` / `category_path`（`UI`, `UI/Layout`, `UI/Graphics`, `UI/Interaction`）で登録され、`FieldValueKind::F32x4` により `ColorRgba` 流用が解消されている
-- [ ] `FieldValueKind::F32x4` で定義された `RectTransform.Anchors/Offsets` と `Padding` が、`spatial_lens` の Inspector で 4 要素の数値フィールドとして表示・編集でき、範囲外入力が fail-closed で拒否される
-- [ ] `UI_LAYOUT_DIRECTION`（`1300`）は `HorizontalLayout` 分離に伴い廃止する。`VerticalLayout` の定数は `VERTICAL_LAYOUT_SPACING` / `VERTICAL_LAYOUT_PADDING` / `VERTICAL_LAYOUT_ALIGN`（値 `1301..=1303` は維持）へ改名し、wire 互換は保証しない（旧 `UI_LAYOUT_*` の参照は全て追従）
-- [ ] `dual_ast`（`Button` パルス連動）・`world_ui`・`spatial_lens` が新命名でビルド・テスト緑
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`edit_field` 帯域・Kind 名）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` 一覧・`UiCanvas`〜`UiButton` 記述の置換）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` 行の命名）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/mod.rs` に `11..=16` 再編と `20..=22`（`HorizontalLayout` / `LayoutElement` / `Mask`）の定数・`is_ui_field_id`・コンパイル時バンド検証が揃っている
+- [x] `client/shared-sim/src/scene_store/components/ui/` の各 spec が Resonite 準拠の `title` / `category_path`（`UI`, `UI/Layout`, `UI/Graphics`, `UI/Interaction`）で登録され、`FieldValueKind::F32x4` により `ColorRgba` 流用が解消されている
+- [x] `FieldValueKind::F32x4` で定義された `RectTransform.Anchors/Offsets` と `Padding` が、`spatial_lens` の Inspector で 4 要素の数値フィールドとして表示・編集でき、範囲外入力が fail-closed で拒否される
+- [x] `UI_LAYOUT_DIRECTION`（`1300`）は `HorizontalLayout` 分離に伴い廃止する。`VerticalLayout` の定数は `VERTICAL_LAYOUT_SPACING` / `VERTICAL_LAYOUT_PADDING` / `VERTICAL_LAYOUT_ALIGN`（値 `1301..=1303` は維持）へ改名し、wire 互換は保証しない（旧 `UI_LAYOUT_*` の参照は全て追従）
+- [x] `dual_ast`（`Button` パルス連動）・`world_ui`・`spatial_lens` が新命名でビルド・テスト緑
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`edit_field` 帯域・Kind 名）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` 一覧・`UiCanvas`〜`UiButton` 記述の置換）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` 行の命名）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 

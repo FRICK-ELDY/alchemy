@@ -1028,7 +1028,7 @@ fn ui_button_pulse_triggers_logic_switch_toggle_light() {
         ts: OpTimestamp::new(2, 1),
         owner: 10,
         component_id: 100,
-        kind: ComponentKind::UiButton,
+        kind: ComponentKind::Button,
     });
     let _ = store.apply_sparse(CrdtOp::AttachComponent {
         ts: OpTimestamp::new(3, 1),
@@ -1071,7 +1071,7 @@ fn ui_button_pulse_triggers_logic_switch_toggle_light() {
     let mut kernel = DualAstKernel::new();
     assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
 
-    // Clicking UiButton increments UI_BUTTON_PULSE -> Logic Switch toggles Light ON.
+    // Clicking Button increments UI_BUTTON_PULSE -> Logic Switch toggles Light ON.
     let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
         ts: OpTimestamp::new(6, 1),
         component_id: 100,
@@ -1087,7 +1087,7 @@ fn ui_button_pulse_triggers_logic_switch_toggle_light() {
         }]
     );
 
-    // Disabling and re-enabling the UiButton must NOT spuriously toggle Switch.
+    // Disabling and re-enabling the Button must NOT spuriously toggle Switch.
     let _ = store.apply_sparse(CrdtOp::SetComponentEnabled {
         ts: OpTimestamp::new(7, 1),
         component_id: 100,

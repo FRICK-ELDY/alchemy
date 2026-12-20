@@ -139,7 +139,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         assert!(is_procedural_sphere_field_id(id));
     }
 
-    // World UI component bands (`k=11..=16` → `1100..=1699`).
+    // UIX component bands (`k=11..=16` → `1100..=1699`, `k=20..=22` → `2000..=2299`; s-866).
     let ui_fields = [
         (11u16, edit_field_id::UI_CANVAS_WIDTH_M),
         (11u16, edit_field_id::UI_CANVAS_HEIGHT_M),
@@ -149,10 +149,9 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         (11u16, edit_field_id::UI_CANVAS_INTERACTABLE),
         (12u16, edit_field_id::UI_RECT_ANCHORS),
         (12u16, edit_field_id::UI_RECT_OFFSETS),
-        (13u16, edit_field_id::UI_LAYOUT_DIRECTION),
-        (13u16, edit_field_id::UI_LAYOUT_SPACING),
-        (13u16, edit_field_id::UI_LAYOUT_PADDING),
-        (13u16, edit_field_id::UI_LAYOUT_ALIGN),
+        (13u16, edit_field_id::VERTICAL_LAYOUT_SPACING),
+        (13u16, edit_field_id::VERTICAL_LAYOUT_PADDING),
+        (13u16, edit_field_id::VERTICAL_LAYOUT_ALIGN),
         (14u16, edit_field_id::UI_IMAGE_COLOR),
         (14u16, edit_field_id::UI_IMAGE_BORDER_COLOR),
         (14u16, edit_field_id::UI_IMAGE_CORNER_RADIUS),
@@ -164,6 +163,17 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         (16u16, edit_field_id::UI_BUTTON_HOVER_COLOR),
         (16u16, edit_field_id::UI_BUTTON_PRESS_COLOR),
         (16u16, edit_field_id::UI_BUTTON_PULSE),
+        (20u16, edit_field_id::HORIZONTAL_LAYOUT_SPACING),
+        (20u16, edit_field_id::HORIZONTAL_LAYOUT_PADDING),
+        (20u16, edit_field_id::HORIZONTAL_LAYOUT_ALIGN),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_MIN_WIDTH),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_MIN_HEIGHT),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_PREFERRED_WIDTH),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_PREFERRED_HEIGHT),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_WIDTH),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_HEIGHT),
+        (21u16, edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT),
+        (22u16, edit_field_id::MASK_SHOW_MASK_GRAPHIC),
     ];
     for (kind_disc, id) in ui_fields {
         assert!(!edit_field_id::is_legacy_frozen(id));
@@ -171,6 +181,9 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         assert!(known_field_id(id));
         assert!(is_ui_field_id(id));
     }
+    // Retired UI_LAYOUT_DIRECTION (1300) must fail closed.
+    assert!(!known_field_id(1300));
+    assert!(!is_ui_field_id(1300));
 
     // RigidBody component band (`k=17` → `1700..=1799`; s-787 / s-789).
     let rigid_body_fields = [
@@ -208,13 +221,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     }
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (900..=1999).
+    // component band (900..=2299).
     assert!(!known_field_id(0));
-    for id in 1..=2100 {
+    for id in 1..=2400 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (9u16..=19u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (9u16..=22u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }

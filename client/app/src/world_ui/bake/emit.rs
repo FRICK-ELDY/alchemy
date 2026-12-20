@@ -1,4 +1,4 @@
-//! Primitive emission, text glyph packing, and scene property readers for `UiCanvas` baking.
+//! Primitive emission, text glyph packing, and scene property readers for `Canvas` baking.
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
@@ -20,7 +20,7 @@ use crate::spatial_lens::Tier2GpuSlot;
 use super::super::layout::{LaidOutNode, UiRectPx};
 use super::cache::{ButtonHitRect, WorldUiHoverState, MAX_PRIMS_PER_CANVAS};
 
-/// Emit GPU primitives and interactive button hit rects for one laid-out `UiCanvas`.
+/// Emit GPU primitives and interactive button hit rects for one laid-out `Canvas`.
 ///
 /// Returns `(prims, buttons, used_tier2_glyphs)`.
 pub(super) fn emit_canvas_prims(
@@ -90,7 +90,7 @@ pub(super) fn emit_canvas_prims(
             continue;
         }
 
-        // UiImage (or fallback button plate when UiButton is attached without UiImage).
+        // Image (or fallback button plate when Button is attached without Image).
         if let Some(icid) = node.image_cid {
             let fill = button_override.unwrap_or_else(|| {
                 read_rgba(
@@ -146,7 +146,7 @@ pub(super) fn emit_canvas_prims(
             });
         }
 
-        // UiText label.
+        // Text label.
         if let Some(tcid) = node.text_cid {
             let text = match scene.component_property(tcid, edit_field_id::UI_TEXT_CONTENT) {
                 Some(PropValue::Bytes(b)) => std::str::from_utf8(b).unwrap_or("Label"),
