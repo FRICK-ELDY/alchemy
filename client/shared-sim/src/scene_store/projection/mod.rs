@@ -1,0 +1,55 @@
+//! Role-based Ring 1 runtime projection helpers (s-715 / s-733 / s-735 / s-737 / s-770 / s-788).
+//!
+//! Guarantees:
+//! - Role-based `ComponentRef` resolve ([`resolve_component_ref_by_role`]): explicit non-zero
+//!   ref wins across entities when attached, enabled, live owner, and matching `accepts`
+//!   (`Some(role)` = strict role match; `None` = any role for e.g. `Logic`). Missing / detached /
+//!   disabled / wrong role / trashed owner fails closed (`None`, no implicit fallback).
+//! - Value-type views ([`super::MeshAssetView`] / [`super::ColliderAssetView`] /
+//!   [`super::MaterialAssetView`] / [`super::ResolvedRendererView`] / [`super::RigidBodyView`])
+//!   abstract rendering, physics, and `SimArena` projection over [`super::ComponentRole`] rather
+//!   than concrete kinds like `BoxMesh` / `BoxCollider`.
+//! - `MeshRenderer` mesh/material require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
+//!   body / Grab scope mediation ([`entity_enclosing_body_or_object_root`] · s-788) prefers the
+//!   nearest enclosing valid `RigidBody` (cutting nested `RigidBody` subtrees) and falls back to
+//!   `ObjectRoot` (s-735) so physics bodies and Grab move targets never split;
+//!   Material-only `HALF_EXTENT` draw fallback **removed** (s-737; [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
+//!
+//! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
+//! (uniform max-axis half-extent mirror); unlimited ancestor Collider scan
+//! outside ObjectRoot; auto-upgrade of Manifest-only cuboids to MeshRenderer.
+
+mod asset_views;
+mod body_scope;
+mod draw;
+mod resolve;
+
+#[cfg(test)]
+mod tests;
+
+pub use asset_views::{
+    collider_asset_view, entity_box_collider_half_extents, entity_box_mesh_half_extents,
+    entity_collider_asset_view, entity_material_asset_view, entity_mesh_asset_view,
+    entity_procedural_bounds_half_extents, entity_procedural_bounds_projection,
+    entity_procedural_box_half_extents, entity_rigid_body_view, material_asset_view,
+    mesh_asset_view, rigid_body_view, scene_contains_blob_blake3, static_mesh_asset_uri,
+    uniform_half_extent,
+};
+pub use body_scope::{
+    entity_collider_promote_target, entity_component_grabbable,
+    entity_enclosing_body_or_object_root, entity_enclosing_object_root,
+    entity_enclosing_rigid_body, entity_grab_hit_half_extent,
+    entity_object_root_collider_half_extent, entity_object_root_collider_view,
+    entity_procedural_box_promote_target,
+};
+pub use draw::{
+    collect_resolved_static_mesh_uris, entity_material_only_fallback_half_extent,
+    entity_mesh_renderer_draw_half_extent, entity_projected_draw_half_extent,
+    entity_projected_draw_mesh, entity_renderer_view, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+};
+pub use resolve::{
+    entity_first_enabled_component_by_role, entity_has_component_authoring_role,
+    entity_has_enabled_kind, entity_has_enabled_role, resolve_component_ref,
+    resolve_component_ref_by_role, resolve_same_entity_component_ref,
+    resolve_same_entity_component_ref_by_role,
+};
