@@ -1,7 +1,7 @@
 ---
 id: s-883
 slug: box-collider-offset-projection
-status: planned
+status: done
 area: [protocol, shared-sim, host, client]
 surface: [desktop, vr]
 ---
@@ -26,12 +26,12 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `BOX_COLLIDER_OFFSET = 800` の定数・エンコード／デコード検証が追加され、NaN / Inf / 極端な値が fail-closed で拒否される
-- [ ] `client/shared-sim/src/scene_store/components/physics/colliders/box_collider.rs` に `Offset` `FieldSpec` が登録され、Inspector から表示・編集できる
-- [ ] `client/shared-sim/src/scene_store/projection/` および `client/host-server/`・`client/app/` の OBB レイ判定・掴み判定・物理投影がローカル `Offset` を考慮し、オフセット無しの既存テストがすべて回帰なし
-- [ ] `Offset` に非ゼロ値（例: `[0.5, 0.0, 0.0]`）と親の回転・スケールを組み合わせたユニットテスト（ヒット位置・掴み判定・fail-closed 検証）が緑
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`BOX_COLLIDER_OFFSET` 帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`BoxCollider` 投影仕様）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `BOX_COLLIDER_OFFSET = 800` の定数・エンコード／デコード検証が追加され、NaN / Inf / 極端な値が fail-closed で拒否される
+- [x] `client/shared-sim/src/scene_store/components/physics/colliders/box_collider.rs` に `Offset` `FieldSpec` が登録され、Inspector から表示・編集できる
+- [x] `client/shared-sim/src/scene_store/projection/` および `client/host-server/`・`client/app/` の OBB レイ判定・掴み判定・物理投影がローカル `Offset` を考慮し、オフセット無しの既存テストがすべて回帰なし
+- [x] `Offset` に非ゼロ値（例: `[0.5, 0.0, 0.0]`）と親の回転・スケールを組み合わせたユニットテスト（ヒット位置・掴み判定・fail-closed 検証）が緑
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`BOX_COLLIDER_OFFSET` 帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`BoxCollider` 投影仕様）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
