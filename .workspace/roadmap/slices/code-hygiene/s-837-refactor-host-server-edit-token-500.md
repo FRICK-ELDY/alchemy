@@ -1,7 +1,7 @@
 ---
 id: s-837
 slug: refactor-host-server-edit-token-500
-status: planned
+status: done
 area: [host]
 depends_on: [s-831]
 ---

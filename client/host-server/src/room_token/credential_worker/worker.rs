@@ -1,45 +1,23 @@
-//! Credential worker thread + physics-facing publish snapshot (x003d).
-//!
-//! Guarantees: credential / seal HTTP runs on a dedicated thread; failure keeps the last good
-//! snapshot and retries with backoff; publish stops after hard expiry (process stays up);
-//! host Room key sync ≈3s probes `GET …/room_key_epoch` first (x00d2 / #405) and **skips**
-//! Token reissue when epoch is unchanged. Soft-fail: probe HTTP error / 429 still reissues Token
-//! (availability over jti thrift; refresh failure re-arms with backoff, capped by the sync
-//! interval). Issue #311: pause / lease-sweep recovery reseals Manifest from shared scene
-//! (revision advance → same-loop reseal). `#405`: probe returns `denied_subs`; optional hook
-//! reclaims Presence / drops Intent sessions for kicked subs; `force_key_sync` advances the
-//! next probe immediately (local IPC after owner kick).
-//! Non-guarantees: Zenoh put path (x0042), auth UI; consecutive probe-failure counters before
-//! `/tokens` (both guest and host fall through on first probe error); **same-process** dormant
-//! reclaim / lease sweep does **not** rebuild XPBD / physics entities when overlay is cleared
-//! — only shared scene + Manifest republish (physics may lag until restart or an edit path).
-//! Equal-revision world re-GET does not overwrite local scene (no blake3 self-heal);
-//! sub-second kick without probe/IPC.
+//! Background credential refresh thread (`spawn_credential_worker`) and `room_key_epoch` probe.
 
-use super::auth_broker::AuthBrokerInbox;
-use super::credential_chain::{
+use super::super::credential_chain::{
     plan_credential_refresh, CredentialRefreshPlan, CredentialSoftDeadlines, HostCredentialChain,
 };
-use super::http::credential_agent;
-use super::room_scene::{fetch_room_scene, install_shared_scene_if_newer, RoomScene};
-use super::seal_cache::{seal_failure_kind, ManifestSealCache};
-use super::timing::{
-    earliest_hard_expire, earliest_hard_expire_wall, publish_allowed_dual, wall_after,
-};
-use super::verify::RoomTokenVerifier;
-use alchemy_protocol::wire_crypto::manifest_seal_blake3_hex;
-use alchemy_protocol::{
-    LocomotionConfig, LocomotionMode, Message, SceneManifest, DEFAULT_MOVE_SPEED, PROTOCOL_PIN,
+use super::super::http::credential_agent;
+use super::super::seal_cache::ManifestSealCache;
+use super::super::timing::{publish_allowed_dual, wall_after};
+use super::super::verify::RoomTokenVerifier;
+use super::seal::{
+    combined_hard_expire, combined_hard_expire_wall, ensure_sealed_manifest, force_seal_retry,
+    is_scene_resync_no_advance, refresh_shared_scene_from_world, seal_with_scene_resync,
+    should_resync_scene_for_seal_err, write_snapshot_on_success, CredentialWorkerConfig,
+    HostPublishSnapshot, SEAL_SCENE_RESYNC_ATTEMPTS,
 };
 use anyhow::{anyhow, Context, Result};
-use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
-
-/// Max scene re-GET + reseal attempts after `revision_mismatch` / `blake3_mismatch` (#311).
-pub const SEAL_SCENE_RESYNC_ATTEMPTS: u32 = 2;
 
 /// Credential worker idle poll when nothing is soft-due.
 const CREDENTIAL_WORKER_IDLE: Duration = Duration::from_millis(200);
@@ -50,265 +28,6 @@ const CREDENTIAL_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// input window via AEAD prev grace). 3s bounds the post-kick snapshot leak; guests still
 /// probe on their own cadence.
 const ROOM_KEY_SYNC_INTERVAL: Duration = Duration::from_secs(3);
-
-/// Physics-facing credential / sealed-Manifest surface (x003d).
-#[derive(Debug, Clone)]
-pub struct HostPublishSnapshot {
-    pub publish_allowed: bool,
-    pub hard_expire_at: Option<Instant>,
-    /// Wall-clock hard expiry (issue #311: Instant may freeze under VM pause).
-    pub hard_expire_wall_at: Option<SystemTime>,
-    pub host_generation: u64,
-    pub manifest_bytes: Vec<u8>,
-    pub manifest_revision: u64,
-    /// Bumped when the worker rebuilds a sealed Manifest (attest / seal rotate).
-    pub manifest_epoch: u64,
-}
-
-impl HostPublishSnapshot {
-    pub fn from_sealed(
-        manifest: &SceneManifest,
-        hard_expire_at: Option<Instant>,
-        hard_expire_wall_at: Option<SystemTime>,
-        manifest_epoch: u64,
-    ) -> Self {
-        Self {
-            publish_allowed: true,
-            hard_expire_at,
-            hard_expire_wall_at,
-            host_generation: manifest.host_generation,
-            manifest_bytes: manifest.encode_to_vec(),
-            manifest_revision: manifest.revision,
-            manifest_epoch,
-        }
-    }
-}
-
-/// `#405` hook after a successful host-role epoch probe: `(epoch, denied_subs)`.
-pub type EpochProbeHook = Arc<dyn Fn(u64, Vec<String>) + Send + Sync>;
-
-/// Inputs owned by the credential worker after bootstrap (x003d).
-///
-/// `scene` is shared with the physics thread so x006d take-out can append entries
-/// and force a ManifestSeal rebuild (`force_reseal`).
-pub struct CredentialWorkerConfig {
-    pub auth_url: String,
-    pub world_url: String,
-    pub room_id: String,
-    pub host_pub: Vec<u8>,
-    pub scene: Arc<RwLock<RoomScene>>,
-    pub force_reseal: Arc<std::sync::atomic::AtomicBool>,
-    /// Shared with AEAD seal/open paths; updated when host Token epoch advances (x007e).
-    pub room_aead: crate::room_aead::SharedRoomAead,
-    /// Parent `HostSupervisor` AUTH_PUSH inbox (x009f); empty when IPC unused.
-    pub auth_broker: AuthBrokerInbox,
-    /// When true, run the next room_key_epoch probe immediately (#405 local kick IPC).
-    pub force_key_sync: Arc<std::sync::atomic::AtomicBool>,
-    /// After a successful epoch probe with `denied_subs` present (#405).
-    pub on_epoch_probe: Option<EpochProbeHook>,
-}
-
-fn combined_hard_expire(
-    creds: &HostCredentialChain,
-    seal_cache: &ManifestSealCache,
-) -> Option<Instant> {
-    earliest_hard_expire(&[
-        creds.auth_hard_expire_at,
-        Some(creds.host_hard_expire_at),
-        Some(creds.attest_hard_expire_at),
-        if seal_cache.seal.is_empty() {
-            None
-        } else {
-            Some(seal_cache.hard_expire_at)
-        },
-    ])
-}
-
-fn combined_hard_expire_wall(
-    creds: &HostCredentialChain,
-    seal_cache: &ManifestSealCache,
-) -> Option<SystemTime> {
-    earliest_hard_expire_wall(&[
-        creds.auth_hard_expire_wall_at,
-        Some(creds.host_hard_expire_wall_at),
-        Some(creds.attest_hard_expire_wall_at),
-        if seal_cache.seal.is_empty() {
-            None
-        } else {
-            Some(seal_cache.hard_expire_wall_at)
-        },
-    ])
-}
-
-/// Apply a successful sealed Manifest into the shared snapshot (testable helper).
-pub fn write_snapshot_on_success(
-    snapshot: &mut HostPublishSnapshot,
-    manifest: &SceneManifest,
-    hard_expire_at: Option<Instant>,
-    hard_expire_wall_at: Option<SystemTime>,
-) {
-    let epoch = snapshot.manifest_epoch.wrapping_add(1);
-    *snapshot =
-        HostPublishSnapshot::from_sealed(manifest, hard_expire_at, hard_expire_wall_at, epoch);
-}
-
-pub fn build_manifest_from_scene(
-    room_id: &str,
-    scene: &RoomScene,
-    host_pub: Vec<u8>,
-    host_attestation: String,
-    world_seal: String,
-    host_generation: u64,
-) -> SceneManifest {
-    let loco = scene.locomotion.unwrap_or(LocomotionConfig {
-        mode: LocomotionMode::Noclip.into(),
-        move_speed: DEFAULT_MOVE_SPEED,
-    });
-    SceneManifest {
-        room_id: room_id.to_string(),
-        revision: scene.revision,
-        entries: scene.entries.clone(),
-        locomotion: Some(loco),
-        protocol_pin: PROTOCOL_PIN.to_string(),
-        host_pub,
-        host_attestation,
-        world_seal,
-        host_generation,
-    }
-}
-
-/// Build Manifest body (empty seal), obtain/cache world seal, return publishable Manifest.
-pub fn ensure_sealed_manifest(
-    room_id: &str,
-    scene: &RoomScene,
-    host_pub: &[u8],
-    creds: &HostCredentialChain,
-    world_url: &str,
-    seal_cache: &mut ManifestSealCache,
-) -> Result<SceneManifest> {
-    let mut manifest = build_manifest_from_scene(
-        room_id,
-        scene,
-        host_pub.to_vec(),
-        creds.host_attestation.clone(),
-        String::new(),
-        creds.host_generation,
-    );
-    let body_hex = manifest_seal_blake3_hex(&manifest);
-    seal_cache
-        .ensure(
-            world_url,
-            room_id,
-            &creds.host_token,
-            &creds.pop_key,
-            manifest.revision,
-            &body_hex,
-            &creds.host_attestation,
-        )
-        .context("ensure ManifestSeal")?;
-    manifest.world_seal = seal_cache.seal.clone();
-    Ok(manifest)
-}
-
-/// Mark seal soft-due so the next worker loop retries even if credential soft
-/// deadlines already advanced (attest succeeded, seal HTTP failed).
-pub fn force_seal_retry(seal_cache: &mut ManifestSealCache, pending_seal: &mut bool) {
-    *pending_seal = true;
-    seal_cache.refresh_at = Instant::now();
-    seal_cache.refresh_wall_at = SystemTime::now();
-}
-
-/// Whether a seal error should trigger scene re-GET before reseal (issue #311 path a).
-pub fn should_resync_scene_for_seal_err(err: &anyhow::Error) -> bool {
-    seal_failure_kind(err).is_scene_stale()
-}
-
-/// Root error: scene re-GET did not raise revision (fail-closed; not budget exhaust).
-///
-/// Must be constructed with [`anyhow::Error::new`] / `From` — anyhow `.context(T)` does **not**
-/// keep `T` downcastable (same typed-only policy as [`AuthRejectedError`](super::credential_chain::AuthRejectedError)).
-#[derive(Debug)]
-pub struct SceneResyncNoAdvance {
-    /// Underlying seal failure classification (for logs; equal-revision does not self-heal).
-    pub seal_kind: super::seal_cache::ManifestSealFailure,
-}
-
-impl fmt::Display for SceneResyncNoAdvance {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "scene resync did not advance revision (seal={:?}); refusing to reseal same scene",
-            self.seal_kind
-        )
-    }
-}
-
-impl std::error::Error for SceneResyncNoAdvance {}
-
-/// `seal_with_scene_resync` failed because re-GET did not raise revision (not budget exhaust).
-pub fn is_scene_resync_no_advance(err: &anyhow::Error) -> bool {
-    err.chain()
-        .any(|c| c.downcast_ref::<SceneResyncNoAdvance>().is_some())
-}
-
-/// Seal with optional scene resync on revision/blake3 mismatch (testable via closures).
-///
-/// `resync` must return whether shared scene **advanced** (`true`). Equal revision does **not**
-/// overwrite local entries ([`install_shared_scene_if_newer`]) — so `blake3_mismatch` with the
-/// same revision (local pollution) fails closed here and does **not** self-heal. A no-op re-GET
-/// does not consume the resync budget; we refuse to reseal the same scene forever.
-pub fn seal_with_scene_resync<S, R>(
-    max_resync: u32,
-    mut seal: S,
-    mut resync: R,
-) -> Result<SceneManifest>
-where
-    S: FnMut() -> Result<SceneManifest>,
-    R: FnMut() -> Result<bool>,
-{
-    let mut attempt = 0u32;
-    loop {
-        match seal() {
-            Ok(manifest) => return Ok(manifest),
-            Err(err) if should_resync_scene_for_seal_err(&err) && attempt < max_resync => {
-                log::warn!(
-                    "manifest seal scene stale ({err:#}); resync scene (attempt {}/{max_resync})",
-                    attempt.saturating_add(1)
-                );
-                let advanced = resync().context("resync shared scene after seal mismatch")?;
-                if !advanced {
-                    // Root typed error (downcastable). Do not use `.context(SceneResyncNoAdvance)` —
-                    // anyhow context layers are Display-only and fail downcast.
-                    return Err(anyhow::Error::new(SceneResyncNoAdvance {
-                        seal_kind: seal_failure_kind(&err),
-                    }));
-                }
-                attempt = attempt.saturating_add(1);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-/// Fetch world composed scene and install when **strictly newer** (dormant reclaim / lease sweep).
-///
-/// Returns `Ok(false)` when world revision ≤ shared (no overwrite). Does **not** sync XPBD /
-/// physics entities — caller reseals Manifest only (#311; physics rebuild is out of scope).
-pub fn refresh_shared_scene_from_world(
-    shared: &Arc<RwLock<RoomScene>>,
-    world_url: &str,
-    room_id: &str,
-    host_token: &str,
-    pop_key: &alchemy_protocol::wire_crypto::SigningKey,
-) -> Result<bool> {
-    let incoming = fetch_room_scene(world_url, room_id, host_token, pop_key)
-        .context("fetch room scene for credential resync")?;
-    let applied = install_shared_scene_if_newer(shared, incoming)?;
-    if applied {
-        log::info!("credential worker: shared scene advanced after world re-GET");
-    }
-    Ok(applied)
-}
 
 #[derive(Debug, serde::Deserialize)]
 struct EpochProbeResponse {
@@ -413,8 +132,11 @@ pub fn spawn_credential_worker(
                     None => false,
                 };
 
-                let mut plan =
-                    plan_credential_refresh(now, now_wall, CredentialSoftDeadlines::from_chain(&creds));
+                let mut plan = plan_credential_refresh(
+                    now,
+                    now_wall,
+                    CredentialSoftDeadlines::from_chain(&creds),
+                );
                 if parent_pushed {
                     // Always re-issue host Token after a broker push (Bearer may be rotated).
                     plan = Some(match plan {
@@ -495,9 +217,7 @@ pub fn spawn_credential_worker(
                         });
                     }
                 }
-                let external_reseal = cfg
-                    .force_reseal
-                    .swap(false, Ordering::SeqCst);
+                let external_reseal = cfg.force_reseal.swap(false, Ordering::SeqCst);
                 let seal_due = pending_seal
                     || external_reseal
                     || now >= seal_cache.refresh_at
@@ -688,201 +408,4 @@ pub fn spawn_credential_worker(
             }
         })
         .expect("spawn credential-refresh");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn write_snapshot_on_success_bumps_epoch_and_enables_publish() {
-        let mut snap = HostPublishSnapshot {
-            publish_allowed: false,
-            hard_expire_at: Some(Instant::now() - Duration::from_secs(1)),
-            hard_expire_wall_at: Some(SystemTime::now() - Duration::from_secs(1)),
-            host_generation: 1,
-            manifest_bytes: vec![],
-            manifest_revision: 0,
-            manifest_epoch: 3,
-        };
-        let manifest = SceneManifest {
-            room_id: "local".into(),
-            revision: 7,
-            entries: vec![],
-            locomotion: None,
-            protocol_pin: PROTOCOL_PIN.to_string(),
-            host_pub: vec![0; 32],
-            host_attestation: "attest".into(),
-            world_seal: "seal".into(),
-            host_generation: 2,
-        };
-        let hard = Instant::now() + Duration::from_secs(30);
-        let hard_wall = SystemTime::now() + Duration::from_secs(30);
-        write_snapshot_on_success(&mut snap, &manifest, Some(hard), Some(hard_wall));
-        assert!(snap.publish_allowed);
-        assert_eq!(snap.manifest_epoch, 4);
-        assert_eq!(snap.manifest_revision, 7);
-        assert_eq!(snap.host_generation, 2);
-        assert!(!snap.manifest_bytes.is_empty());
-    }
-
-    #[test]
-    fn force_seal_retry_marks_pending_and_soft_due() {
-        let mut seal = ManifestSealCache::empty();
-        seal.refresh_at = Instant::now() + Duration::from_secs(3600);
-        seal.refresh_wall_at = SystemTime::now() + Duration::from_secs(3600);
-        let mut pending = false;
-        force_seal_retry(&mut seal, &mut pending);
-        assert!(pending);
-        assert!(seal.refresh_at <= Instant::now());
-        assert!(seal.refresh_wall_at <= SystemTime::now());
-    }
-
-    #[test]
-    fn seal_failure_path_does_not_write_snapshot() {
-        // Contract: on ensure_sealed_manifest Err, worker calls force_seal_retry and
-        // must not call write_snapshot_on_success (snapshot stays at previous epoch).
-        let before = HostPublishSnapshot {
-            publish_allowed: true,
-            hard_expire_at: Some(Instant::now() + Duration::from_secs(10)),
-            hard_expire_wall_at: Some(SystemTime::now() + Duration::from_secs(10)),
-            host_generation: 9,
-            manifest_bytes: vec![1, 2, 3],
-            manifest_revision: 1,
-            manifest_epoch: 5,
-        };
-        let mut snap = before.clone();
-        let mut pending = false;
-        let mut seal = ManifestSealCache::empty();
-        seal.refresh_at = Instant::now() + Duration::from_secs(60);
-        // Simulate Err branch only:
-        force_seal_retry(&mut seal, &mut pending);
-        assert_eq!(snap.manifest_epoch, before.manifest_epoch);
-        assert_eq!(snap.manifest_bytes, before.manifest_bytes);
-        assert!(pending);
-        // Success path would bump epoch:
-        let manifest = SceneManifest {
-            room_id: "local".into(),
-            revision: 1,
-            entries: vec![],
-            locomotion: None,
-            protocol_pin: PROTOCOL_PIN.to_string(),
-            host_pub: vec![0; 32],
-            host_attestation: "a".into(),
-            world_seal: "s".into(),
-            host_generation: 9,
-        };
-        write_snapshot_on_success(
-            &mut snap,
-            &manifest,
-            Some(Instant::now() + Duration::from_secs(30)),
-            Some(SystemTime::now() + Duration::from_secs(30)),
-        );
-        assert_eq!(snap.manifest_epoch, 6);
-    }
-
-    #[test]
-    fn seal_with_scene_resync_retries_on_revision_mismatch() {
-        use super::super::seal_cache::{ManifestSealFailure, ManifestSealRequestError};
-        let mut seal_calls = 0u32;
-        let mut resync_calls = 0u32;
-        let manifest = SceneManifest {
-            room_id: "r".into(),
-            revision: 2,
-            entries: vec![],
-            locomotion: None,
-            protocol_pin: PROTOCOL_PIN.to_string(),
-            host_pub: vec![0; 32],
-            host_attestation: "a".into(),
-            world_seal: "s".into(),
-            host_generation: 1,
-        };
-        let got = seal_with_scene_resync(
-            2,
-            || {
-                seal_calls += 1;
-                if seal_calls == 1 {
-                    Err(ManifestSealRequestError {
-                        kind: ManifestSealFailure::RevisionMismatch,
-                        status: 422,
-                        body: r#"{"error":"revision_mismatch"}"#.into(),
-                    }
-                    .into())
-                } else {
-                    Ok(manifest.clone())
-                }
-            },
-            || {
-                resync_calls += 1;
-                Ok(true)
-            },
-        )
-        .expect("recovers after resync");
-        assert_eq!(got.revision, 2);
-        assert_eq!(seal_calls, 2);
-        assert_eq!(resync_calls, 1);
-    }
-
-    #[test]
-    fn seal_with_scene_resync_stops_after_budget() {
-        use super::super::seal_cache::{ManifestSealFailure, ManifestSealRequestError};
-        let mut seal_calls = 0u32;
-        let err = seal_with_scene_resync(
-            2,
-            || {
-                seal_calls += 1;
-                Err(ManifestSealRequestError {
-                    kind: ManifestSealFailure::RevisionMismatch,
-                    status: 422,
-                    body: r#"{"error":"revision_mismatch"}"#.into(),
-                }
-                .into())
-            },
-            || Ok(true),
-        )
-        .expect_err("budget exhausted");
-        assert!(should_resync_scene_for_seal_err(&err));
-        // initial + 2 resync retries = 3 seal attempts
-        assert_eq!(seal_calls, 3);
-    }
-
-    #[test]
-    fn seal_with_scene_resync_fails_when_scene_does_not_advance() {
-        use super::super::seal_cache::{ManifestSealFailure, ManifestSealRequestError};
-        let mut seal_calls = 0u32;
-        let mut resync_calls = 0u32;
-        let err = seal_with_scene_resync(
-            2,
-            || {
-                seal_calls += 1;
-                Err(ManifestSealRequestError {
-                    kind: ManifestSealFailure::RevisionMismatch,
-                    status: 422,
-                    body: r#"{"error":"revision_mismatch"}"#.into(),
-                }
-                .into())
-            },
-            || {
-                resync_calls += 1;
-                Ok(false)
-            },
-        )
-        .expect_err("no-advance must fail closed");
-        assert!(is_scene_resync_no_advance(&err));
-        let marker = err
-            .downcast_ref::<SceneResyncNoAdvance>()
-            .expect("root is SceneResyncNoAdvance");
-        assert_eq!(marker.seal_kind, ManifestSealFailure::RevisionMismatch);
-        // String-only / Display context must not count (typed root only).
-        assert!(!is_scene_resync_no_advance(&anyhow!(
-            "scene resync did not advance revision (seal=RevisionMismatch); refusing to reseal same scene"
-        )));
-        assert!(!is_scene_resync_no_advance(&anyhow!("inner").context(
-            SceneResyncNoAdvance {
-                seal_kind: ManifestSealFailure::RevisionMismatch,
-            }
-        )));
-        assert_eq!(seal_calls, 1);
-        assert_eq!(resync_calls, 1);
-    }
 }
