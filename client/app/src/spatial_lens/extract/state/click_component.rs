@@ -97,6 +97,28 @@ impl SpatialLensState {
                     return (false, None);
                 };
                 match spec.kind {
+                    FieldValueKind::Bool if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::Bool(b) => b,
+                            _ => false,
+                        };
+                        return (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                value: PropValue::Bool(!cur),
+                            }),
+                        );
+                    }
                     FieldValueKind::U32Enum { labels } => {
                         let count = labels.len() as u32;
                         if count == 0 {

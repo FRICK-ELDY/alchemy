@@ -1,12 +1,13 @@
-//! `UiRect` component specification (`UI / Layout` category, band `1200..=1299`).
+//! `RectTransform` component specification (`UI` category, band `1200..=1299`).
 //!
 //! Guarantees:
 //! - Defines normalized anchor bounds `[min_x, min_y, max_x, max_y]` in `0.0..=1.0` (`min <= max`)
 //!   and finite virtual-pixel offsets `[min_x, min_y, max_x, max_y]` relative to the parent rect.
+//! - Uses [`FieldValueKind::F32x4`] (not `ColorRgba`) for 4-element numeric editing.
 //! - Rejects inverted anchors or non-finite values fail-closed.
 //!
 //! Non-guarantees:
-//! - 2D rotation or pivot transforms (Phase 1 is axis-aligned inside the parent `UiCanvas`).
+//! - 2D rotation or pivot transforms (axis-aligned inside the parent `Canvas`).
 
 use alchemy_protocol::edit_field_id;
 
@@ -52,12 +53,16 @@ fn validate_offsets(v: &PropValue) -> bool {
     )
 }
 
-/// Sparse field specifications for [`ComponentKind::UiRect`].
+/// Sparse field specifications for [`ComponentKind::RectTransform`].
 pub static UI_RECT_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::UI_RECT_ANCHORS,
         label: "Anchors",
-        kind: FieldValueKind::ColorRgba,
+        kind: FieldValueKind::F32x4 {
+            labels: ["X0", "Y0", "X1", "Y1"],
+            min: 0.0,
+            max: 1.0,
+        },
         default_value: || PropValue::F32x4(UI_RECT_DEFAULT_ANCHORS),
         validate: validate_anchors,
         wire_encode: encode_f32x4_prop,
@@ -66,7 +71,11 @@ pub static UI_RECT_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::UI_RECT_OFFSETS,
         label: "Offsets",
-        kind: FieldValueKind::ColorRgba,
+        kind: FieldValueKind::F32x4 {
+            labels: ["X0", "Y0", "X1", "Y1"],
+            min: -UI_RECT_MAX_OFFSET_PX,
+            max: UI_RECT_MAX_OFFSET_PX,
+        },
         default_value: || PropValue::F32x4(UI_RECT_DEFAULT_OFFSETS),
         validate: validate_offsets,
         wire_encode: encode_f32x4_prop,
@@ -74,13 +83,13 @@ pub static UI_RECT_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
-/// Static component specification for [`ComponentKind::UiRect`].
+/// Static component specification for [`ComponentKind::RectTransform`].
 pub static UI_RECT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
-    kind: ComponentKind::UiRect,
-    title: "UI Rect",
+    kind: ComponentKind::RectTransform,
+    title: "RectTransform",
     role: ComponentRole::Ui,
     category: ComponentCategory::UI,
-    category_path: &["UI", "Layout"],
+    category_path: &["UI"],
     arena_summary_bit: None,
     fields: UI_RECT_FIELD_SPECS,
 };

@@ -1,7 +1,7 @@
-//! Data-driven Property Schema for Spatial Lens Inspector (R0-3 / I-1).
+//! Data-driven Property Schema for Spatial Lens Inspector (R0-3 / I-1 / s-866).
 //!
 //! Guarantees:
-//! - Zero per-frame heap allocation when emitting rows for `Float`, `Vec3`, `Color`, `Bool`, `Enum`.
+//! - Zero per-frame heap allocation when emitting rows for `Float`, `Vec3`, `Vec4`, `Color`, `Bool`, `Enum`.
 //! - Deterministic `binding_id` range per descriptor (`binding_base .. binding_base + binding_count()`).
 //! - Unidirectional dependency: generic schema types here do not depend on specific components
 //!   (Transform / Light / Material schemas live in their respective callers).
@@ -15,6 +15,9 @@
 
 use crate::system_ui::paint::{AdaptedViewBuilder, LabelText};
 use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
+
+#[cfg(test)]
+mod tests;
 
 /// Default fixed label column width (px) — wide enough for ASCII property names without overlap.
 pub const DEFAULT_LABEL_W: f32 = 92.0;
@@ -32,6 +35,10 @@ pub enum PropertyKind {
     Vec3 {
         decimals: u8,
         axis_labels: [&'static str; 3],
+    },
+    Vec4 {
+        decimals: u8,
+        axis_labels: [&'static str; 4],
     },
     Color,
     Bool,
@@ -56,7 +63,7 @@ impl PropertyDescriptor {
     pub const fn binding_count(&self) -> u32 {
         match self.kind {
             PropertyKind::Vec3 { .. } => 3,
-            PropertyKind::Color => 4,
+            PropertyKind::Vec4 { .. } | PropertyKind::Color => 4,
             PropertyKind::Float { .. } | PropertyKind::Bool | PropertyKind::Enum { .. } => 1,
         }
     }
@@ -77,6 +84,7 @@ impl PropertyDescriptor {
 pub enum PropertyValue {
     Float(f64),
     Vec3([f64; 3]),
+    Vec4([f64; 4]),
     /// Constructed by Color schema rows / tests; live Material color still emits Float channels.
     #[allow(dead_code)]
     // P2-2: 公開API — Color row emitter; production still packs Float for MR
@@ -186,6 +194,54 @@ pub fn emit_schema_rows(
                             LayoutRect::new(cx + tag_w + 2.0, y + 2.0, num_w, m.row_h - 4.0),
                             m.text_color,
                             xyz[axis],
+                            decimals,
+                        );
+                    }
+                }
+                y += m.row_h;
+            }
+            (
+                PropertyKind::Vec4 {
+                    decimals,
+                    axis_labels,
+                },
+                PropertyValue::Vec4(xyzw),
+            ) => {
+                // Single compact row: `Label | L0 [val] L1 [val] L2 [val] L3 [val]`.
+                if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                    push_row_label(view, m, label_x, y, label_w, row.desc.label);
+                    let axis_gap = 4.0;
+                    let cell_w = ((field_w - axis_gap * 3.0) / 4.0).max(20.0);
+                    let tag_w = 16.0;
+                    for axis in 0..4 {
+                        let binding = row.desc.binding_base.saturating_add(axis as u32);
+                        let cx = field_x + (axis as f32) * (cell_w + axis_gap);
+                        let fill = if m.hovered_binding == binding {
+                            m.hot_fill
+                        } else {
+                            m.row_fill
+                        };
+                        view.push_rect_bound(
+                            binding,
+                            LayoutRect::new(cx, y + 2.0, cell_w, m.row_h - 4.0),
+                            fill,
+                            None,
+                            None,
+                        );
+                        view.push_label_bound(
+                            0,
+                            LayoutRect::new(cx + 2.0, y + 5.0, tag_w, m.row_h - 10.0),
+                            LabelText::Static(axis_labels[axis]),
+                            m.text_color,
+                            m.label_scale * 0.80,
+                            Some(m.advance_scale),
+                        );
+                        let num_w = (cell_w - tag_w - 4.0).max(8.0);
+                        view.push_direct_number(
+                            binding,
+                            LayoutRect::new(cx + tag_w + 2.0, y + 2.0, num_w, m.row_h - 4.0),
+                            m.text_color,
+                            xyzw[axis],
                             decimals,
                         );
                     }
@@ -307,159 +363,4 @@ fn push_row_label(
         m.label_scale,
         Some(m.advance_scale),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_metrics(clip_bottom: f32) -> SchemaLayoutMetrics {
-        SchemaLayoutMetrics {
-            origin_x: 0.0,
-            start_y: 8.0,
-            clip_top: 0.0,
-            clip_bottom,
-            width_px: 420.0,
-            label_w: DEFAULT_LABEL_W,
-            pad: 8.0,
-            row_h: 28.0,
-            text_color: LayoutColor::rgba(1.0, 1.0, 1.0, 1.0),
-            row_fill: LayoutColor::rgba(1.0, 1.0, 1.0, 0.06),
-            hot_fill: LayoutColor::rgba(1.0, 1.0, 1.0, 0.14),
-            hovered_binding: 0,
-            label_scale: 16.0,
-            advance_scale: 0.6,
-        }
-    }
-
-    #[test]
-    fn decode_schema_edit_field_maps_editable_and_rejects_readonly() {
-        const SCHEMA: &[PropertyDescriptor] = &[
-            PropertyDescriptor {
-                binding_base: 0x8000_0001,
-                label: "Pos",
-                kind: PropertyKind::Vec3 {
-                    decimals: 3,
-                    axis_labels: ["X", "Y", "Z"],
-                },
-                edit_field_ids: &[4, 5, 6],
-            },
-            PropertyDescriptor {
-                binding_base: 0x8000_0004,
-                label: "R",
-                kind: PropertyKind::Float {
-                    decimals: 0,
-                    min: 0.0,
-                    max: f64::MAX,
-                },
-                edit_field_ids: &[],
-            },
-        ];
-        assert_eq!(decode_schema_edit_field(SCHEMA, 0x8000_0001), Some(4));
-        assert_eq!(decode_schema_edit_field(SCHEMA, 0x8000_0002), Some(5));
-        assert_eq!(decode_schema_edit_field(SCHEMA, 0x8000_0003), Some(6));
-        assert_eq!(decode_schema_edit_field(SCHEMA, 0x8000_0004), None);
-        assert_eq!(decode_schema_edit_field(SCHEMA, 0), None);
-    }
-
-    #[test]
-    fn emit_schema_rows_covers_all_property_kinds_and_non_overlapping_labels() {
-        const TEST_SCHEMA: &[PropertyDescriptor] = &[
-            PropertyDescriptor {
-                binding_base: 0x8100_0000,
-                label: "Position",
-                kind: PropertyKind::Vec3 {
-                    decimals: 3,
-                    axis_labels: ["X", "Y", "Z"],
-                },
-                edit_field_ids: &[10, 11, 12],
-            },
-            PropertyDescriptor {
-                binding_base: 0x8100_0010,
-                label: "Metallic",
-                kind: PropertyKind::Float {
-                    decimals: 2,
-                    min: 0.0,
-                    max: 10.0,
-                },
-                edit_field_ids: &[100],
-            },
-            PropertyDescriptor {
-                binding_base: 0x8100_0020,
-                label: "Active",
-                kind: PropertyKind::Bool,
-                edit_field_ids: &[101],
-            },
-            PropertyDescriptor {
-                binding_base: 0x8100_0030,
-                label: "Shader",
-                kind: PropertyKind::Enum {
-                    variants: &["Dir", "Point", "Spot"],
-                },
-                edit_field_ids: &[102],
-            },
-            PropertyDescriptor {
-                binding_base: 0x8100_0040,
-                label: "Color",
-                kind: PropertyKind::Color,
-                edit_field_ids: &[103, 104, 105, 106],
-            },
-        ];
-
-        let rows = [
-            PropertyRow {
-                desc: &TEST_SCHEMA[0],
-                value: PropertyValue::Vec3([1.0, 2.0, 3.0]),
-            },
-            PropertyRow {
-                desc: &TEST_SCHEMA[1],
-                value: PropertyValue::Float(1.5),
-            },
-            PropertyRow {
-                desc: &TEST_SCHEMA[2],
-                value: PropertyValue::Bool(false),
-            },
-            PropertyRow {
-                desc: &TEST_SCHEMA[3],
-                value: PropertyValue::Enum(99), // out-of-range → "?" fallback
-            },
-            PropertyRow {
-                desc: &TEST_SCHEMA[4],
-                value: PropertyValue::Color([1.0, 0.5, 0.25, 1.0]),
-            },
-        ];
-
-        let mut layout = crate::system_ui::paint::AdaptedLayout::default();
-        let mut view = AdaptedViewBuilder::new(&mut layout);
-        let end_y = emit_schema_rows(&mut view, &rows, test_metrics(400.0));
-
-        assert!(end_y > 8.0 + 7.0 * 28.0);
-        // All bindings emitted.
-        assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0002));
-        assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0010));
-        assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0020));
-        assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0030));
-        assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0043));
-
-        // Verify label column (x=8..100) never overlaps bound value widgets (x >= 106).
-        let label_right = 8.0 + DEFAULT_LABEL_W;
-        for p in &layout.paint.prims {
-            if p.key.0 != 0 {
-                assert!(
-                    p.rect[0] >= label_right + 5.0,
-                    "bound widget x={} overlaps label_right={label_right}",
-                    p.rect[0]
-                );
-            }
-        }
-
-        // Height clip: clip_bottom=64 allows only first 2 rows (y=8..36, 36..64).
-        let mut clipped = crate::system_ui::paint::AdaptedLayout::default();
-        let mut view2 = AdaptedViewBuilder::new(&mut clipped);
-        emit_schema_rows(&mut view2, &rows, test_metrics(64.0));
-
-        assert!(clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0000));
-        assert!(clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0010));
-        assert!(!clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0020));
-    }
 }

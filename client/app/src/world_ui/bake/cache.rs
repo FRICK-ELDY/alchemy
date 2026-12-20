@@ -1,4 +1,4 @@
-//! Dirty-gated cache and upload packing for world-space `UiCanvas` panels.
+//! Dirty-gated cache and upload packing for world-space `Canvas` panels.
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
@@ -18,7 +18,7 @@ use super::super::layout::{
 };
 use super::emit::{emit_canvas_prims, read_f32_range, read_rgba};
 
-/// Hard ceiling on emitted [`GpuUiPrim`] items per `UiCanvas`.
+/// Hard ceiling on emitted [`GpuUiPrim`] items per `Canvas`.
 pub const MAX_PRIMS_PER_CANVAS: usize = 1024;
 
 /// Currently hovered / pressed world UI button state (for button color feedback).
@@ -28,7 +28,7 @@ pub struct WorldUiHoverState {
     pub pressed_button: Option<ComponentId>,
 }
 
-/// Interactive `UiButton` hit rectangle in canvas virtual pixels (top-left origin, Y-down).
+/// Interactive `Button` hit rectangle in canvas virtual pixels (top-left origin, Y-down).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonHitRect {
     pub entity_id: EntityId,
@@ -38,7 +38,7 @@ pub struct ButtonHitRect {
     pub current_pulse: u32,
 }
 
-/// Cached baked output for one `UiCanvas` entity.
+/// Cached baked output for one `Canvas` entity.
 #[derive(Clone, Debug)]
 pub struct BakedWorldCanvas {
     pub entity_id: EntityId,
@@ -55,7 +55,7 @@ pub struct BakedWorldCanvas {
 /// cross-room cache collisions on `SceneStore` replacement).
 type SceneSig = (u64, usize, u64, EntityId);
 
-/// Dirty-gated cache of all world-space `UiCanvas` boards in the current room.
+/// Dirty-gated cache of all world-space `Canvas` boards in the current room.
 #[derive(Default)]
 pub struct WorldUiCache {
     last_scene_sig: Option<SceneSig>,
@@ -124,7 +124,7 @@ impl WorldUiCache {
             self.last_hover = hover;
 
             let mut canvas_entities: Vec<(EntityId, ComponentId)> = Vec::new();
-            for &cid in scene.component_ids_of_kind(ComponentKind::UiCanvas) {
+            for &cid in scene.component_ids_of_kind(ComponentKind::Canvas) {
                 if let Some(comp) = scene.component(cid) {
                     if comp.attached && comp.enabled && is_node_active(scene, comp.owner) {
                         canvas_entities.push((comp.owner, comp.id));
@@ -284,7 +284,7 @@ impl WorldUiCache {
 
 fn compute_scene_sig(scene: &SceneStore) -> SceneSig {
     let first_canvas_id = scene
-        .component_ids_of_kind(ComponentKind::UiCanvas)
+        .component_ids_of_kind(ComponentKind::Canvas)
         .first()
         .and_then(|&cid| scene.component(cid))
         .map(|c| c.owner)
@@ -297,7 +297,7 @@ fn compute_scene_sig(scene: &SceneStore) -> SceneSig {
     )
 }
 
-/// Resolve world transform (rotation + translation) and `(scale_x, scale_y)` for a `UiCanvas`
+/// Resolve world transform (rotation + translation) and `(scale_x, scale_y)` for a `Canvas`
 /// entity from `DisplayFrame`. Returns `None` when no valid pose is available (fail-closed).
 fn entity_world_pose(
     display: Option<&DisplayFrame>,

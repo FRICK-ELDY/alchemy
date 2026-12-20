@@ -450,6 +450,39 @@ fn field_spec_to_property_row(
                 PropertyValue::Enum(idx),
             ))
         }
+        FieldValueKind::Bool => {
+            let b = match *value {
+                PropValue::Bool(v) => v,
+                _ => false,
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Bool,
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Bool(b),
+            ))
+        }
+        FieldValueKind::F32x4 { labels, .. } => {
+            let v = match *value {
+                PropValue::F32x4(a) => [a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64],
+                _ => [0.0; 4],
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Vec4 {
+                        decimals: 2,
+                        axis_labels: labels,
+                    },
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Vec4(v),
+            ))
+        }
         _ => None,
     }
 }

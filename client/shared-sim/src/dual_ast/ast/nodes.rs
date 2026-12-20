@@ -209,7 +209,7 @@ pub struct LogicGraphNode {
     pub value_a: f32,
     pub value_b: f32,
     pub pulse: u32,
-    /// Optional monotonic pulse counter observed from a live attached `UiButton`
+    /// Optional monotonic pulse counter observed from a live attached `Button`
     /// referenced by `source_component`. Kept separate from `pulse` so disabling,
     /// detaching, or re-attaching the button never causes spurious Switch toggles.
     pub source_button_pulse: Option<u32>,

@@ -321,7 +321,7 @@ impl DesktopGpu {
             );
         }
 
-        // World-space component-driven UI (`UiCanvas` / `UiButton` / `UiText`).
+        // World-space component-driven UIX (`Canvas` / `Button` / `Text`).
         {
             if world_ui.needs_rebake(&frame_pair.scene, world_ui_hover, boards_tier2_begun)
                 && !boards_tier2_begun

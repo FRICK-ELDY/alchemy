@@ -128,7 +128,7 @@ pub struct NodeRuntimeState {
     pub output: f32,
     /// Last observed `LOGIC_PULSE` counter for rising-edge Switch detection.
     pub prev_pulse: u32,
-    /// Last observed `UI_BUTTON_PULSE` counter from a connected live `UiButton`.
+    /// Last observed `UI_BUTTON_PULSE` counter from a connected live `Button`.
     pub prev_button_pulse: Option<u32>,
     /// Accumulated timer seconds for `LogicNodeKind::Timer`.
     pub timer_accum_sec: f32,

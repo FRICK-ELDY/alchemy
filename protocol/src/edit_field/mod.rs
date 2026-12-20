@@ -300,7 +300,7 @@ pub fn is_procedural_sphere_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a World UI component property (`UiCanvas`..`UiButton`, bands `1100..=1699`).
+/// True when `field_id` is a UIX component property (`Canvas`..`Button` `1100..=1699`, `HorizontalLayout`/`LayoutElement`/`Mask` `2000..=2299` · s-866).
 #[inline]
 pub fn is_ui_field_id(field_id: u32) -> bool {
     matches!(
@@ -313,10 +313,9 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::UI_CANVAS_INTERACTABLE
             | edit_field_id::UI_RECT_ANCHORS
             | edit_field_id::UI_RECT_OFFSETS
-            | edit_field_id::UI_LAYOUT_DIRECTION
-            | edit_field_id::UI_LAYOUT_SPACING
-            | edit_field_id::UI_LAYOUT_PADDING
-            | edit_field_id::UI_LAYOUT_ALIGN
+            | edit_field_id::VERTICAL_LAYOUT_SPACING
+            | edit_field_id::VERTICAL_LAYOUT_PADDING
+            | edit_field_id::VERTICAL_LAYOUT_ALIGN
             | edit_field_id::UI_IMAGE_COLOR
             | edit_field_id::UI_IMAGE_BORDER_COLOR
             | edit_field_id::UI_IMAGE_CORNER_RADIUS
@@ -328,6 +327,17 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::UI_BUTTON_HOVER_COLOR
             | edit_field_id::UI_BUTTON_PRESS_COLOR
             | edit_field_id::UI_BUTTON_PULSE
+            | edit_field_id::HORIZONTAL_LAYOUT_SPACING
+            | edit_field_id::HORIZONTAL_LAYOUT_PADDING
+            | edit_field_id::HORIZONTAL_LAYOUT_ALIGN
+            | edit_field_id::LAYOUT_ELEMENT_MIN_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_MIN_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_PREFERRED_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_PREFERRED_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT
+            | edit_field_id::MASK_SHOW_MASK_GRAPHIC
     )
 }
 

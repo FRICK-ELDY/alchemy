@@ -1,14 +1,14 @@
-//! Pure-Rust 1-pass 2D layout solver for `UiCanvas` subtrees (Canvas space: top-left origin, Y-down).
+//! Pure-Rust 1-pass 2D layout solver for `Canvas` subtrees (Canvas space: top-left origin, Y-down).
 //!
 //! Guarantees:
 //! - Deterministic DFS traversal sorted by `EntityId` with cycle protection and hard ceilings
 //!   ([`MAX_NODES_PER_CANVAS`], [`MAX_UI_TREE_DEPTH`]).
 //! - Respects `NODE_ACTIVE = false` by skipping inactive subtrees.
-//! - Resolves `UiRect` normalized anchors + pixel offsets and 1-pass `UiLayout` Vertical / Horizontal
-//!   stack containers without external layout crates.
+//! - Resolves `RectTransform` normalized anchors + pixel offsets and 1-pass `VerticalLayout` /
+//!   `HorizontalLayout` stack containers without external layout crates.
 //!
 //! Non-guarantees:
-//! - Multi-pass intrinsic text sizing or Flexbox wrapping.
+//! - Multi-pass intrinsic text sizing, `LayoutElement` / `Mask` solver (s-867), or Flexbox wrapping.
 
 use std::collections::HashSet;
 
@@ -19,11 +19,11 @@ use alchemy_shared_sim::scene_store::{
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 
-/// Maximum concurrent `UiCanvas` panels baked per world frame (DoS ceiling).
+/// Maximum concurrent `Canvas` panels baked per world frame (DoS ceiling).
 pub const MAX_WORLD_UI_CANVASES: usize = 32;
-/// Maximum descendant nodes visited per `UiCanvas` (DoS ceiling).
+/// Maximum descendant nodes visited per `Canvas` (DoS ceiling).
 pub const MAX_NODES_PER_CANVAS: usize = 256;
-/// Maximum UI hierarchy depth below a `UiCanvas` root (DoS ceiling).
+/// Maximum UI hierarchy depth below a `Canvas` root (DoS ceiling).
 pub const MAX_UI_TREE_DEPTH: usize = 16;
 
 /// 2D rectangle in canvas virtual pixels (top-left origin, Y-down).
@@ -48,14 +48,14 @@ impl UiRectPx {
     }
 }
 
-/// Stack axis for [`ComponentKind::UiLayout`].
+/// Stack axis for [`ComponentKind::VerticalLayout`] / [`ComponentKind::HorizontalLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutDirection {
     Vertical,
     Horizontal,
 }
 
-/// Cross-axis alignment for [`ComponentKind::UiLayout`].
+/// Cross-axis alignment for [`ComponentKind::VerticalLayout`] / [`ComponentKind::HorizontalLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutAlign {
     Start,
@@ -125,7 +125,7 @@ pub(super) fn first_enabled_component(
 }
 
 fn read_rect_spec(store: &SceneStore, entity_id: EntityId) -> RectSpec {
-    let Some(cid) = first_enabled_component(store, entity_id, ComponentKind::UiRect) else {
+    let Some(cid) = first_enabled_component(store, entity_id, ComponentKind::RectTransform) else {
         return RectSpec::default();
     };
     let anchors = match store.component_property(cid, edit_field_id::UI_RECT_ANCHORS) {
@@ -145,17 +145,19 @@ fn read_rect_spec(store: &SceneStore, entity_id: EntityId) -> RectSpec {
     RectSpec { anchors, offsets }
 }
 
-fn read_layout_spec(store: &SceneStore, entity_id: EntityId) -> Option<LayoutContainerSpec> {
-    let cid = first_enabled_component(store, entity_id, ComponentKind::UiLayout)?;
-    let direction = match store.component_property(cid, edit_field_id::UI_LAYOUT_DIRECTION) {
-        Some(PropValue::U32(1)) => LayoutDirection::Horizontal,
-        _ => LayoutDirection::Vertical,
-    };
-    let spacing = match store.component_property(cid, edit_field_id::UI_LAYOUT_SPACING) {
+fn read_stack_layout_spec(
+    store: &SceneStore,
+    cid: ComponentId,
+    direction: LayoutDirection,
+    spacing_field: u32,
+    padding_field: u32,
+    align_field: u32,
+) -> LayoutContainerSpec {
+    let spacing = match store.component_property(cid, spacing_field) {
         Some(PropValue::F32(s)) if s.is_finite() && (0.0..=512.0).contains(s) => *s,
         _ => UI_LAYOUT_DEFAULT_SPACING,
     };
-    let padding = match store.component_property(cid, edit_field_id::UI_LAYOUT_PADDING) {
+    let padding = match store.component_property(cid, padding_field) {
         Some(PropValue::F32x4(p))
             if p.iter().all(|v| v.is_finite() && (0.0..=512.0).contains(v)) =>
         {
@@ -163,18 +165,42 @@ fn read_layout_spec(store: &SceneStore, entity_id: EntityId) -> Option<LayoutCon
         }
         _ => UI_LAYOUT_DEFAULT_PADDING,
     };
-    let align = match store.component_property(cid, edit_field_id::UI_LAYOUT_ALIGN) {
+    let align = match store.component_property(cid, align_field) {
         Some(PropValue::U32(0)) => LayoutAlign::Start,
         Some(PropValue::U32(1)) => LayoutAlign::Center,
         Some(PropValue::U32(2)) => LayoutAlign::End,
         _ => LayoutAlign::Stretch,
     };
-    Some(LayoutContainerSpec {
+    LayoutContainerSpec {
         direction,
         spacing,
         padding,
         align,
-    })
+    }
+}
+
+fn read_layout_spec(store: &SceneStore, entity_id: EntityId) -> Option<LayoutContainerSpec> {
+    if let Some(cid) = first_enabled_component(store, entity_id, ComponentKind::VerticalLayout) {
+        return Some(read_stack_layout_spec(
+            store,
+            cid,
+            LayoutDirection::Vertical,
+            edit_field_id::VERTICAL_LAYOUT_SPACING,
+            edit_field_id::VERTICAL_LAYOUT_PADDING,
+            edit_field_id::VERTICAL_LAYOUT_ALIGN,
+        ));
+    }
+    if let Some(cid) = first_enabled_component(store, entity_id, ComponentKind::HorizontalLayout) {
+        return Some(read_stack_layout_spec(
+            store,
+            cid,
+            LayoutDirection::Horizontal,
+            edit_field_id::HORIZONTAL_LAYOUT_SPACING,
+            edit_field_id::HORIZONTAL_LAYOUT_PADDING,
+            edit_field_id::HORIZONTAL_LAYOUT_ALIGN,
+        ));
+    }
+    None
 }
 
 /// Resolve an anchored child rectangle inside `parent`.
@@ -209,7 +235,7 @@ fn intersect_rect(a: UiRectPx, b: UiRectPx) -> UiRectPx {
 
 /// Compute laid-out 2D rectangles for all active UI nodes under `canvas_entity`.
 ///
-/// Nested descendant `UiCanvas` subtrees are skipped here so they bake as independent canvases.
+/// Nested descendant `Canvas` subtrees are skipped here so they bake as independent canvases.
 pub fn compute_canvas_layout(
     store: &SceneStore,
     canvas_entity: EntityId,
@@ -256,9 +282,9 @@ fn visit_node(
         return;
     }
 
-    let image_cid = first_enabled_component(store, entity_id, ComponentKind::UiImage);
-    let text_cid = first_enabled_component(store, entity_id, ComponentKind::UiText);
-    let button_cid = first_enabled_component(store, entity_id, ComponentKind::UiButton);
+    let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
+    let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
+    let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
 
     if !is_canvas_root || image_cid.is_some() || text_cid.is_some() || button_cid.is_some() {
         out.push(LaidOutNode {
@@ -275,7 +301,7 @@ fn visit_node(
         return;
     }
 
-    // Collect active direct children (skipping nested independent UiCanvas roots).
+    // Collect active direct children (skipping nested independent Canvas roots).
     let children: Vec<EntityId> = store
         .children_of(Some(entity_id))
         .iter()
@@ -283,7 +309,7 @@ fn visit_node(
         .filter(|&cid| {
             !visited.contains(&cid)
                 && is_node_active(store, cid)
-                && first_enabled_component(store, cid, ComponentKind::UiCanvas).is_none()
+                && first_enabled_component(store, cid, ComponentKind::Canvas).is_none()
         })
         .collect();
 

@@ -1,5 +1,5 @@
 //! Per-frame UI panel packing (Dash, Keyboard, Candidates, Context Radial, Spatial Lens,
-//! remote nameplates, and world-space `UiCanvas` hit-testing/packing).
+//! remote nameplates, and world-space `Canvas` hit-testing/packing).
 //!
 //! Guarantees: Tier2 atlas frames begin once per slot when dirty; World UI headers are
 //! transformed into Stage space (`floor_model`) and hit-tested against current-frame poses.
@@ -222,7 +222,7 @@ impl XrFrameCore {
             &mut boards_tier2_begun,
         );
 
-        // World-space component-driven UI (`UiCanvas` / `UiButton` / `UiText`).
+        // World-space component-driven UIX (`Canvas` / `Button` / `Text`).
         // Sync first so hit-testing uses current-frame poses/pulses (no 1-frame lag), then
         // upload headers transformed into Stage space (`floor_model`) to match `view_stage`.
         let scene_snap = shared.scene_store.load();

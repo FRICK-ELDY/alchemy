@@ -24,8 +24,9 @@ use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
 use super::ui::{
+    HORIZONTAL_LAYOUT_COMPONENT_SPEC, LAYOUT_ELEMENT_COMPONENT_SPEC, MASK_COMPONENT_SPEC,
     UI_BUTTON_COMPONENT_SPEC, UI_CANVAS_COMPONENT_SPEC, UI_IMAGE_COMPONENT_SPEC,
-    UI_LAYOUT_COMPONENT_SPEC, UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC,
+    UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC, VERTICAL_LAYOUT_COMPONENT_SPEC,
 };
 use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
 
@@ -141,24 +142,30 @@ define_component_registry! {
     SphereMesh = 9 => SPHERE_MESH_COMPONENT_SPEC,
     /// Sphere collider radius (Ring 2 `ColliderShape::SPHERE` · s-772).
     SphereCollider = 10 => SPHERE_COLLIDER_COMPONENT_SPEC,
-    /// World-space UIX-style 2D UI canvas board (1 canvas = 1 OBB panel).
-    UiCanvas = 11 => UI_CANVAS_COMPONENT_SPEC,
-    /// Anchored / offset 2D rectangle under a `UiCanvas`.
-    UiRect = 12 => UI_RECT_COMPONENT_SPEC,
-    /// Vertical / Horizontal 1-pass stack layout container under a `UiCanvas`.
-    UiLayout = 13 => UI_LAYOUT_COMPONENT_SPEC,
-    /// Rounded SDF box fill and border under a `UiCanvas`.
-    UiImage = 14 => UI_IMAGE_COMPONENT_SPEC,
-    /// UTF-8 text label under a `UiCanvas`.
-    UiText = 15 => UI_TEXT_COMPONENT_SPEC,
-    /// Interactive hover/press button emitting `UI_BUTTON_PULSE` under a `UiCanvas`.
-    UiButton = 16 => UI_BUTTON_COMPONENT_SPEC,
+    /// World-space UIX 2D UI canvas board (1 canvas = 1 OBB panel).
+    Canvas = 11 => UI_CANVAS_COMPONENT_SPEC,
+    /// Anchored / offset 2D rectangle under a `Canvas`.
+    RectTransform = 12 => UI_RECT_COMPONENT_SPEC,
+    /// Vertical stack layout container under a `Canvas`.
+    VerticalLayout = 13 => VERTICAL_LAYOUT_COMPONENT_SPEC,
+    /// Rounded SDF box fill and border under a `Canvas`.
+    Image = 14 => UI_IMAGE_COMPONENT_SPEC,
+    /// UTF-8 text label under a `Canvas`.
+    Text = 15 => UI_TEXT_COMPONENT_SPEC,
+    /// Interactive hover/press button emitting `UI_BUTTON_PULSE` under a `Canvas`.
+    Button = 16 => UI_BUTTON_COMPONENT_SPEC,
     /// Physics dynamics body (`MotionType` + `Mass`; Ring 2 `COMP_RIGID_BODY` · s-787).
     RigidBody = 17 => RIGID_BODY_COMPONENT_SPEC,
     /// Procedural XZ quad mesh params (`Width` + `Depth` · s-812).
     QuadMesh = 18 => QUAD_MESH_COMPONENT_SPEC,
     /// Static content-addressed mesh via federated `alch://` Asset URI (s-814).
     StaticMesh = 19 => STATIC_MESH_COMPONENT_SPEC,
+    /// Horizontal stack layout container under a `Canvas` (s-866).
+    HorizontalLayout = 20 => HORIZONTAL_LAYOUT_COMPONENT_SPEC,
+    /// Intrinsic sizing constraints and layout exclusion under a `Canvas` (s-866).
+    LayoutElement = 21 => LAYOUT_ELEMENT_COMPONENT_SPEC,
+    /// 0-DrawCall rectangular `clip_rect` mask under a `Canvas` (s-866).
+    Mask = 22 => MASK_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

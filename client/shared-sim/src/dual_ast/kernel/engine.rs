@@ -292,7 +292,7 @@ impl DualAstKernel {
                                     state.prev_button_pulse = Some(curr);
                                     curr != prev
                                 }
-                                // Attaching, detaching, enabling, or disabling a UiButton resyncs
+                                // Attaching, detaching, enabling, or disabling a Button resyncs
                                 // the baseline without triggering a spurious toggle.
                                 (_, next) => {
                                     state.prev_button_pulse = next;

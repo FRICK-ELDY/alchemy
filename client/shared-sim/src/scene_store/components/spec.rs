@@ -82,6 +82,12 @@ pub enum FieldValueKind {
     F32Positive,
     /// `3×f32` LE vector (BoxMesh / BoxCollider Size · s-714).
     F32x3,
+    /// `4×f32` LE numeric tuple (e.g. `RectTransform` Anchors/Offsets, Layout Padding · s-866).
+    F32x4 {
+        labels: [&'static str; 4],
+        min: f32,
+        max: f32,
+    },
     ColorRgba,
     SpotAngles,
     Blake3Hex,

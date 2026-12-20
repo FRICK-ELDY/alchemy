@@ -20,15 +20,18 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::BoxCollider,
         ComponentKind::SphereMesh,
         ComponentKind::SphereCollider,
-        ComponentKind::UiCanvas,
-        ComponentKind::UiRect,
-        ComponentKind::UiLayout,
-        ComponentKind::UiImage,
-        ComponentKind::UiText,
-        ComponentKind::UiButton,
+        ComponentKind::Canvas,
+        ComponentKind::RectTransform,
+        ComponentKind::VerticalLayout,
+        ComponentKind::Image,
+        ComponentKind::Text,
+        ComponentKind::Button,
         ComponentKind::RigidBody,
         ComponentKind::QuadMesh,
         ComponentKind::StaticMesh,
+        ComponentKind::HorizontalLayout,
+        ComponentKind::LayoutElement,
+        ComponentKind::Mask,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -60,7 +63,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(20), None);
+    assert_eq!(ComponentKind::from_u16(23), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -75,13 +78,18 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::BoxCollider,
         ComponentKind::SphereMesh,
         ComponentKind::SphereCollider,
-        ComponentKind::UiCanvas,
-        ComponentKind::UiRect,
-        ComponentKind::UiLayout,
-        ComponentKind::UiImage,
-        ComponentKind::UiText,
-        ComponentKind::UiButton,
+        ComponentKind::Canvas,
+        ComponentKind::RectTransform,
+        ComponentKind::VerticalLayout,
+        ComponentKind::Image,
+        ComponentKind::Text,
+        ComponentKind::Button,
         ComponentKind::RigidBody,
+        ComponentKind::QuadMesh,
+        ComponentKind::StaticMesh,
+        ComponentKind::HorizontalLayout,
+        ComponentKind::LayoutElement,
+        ComponentKind::Mask,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -483,15 +491,18 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::Light, ComponentRole::Light),
         (ComponentKind::Logic, ComponentRole::Logic),
         (ComponentKind::ObjectRoot, ComponentRole::Marker),
-        (ComponentKind::UiCanvas, ComponentRole::Ui),
-        (ComponentKind::UiRect, ComponentRole::Ui),
-        (ComponentKind::UiLayout, ComponentRole::Ui),
-        (ComponentKind::UiImage, ComponentRole::Ui),
-        (ComponentKind::UiText, ComponentRole::Ui),
-        (ComponentKind::UiButton, ComponentRole::Ui),
+        (ComponentKind::Canvas, ComponentRole::Ui),
+        (ComponentKind::RectTransform, ComponentRole::Ui),
+        (ComponentKind::VerticalLayout, ComponentRole::Ui),
+        (ComponentKind::Image, ComponentRole::Ui),
+        (ComponentKind::Text, ComponentRole::Ui),
+        (ComponentKind::Button, ComponentRole::Ui),
         (ComponentKind::RigidBody, ComponentRole::PhysicsBody),
         (ComponentKind::QuadMesh, ComponentRole::Mesh),
         (ComponentKind::StaticMesh, ComponentRole::Mesh),
+        (ComponentKind::HorizontalLayout, ComponentRole::Ui),
+        (ComponentKind::LayoutElement, ComponentRole::Ui),
+        (ComponentKind::Mask, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -1160,5 +1171,157 @@ fn s789_rigid_body_gravity_scale_and_linear_damping_validation() {
         f32::INFINITY,
     ] {
         assert!(val_b.decode_and_validate(&encode_f32(bad)).is_none());
+    }
+}
+
+#[test]
+fn s866_uix_naming_categories_f32x4_and_validation() {
+    use alchemy_protocol::encode_bool_u8;
+
+    // Resonite-aligned titles and hierarchical category paths.
+    let expected_ui: [(ComponentKind, u16, &str, &[&str]); 9] = [
+        (ComponentKind::Canvas, 11, "Canvas", &["UI"]),
+        (ComponentKind::RectTransform, 12, "RectTransform", &["UI"]),
+        (
+            ComponentKind::VerticalLayout,
+            13,
+            "VerticalLayout",
+            &["UI", "Layout"],
+        ),
+        (ComponentKind::Image, 14, "Image", &["UI", "Graphics"]),
+        (ComponentKind::Text, 15, "Text", &["UI", "Graphics"]),
+        (ComponentKind::Button, 16, "Button", &["UI", "Interaction"]),
+        (
+            ComponentKind::HorizontalLayout,
+            20,
+            "HorizontalLayout",
+            &["UI", "Layout"],
+        ),
+        (
+            ComponentKind::LayoutElement,
+            21,
+            "LayoutElement",
+            &["UI", "Layout"],
+        ),
+        (ComponentKind::Mask, 22, "Mask", &["UI", "Graphics"]),
+    ];
+    for (kind, disc, title, path) in expected_ui {
+        assert_eq!(kind.as_u16(), disc);
+        let spec = ComponentSpec::lookup(kind);
+        assert_eq!(spec.title, title);
+        assert_eq!(spec.category_path, path);
+        assert_eq!(spec.category, ComponentCategory::UI);
+        assert_eq!(spec.role, ComponentRole::Ui);
+    }
+
+    // Retired UI_LAYOUT_DIRECTION (1300) must not be registered.
+    assert!(lookup_field_spec(1300).is_none());
+
+    // RectTransform.Anchors/Offsets and Layout Padding use FieldValueKind::F32x4 (not ColorRgba).
+    for (fid, expected_min, expected_max) in [
+        (edit_field_id::UI_RECT_ANCHORS, 0.0_f32, 1.0_f32),
+        (edit_field_id::UI_RECT_OFFSETS, -10_000.0_f32, 10_000.0_f32),
+        (edit_field_id::VERTICAL_LAYOUT_PADDING, 0.0_f32, 512.0_f32),
+        (edit_field_id::HORIZONTAL_LAYOUT_PADDING, 0.0_f32, 512.0_f32),
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing F32x4 FieldSpec {fid}");
+        };
+        assert!(
+            matches!(
+                spec.kind,
+                FieldValueKind::F32x4 { min, max, .. }
+                    if (min - expected_min).abs() < 1e-6 && (max - expected_max).abs() < 1e-6
+            ),
+            "expected FieldValueKind::F32x4 on field {fid}, got {:?}",
+            spec.kind
+        );
+        let def = spec.default_prop();
+        assert!((spec.validate)(&def));
+        let Some(enc) = spec.encode(&def) else {
+            panic!("encode default failed for {fid}");
+        };
+        assert_eq!(spec.decode_and_validate(&enc), Some(def));
+        // Non-finite fails closed.
+        assert!(spec
+            .decode_and_validate(&encode_color_rgba([f32::NAN, 0.0, 0.0, 0.0]))
+            .is_none());
+    }
+
+    // Anchors rejects inverted bounds and out-of-range values fail-closed.
+    let Some(anchors) = lookup_field_spec(edit_field_id::UI_RECT_ANCHORS) else {
+        panic!("missing UI_RECT_ANCHORS");
+    };
+    assert!(anchors
+        .decode_and_validate(&encode_color_rgba([0.6, 0.0, 0.4, 1.0]))
+        .is_none());
+    assert!(anchors
+        .decode_and_validate(&encode_color_rgba([-0.1, 0.0, 1.0, 1.0]))
+        .is_none());
+    assert!(anchors
+        .decode_and_validate(&encode_color_rgba([0.0, 0.0, 1.1, 1.0]))
+        .is_none());
+
+    // Padding rejects negative and >512 values fail-closed.
+    for fid in [
+        edit_field_id::VERTICAL_LAYOUT_PADDING,
+        edit_field_id::HORIZONTAL_LAYOUT_PADDING,
+    ] {
+        let Some(pad) = lookup_field_spec(fid) else {
+            panic!("missing padding field {fid}");
+        };
+        assert!(pad
+            .decode_and_validate(&encode_color_rgba([-1.0, 0.0, 0.0, 0.0]))
+            .is_none());
+        assert!(pad
+            .decode_and_validate(&encode_color_rgba([0.0, 513.0, 0.0, 0.0]))
+            .is_none());
+    }
+
+    // HorizontalLayout, LayoutElement, Mask field roundtrip & bounds.
+    for fid in [
+        edit_field_id::LAYOUT_ELEMENT_MIN_WIDTH,
+        edit_field_id::LAYOUT_ELEMENT_MIN_HEIGHT,
+        edit_field_id::LAYOUT_ELEMENT_PREFERRED_WIDTH,
+        edit_field_id::LAYOUT_ELEMENT_PREFERRED_HEIGHT,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing LayoutElement size field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(120.0)),
+            Some(PropValue::F32(120.0))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(-1.01)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(4097.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+    }
+    for fid in [
+        edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_WIDTH,
+        edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_HEIGHT,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing LayoutElement flex field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(1.0)),
+            Some(PropValue::F32(1.0))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(-1.01)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(101.0)).is_none());
+    }
+    for (fid, expected_default) in [
+        (edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT, false),
+        (edit_field_id::MASK_SHOW_MASK_GRAPHIC, true),
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing bool UIX field {fid}");
+        };
+        assert_eq!(spec.default_prop(), PropValue::Bool(expected_default));
+        assert_eq!(
+            spec.decode_and_validate(&encode_bool_u8(!expected_default)),
+            Some(PropValue::Bool(!expected_default))
+        );
+        assert!(spec.decode_and_validate(&[2]).is_none());
     }
 }

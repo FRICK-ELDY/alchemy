@@ -11,7 +11,7 @@
 //! (`LK` + holder · x00f3); multi-axis draft + 1 proposal (x00f4); AdaptedLayout view path
 //! (x0103 F5.1); distance LOD1 bake (x0104 F5.2).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; full CSS Flexbox wrapping (`world_ui` Phase 1
-//! supports 1-pass stack + anchor `UiCanvas` boards only);
+//! supports 1-pass stack + anchor `Canvas` boards only);
 //! peer-issued `CreateNode` / remote `EntityId` allocation in the Lens chrome;
 //! background blur (G1); Context / KB / candidates still CPU-pack every draw (Dash clean-frame
 //! pack skip is in `system_ui::dash_panel` via `DashPackKey`, issue #316; Tier2 Dash/boards

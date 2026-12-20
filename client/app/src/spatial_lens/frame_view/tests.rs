@@ -297,7 +297,7 @@ fn utf8_text_draft_overrides_pending_and_scene_without_affecting_node_name() {
         ts: ts(3),
         owner: 7,
         component_id: 55,
-        kind: ComponentKind::UiText,
+        kind: ComponentKind::Text,
     });
     store.apply(CrdtOp::SetComponentProperty {
         ts: ts(4),
@@ -318,7 +318,7 @@ fn utf8_text_draft_overrides_pending_and_scene_without_affecting_node_name() {
     );
 
     let content_spec =
-        lookup_field_spec(edit_field_id::UI_TEXT_CONTENT).expect("UiText.UI_TEXT_CONTENT");
+        lookup_field_spec(edit_field_id::UI_TEXT_CONTENT).expect("Text.UI_TEXT_CONTENT");
 
     // Without draft -> Pending wins over Published.
     assert_eq!(

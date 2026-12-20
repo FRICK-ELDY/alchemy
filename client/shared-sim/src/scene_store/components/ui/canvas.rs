@@ -1,4 +1,4 @@
-//! `UiCanvas` component specification (`UI` category, band `1100..=1199`).
+//! `Canvas` component specification (`UI` category, band `1100..=1199`).
 //!
 //! Guarantees:
 //! - Defines bounded physical dimensions (meters), virtual pixel resolution, background RGBA,
@@ -19,15 +19,15 @@ use crate::scene_store::components::spec::{
 };
 use crate::scene_store::PropValue;
 
-/// Default physical width in meters for [`ComponentKind::UiCanvas`].
+/// Default physical width in meters for [`ComponentKind::Canvas`].
 pub const UI_CANVAS_DEFAULT_WIDTH_M: f32 = 1.0;
-/// Default physical height in meters for [`ComponentKind::UiCanvas`].
+/// Default physical height in meters for [`ComponentKind::Canvas`].
 pub const UI_CANVAS_DEFAULT_HEIGHT_M: f32 = 0.6;
-/// Default virtual pixel width for [`ComponentKind::UiCanvas`].
+/// Default virtual pixel width for [`ComponentKind::Canvas`].
 pub const UI_CANVAS_DEFAULT_RES_X: f32 = 640.0;
-/// Default virtual pixel height for [`ComponentKind::UiCanvas`].
+/// Default virtual pixel height for [`ComponentKind::Canvas`].
 pub const UI_CANVAS_DEFAULT_RES_Y: f32 = 384.0;
-/// Default dark smoke background RGBA for [`ComponentKind::UiCanvas`].
+/// Default dark smoke background RGBA for [`ComponentKind::Canvas`].
 pub const UI_CANVAS_DEFAULT_BG_COLOR: [f32; 4] = [0.08, 0.09, 0.12, 0.92];
 
 fn validate_canvas_meters(v: &PropValue) -> bool {
@@ -38,7 +38,7 @@ fn validate_canvas_res(v: &PropValue) -> bool {
     matches!(v, PropValue::F32(px) if px.is_finite() && (64.0..=4096.0).contains(px))
 }
 
-/// Sparse field specifications for [`ComponentKind::UiCanvas`].
+/// Sparse field specifications for [`ComponentKind::Canvas`].
 pub static UI_CANVAS_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::UI_CANVAS_WIDTH_M,
@@ -108,10 +108,10 @@ pub static UI_CANVAS_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
-/// Static component specification for [`ComponentKind::UiCanvas`].
+/// Static component specification for [`ComponentKind::Canvas`].
 pub static UI_CANVAS_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
-    kind: ComponentKind::UiCanvas,
-    title: "UI Canvas",
+    kind: ComponentKind::Canvas,
+    title: "Canvas",
     role: ComponentRole::Ui,
     category: ComponentCategory::UI,
     category_path: &["UI"],

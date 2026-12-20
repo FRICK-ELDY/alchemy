@@ -175,63 +175,61 @@ pub mod edit_field_id {
     /// SphereCollider radius (`f32` LE meters, finite `> 0`; default `0.5`).
     pub const SPHERE_COLLIDER_RADIUS: u32 = 1000;
 
-    // --- World UI components (ComponentKind = 11..=16 → bands 1100..=1699) ---
-    // UiCanvas (ComponentKind = 11 → band 1100..=1199)
-    /// UiCanvas physical width in meters (`f32` LE, `0.05..=20.0`; default `1.0`).
+    // --- UIX components (ComponentKind = 11..=16, 20..=22 → bands 1100..=1699, 2000..=2299; s-866) ---
+    // Canvas (ComponentKind = 11 → band 1100..=1199)
+    /// Canvas physical width in meters (`f32` LE, `0.05..=20.0`; default `1.0`).
     pub const UI_CANVAS_WIDTH_M: u32 = 1100;
-    /// UiCanvas physical height in meters (`f32` LE, `0.05..=20.0`; default `0.6`).
+    /// Canvas physical height in meters (`f32` LE, `0.05..=20.0`; default `0.6`).
     pub const UI_CANVAS_HEIGHT_M: u32 = 1101;
-    /// UiCanvas virtual pixel width (`f32` LE, `64.0..=4096.0`; default `640.0`).
+    /// Canvas virtual pixel width (`f32` LE, `64.0..=4096.0`; default `640.0`).
     pub const UI_CANVAS_RES_X: u32 = 1102;
-    /// UiCanvas virtual pixel height (`f32` LE, `64.0..=4096.0`; default `384.0`).
+    /// Canvas virtual pixel height (`f32` LE, `64.0..=4096.0`; default `384.0`).
     pub const UI_CANVAS_RES_Y: u32 = 1103;
-    /// UiCanvas background RGBA (`4×f32` LE; default dark smoke).
+    /// Canvas background RGBA (`4×f32` LE; default dark smoke).
     pub const UI_CANVAS_BG_COLOR: u32 = 1104;
-    /// UiCanvas laser interaction toggle (`u8` bool; default `true`).
+    /// Canvas laser interaction toggle (`u8` bool; default `true`).
     pub const UI_CANVAS_INTERACTABLE: u32 = 1105;
 
-    // UiRect (ComponentKind = 12 → band 1200..=1299)
-    /// UiRect normalized anchors `[min_x, min_y, max_x, max_y]` (`4×f32` LE in `0.0..=1.0`, `min <= max`).
+    // RectTransform (ComponentKind = 12 → band 1200..=1299)
+    /// RectTransform normalized anchors `[min_x, min_y, max_x, max_y]` (`4×f32` LE in `0.0..=1.0`, `min <= max`).
     pub const UI_RECT_ANCHORS: u32 = 1200;
-    /// UiRect pixel offsets `[min_x, min_y, max_x, max_y]` (`4×f32` LE, `-10000.0..=10000.0`).
+    /// RectTransform pixel offsets `[min_x, min_y, max_x, max_y]` (`4×f32` LE, `-10000.0..=10000.0`).
     pub const UI_RECT_OFFSETS: u32 = 1201;
 
-    // UiLayout (ComponentKind = 13 → band 1300..=1399)
-    /// UiLayout stack direction (`u32` LE enum: `0 = Vertical`, `1 = Horizontal`).
-    pub const UI_LAYOUT_DIRECTION: u32 = 1300;
-    /// UiLayout child spacing in virtual px (`f32` LE, `0.0..=512.0`).
-    pub const UI_LAYOUT_SPACING: u32 = 1301;
-    /// UiLayout inner padding `[top, right, bottom, left]` in virtual px (`4×f32` LE, `0.0..=512.0`).
-    pub const UI_LAYOUT_PADDING: u32 = 1302;
-    /// UiLayout cross-axis align (`u32` LE enum: `0 = Start`, `1 = Center`, `2 = End`, `3 = Stretch`).
-    pub const UI_LAYOUT_ALIGN: u32 = 1303;
+    // VerticalLayout (ComponentKind = 13 → band 1300..=1399; 1300 retired on HorizontalLayout split · s-866)
+    /// VerticalLayout child spacing in virtual px (`f32` LE, `0.0..=512.0`).
+    pub const VERTICAL_LAYOUT_SPACING: u32 = 1301;
+    /// VerticalLayout inner padding `[top, right, bottom, left]` in virtual px (`4×f32` LE, `0.0..=512.0`).
+    pub const VERTICAL_LAYOUT_PADDING: u32 = 1302;
+    /// VerticalLayout cross-axis align (`u32` LE enum: `0 = Start`, `1 = Center`, `2 = End`, `3 = Stretch`).
+    pub const VERTICAL_LAYOUT_ALIGN: u32 = 1303;
 
-    // UiImage (ComponentKind = 14 → band 1400..=1499)
-    /// UiImage fill RGBA (`4×f32` LE).
+    // Image (ComponentKind = 14 → band 1400..=1499)
+    /// Image fill RGBA (`4×f32` LE).
     pub const UI_IMAGE_COLOR: u32 = 1400;
-    /// UiImage border RGBA (`4×f32` LE).
+    /// Image border RGBA (`4×f32` LE).
     pub const UI_IMAGE_BORDER_COLOR: u32 = 1401;
-    /// UiImage corner radius in virtual px (`f32` LE, `0.0..=256.0`).
+    /// Image corner radius in virtual px (`f32` LE, `0.0..=256.0`).
     pub const UI_IMAGE_CORNER_RADIUS: u32 = 1402;
-    /// UiImage border width in virtual px (`f32` LE, `0.0..=64.0`).
+    /// Image border width in virtual px (`f32` LE, `0.0..=64.0`).
     pub const UI_IMAGE_BORDER_WIDTH: u32 = 1403;
 
-    // UiText (ComponentKind = 15 → band 1500..=1599)
-    /// UiText UTF-8 content (`<= MAX_UI_TEXT_BYTES`, no ASCII control characters).
+    // Text (ComponentKind = 15 → band 1500..=1599)
+    /// Text UTF-8 content (`<= MAX_UI_TEXT_BYTES`, no ASCII control characters).
     pub const UI_TEXT_CONTENT: u32 = 1500;
-    /// UiText foreground RGBA (`4×f32` LE).
+    /// Text foreground RGBA (`4×f32` LE).
     pub const UI_TEXT_COLOR: u32 = 1501;
-    /// UiText font size in virtual px (`f32` LE, `8.0..=160.0`).
+    /// Text font size in virtual px (`f32` LE, `8.0..=160.0`).
     pub const UI_TEXT_SIZE: u32 = 1502;
-    /// UiText horizontal alignment (`u32` LE enum: `0 = Left`, `1 = Center`, `2 = Right`).
+    /// Text horizontal alignment (`u32` LE enum: `0 = Left`, `1 = Center`, `2 = Right`).
     pub const UI_TEXT_ALIGN: u32 = 1503;
 
-    // UiButton (ComponentKind = 16 → band 1600..=1699)
-    /// UiButton hover highlight RGBA (`4×f32` LE).
+    // Button (ComponentKind = 16 → band 1600..=1699)
+    /// Button hover highlight RGBA (`4×f32` LE).
     pub const UI_BUTTON_HOVER_COLOR: u32 = 1600;
-    /// UiButton press highlight RGBA (`4×f32` LE).
+    /// Button press highlight RGBA (`4×f32` LE).
     pub const UI_BUTTON_PRESS_COLOR: u32 = 1601;
-    /// UiButton monotonic trigger pulse counter (`u32` LE; incremented on laser click).
+    /// Button monotonic trigger pulse counter (`u32` LE; incremented on laser click).
     pub const UI_BUTTON_PULSE: u32 = 1602;
 
     // --- RigidBody (ComponentKind = 17 → band 1700..=1799; s-787 / s-789) ---
@@ -253,6 +251,34 @@ pub mod edit_field_id {
     // --- StaticMesh (ComponentKind = 19 → band 1900..=1999; s-814) ---
     /// StaticMesh federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-814).
     pub const STATIC_MESH_ASSET_URI: u32 = 1900;
+
+    // --- HorizontalLayout (ComponentKind = 20 → band 2000..=2099; s-866) ---
+    /// HorizontalLayout child spacing in virtual px (`f32` LE, `0.0..=512.0`).
+    pub const HORIZONTAL_LAYOUT_SPACING: u32 = 2000;
+    /// HorizontalLayout inner padding `[top, right, bottom, left]` in virtual px (`4×f32` LE, `0.0..=512.0`).
+    pub const HORIZONTAL_LAYOUT_PADDING: u32 = 2001;
+    /// HorizontalLayout cross-axis align (`u32` LE enum: `0 = Start`, `1 = Center`, `2 = End`, `3 = Stretch`).
+    pub const HORIZONTAL_LAYOUT_ALIGN: u32 = 2002;
+
+    // --- LayoutElement (ComponentKind = 21 → band 2100..=2199; s-866) ---
+    /// LayoutElement minimum width in virtual px (`f32` LE, `-1.0..=4096.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_MIN_WIDTH: u32 = 2100;
+    /// LayoutElement minimum height in virtual px (`f32` LE, `-1.0..=4096.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_MIN_HEIGHT: u32 = 2101;
+    /// LayoutElement preferred width in virtual px (`f32` LE, `-1.0..=4096.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_PREFERRED_WIDTH: u32 = 2102;
+    /// LayoutElement preferred height in virtual px (`f32` LE, `-1.0..=4096.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_PREFERRED_HEIGHT: u32 = 2103;
+    /// LayoutElement flexible width weight (`f32` LE, `-1.0..=100.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_FLEXIBLE_WIDTH: u32 = 2104;
+    /// LayoutElement flexible height weight (`f32` LE, `-1.0..=100.0`; `< 0` = unset).
+    pub const LAYOUT_ELEMENT_FLEXIBLE_HEIGHT: u32 = 2105;
+    /// LayoutElement ignore parent layout flag (`u8` bool; default `false`).
+    pub const LAYOUT_ELEMENT_IGNORE_LAYOUT: u32 = 2106;
+
+    // --- Mask (ComponentKind = 22 → band 2200..=2299; s-866) ---
+    /// Mask show-mask-graphic toggle (`u8` bool; default `true`).
+    pub const MASK_SHOW_MASK_GRAPHIC: u32 = 2200;
 
     // Compile-time band membership guard for all post-s-769 component fields.
     const _: () = {
@@ -283,12 +309,17 @@ pub mod edit_field_id {
         assert!(matches!(component_field_id(12, 0), Some(UI_RECT_ANCHORS)));
         assert!(matches!(component_field_id(12, 1), Some(UI_RECT_OFFSETS)));
         assert!(matches!(
-            component_field_id(13, 0),
-            Some(UI_LAYOUT_DIRECTION)
+            component_field_id(13, 1),
+            Some(VERTICAL_LAYOUT_SPACING)
         ));
-        assert!(matches!(component_field_id(13, 1), Some(UI_LAYOUT_SPACING)));
-        assert!(matches!(component_field_id(13, 2), Some(UI_LAYOUT_PADDING)));
-        assert!(matches!(component_field_id(13, 3), Some(UI_LAYOUT_ALIGN)));
+        assert!(matches!(
+            component_field_id(13, 2),
+            Some(VERTICAL_LAYOUT_PADDING)
+        ));
+        assert!(matches!(
+            component_field_id(13, 3),
+            Some(VERTICAL_LAYOUT_ALIGN)
+        ));
         assert!(matches!(component_field_id(14, 0), Some(UI_IMAGE_COLOR)));
         assert!(matches!(
             component_field_id(14, 1),
@@ -333,6 +364,50 @@ pub mod edit_field_id {
         assert!(matches!(
             component_field_id(19, 0),
             Some(STATIC_MESH_ASSET_URI)
+        ));
+        assert!(matches!(
+            component_field_id(20, 0),
+            Some(HORIZONTAL_LAYOUT_SPACING)
+        ));
+        assert!(matches!(
+            component_field_id(20, 1),
+            Some(HORIZONTAL_LAYOUT_PADDING)
+        ));
+        assert!(matches!(
+            component_field_id(20, 2),
+            Some(HORIZONTAL_LAYOUT_ALIGN)
+        ));
+        assert!(matches!(
+            component_field_id(21, 0),
+            Some(LAYOUT_ELEMENT_MIN_WIDTH)
+        ));
+        assert!(matches!(
+            component_field_id(21, 1),
+            Some(LAYOUT_ELEMENT_MIN_HEIGHT)
+        ));
+        assert!(matches!(
+            component_field_id(21, 2),
+            Some(LAYOUT_ELEMENT_PREFERRED_WIDTH)
+        ));
+        assert!(matches!(
+            component_field_id(21, 3),
+            Some(LAYOUT_ELEMENT_PREFERRED_HEIGHT)
+        ));
+        assert!(matches!(
+            component_field_id(21, 4),
+            Some(LAYOUT_ELEMENT_FLEXIBLE_WIDTH)
+        ));
+        assert!(matches!(
+            component_field_id(21, 5),
+            Some(LAYOUT_ELEMENT_FLEXIBLE_HEIGHT)
+        ));
+        assert!(matches!(
+            component_field_id(21, 6),
+            Some(LAYOUT_ELEMENT_IGNORE_LAYOUT)
+        ));
+        assert!(matches!(
+            component_field_id(22, 0),
+            Some(MASK_SHOW_MASK_GRAPHIC)
         ));
     };
 }
