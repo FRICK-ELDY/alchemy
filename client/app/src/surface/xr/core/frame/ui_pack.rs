@@ -222,22 +222,20 @@ impl XrFrameCore {
             &mut boards_tier2_begun,
         );
 
-        // World-space component-driven UIX (`Canvas` / `Button` / `Text`).
+        // World-space component-driven UIX (`Canvas` / `LayoutElement` / `Mask` / `Button` / `Text`).
         // Sync first so hit-testing uses current-frame poses/pulses (no 1-frame lag), then
         // upload headers transformed into Stage space (`floor_model`) to match `view_stage`.
         let scene_snap = shared.scene_store.load();
         let display_snap = shared.epoch.display_frame_snapshot();
-        if self
-            .world_ui
-            .needs_rebake(&scene_snap, self.world_ui_hover, boards_tier2_begun)
-            && !boards_tier2_begun
-        {
+        let eye_world = floor_model.inverse().transform_point3(head_pos);
+        if !boards_tier2_begun && self.world_ui.needs_tier2_rebake(&scene_snap) {
             self.dash_pack.begin_boards_tier2_frame();
             boards_tier2_begun = true;
         }
         self.world_ui.sync(
             &scene_snap,
-            display_snap.as_deref(),
+            crate::world_ui::UixPoseSource::DisplayFrame(display_snap.as_deref()),
+            Some(eye_world),
             self.world_ui_hover,
             boards_tier2_begun,
             Some((
@@ -270,15 +268,14 @@ impl XrFrameCore {
         };
         if next_hover != self.world_ui_hover {
             self.world_ui_hover = next_hover;
-            if !boards_tier2_begun {
-                self.dash_pack.begin_boards_tier2_frame();
-                boards_tier2_begun = true;
-            }
+            // Tier-2 glyphs were already re-pinned in the first sync of this frame if needed;
+            // passing `false` keeps hover transitions on the O(1) in-place patch fast path.
             self.world_ui.sync(
                 &scene_snap,
-                display_snap.as_deref(),
+                crate::world_ui::UixPoseSource::DisplayFrame(display_snap.as_deref()),
+                Some(eye_world),
                 self.world_ui_hover,
-                boards_tier2_begun,
+                false,
                 Some((
                     &mut self.dash_pack.tier2_boards,
                     crate::spatial_lens::Tier2GpuSlot::Boards,

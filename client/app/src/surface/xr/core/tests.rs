@@ -32,7 +32,7 @@ fn core_for_logic_tests() -> XrFrameCore {
         ui,
         dash_pack: DashPanelPack::default(),
         nameplate_cache: crate::nameplate::NameplateCache::default(),
-        world_ui: crate::world_ui::WorldUiCache::new(),
+        world_ui: crate::world_ui::UixEngine::new(),
         world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),

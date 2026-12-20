@@ -145,7 +145,7 @@ struct App {
     /// Scratch pack for Dash / Context → SpatialLensGpu.
     dash_pack: DashPanelPack,
     /// Dirty-gated world-space component UIX cache (`Canvas` / `Button` / `Text`).
-    world_ui: crate::world_ui::WorldUiCache,
+    world_ui: crate::world_ui::UixEngine,
     /// Current desktop pointer hover/press state for world-space `Button`s.
     world_ui_hover: crate::world_ui::WorldUiHoverState,
     /// Merged Lens + Dash/Context headers for one upload.

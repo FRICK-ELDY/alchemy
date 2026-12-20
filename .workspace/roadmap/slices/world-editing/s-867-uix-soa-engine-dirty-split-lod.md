@@ -1,7 +1,7 @@
 ---
 id: s-867
 slug: uix-soa-engine-dirty-split-lod
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: [s-866]
@@ -29,13 +29,13 @@ depends_on: [s-866]
 
 ## 完了条件
 
-- [ ] `client/app/src/world_ui/` が保証単位で二層分割され、全本体ファイルが 500 行以下
-- [ ] `UixEngine` が「ルーム `SceneStore`」と「独立したローカル `SceneStore`」の両方を同じ API でベイクできる単体テスト
-- [ ] Hover 状態変化のみで Layout パスが再実行されず（`layout_rebuild_count` 不変）、Visual パスのみ更新される自動テスト
-- [ ] `LayoutElement`（Min / Preferred / Flexible / `IgnoreLayout`）と `Mask`（子孫への `clip_rect` 交差伝播・`ShowMaskGraphic`）の単体テスト
-- [ ] カメラ距離に応じた LOD0 / LOD1 / LOD2 判定の単体テストと Desktop / XR 双方での結合確認
-- [ ] `architecture/current` を同一 PR で更新する: [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` の Dirty 2 段階・LOD 接続・ローカル `SceneStore` 駆動の保証表）
-- [ ] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/world_ui/` が保証単位で二層分割され、全本体ファイルが 500 行以下
+- [x] `UixEngine` が「ルーム `SceneStore`」と「独立したローカル `SceneStore`」の両方を同じ API でベイクできる単体テスト
+- [x] Hover 状態変化のみで Layout パスが再実行されず（`layout_rebuild_count` 不変）、Visual パスのみ更新される自動テスト
+- [x] `LayoutElement`（Min / Preferred / Flexible / `IgnoreLayout`）と `Mask`（子孫への `clip_rect` 交差伝播・`ShowMaskGraphic`）の単体テスト
+- [x] カメラ距離に応じた LOD0 / LOD1 / LOD2 判定の単体テストと Desktop / XR 双方での結合確認
+- [x] `architecture/current` を同一 PR で更新する: [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` の Dirty 2 段階・LOD 接続・ローカル `SceneStore` 駆動の保証表）
+- [x] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

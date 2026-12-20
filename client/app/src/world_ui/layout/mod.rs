@@ -1,0 +1,25 @@
+//! Pure-Rust SoA 2-pass 2D layout solver for `Canvas` subtrees (Canvas space: top-left origin, Y-down).
+//!
+//! Guarantees:
+//! - Deterministic DFS traversal sorted by `EntityId` with cycle protection and hard ceilings
+//!   ([`MAX_NODES_PER_CANVAS`], [`MAX_UI_TREE_DEPTH`]).
+//! - Zero inter-frame heap allocation when callers reuse [`LayoutScratch`] and [`LaidOutNodes`].
+//! - Respects `NODE_ACTIVE = false` by skipping inactive subtrees and skips nested `Canvas` roots.
+//! - Resolves `RectTransform` anchors/offsets, 2-pass `VerticalLayout` / `HorizontalLayout` with
+//!   `LayoutElement` (Min / Preferred / Flexible / `IgnoreLayout`), and `Mask` (`clip_rect`
+//!   intersection propagation + `ShowMaskGraphic`).
+//!
+//! Non-guarantees:
+//! - CSS Flexbox multi-line wrapping (`flex-wrap`), `GridLayout`, or stencil-buffer non-rectangular masking.
+
+mod soa;
+mod solver;
+mod spec;
+mod stack;
+
+pub use soa::{
+    LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
+    MAX_WORLD_UI_CANVASES,
+};
+pub use solver::compute_canvas_layout;
+pub(crate) use spec::{first_enabled_component, is_node_active};

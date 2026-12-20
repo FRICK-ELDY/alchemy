@@ -1,4 +1,9 @@
-//! Primitive emission, text glyph packing, and scene property readers for `Canvas` baking.
+//! Primitive emission, text glyph packing, and O(1) hover color patching for `Canvas` baking.
+//!
+//! Guarantees:
+//! - Writes into caller-provided `out_prims` / `out_buttons` buffers (zero per-frame allocation).
+//! - Honors `Mask` `suppress_image` flag (`ShowMaskGraphic = false`) while propagating `clip_rect`.
+//! - Uses a single shared button color resolver for both full visual baking and O(1) hover patches.
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
@@ -17,29 +22,95 @@ use crate::spatial_lens::prim::{
 };
 use crate::spatial_lens::Tier2GpuSlot;
 
-use super::super::layout::{LaidOutNode, UiRectPx};
-use super::cache::{ButtonHitRect, WorldUiHoverState, MAX_PRIMS_PER_CANVAS};
+use super::super::layout::{LaidOutNodes, UiRectPx};
+use super::canvas::{ButtonHitRect, WorldUiHoverState, MAX_PRIMS_PER_CANVAS};
 
-/// Emit GPU primitives and interactive button hit rects for one laid-out `Canvas`.
-///
-/// Returns `(prims, buttons, used_tier2_glyphs)`.
-pub(super) fn emit_canvas_prims(
+/// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
+#[inline]
+fn resolve_button_fill_rgba(
     scene: &SceneStore,
-    layout: &[LaidOutNode],
+    button_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.pressed_button == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_PRESS_COLOR,
+            UI_BUTTON_DEFAULT_PRESS_COLOR,
+        )
+    } else if hover.hovered_button == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_HOVER_COLOR,
+            UI_BUTTON_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
+
+/// Patch button primitive colors in place when only hover/press state changed.
+///
+/// Returns `true` if at least one primitive was inspected/updated.
+pub(crate) fn apply_hover_patch(
+    scene: &SceneStore,
+    buttons: &[ButtonHitRect],
+    prims: &mut [GpuUiPrim],
+    prev_hover: WorldUiHoverState,
+    next_hover: WorldUiHoverState,
+) -> bool {
+    let mut updated = false;
+    for btn in buttons {
+        let was_active = prev_hover.references(btn.component_id);
+        let is_active = next_hover.references(btn.component_id);
+        if !was_active && !is_active {
+            continue;
+        }
+        if let Some(idx) = btn.prim_index {
+            if let Some(prim) = prims.get_mut(idx) {
+                prim.color_rgba =
+                    resolve_button_fill_rgba(scene, btn.component_id, btn.image_cid, next_hover);
+                updated = true;
+            }
+        }
+    }
+    updated
+}
+
+/// Emit GPU primitives and interactive button hit rects into reusable buffers for one `Canvas`.
+///
+/// Returns `true` when any Tier-2 CJK glyph was emitted.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_canvas_prims(
+    scene: &SceneStore,
+    layout: &LaidOutNodes,
     res_x: f32,
     res_y: f32,
     bg_color: [f32; 4],
     hover: WorldUiHoverState,
     mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
-) -> (Vec<GpuUiPrim>, Vec<ButtonHitRect>, bool) {
-    let mut prims = Vec::new();
-    let mut buttons = Vec::new();
+    out_prims: &mut Vec<GpuUiPrim>,
+    out_buttons: &mut Vec<ButtonHitRect>,
+) -> bool {
+    out_prims.clear();
+    out_buttons.clear();
     let mut has_tier2_glyphs = false;
     let full_clip = [0.0, 0.0, res_x, res_y];
 
     // Canvas background plate.
-    if bg_color[3] > 0.001 && prims.len() < MAX_PRIMS_PER_CANVAS {
-        prims.push(GpuUiPrim {
+    if bg_color[3] > 0.001 && out_prims.len() < MAX_PRIMS_PER_CANVAS {
+        out_prims.push(GpuUiPrim {
             rect: [0.0, 0.0, res_x, res_y],
             clip_rect: full_clip,
             payload: rounded_box_payload(12.0, 1.0, 0.0),
@@ -50,109 +121,110 @@ pub(super) fn emit_canvas_prims(
         });
     }
 
-    for node in layout {
-        let board_rect = canvas_to_board_rect(node.rect, res_y);
-        let board_clip = canvas_to_board_clip(node.clip, res_y);
+    let node_count = layout.len();
+    for i in 0..node_count {
+        let entity_id = layout.entity_ids[i];
+        let node_rect = layout.rects[i];
+        let node_clip = layout.clips[i];
+        let image_cid = layout.image_cids[i];
+        let text_cid = layout.text_cids[i];
+        let button_cid = layout.button_cids[i];
+        let suppress_image = layout.suppress_image[i];
+
+        let board_rect = canvas_to_board_rect(node_rect, res_y);
+        let board_clip = canvas_to_board_clip(node_clip, res_y);
+
+        let mut button_prim_index: Option<usize> = None;
+
+        // Emit Image (unless suppressed by `Mask.ShowMaskGraphic == false`) or fallback button plate.
+        if out_prims.len() < MAX_PRIMS_PER_CANVAS {
+            if let Some(icid) = image_cid {
+                if !suppress_image {
+                    let fill_rgba = match button_cid {
+                        Some(bcid) => resolve_button_fill_rgba(scene, bcid, Some(icid), hover),
+                        None => pack_rgba_f32(read_rgba(
+                            scene,
+                            icid,
+                            edit_field_id::UI_IMAGE_COLOR,
+                            UI_IMAGE_DEFAULT_COLOR,
+                        )),
+                    };
+                    let border = read_rgba(
+                        scene,
+                        icid,
+                        edit_field_id::UI_IMAGE_BORDER_COLOR,
+                        UI_IMAGE_DEFAULT_BORDER_COLOR,
+                    );
+                    let radius = read_f32_range(
+                        scene,
+                        icid,
+                        edit_field_id::UI_IMAGE_CORNER_RADIUS,
+                        0.0,
+                        256.0,
+                        UI_IMAGE_DEFAULT_CORNER_RADIUS,
+                    );
+                    let border_w = read_f32_range(
+                        scene,
+                        icid,
+                        edit_field_id::UI_IMAGE_BORDER_WIDTH,
+                        0.0,
+                        64.0,
+                        UI_IMAGE_DEFAULT_BORDER_WIDTH,
+                    );
+                    let prim_idx = out_prims.len();
+                    out_prims.push(GpuUiPrim {
+                        rect: board_rect,
+                        clip_rect: board_clip,
+                        payload: rounded_box_payload(radius, border_w, 0.0),
+                        panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
+                        color_rgba: fill_rgba,
+                        border_rgba: pack_rgba_f32(border),
+                        binding_id: 0,
+                    });
+                    if button_cid.is_some() {
+                        button_prim_index = Some(prim_idx);
+                    }
+                }
+            } else if let Some(bcid) = button_cid {
+                let fill_rgba = resolve_button_fill_rgba(scene, bcid, None, hover);
+                let prim_idx = out_prims.len();
+                out_prims.push(GpuUiPrim {
+                    rect: board_rect,
+                    clip_rect: board_clip,
+                    payload: rounded_box_payload(8.0, 1.0, 0.0),
+                    panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
+                    color_rgba: fill_rgba,
+                    border_rgba: pack_rgba_f32(UI_IMAGE_DEFAULT_BORDER_COLOR),
+                    binding_id: 0,
+                });
+                button_prim_index = Some(prim_idx);
+            }
+        }
 
         // Always register interactive buttons even if prim budget is already full.
-        let button_override = node.button_cid.and_then(|bcid| {
+        if let Some(bcid) = button_cid {
             let pulse = match scene.component_property(bcid, edit_field_id::UI_BUTTON_PULSE) {
                 Some(PropValue::U32(p)) => *p,
                 _ => 0,
             };
-            buttons.push(ButtonHitRect {
-                entity_id: node.entity_id,
+            out_buttons.push(ButtonHitRect {
+                entity_id,
                 component_id: bcid,
-                rect: node.rect,
-                clip: node.clip,
+                rect: node_rect,
+                clip: node_clip,
                 current_pulse: pulse,
-            });
-            if hover.pressed_button == Some(bcid) {
-                Some(read_rgba(
-                    scene,
-                    bcid,
-                    edit_field_id::UI_BUTTON_PRESS_COLOR,
-                    UI_BUTTON_DEFAULT_PRESS_COLOR,
-                ))
-            } else if hover.hovered_button == Some(bcid) {
-                Some(read_rgba(
-                    scene,
-                    bcid,
-                    edit_field_id::UI_BUTTON_HOVER_COLOR,
-                    UI_BUTTON_DEFAULT_HOVER_COLOR,
-                ))
-            } else {
-                None
-            }
-        });
-
-        if prims.len() >= MAX_PRIMS_PER_CANVAS {
-            continue;
-        }
-
-        // Image (or fallback button plate when Button is attached without Image).
-        if let Some(icid) = node.image_cid {
-            let fill = button_override.unwrap_or_else(|| {
-                read_rgba(
-                    scene,
-                    icid,
-                    edit_field_id::UI_IMAGE_COLOR,
-                    UI_IMAGE_DEFAULT_COLOR,
-                )
-            });
-            let border = read_rgba(
-                scene,
-                icid,
-                edit_field_id::UI_IMAGE_BORDER_COLOR,
-                UI_IMAGE_DEFAULT_BORDER_COLOR,
-            );
-            let radius = read_f32_range(
-                scene,
-                icid,
-                edit_field_id::UI_IMAGE_CORNER_RADIUS,
-                0.0,
-                256.0,
-                UI_IMAGE_DEFAULT_CORNER_RADIUS,
-            );
-            let border_w = read_f32_range(
-                scene,
-                icid,
-                edit_field_id::UI_IMAGE_BORDER_WIDTH,
-                0.0,
-                64.0,
-                UI_IMAGE_DEFAULT_BORDER_WIDTH,
-            );
-            if prims.len() < MAX_PRIMS_PER_CANVAS {
-                prims.push(GpuUiPrim {
-                    rect: board_rect,
-                    clip_rect: board_clip,
-                    payload: rounded_box_payload(radius, border_w, 0.0),
-                    panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
-                    color_rgba: pack_rgba_f32(fill),
-                    border_rgba: pack_rgba_f32(border),
-                    binding_id: 0,
-                });
-            }
-        } else if node.button_cid.is_some() && prims.len() < MAX_PRIMS_PER_CANVAS {
-            let fill = button_override.unwrap_or(UI_IMAGE_DEFAULT_COLOR);
-            prims.push(GpuUiPrim {
-                rect: board_rect,
-                clip_rect: board_clip,
-                payload: rounded_box_payload(8.0, 1.0, 0.0),
-                panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
-                color_rgba: pack_rgba_f32(fill),
-                border_rgba: pack_rgba_f32(UI_IMAGE_DEFAULT_BORDER_COLOR),
-                binding_id: 0,
+                prim_index: button_prim_index,
+                image_cid,
             });
         }
 
         // Text label.
-        if let Some(tcid) = node.text_cid {
+        if let Some(tcid) = text_cid {
             let text = match scene.component_property(tcid, edit_field_id::UI_TEXT_CONTENT) {
                 Some(PropValue::Bytes(b)) => std::str::from_utf8(b).unwrap_or("Label"),
                 _ => "Label",
             };
-            if !text.is_empty() && prims.len() < MAX_PRIMS_PER_CANVAS {
+            if !text.is_empty() && out_prims.len() < MAX_PRIMS_PER_CANVAS {
                 let color = read_rgba(
                     scene,
                     tcid,
@@ -178,7 +250,7 @@ pub(super) fn emit_canvas_prims(
                     size_px,
                     align,
                     pack_rgba_f32(color),
-                    &mut prims,
+                    out_prims,
                     tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
                 );
                 has_tier2_glyphs |= used_tier2;
@@ -186,7 +258,7 @@ pub(super) fn emit_canvas_prims(
         }
     }
 
-    (prims, buttons, has_tier2_glyphs)
+    has_tier2_glyphs
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,7 +366,7 @@ fn pack_rgba_f32(c: [f32; 4]) -> u32 {
     pack_rgba8(to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3]))
 }
 
-pub(super) fn read_f32_range(
+pub(crate) fn read_f32_range(
     store: &SceneStore,
     cid: ComponentId,
     field_id: u32,
@@ -308,7 +380,7 @@ pub(super) fn read_f32_range(
     }
 }
 
-pub(super) fn read_rgba(
+pub(crate) fn read_rgba(
     store: &SceneStore,
     cid: ComponentId,
     field_id: u32,
