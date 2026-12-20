@@ -1,7 +1,7 @@
 ---
 id: s-844
 slug: refactor-app-core-modules-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---
