@@ -257,7 +257,14 @@ impl UixEngine {
         self.canvas_candidates.clear();
         for &cid in scene.component_ids_of_kind(ComponentKind::Canvas) {
             if let Some(comp) = scene.component(cid) {
-                if comp.attached && comp.enabled && is_node_active(scene, comp.owner) {
+                let is_scene_inspector = scene
+                    .entity_components(comp.owner)
+                    .any(|c| c.attached && c.enabled && c.kind == ComponentKind::SceneInspector);
+                if comp.attached
+                    && comp.enabled
+                    && is_node_active(scene, comp.owner)
+                    && !is_scene_inspector
+                {
                     self.canvas_candidates.push((comp.owner, comp.id));
                 }
             }

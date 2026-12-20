@@ -110,7 +110,24 @@ impl SpatialLensState {
             INSPECT_ACTION_CLOSE_PANEL => {
                 self.visible = false;
                 self.reset_transient_ui();
-                return (true, None);
+                self.reset_panel_dimensions();
+                let close_act = match self.shared_slot_entity_id.take() {
+                    Some(entity_id) => {
+                        self.closing_slot_entity_id = Some(entity_id);
+                        self.shared_spawn_pending = super::model::SharedSpawnPending::None;
+                        Some(InspectorAction::CloseSharedInspector { entity_id })
+                    }
+                    None => {
+                        if let super::model::SharedSpawnPending::AwaitingBind(started_at) =
+                            self.shared_spawn_pending
+                        {
+                            self.shared_spawn_pending =
+                                super::model::SharedSpawnPending::CancelOnBind(started_at);
+                        }
+                        None
+                    }
+                };
+                return (true, close_act);
             }
             INSPECT_ACTION_CLEAR_HIERARCHY => {
                 self.hierarchy_root_open = false;

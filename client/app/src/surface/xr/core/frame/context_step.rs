@@ -38,6 +38,7 @@ impl XrFrameCore {
         select_down_for_ui: bool,
         spatial_laser_cfg: &InteractionLaserConfig,
         dt: f32,
+        floor_model: glam::Mat4,
         shared: &SharedState,
     ) -> ContextRadialStepResult {
         let trigger_l = input.trigger[0];
@@ -233,14 +234,20 @@ impl XrFrameCore {
                         );
                         let head_forward = head_orient * Vec3::NEG_Z;
                         let pick_ray = (*smooth_owner_aim).map(|(p, o)| pose_to_ray(p, o));
-                        let visible = self.lens.toggle(
+                        let (visible, shared_cmd) = self.lens.toggle_shared(
                             head_pos,
                             head_forward,
                             pick_ray,
                             1.35,
+                            floor_model,
                             shared,
                             &frame,
                         );
+                        if let Some(cmd) = shared_cmd {
+                            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                                q.push(cmd);
+                            }
+                        }
                         if !visible {
                             self.lens_keyboard.set_visible(false);
                             self.lens_kb_primary_was_down = false;

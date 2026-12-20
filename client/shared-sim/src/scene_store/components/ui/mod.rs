@@ -21,6 +21,7 @@ mod layout_element;
 mod mask;
 mod outlined_arc;
 mod rect;
+mod scene_inspector;
 mod scroll_rect;
 mod slider;
 mod text;
@@ -68,6 +69,7 @@ pub use outlined_arc::{
 pub use rect::{
     UI_RECT_COMPONENT_SPEC, UI_RECT_DEFAULT_ANCHORS, UI_RECT_DEFAULT_OFFSETS, UI_RECT_FIELD_SPECS,
 };
+pub use scene_inspector::SCENE_INSPECTOR_COMPONENT_SPEC;
 pub use scroll_rect::{
     SCROLL_RECT_COMPONENT_SPEC, SCROLL_RECT_DEFAULT_SENSITIVITY, SCROLL_RECT_FIELD_SPECS,
     SCROLL_RECT_MAX_CONTENT_PX, SCROLL_RECT_MAX_SENSITIVITY, SCROLL_RECT_MIN_SENSITIVITY,

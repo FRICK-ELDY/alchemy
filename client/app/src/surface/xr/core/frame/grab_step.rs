@@ -92,6 +92,7 @@ impl XrFrameCore {
             && (self.lens.gizmo.captures_pointer()
                 || both_grips_for_manip
                 || self.lens.state.is_ref_bind_pending()))
+            || crate::spatial_lens::shared_slot::inspector_suppresses_grab(&self.lens.state)
             || crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
         let grab_candidates = if suppress_world_grab {
             [None, None]
@@ -204,22 +205,35 @@ impl XrFrameCore {
         {
             // Refresh open-air laser hit against the post-turn floor_model so rendered world,
             // highlight, and laser tip stay aligned on turn frames with zero 1-frame lag.
+            let pre_floor_model = make_floor_model(pre_loco_yaw);
+            let stage_to_header_space = pre_floor_model * floor_model.inverse();
+            let user_scale = shared.user_scale_uniform();
             *world_hit_pairs = [
-                pick_hand_world_hit(
-                    HandSide::Left,
+                self.filter_world_hit_against_lens(
                     smooth_left,
-                    floor_model,
-                    grabbable_boxes,
-                    box_defs,
-                    shared,
+                    stage_to_header_space,
+                    user_scale,
+                    pick_hand_world_hit(
+                        HandSide::Left,
+                        smooth_left,
+                        floor_model,
+                        grabbable_boxes,
+                        box_defs,
+                        shared,
+                    ),
                 ),
-                pick_hand_world_hit(
-                    HandSide::Right,
+                self.filter_world_hit_against_lens(
                     smooth_right,
-                    floor_model,
-                    grabbable_boxes,
-                    box_defs,
-                    shared,
+                    stage_to_header_space,
+                    user_scale,
+                    pick_hand_world_hit(
+                        HandSide::Right,
+                        smooth_right,
+                        floor_model,
+                        grabbable_boxes,
+                        box_defs,
+                        shared,
+                    ),
                 ),
             ];
         }

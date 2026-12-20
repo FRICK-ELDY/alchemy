@@ -68,23 +68,19 @@ pub fn scrub_selected_entity(state: &mut SpatialLensState, frame: &FrameViewPair
 }
 
 /// Place the Spatial Lens board `distance_m` in front of an arbitrary `(origin, forward)` ray,
-/// **horizon-locked** (no roll) via [`crate::world_hit::horizon_locked_orient`] (S10).
+/// **horizon-locked** (no roll) via [`crate::spatial_lens::shared_slot::compute_spawn_pose_in_front_of_ray`] (S10 / s-886).
 ///
-/// Device-agnostic entry point shared by Desktop (`desktop_look_ray`) and OpenXR (`head_pos`, `head_forward`).
+/// Used both as the initial Spawn pose calculation for shared `SceneInspector` Slots and as the
+/// local placement fallback when disconnected from a room.
 pub fn place_in_front_of_ray(
     state: &mut SpatialLensState,
     origin: Vec3,
     forward: Vec3,
     distance_m: f32,
 ) {
-    let mut fwd = forward.normalize_or_zero();
-    if fwd.length_squared() < 1e-8 {
-        fwd = Vec3::NEG_Z;
-    }
-    let yaw = fwd.x.atan2(-fwd.z);
-    let pos = origin + fwd * distance_m.max(0.4);
-    // Local −Z = look forward; local +Z faces the user (matches Dash `head_orient`).
-    let rot = crate::world_hit::horizon_locked_orient(fwd, yaw);
+    let (pos, rot) = crate::spatial_lens::shared_slot::compute_spawn_pose_in_front_of_ray(
+        origin, forward, distance_m,
+    );
     state.world_matrix = Mat4::from_rotation_translation(rot, pos);
     // Snap places the board at working distance — reset hysteresis (x0104).
     state.lod_level = 0;

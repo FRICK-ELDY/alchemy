@@ -47,6 +47,21 @@ impl XrFrameCore {
         spatial_laser_cfg: &InteractionLaserConfig,
         shared: &SharedState,
     ) -> LensStepOutput {
+        // Sync room-shared SceneInspector Slot once before gating `lens_active` so peer-spawned
+        // inspector panels appear immediately in XR too without duplicate per-frame sync (s-886).
+        let frame = FrameViewPair::new(
+            shared.epoch.display_frame_snapshot(),
+            shared.scene_store.load(),
+        );
+        if let Some(sync_cmd) = self
+            .lens
+            .sync_shared_slot_from_scene(shared, &frame, floor_model)
+        {
+            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                q.push(sync_cmd);
+            }
+        }
+
         // S10: Device-agnostic Spatial Lens driven by active XR hand laser + trigger + Virtual Keyboard.
         let lens_active = self.lens.is_visible()
             && !self.ui.state.open
@@ -104,17 +119,17 @@ impl XrFrameCore {
             self.lens_kb_primary_was_down = lens_primary_down;
             self.lens_kb_hit_active = kb_consumed_ray;
 
-            let frame = FrameViewPair::new(
-                shared.epoch.display_frame_snapshot(),
-                shared.scene_store.load(),
-            );
-            let mut cmds = self.lens.tick(
+            let mut cmds = self.lens.tick_without_slot_sync(
                 SpatialLensPointerInput {
                     eye_pos: head_pos,
                     ray: if kb_consumed_ray { None } else { stage_ray_opt },
                     ray_already_smoothed: true,
-                    primary_down: !kb_consumed_ray && lens_primary_down,
-                    trigger_analog: if kb_consumed_ray { 0.0 } else { lens_trigger },
+                    primary_down: !kb_consumed_ray && lens_primary_down && self.held_grab.is_none(),
+                    trigger_analog: if kb_consumed_ray || self.held_grab.is_some() {
+                        0.0
+                    } else {
+                        lens_trigger
+                    },
                     active_grab_entity: self.held_grab.map(|g| g.entity_id),
                 },
                 shared,

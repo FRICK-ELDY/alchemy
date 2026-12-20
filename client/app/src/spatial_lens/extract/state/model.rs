@@ -125,6 +125,10 @@ pub enum InspectorAction {
     DeleteMulti {
         entity_ids: Vec<u32>,
     },
+    /// Close and Despawn the bound shared `SceneInspector` Slot without Undo pollution (s-886).
+    CloseSharedInspector {
+        entity_id: u32,
+    },
 }
 
 #[inline]
@@ -180,11 +184,37 @@ pub fn is_inspector_scalar_binding(binding: u32) -> bool {
     false
 }
 
+/// Default Spatial Lens panel dimensions (virtual px and physical meters).
+pub(crate) const DEFAULT_PANEL_WIDTH_PX: f32 = 760.0;
+pub(crate) const DEFAULT_PANEL_HEIGHT_PX: f32 = 520.0;
+pub(crate) const DEFAULT_PANEL_WIDTH_M: f32 = 1.52;
+pub(crate) const DEFAULT_PANEL_HEIGHT_M: f32 = 1.04;
+
+/// Tracks in-flight room-shared `SceneInspector` `EditSpawnPrefab` RTT state (s-886).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SharedSpawnPending {
+    /// No local `SpawnSharedInspector` is currently in flight.
+    #[default]
+    None,
+    /// Local client emitted `SpawnSharedInspector` at the recorded instant and is awaiting commit.
+    AwaitingBind(std::time::Instant),
+    /// Local client closed the panel while `SpawnSharedInspector` was still in flight;
+    /// upon observing the arriving Slot, immediately Despawn it without re-showing.
+    CancelOnBind(std::time::Instant),
+}
+
 /// Personal spatial lens runtime (pure Lens UI state only; no scene/material/light SSoT · S7).
 #[derive(Debug)]
 pub struct SpatialLensState {
     pub visible: bool,
-    /// Panel world matrix. MVP: fixed after open; snapped in front of eye on toggle-on.
+    /// Bound room-shared `SceneInspector` Slot entity ID (`None` = offline local panel or awaiting Spawn · s-886).
+    pub shared_slot_entity_id: Option<u32>,
+    /// In-flight shared `SceneInspector` `EditSpawnPrefab` RTT state (s-886).
+    pub(crate) shared_spawn_pending: SharedSpawnPending,
+    /// Entity ID of a shared `SceneInspector` Slot currently pending Despawn after local close (s-886).
+    pub(crate) closing_slot_entity_id: Option<u32>,
+    /// Panel transform in rendering/picking space (synced from shared Slot world TRS when bound;
+    /// local fallback pose when disconnected · s-886).
     pub world_matrix: Mat4,
     pub width_px: f32,
     pub height_px: f32,
@@ -280,11 +310,14 @@ impl Default for SpatialLensState {
     fn default() -> Self {
         Self {
             visible: false,
+            shared_slot_entity_id: None,
+            shared_spawn_pending: SharedSpawnPending::None,
+            closing_slot_entity_id: None,
             world_matrix: Mat4::from_translation(Vec3::new(0.0, 1.4, -1.5)),
-            width_px: 760.0,
-            height_px: 520.0,
-            width_m: 1.52,
-            height_m: 1.04,
+            width_px: DEFAULT_PANEL_WIDTH_PX,
+            height_px: DEFAULT_PANEL_HEIGHT_PX,
+            width_m: DEFAULT_PANEL_WIDTH_M,
+            height_m: DEFAULT_PANEL_HEIGHT_M,
             hierarchy_root_open: false,
             hierarchy_scroll: 0,
             hierarchy_window: 14,
@@ -326,6 +359,15 @@ impl Default for SpatialLensState {
 }
 
 impl SpatialLensState {
+    /// Restore default panel physical/virtual dimensions after closing a scaled shared Slot (s-886).
+    #[inline]
+    pub fn reset_panel_dimensions(&mut self) {
+        self.width_px = DEFAULT_PANEL_WIDTH_PX;
+        self.height_px = DEFAULT_PANEL_HEIGHT_PX;
+        self.width_m = DEFAULT_PANEL_WIDTH_M;
+        self.height_m = DEFAULT_PANEL_HEIGHT_M;
+    }
+
     /// Refresh [`Self::lod_level`] from eye distance / facing (hysteresis · x0104).
     #[inline]
     pub fn refresh_lod(&mut self, eye: Vec3) {

@@ -7,6 +7,7 @@
 
 use glam::Vec3;
 
+use super::super::super::input::pose_to_ray;
 use super::super::super::sample::XrInputSample;
 use super::super::grab_scale::{
     hand_index, resolve_active_aim_pose, xr_floor_model_from_user_root, HeldGrabState,
@@ -19,6 +20,52 @@ use crate::scene::{BoxDefs, EntityPose, SharedState};
 use crate::world_hit::BoxHit;
 
 impl XrFrameCore {
+    /// Filter a single hand's world-space grab candidate against the active Spatial Lens panel
+    /// using that hand's own stage ray and converting stage distance to world distance
+    /// (`t_world = t_stage * user_scale`) so Left/Right hands and `user_scale != 1.0` stay accurate (s-886).
+    pub(super) fn filter_world_hit_against_lens(
+        &self,
+        aim_pose: Option<(Vec3, glam::Quat)>,
+        stage_to_header_space: glam::Mat4,
+        user_scale: f32,
+        pair: Option<(BoxHit, HeldGrabState)>,
+    ) -> Option<(BoxHit, HeldGrabState)> {
+        let (hit, state) = pair?;
+        if !self.lens.is_visible() {
+            return Some((hit, state));
+        }
+        let lens_hit_t_world = aim_pose.and_then(|(pos, orient)| {
+            let stage_ray = pose_to_ray(pos, orient);
+            let header_ray = if stage_to_header_space == glam::Mat4::IDENTITY {
+                stage_ray
+            } else {
+                let origin = stage_to_header_space.transform_point3(stage_ray.origin);
+                let dir = stage_to_header_space
+                    .transform_vector3(stage_ray.dir)
+                    .normalize_or_zero();
+                if !origin.is_finite() || dir.length_squared() <= 1e-8 {
+                    return None;
+                }
+                crate::world_hit::Ray { origin, dir }
+            };
+            self.lens
+                .headers
+                .iter()
+                .filter_map(|h| {
+                    crate::spatial_lens::hit::ray_panel_uv(header_ray, h).map(|(t, _)| t)
+                })
+                .reduce(f32::min)
+                .map(|t_stage| t_stage * user_scale)
+        });
+        crate::spatial_lens::shared_slot::inspector_allows_grab_hit(
+            self.lens.state.shared_slot_entity_id,
+            lens_hit_t_world,
+            state.entity_id,
+            hit.t,
+        )
+        .then_some((hit, state))
+    }
+
     fn log_box_count_if_changed(
         &mut self,
         shared: &SharedState,
@@ -120,30 +167,43 @@ impl XrFrameCore {
             Some(HandSide::Right) => smooth_right,
             None => smooth_aim_pose,
         };
-        let lens_blocks_world =
-            self.lens.is_visible() && (self.lens.hit_t().is_some() || self.lens_kb_hit_active);
+        let lens_blocks_world = self.lens.is_visible()
+            && (self.lens_kb_hit_active
+                || (self.lens.hit_t().is_some()
+                    && self.lens.state.shared_slot_entity_id.is_none()));
         let mut world_hit_pairs: [Option<(BoxHit, HeldGrabState)>; 2] = if !self.ui.state.open
             && !self.context_radial.open
             && !lens_blocks_world
             && self.held_grab.is_none()
             && !resuming_from_yield
         {
+            let user_scale = shared.user_scale_uniform();
             [
-                pick_hand_world_hit(
-                    HandSide::Left,
+                self.filter_world_hit_against_lens(
                     smooth_left,
-                    pick_floor_model,
-                    &grabbable_boxes,
-                    &box_defs,
-                    shared,
+                    glam::Mat4::IDENTITY,
+                    user_scale,
+                    pick_hand_world_hit(
+                        HandSide::Left,
+                        smooth_left,
+                        pick_floor_model,
+                        &grabbable_boxes,
+                        &box_defs,
+                        shared,
+                    ),
                 ),
-                pick_hand_world_hit(
-                    HandSide::Right,
+                self.filter_world_hit_against_lens(
                     smooth_right,
-                    pick_floor_model,
-                    &grabbable_boxes,
-                    &box_defs,
-                    shared,
+                    glam::Mat4::IDENTITY,
+                    user_scale,
+                    pick_hand_world_hit(
+                        HandSide::Right,
+                        smooth_right,
+                        pick_floor_model,
+                        &grabbable_boxes,
+                        &box_defs,
+                        shared,
+                    ),
                 ),
             ]
         } else {
@@ -196,6 +256,7 @@ impl XrFrameCore {
             select_down_for_ui,
             &spatial_laser_cfg,
             dt,
+            floor_model,
             shared,
         );
         let context_closed_this_frame = ctx_out.closed_this_frame;

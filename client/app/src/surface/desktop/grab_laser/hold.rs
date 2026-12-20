@@ -79,24 +79,30 @@ impl App {
             return;
         }
         if button {
-            // Looking at Spatial Lens board or dragging a World UI Slider/ScrollRect:
-            // do not start world Grab through the panel or steal an active UI drag (s-885).
+            // Dragging a World UI Slider/ScrollRect or scrubbing Spatial Lens fields:
+            // do not start world Grab or steal an active UI drag (s-885 / s-886).
             let suppressed_by_world_ui =
-                crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
+                crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging())
+                    || crate::spatial_lens::shared_slot::inspector_suppresses_grab(
+                        &self.lens.state,
+                    );
             if self.held_grab.is_none() && suppressed_by_world_ui {
                 // Latch until RMB is released so ending a Slider/ScrollRect drag while RMB is held
                 // cannot unexpectedly fire a Grab on the release frame (matches XR rising-edge grip).
                 self.grab_needs_release = true;
             }
-            if self.held_grab.is_none()
-                && may_start
-                && self.lens.hit_t().is_none()
-                && !suppressed_by_world_ui
-            {
+            if self.held_grab.is_none() && may_start && !suppressed_by_world_ui {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
-                if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs) {
+                if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs).filter(|h| {
+                    crate::spatial_lens::shared_slot::inspector_allows_grab_hit(
+                        self.lens.state.shared_slot_entity_id,
+                        self.lens.hit_t(),
+                        h.entity_id,
+                        h.t,
+                    )
+                }) {
                     // Prefer ObjectRoot Frame pose; if missing (Empty upsert gap), seed from hit.
                     let Some(display) = self.shared.grab_begin_display_pose(hit.entity_id, &boxes)
                     else {
