@@ -11,7 +11,7 @@ use anyhow::Result;
 use winit::event_loop::{ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 
-use crate::context_radial::ContextRadialState;
+use crate::context_radial::{ContextRadialState, ContextRadialUix};
 use crate::host_supervisor;
 use crate::mesh::CpuMesh;
 use crate::prefs;
@@ -19,7 +19,6 @@ use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::surface::hotswitch::DesktopRole;
 use crate::system_ui::dash_panel::DashPanelPack;
-use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
 use super::{hud_help, hud_toast, session_flow, App};
@@ -162,7 +161,7 @@ pub fn run(
         grab_needs_release: false,
         grab_down: false,
         context_radial: ContextRadialState::default(),
-        context_view: AdaptedLayout::default(),
+        context_uix: ContextRadialUix::new(),
         context_board: None,
         context_pointer: (480.0, 270.0),
         context_leave_miss: 0,

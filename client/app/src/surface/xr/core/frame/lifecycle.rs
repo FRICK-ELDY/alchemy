@@ -19,7 +19,7 @@ use super::super::grab_scale::{
 use super::super::laser::XrLaserHands;
 use super::super::ui_sync::sync_xr_hotswitch_ui;
 use super::super::{XrFrameCore, CONTEXT_SAVE_TIMEOUT, UI_CANVAS_H, UI_CANVAS_W};
-use crate::context_radial::{ContextRadialState, HandSide};
+use crate::context_radial::{ContextRadialState, ContextRadialUix, HandSide};
 use crate::scene::{MoveIntent, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::system_ui::dash_panel::DashPanelPack;
@@ -80,7 +80,7 @@ impl XrFrameCore {
             context_was_down_l: false,
             context_was_down_r: false,
             context_radial,
-            context_view: AdaptedLayout::default(),
+            context_uix: ContextRadialUix::new(),
             context_board: None,
             context_leave_miss: 0,
             context_pending_anchor: None,

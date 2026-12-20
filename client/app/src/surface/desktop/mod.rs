@@ -64,13 +64,12 @@ use std::sync::Arc;
 use winit::keyboard::{KeyCode, ModifiersState};
 use winit::window::{CustomCursor, Window};
 
-use crate::context_radial::ContextRadialState;
+use crate::context_radial::{ContextRadialState, ContextRadialUix};
 use crate::mesh::CpuMesh;
 use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::surface::hotswitch::DesktopRole;
 use crate::system_ui::dash_panel::DashPanelPack;
-use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
 
 use gpu::DesktopGpu;
@@ -133,9 +132,9 @@ struct App {
     grab_needs_release: bool,
     /// RMB held (world Grab · s-695; LMB is look-capture / UI / Lens only).
     grab_down: bool,
-    /// Resonite-style Context radial (x00ce); independent of Dash.
+    /// Resonite-style Context radial (x00ce / s-870); local UIX, independent of Dash.
     context_radial: ContextRadialState,
-    context_view: AdaptedLayout,
+    context_uix: ContextRadialUix,
     /// Frozen world board while Context is open (same contract as XR).
     context_board: Option<(glam::Vec3, glam::Quat)>,
     /// Last board-UV from Inside/Edge (scratch; SoT is `context_radial.pointer`).

@@ -1,7 +1,7 @@
 ---
 id: s-870
 slug: context-radial-local-uix-rebuild
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-868, s-869]

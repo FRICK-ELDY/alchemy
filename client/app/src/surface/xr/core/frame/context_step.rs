@@ -257,10 +257,6 @@ impl XrFrameCore {
                     ContextEvent::None => {}
                 }
             }
-            if self.context_radial.dirty {
-                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-                self.context_radial.dirty = false;
-            }
         } else {
             self.context_leave_miss = 0;
         }
@@ -289,10 +285,6 @@ impl XrFrameCore {
                         log::warn!("inventory_peer_actions lock poisoned — XR Save dropped");
                     }
                 }
-            }
-            if self.context_radial.open && self.context_radial.dirty {
-                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-                self.context_radial.dirty = false;
             }
         }
 

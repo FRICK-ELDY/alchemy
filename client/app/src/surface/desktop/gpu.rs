@@ -145,7 +145,10 @@ impl DesktopGpu {
         world_ui: &mut crate::world_ui::UixEngine,
         world_ui_hover: crate::world_ui::WorldUiHoverState,
         world_ui_volatile: &crate::world_ui::WorldUiVolatileState,
-        context_view: Option<&AdaptedLayout>,
+        context_uix: Option<(
+            &mut context_radial::ContextRadialUix,
+            &context_radial::ContextRadialState,
+        )>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
         hud_toast: Option<&AdaptedLayout>,
         hud_help: Option<&AdaptedLayout>,
@@ -256,26 +259,24 @@ impl DesktopGpu {
                     upload_prims.extend_from_slice(hud_prims);
                 }
             }
-        } else if let (Some(layout), Some((center, orient))) = (context_view, context_board) {
-            dash_pack.begin_boards_tier2_frame();
-            boards_tier2_begun = true;
-            let (bw, bh) = context_radial::context_board_size(cw, ch);
-            let panel_index = upload_headers.len() as u16;
-            let prim_start = upload_prims.len() as u32;
-            dash_pack.pack_board(
-                layout,
-                cw,
-                ch,
-                bw,
-                bh,
-                context_board_world_matrix(center, orient),
-                panel_index,
-                prim_start,
-            );
-            if let Some(h) = dash_pack.header.take() {
-                upload_headers.push(h);
+        } else if let (Some((ctx_uix, ctx_state)), Some((center, orient))) =
+            (context_uix, context_board)
+        {
+            if !boards_tier2_begun {
+                dash_pack.begin_boards_tier2_frame();
+                boards_tier2_begun = true;
             }
-            upload_prims.extend_from_slice(&dash_pack.prims);
+            ctx_uix.sync_and_append(
+                ctx_state,
+                context_board_world_matrix(center, orient),
+                boards_tier2_begun,
+                Some((
+                    &mut dash_pack.tier2_boards,
+                    crate::spatial_lens::Tier2GpuSlot::Boards,
+                )),
+                upload_headers,
+                upload_prims,
+            );
         }
 
         // Transient in-world HUD overlays (Desktop 3D view only):
