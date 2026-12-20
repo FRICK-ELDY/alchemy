@@ -4,7 +4,7 @@
 //!
 //! Guarantees:
 //! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
-//! - Shared [`UixEngine`] drives both room-synced `SceneStore` (`UixPoseSource::DisplayFrame`)
+//! - Shared [`UixEngine`] drives both room-synced `SceneStore` (`UixPoseSource::Shared`)
 //!   and local non-network `SceneStore` (`UixPoseSource::Fixed`) through a unified API.
 //! - SoA pre-allocated scratch buffers eliminate inter-frame heap allocations during layout and bake.
 //! - Per-canvas Layout Dirty and Visual/Hover Dirty separation: hover-only and `Slider` drag preview
@@ -20,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+mod arbitration;
 mod bake;
 mod dirty;
 mod engine;
@@ -31,6 +32,12 @@ mod pose;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use arbitration::world_hit_is_same_canvas_panel;
+pub use arbitration::{
+    grab_suppressed_by_world_ui, world_ui_allows_interaction, world_ui_occluded_by_world_hit,
+    WorldUiGateInput,
+};
 pub use bake::{WorldUiHoverState, WorldUiWidgetKind};
 pub use engine::{UixEngine, UixPoseSource};
 #[cfg(test)]

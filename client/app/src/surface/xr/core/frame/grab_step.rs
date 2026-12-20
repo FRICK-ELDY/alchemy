@@ -88,10 +88,11 @@ impl XrFrameCore {
             && self.lens.state.selected_entity_id.is_some()
             && next_grip_left
             && next_grip_right;
-        let suppress_world_grab = self.lens.is_visible()
+        let suppress_world_grab = (self.lens.is_visible()
             && (self.lens.gizmo.captures_pointer()
                 || both_grips_for_manip
-                || self.lens.state.is_ref_bind_pending());
+                || self.lens.state.is_ref_bind_pending()))
+            || crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
         let grab_candidates = if suppress_world_grab {
             [None, None]
         } else {
@@ -178,6 +179,8 @@ impl XrFrameCore {
                         .ok()
                         .map(|mut o| o.take_grab_rejected());
                     self.held_grab = None;
+                } else {
+                    self.world_ui_volatile.cancel_drags();
                 }
                 self.last_grab_scale_scrub = None;
             }

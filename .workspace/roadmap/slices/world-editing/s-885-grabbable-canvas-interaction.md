@@ -1,7 +1,7 @@
 ---
 id: s-885
 slug: grabbable-canvas-interaction
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: [s-884]
@@ -27,12 +27,12 @@ depends_on: [s-884]
 
 ## 完了条件
 
-- [ ] `Canvas` + 駆動 `BoxCollider` + `Grabbable` を持つ共有エンティティに対し、Desktop（Grab 入力）と OpenXR（Grip / Grab 入力）の双方で掴み・移動・回転・リリースが動作する
-- [ ] UI 操作入力（Primary クリック／ドラッグ）と Grab 入力の優先順位・排他ルールが `client/app/src/world_ui/` および `client/app/src/surface/{desktop,xr}/` で一元化され、掴み中に意図しない UI ボタン発火やスライダー誤操作が起きない
-- [ ] 掴み中・リリース後のパネルポーズ変化に `UixEngine` の OBB ヒット判定・描画変換が即座に追従するテストが緑
-- [ ] `Canvas` の `width_m` / `height_m` 変更後も、駆動された `BoxCollider` の範囲全体で掴み判定が正しく一致する回帰テストが緑
-- [ ] `architecture/current` を同一 PR で更新する: [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui` × Grab 入力調停）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `Canvas` + 駆動 `BoxCollider` + `Grabbable` を持つ共有エンティティに対し、Desktop（Grab 入力）と OpenXR（Grip / Grab 入力）の双方で掴み・移動・回転・リリースが動作する
+- [x] UI 操作入力（Primary クリック／ドラッグ）と Grab 入力の優先順位・排他ルールが `client/app/src/world_ui/` および `client/app/src/surface/{desktop,xr}/` で一元化され、掴み中に意図しない UI ボタン発火やスライダー誤操作が起きない
+- [x] 掴み中・リリース後のパネルポーズ変化に `UixEngine` の OBB ヒット判定・描画変換が即座に追従するテストが緑
+- [x] `Canvas` の `width_m` / `height_m` 変更後も、駆動された `BoxCollider` の範囲全体で掴み判定が正しく一致する回帰テストが緑
+- [x] `architecture/current` を同一 PR で更新する: [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui` × Grab 入力調停）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

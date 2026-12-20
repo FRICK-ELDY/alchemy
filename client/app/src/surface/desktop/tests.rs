@@ -465,3 +465,19 @@ fn parse_max_fps_interval_handles_unset_zero_and_positive() {
     let clamped = parse_max_fps_interval(Some("5000")).expect("clamped");
     assert_eq!(clamped, std::time::Duration::from_millis(1));
 }
+
+#[test]
+fn s885_desktop_grab_suppressed_by_world_ui_drag_requires_rmb_release_before_starting() {
+    let mut needs_release = false;
+    // RMB pressed while Slider/ScrollRect drag is active latches `needs_release = true`.
+    let suppressed = crate::world_ui::grab_suppressed_by_world_ui(true);
+    assert!(suppressed);
+    if suppressed {
+        needs_release = true;
+    }
+    // Drag finishes while RMB remains held: Grab must NOT fire until RMB is released.
+    assert!(!desktop_grab_may_start(&mut needs_release, true, false));
+    // Releasing RMB clears the latch; the next RMB press may start Grab normally.
+    assert!(!desktop_grab_may_start(&mut needs_release, false, false));
+    assert!(desktop_grab_may_start(&mut needs_release, true, false));
+}

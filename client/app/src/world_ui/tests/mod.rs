@@ -2,6 +2,7 @@
 
 mod arc;
 mod engine;
+mod grab_interaction;
 mod interactions;
 mod layout;
 

@@ -83,30 +83,42 @@ fn resolve_canvas_pose(
 ) -> Option<(Mat4, f32, f32)> {
     match pose_source {
         UixPoseSource::Fixed(mat) => Some((mat, 1.0, 1.0)),
+        UixPoseSource::Shared { shared, display } => {
+            let p = shared.canvas_display_pose(entity_id, display)?;
+            sanitize_canvas_trs([p.x, p.y, p.z], [p.qx, p.qy, p.qz, p.qw], [p.sx, p.sy])
+        }
         UixPoseSource::DisplayFrame(display) => {
             let d = display?;
             let row = d.pose_for_entity(entity_id)?;
-            let pos = Vec3::from(row.pos);
-            if !pos.is_finite() {
-                return None;
-            }
-            let rot = Quat::from_xyzw(row.rot[0], row.rot[1], row.rot[2], row.rot[3]);
-            let rot = if rot.length_squared() > 1e-8 && rot.is_finite() {
-                rot.normalize()
-            } else {
-                Quat::IDENTITY
-            };
-            let sx = if row.scale[0].is_finite() {
-                row.scale[0].abs().clamp(1e-3, 100.0)
-            } else {
-                1.0
-            };
-            let sy = if row.scale[1].is_finite() {
-                row.scale[1].abs().clamp(1e-3, 100.0)
-            } else {
-                1.0
-            };
-            Some((Mat4::from_rotation_translation(rot, pos), sx, sy))
+            sanitize_canvas_trs(row.pos, row.rot, [row.scale[0], row.scale[1]])
         }
     }
+}
+
+fn sanitize_canvas_trs(
+    pos: [f32; 3],
+    rot: [f32; 4],
+    scale_xy: [f32; 2],
+) -> Option<(Mat4, f32, f32)> {
+    let pos = Vec3::from(pos);
+    if !pos.is_finite() {
+        return None;
+    }
+    let rot = Quat::from_xyzw(rot[0], rot[1], rot[2], rot[3]);
+    let rot = if rot.length_squared() > 1e-8 && rot.is_finite() {
+        rot.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let sx = if scale_xy[0].is_finite() {
+        scale_xy[0].abs().clamp(1e-3, 100.0)
+    } else {
+        1.0
+    };
+    let sy = if scale_xy[1].is_finite() {
+        scale_xy[1].abs().clamp(1e-3, 100.0)
+    } else {
+        1.0
+    };
+    Some((Mat4::from_rotation_translation(rot, pos), sx, sy))
 }
