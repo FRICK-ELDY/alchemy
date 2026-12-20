@@ -1,7 +1,7 @@
 ---
 id: s-840
 slug: refactor-app-surface-xr-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---

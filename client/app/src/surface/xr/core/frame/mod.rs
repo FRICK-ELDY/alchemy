@@ -1,0 +1,15 @@
+//! Per-frame [`super::XrFrameCore`] execution: Dash, Context Radial, Spatial Lens,
+//! Virtual Keyboard, Grab / bimanual scale, locomotion, and laser beam assembly (x0120).
+//!
+//! Guarantees: one deterministic frame step from `XrInputSample` to `XrFrameDraw`.
+//! Non-guarantees: GPU rendering or OpenXR session lifecycle.
+
+mod context_input;
+mod context_step;
+mod dash_actions;
+mod grab_step;
+mod laser_beams;
+mod lens_step;
+mod lifecycle;
+mod step;
+mod ui_pack;
