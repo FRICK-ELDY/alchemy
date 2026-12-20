@@ -1,0 +1,418 @@
+//! Dash / Keyboard / Candidates pointer UV resolution, click dispatch, and `UiAction` routing.
+//!
+//! Guarantees: stickiness/press-lock cleared immediately after click dispatch (#556);
+//! Desktop-owned HTTP/Zenoh actions hand off via `PresentationGate` and peer queues.
+//! Non-guarantees: Dash panel GPU packing (see [`super::ui_pack`]).
+
+use glam::{Quat, Vec3};
+
+use super::super::super::input::{
+    dash_hit_header, pick_open_dash_ui_board, pose_to_ray, UiBoardHitKind, LASER_TIP_GAP,
+    QUAD_DISTANCE,
+};
+use super::super::grab_scale::hand_index;
+use super::super::laser::{DashClickTarget, UiStickySurface};
+use super::super::ui_sync::{enqueue_inventory_peer, enqueue_worlds_peer};
+use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
+use crate::context_radial::HandSide;
+use crate::scene::SharedState;
+use crate::spatial_lens::{
+    canvas_uv_to_world_pos, InteractionLaserConfig, LaserCursorKind, SpatialLensCommand,
+};
+use crate::system_ui::dash_panel::{QUAD_HEIGHT, QUAD_WIDTH};
+use crate::system_ui::{UiAction, WidgetId};
+
+impl XrFrameCore {
+    /// Resolves Dash / Keyboard / Candidates pointer UV, stickiness, press-lock, tip position,
+    /// and context-sensitive cursor kind (#556).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::surface::xr::core) fn resolve_dash_pointer_step(
+        &mut self,
+        head_pos: Vec3,
+        head_orient: Quat,
+        smooth_aim_pose: Option<(Vec3, Quat)>,
+        laser_hand: Option<HandSide>,
+        trigger: [f32; 2],
+        select_bool: bool,
+        select_down_for_ui: bool,
+        cfg: &InteractionLaserConfig,
+        dt: f32,
+    ) -> (Option<DashClickTarget>, Option<Vec3>, LaserCursorKind) {
+        let dash_trigger = match laser_hand {
+            Some(HandSide::Left) => trigger[0],
+            Some(HandSide::Right) => trigger[1],
+            None => 0.0,
+        }
+        .max(if select_bool { 1.0 } else { 0.0 });
+        if !self.ui.state.open {
+            if !self.context_radial.open {
+                self.laser.clear_all_ui_stickiness();
+                self.laser.sync_ui_trigger(HandSide::Left, trigger[0]);
+                self.laser.sync_ui_trigger(HandSide::Right, trigger[1]);
+            }
+            self.ui.clear_pointer();
+            self.ui.clear_candidates_pointer();
+            return (None, None, LaserCursorKind::Default);
+        }
+        if let Some(hand) = laser_hand {
+            let other = match hand {
+                HandSide::Left => HandSide::Right,
+                HandSide::Right => HandSide::Left,
+            };
+            self.laser.clear_ui_stickiness(other);
+            self.laser
+                .sync_ui_trigger(other, trigger[hand_index(other)]);
+        }
+        let Some((aim_pos, aim_orient)) = smooth_aim_pose else {
+            self.laser.clear_all_ui_stickiness();
+            self.laser.sync_ui_trigger(HandSide::Left, trigger[0]);
+            self.laser.sync_ui_trigger(HandSide::Right, trigger[1]);
+            self.ui.clear_pointer();
+            self.ui.clear_candidates_pointer();
+            return (None, None, LaserCursorKind::Default);
+        };
+        let ray = pose_to_ray(aim_pos, aim_orient);
+        match pick_open_dash_ui_board(
+            head_pos,
+            head_orient,
+            ray,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            self.ui.keyboard.visible,
+            self.ui.candidates.visible,
+        ) {
+            Some(n) if n.kind == UiBoardHitKind::Candidates => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_keyboard_pointer();
+                self.ui.on_candidates_pointer(n.hit.px, n.hit.py);
+                let len = (n.hit.t - LASER_TIP_GAP).max(0.01);
+                (
+                    Some(DashClickTarget::Candidates(n.hit.px, n.hit.py)),
+                    Some(ray.origin + ray.dir * len),
+                    LaserCursorKind::Text,
+                )
+            }
+            Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_candidates_pointer();
+                self.ui.on_keyboard_pointer(n.hit.px, n.hit.py);
+                let len = (n.hit.t - LASER_TIP_GAP).max(0.01);
+                (
+                    Some(DashClickTarget::Keyboard(n.hit.px, n.hit.py)),
+                    Some(ray.origin + ray.dir * len),
+                    LaserCursorKind::Text,
+                )
+            }
+            Some(n) if n.kind == UiBoardHitKind::Dash => {
+                let scroll_dragging = self.ui.state.settings_scroll_drag.is_some()
+                    || self.ui.state.organizing_scroll_drag.is_some();
+                let raw_hit = self.ui.hit_test_with_rect(n.hit.px, n.hit.py);
+                let on_slider =
+                    raw_hit.is_some_and(|(id, _)| id.cursor_kind() == LaserCursorKind::Slider);
+                let press_locked = laser_hand.is_some_and(|h| self.laser.is_ui_press_locked(h));
+                let (visual_uv, hit_uv) = if scroll_dragging || (on_slider && !press_locked) {
+                    if let Some(hand) = laser_hand {
+                        self.laser.clear_ui_stickiness(hand);
+                        self.laser.sync_ui_trigger(hand, dash_trigger);
+                    }
+                    ([n.hit.px, n.hit.py], [n.hit.px, n.hit.py])
+                } else {
+                    // Exclude non-interactive full-canvas sinks (Default) so blockers never steal
+                    // stickiness from foreground buttons; Slider widgets are handled above.
+                    let (hovered_binding, hovered_rect) = raw_hit
+                        .filter(|(id, _)| id.cursor_kind() != LaserCursorKind::Default)
+                        .map(|(id, r)| ((id as u32) + 1, r))
+                        .unwrap_or((0, [0.0; 4]));
+                    if let Some(hand) = laser_hand {
+                        let res = self.laser.apply_ui_stickiness(
+                            hand,
+                            UiStickySurface::Dash,
+                            [n.hit.px, n.hit.py],
+                            hovered_binding,
+                            hovered_rect,
+                            dash_trigger,
+                            cfg,
+                            dt,
+                        );
+                        (res.visual_uv, res.hit_uv)
+                    } else {
+                        ([n.hit.px, n.hit.py], [n.hit.px, n.hit.py])
+                    }
+                };
+                self.ui.clear_keyboard_pointer();
+                self.ui.clear_candidates_pointer();
+                self.ui.on_pointer(hit_uv[0], hit_uv[1], select_down_for_ui);
+                let dash_header = dash_hit_header(
+                    head_pos,
+                    head_orient,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    QUAD_WIDTH,
+                    QUAD_HEIGHT,
+                    QUAD_DISTANCE,
+                );
+                let tip =
+                    canvas_uv_to_world_pos(&dash_header, visual_uv[0], visual_uv[1], LASER_TIP_GAP);
+                let cursor = if self.ui.state.settings_scroll_drag.is_some()
+                    || self.ui.state.organizing_scroll_drag.is_some()
+                {
+                    LaserCursorKind::Slider
+                } else {
+                    self.ui
+                        .state
+                        .hover
+                        .map(WidgetId::cursor_kind)
+                        .unwrap_or(LaserCursorKind::Default)
+                };
+                (
+                    Some(DashClickTarget::Dash(hit_uv[0], hit_uv[1])),
+                    Some(tip),
+                    cursor,
+                )
+            }
+            _ => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_pointer();
+                self.ui.clear_candidates_pointer();
+                (None, None, LaserCursorKind::Default)
+            }
+        }
+    }
+
+    pub(super) fn handle_select_click(
+        &mut self,
+        select_down_for_ui: bool,
+        dash_click_target: Option<DashClickTarget>,
+        laser_hand: Option<HandSide>,
+        xr_world_ui_hit: Option<crate::world_ui::WorldUiButtonHit>,
+        shared: &SharedState,
+    ) {
+        // Select click (CPU UI) — reuses the stickiness / press-lock resolved UV (#556).
+        if select_down_for_ui && !self.select_was_down {
+            if let Some(target) = dash_click_target {
+                let action = match target {
+                    DashClickTarget::Candidates(px, py) => {
+                        if let Some(idx) = self.ui.on_candidates_click(px, py) {
+                            shared.ime_bridge.request_candidate_select(idx);
+                        }
+                        UiAction::None
+                    }
+                    DashClickTarget::Keyboard(px, py) => {
+                        let action = self.ui.on_keyboard_click(px, py);
+                        self.ui.flush_ime_injects_to_bridge(shared);
+                        self.ui.push_dash_logic(shared);
+                        action
+                    }
+                    DashClickTarget::Dash(px, py) => {
+                        let action = self.ui.on_click(px, py);
+                        self.ui.flush_ime_injects_to_bridge(shared);
+                        action
+                    }
+                };
+                self.dispatch_ui_action(action, shared);
+                // Clear stickiness / press-lock after click dispatch so tab switches, modals,
+                // or layout changes never inherit a stale sticky rect or 150ms lock (#556).
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                }
+            } else if let Some(hit) = xr_world_ui_hit {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.push(SpatialLensCommand::WorldUiButtonPulse(hit));
+                }
+            }
+        }
+        self.select_was_down = select_down_for_ui;
+    }
+
+    fn dispatch_ui_action(&mut self, action: UiAction, shared: &SharedState) {
+        match action {
+            UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
+                log::info!("XR UI: exit (handover + stop local host via Desktop)");
+                shared.presentation.request_host_shutdown();
+                self.exit_requested = true;
+            }
+            UiAction::ApplyOperatorEndpoints => {
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_apply_operator_endpoints();
+                self.ui.state.connection.home_status =
+                    "Applying server… (Desktop owns endpoints)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthLogin => {
+                self.ui.push_dash_logic(shared);
+                if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                    *slot = Some(crate::surface::XrAuthHandoff::Login {
+                        identifier: self.ui.state.connection.home_identifier.clone(),
+                        password: self.ui.state.connection.home_password.clone(),
+                        remember: self.ui.state.connection.home_remember_me,
+                    });
+                }
+                shared.presentation.request_auth_login();
+                self.ui.state.connection.home_status =
+                    "Signing in… (Desktop owns auth HTTP)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthRegister => {
+                self.ui.push_dash_logic(shared);
+                if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                    *slot = Some(crate::surface::XrAuthHandoff::Register {
+                        username: self.ui.state.connection.home_username.clone(),
+                        email: self.ui.state.connection.home_email.clone(),
+                        birthday: self.ui.state.connection.home_birthday.clone(),
+                        password: self.ui.state.connection.home_password.clone(),
+                        remember: self.ui.state.connection.home_remember_me,
+                        tos_agreed: self.ui.state.connection.home_tos_agreed,
+                    });
+                }
+                shared.presentation.request_auth_register();
+                self.ui.state.connection.home_status =
+                    "Registering… (Desktop owns auth HTTP)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthLogout => {
+                shared.presentation.request_leave();
+                self.ui.state.end_session_enter();
+                self.ui.state.room.worlds_waiting_host = false;
+                self.ui.state.room.worlds_host_disconnect = false;
+                self.ui.state.room.worlds_can_host_rescue = false;
+                self.ui.state.room.worlds_seen_frame_tick = None;
+                self.ui.state.room.worlds_last_frame_at = None;
+                self.ui.state.room.worlds_in_room = false;
+                self.ui.state.room.worlds_key_stale = false;
+                self.ui.state.room.worlds_rooms.clear();
+                self.ui.state.room.worlds_selected = None;
+                self.ui.state.room.worlds_catalog_scroll = 0;
+                self.ui.state.room.worlds_catalog_scroll_accum = 0.0;
+                self.ui.state.room.worlds_status.clear();
+                self.ui.state.room.in_session_peer = false;
+                self.ui.state.room.inventory_live_peer = false;
+                if self.ui.state.tab == crate::system_ui::DashTab::Room {
+                    self.ui.state.tab = crate::system_ui::DashTab::Home;
+                }
+                self.ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
+                self.ui.state.connection.home_logged_in_as = None;
+                self.ui.state.room.home_create_open = false;
+                self.ui.state.connection.shell = crate::system_ui::OnboardingShell::Step1Operator;
+                self.ui.state.connection.home_status =
+                    "Signing out… (Desktop owns Zenoh leave) — choose where to connect".into();
+                self.ui.state.reload_connection_profiles();
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_logic_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsLeave | UiAction::ReportKeepAndLeave => {
+                // x0154: "keep audio for report and leave" keeps the explicit draft first; when
+                // nothing could be kept the user still leaves (and can report without audio).
+                if action == UiAction::ReportKeepAndLeave {
+                    let _ = self
+                        .ui
+                        .apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
+                }
+                shared.presentation.request_session_leave();
+                self.ui.state.end_session_enter();
+                self.ui.state.room.worlds_waiting_host = false;
+                self.ui.state.room.worlds_host_disconnect = false;
+                self.ui.state.room.worlds_in_room = false;
+                self.ui.state.room.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
+                self.ui.state.room.in_session_peer = false;
+                self.ui.state.room.inventory_live_peer = false;
+                if self.ui.state.tab == crate::system_ui::DashTab::Room {
+                    self.ui.state.tab = crate::system_ui::DashTab::Home;
+                }
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_logic_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsRejoin => {
+                shared.presentation.request_rejoin();
+                self.ui.state.room.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::StartSession => {
+                // x0123: PCVR companion owns HTTP/Zenoh/HostSupervisor — pull form on Desktop.
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_start_session();
+                self.ui.state.connection.home_status =
+                    "Starting session… (Desktop owns host HTTP/Zenoh)".into();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsHostRescue => {
+                // x0123: push chrome so Desktop sees server_operator; rescue eligibility stays Desktop-local.
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_host_rescue();
+                self.ui.state.room.worlds_status =
+                    "Hosting… (Desktop owns Host Rescue HTTP/Zenoh)".into();
+                self.ui.state.connection.home_status = self.ui.state.room.worlds_status.clone();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            action @ (UiAction::JoinRoom
+            | UiAction::WorldsRefresh
+            | UiAction::WorldsJoinGuest
+            | UiAction::WorldsHostRoom
+            | UiAction::WorldsTakeover
+            | UiAction::RoomKick) => {
+                enqueue_worlds_peer(&mut self.ui, shared, action);
+            }
+            action @ (UiAction::InventoryOpen
+            | UiAction::InventoryRefresh
+            | UiAction::InventoryTakeOut
+            | UiAction::InventoryPutBack
+            | UiAction::InventoryDespawn
+            | UiAction::RoomSaveChanges) => {
+                enqueue_inventory_peer(&mut self.ui, shared, action);
+            }
+            UiAction::HotswitchAutoChanged => {
+                shared
+                    .presentation
+                    .set_hotswitch_auto(self.ui.state.hotswitch_auto);
+                if self.ui.state.hotswitch_auto {
+                    shared
+                        .presentation
+                        .auto_suppressed
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.ui.state.hotswitch_suppressed = false;
+                    self.ui.state.refresh_hotswitch_label();
+                }
+                self.ui.rebuild();
+            }
+            UiAction::ServerOperatorChanged => {
+                let server_operator = self.ui.state.server_operator;
+                crate::prefs::operator::update_prefs(|prefs| {
+                    prefs.server_operator = server_operator;
+                });
+            }
+            UiAction::DesktopHudHelpChanged => {
+                let show_desktop_hud_help = self.ui.state.show_desktop_hud_help;
+                crate::prefs::operator::update_prefs(|prefs| {
+                    prefs.show_desktop_hud_help = show_desktop_hud_help;
+                });
+            }
+            UiAction::LaserConfigChanged => {
+                crate::prefs::laser::save(&self.ui.state.laser);
+            }
+            UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
+            UiAction::Report(op) => {
+                let _ = self.ui.apply_report_op(shared, op);
+            }
+            UiAction::GrabRadialSave(_) => {}
+            UiAction::GrabRadialDuplicate(_) => {}
+            // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
+            // never mirrored to XR, so this action cannot originate here.
+            UiAction::TosReconsentAccept => {}
+            UiAction::None => {}
+        }
+    }
+}
