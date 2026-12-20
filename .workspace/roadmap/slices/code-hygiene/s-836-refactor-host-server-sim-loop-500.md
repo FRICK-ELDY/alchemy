@@ -1,7 +1,7 @@
 ---
 id: s-836
 slug: refactor-host-server-sim-loop-500
-status: planned
+status: done
 area: [host]
 depends_on: [s-831]
 ---

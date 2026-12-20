@@ -1,123 +1,27 @@
-//! Room frame / manifest / presence handling (fail-closed).
-//!
-//! Guarantees: Room `put` / AEAD seal failure → `process::exit(78)` ([`put_or_die`] /
-//! [`seal_or_die`]); cell / lod soft-puts run only **after** Room put succeeded, via
-//! [`super::cell`] / [`super::lod`]; `…/snapshot` cache upserts are the full
-//! [`WorkerState`] `last_sent` roster (minus this tick's published `removes`), never the
-//! dirty-only Frame sample (#359). Non-guarantees: soft-put reachability; snapshot vs
-//! physics atomicity across ticks; wire format / Prometheus (see [`super`] index).
-//!
-//! `WorkerState` here: `handle_manifest` / `handle_presence` / `handle_frame` /
-//! `put_signed_frame` (Room put → then cell dirty → cell keyframe → lod; see
-//! [`super`] module index).
+//! Room frame delta/gate/defer handling and fail-closed `put_signed_frame` dispatch.
 
-use super::cell::{
+use super::control::{put_or_die, seal_or_die};
+use super::snapshot::{
+    catchup_after_publish_gate, snapshot_roster_from_last_sent, warm_snapshot_upserts,
+};
+use crate::network_worker::coalesce::union_sorted_ids;
+use crate::network_worker::publish::cell::{
     apply_last_wire_cell, cell_keyframe_rate_gate_open, materialize_cell_soft_puts,
     plan_cell_frame_buckets, CellPublisherCache,
 };
-use super::lod::{collect_lod_user_root_entities, LodPublisherCache};
-use super::SoftPutCtx;
-use crate::network_worker::coalesce::union_sorted_ids;
+use crate::network_worker::publish::lod::{collect_lod_user_root_entities, LodPublisherCache};
+use crate::network_worker::publish::SoftPutCtx;
 use crate::network_worker::{
-    pose_changed, to_entity, FrameSample, ManifestJob, ManifestReason, OutboundHub, Pose,
-    PresenceJob, PublishStats, WorkerState,
+    pose_changed, to_entity, FrameSample, OutboundHub, Pose, PublishStats, WorkerState,
 };
 use crate::wire_tick;
 use alchemy_protocol::wire_aead::AeadKind;
-use alchemy_protocol::wire_crypto::{sign_frame, sign_presence, SigningKey};
+use alchemy_protocol::wire_crypto::{sign_frame, SigningKey};
 use alchemy_protocol::{Entity, Message, RenderFrame};
 use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Instant;
-use zenoh::Wait;
-
-/// Wire catch-up after publish gate: removes for ids last sent but no longer live,
-/// plus full upserts of current poses. Updates `last_sent` to the live set.
-pub fn catchup_after_publish_gate(
-    last_sent: &mut HashMap<u32, Pose>,
-    all_poses: &[(u32, Pose)],
-    remove_ids: &mut Vec<u32>,
-) -> Vec<Entity> {
-    let live: HashSet<u32> = all_poses.iter().map(|(id, _)| *id).collect();
-    let mut synthesized: Vec<u32> = last_sent
-        .keys()
-        .copied()
-        .filter(|id| !live.contains(id) && !remove_ids.contains(id))
-        .collect();
-    synthesized.sort_unstable();
-    remove_ids.extend(synthesized);
-    let upserts: Vec<_> = all_poses
-        .iter()
-        .map(|(id, pose)| to_entity(*id, *pose))
-        .collect();
-    last_sent.clear();
-    for &(id, pose) in all_poses {
-        last_sent.insert(id, pose);
-    }
-    upserts
-}
-
-/// Full late-join roster for `…/snapshot` cache (#359).
-///
-/// Builds from `last_sent` (complete last-published map), not the Frame sample's
-/// dirty-only `poses`. `removes` are excluded because `handle_frame` applies them to
-/// `last_sent` only after the cache refresh + Room put.
-pub(in crate::network_worker) fn snapshot_roster_from_last_sent(
-    last_sent: &HashMap<u32, Pose>,
-    removes: &[u32],
-) -> Vec<Entity> {
-    last_sent
-        .iter()
-        .filter(|(id, _)| !removes.contains(id))
-        .map(|(&id, &pose)| to_entity(id, pose))
-        .collect()
-}
-
-/// Gated / pre-publish warm of snapshot upserts (#359).
-///
-/// `last_sent` wins when non-empty. An empty map may be seeded only from a **full**
-/// sample; dirty-authored subsets leave upserts empty so the queryable stays
-/// "not ready" instead of advertising a partial roster.
-fn warm_snapshot_upserts(
-    last_sent: &HashMap<u32, Pose>,
-    poses: &[(u32, Pose)],
-    dirty_authored: bool,
-) -> Vec<Entity> {
-    if !last_sent.is_empty() {
-        snapshot_roster_from_last_sent(last_sent, &[])
-    } else if dirty_authored {
-        Vec::new()
-    } else {
-        poses
-            .iter()
-            .map(|(id, pose)| to_entity(*id, *pose))
-            .collect()
-    }
-}
-
-fn put_or_die(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: Vec<u8>) {
-    if let Err(e) = pub_.put(bytes).wait() {
-        log::error!("{label} publish failed: {e}");
-        std::process::exit(78);
-    }
-}
-
-fn seal_or_die(
-    kind: AeadKind,
-    room_id: &str,
-    room_aead: &host_server::room_aead::SharedRoomAead,
-    plaintext: Vec<u8>,
-) -> Vec<u8> {
-    match host_server::room_aead::seal_shared(room_aead, room_id, kind, &plaintext) {
-        Ok(env) => env,
-        Err(e) => {
-            log::error!("AEAD seal {kind:?} failed: {e}");
-            std::process::exit(78);
-        }
-    }
-}
 
 impl WorkerState {
     pub(in crate::network_worker) fn defer_until_allowed(
@@ -142,59 +46,6 @@ impl WorkerState {
         if self.deferred_catchup {
             *resume_catchup = true;
             self.deferred_catchup = false;
-        }
-    }
-
-    pub(in crate::network_worker) fn handle_manifest(
-        &mut self,
-        pub_: &zenoh::pubsub::Publisher<'_>,
-        room_id: &str,
-        room_aead: &host_server::room_aead::SharedRoomAead,
-        job: ManifestJob,
-    ) {
-        let env = seal_or_die(AeadKind::Manifest, room_id, room_aead, job.bytes);
-        put_or_die("manifest", pub_, env);
-        match job.reason {
-            ManifestReason::Epoch => log::info!(
-                "published SceneManifest revision={} (credential worker epoch={})",
-                job.revision,
-                job.epoch
-            ),
-            ManifestReason::Republish => log::info!(
-                "republished SceneManifest revision={} (late-joiner assist)",
-                job.revision
-            ),
-            ManifestReason::JoinAssist => log::info!(
-                "republished SceneManifest revision={} (presence join assist)",
-                job.revision
-            ),
-        }
-    }
-
-    pub(in crate::network_worker) fn handle_presence(
-        &mut self,
-        pub_: &zenoh::pubsub::Publisher<'_>,
-        key: &SigningKey,
-        room_id: &str,
-        room_aead: &host_server::room_aead::SharedRoomAead,
-        mut job: PresenceJob,
-    ) {
-        let n = job.state.assignments.len();
-        let rev = job.state.revision;
-        sign_presence(key, &mut job.state);
-        let env = seal_or_die(
-            AeadKind::Presence,
-            room_id,
-            room_aead,
-            job.state.encode_to_vec(),
-        );
-        put_or_die("presence", pub_, env);
-        if job.republish {
-            log::info!(
-                "republished PresenceState revision={rev} assignments={n} (late-joiner assist)"
-            );
-        } else {
-            log::info!("published PresenceState revision={rev} assignments={n}");
         }
     }
 
@@ -301,6 +152,7 @@ impl WorkerState {
         self.net_tick = self.net_tick.wrapping_add(1);
         stats.net_tick.store(self.net_tick, Ordering::Relaxed);
     }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::network_worker) fn handle_frame(
         &mut self,
@@ -561,64 +413,5 @@ impl PoseScratchReturn<'_> {
 impl Drop for PoseScratchReturn<'_> {
     fn drop(&mut self) {
         self.hub.release_poses(std::mem::take(&mut self.poses));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pose_at_x(x: f64) -> Pose {
-        Pose {
-            x,
-            ..Pose::default()
-        }
-    }
-
-    /// #359: snapshot roster must keep the full last_sent map, not a dirty subset.
-    #[test]
-    fn snapshot_roster_keeps_full_last_sent_minus_removes() {
-        let mut last_sent = HashMap::new();
-        last_sent.insert(1, pose_at_x(1.0));
-        last_sent.insert(2, pose_at_x(2.0));
-        last_sent.insert(9, pose_at_x(9.0));
-        // Dirty sample this tick would only carry ids 1 and 9 — roster must still be 3−1.
-        let mut ids: Vec<u32> = snapshot_roster_from_last_sent(&last_sent, &[2])
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        ids.sort_unstable();
-        assert_eq!(ids, vec![1, 9]);
-        assert_eq!(
-            snapshot_roster_from_last_sent(&last_sent, &[]).len(),
-            3,
-            "empty removes → full roster"
-        );
-        assert!(snapshot_roster_from_last_sent(&HashMap::new(), &[1]).is_empty());
-    }
-
-    /// #359: gated warm path must not seed snapshot from a dirty-only sample.
-    #[test]
-    fn gated_warm_upserts_skip_dirty_when_last_sent_empty() {
-        let last_sent = HashMap::new();
-        let poses = [(1, pose_at_x(1.0)), (9, pose_at_x(9.0))];
-        assert!(
-            warm_snapshot_upserts(&last_sent, &poses, true).is_empty(),
-            "dirty + empty last_sent → not-ready, not a 2-entity snapshot"
-        );
-        assert_eq!(
-            warm_snapshot_upserts(&last_sent, &poses, false).len(),
-            2,
-            "full sample may warm when last_sent is empty"
-        );
-        let mut last_sent = HashMap::new();
-        last_sent.insert(1, pose_at_x(1.0));
-        last_sent.insert(2, pose_at_x(2.0));
-        last_sent.insert(3, pose_at_x(3.0));
-        assert_eq!(
-            warm_snapshot_upserts(&last_sent, &poses, true).len(),
-            3,
-            "non-empty last_sent wins over dirty sample"
-        );
     }
 }
