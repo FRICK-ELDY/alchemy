@@ -147,6 +147,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         (11u16, edit_field_id::UI_CANVAS_RES_Y),
         (11u16, edit_field_id::UI_CANVAS_BG_COLOR),
         (11u16, edit_field_id::UI_CANVAS_INTERACTABLE),
+        (11u16, edit_field_id::UI_CANVAS_COLLIDER),
         (12u16, edit_field_id::UI_RECT_ANCHORS),
         (12u16, edit_field_id::UI_RECT_OFFSETS),
         (13u16, edit_field_id::VERTICAL_LAYOUT_SPACING),
@@ -381,4 +382,30 @@ fn uix_wave3_interaction_field_ids_stay_in_bands_and_known() {
             assert!(known_field_id(id), "expected known_field_id({id})");
         }
     }
+}
+
+#[test]
+fn ui_canvas_collider_field_id_and_component_ref_codec() {
+    assert_eq!(edit_field_id::UI_CANVAS_COLLIDER, 1106);
+    assert_eq!(
+        edit_field_id::component_field_id(11, 6),
+        Some(edit_field_id::UI_CANVAS_COLLIDER)
+    );
+    assert!(is_ui_field_id(edit_field_id::UI_CANVAS_COLLIDER));
+    assert!(known_field_id(edit_field_id::UI_CANVAS_COLLIDER));
+
+    let enc_unset = encode_component_ref(0);
+    assert_eq!(enc_unset, [0u8; 8]);
+    assert_eq!(decode_component_ref(&enc_unset), Some(0));
+
+    let cid: u64 = 0x0102_0304_0506_0708;
+    let enc = encode_component_ref(cid);
+    assert_eq!(enc, cid.to_le_bytes());
+    assert_eq!(decode_component_ref(&enc), Some(cid));
+
+    // Non-8-byte payloads fail closed.
+    assert_eq!(decode_component_ref(&[]), None);
+    assert_eq!(decode_component_ref(&[0u8; 4]), None);
+    assert_eq!(decode_component_ref(&[0u8; 7]), None);
+    assert_eq!(decode_component_ref(&[0u8; 9]), None);
 }

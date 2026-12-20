@@ -96,6 +96,13 @@ impl SpatialLensState {
                 else {
                     return (false, None);
                 };
+                if alchemy_shared_sim::is_box_collider_field_driven(
+                    &frame.scene,
+                    comp.id,
+                    spec.field_id,
+                ) {
+                    return (false, None);
+                }
                 match spec.kind {
                     FieldValueKind::Bool if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
                         let cur = match resolve_component_field(

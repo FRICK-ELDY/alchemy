@@ -17,11 +17,12 @@ use super::super::super::glass::{
 };
 use super::super::super::msdf::{measure_ascii_width, MSDF_ADVANCE_SCALE};
 use super::super::super::property_schema::{
-    emit_schema_rows, PropertyDescriptor, PropertyKind, PropertyRow, PropertyValue,
-    SchemaLayoutMetrics, DEFAULT_LABEL_W,
+    emit_schema_rows, PropertyRow, SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
 use super::super::layout::{label_scale, layout_color, ROW_H};
 use super::super::state::RefBindPending;
+use super::driven_field::push_driven_f32x3_row;
+use super::schema_row::field_spec_to_property_row;
 use crate::system_ui::paint::{AdaptedViewBuilder, LabelText};
 use crate::system_ui::Rect as LayoutRect;
 
@@ -50,6 +51,24 @@ pub(super) fn push_component_field_row(
     m: &mut SchemaLayoutMetrics,
     ctx: &ComponentFieldRowCtx<'_>,
 ) {
+    if matches!(
+        ctx.field.field_id,
+        alchemy_protocol::edit_field_id::BOX_COLLIDER_SIZE
+            | alchemy_protocol::edit_field_id::BOX_COLLIDER_OFFSET
+    ) {
+        if let Some(driven) = alchemy_shared_sim::resolve_canvas_driven_box_collider(
+            &ctx.frame.scene,
+            ctx.component_id,
+        ) {
+            let xyz = if ctx.field.field_id == alchemy_protocol::edit_field_id::BOX_COLLIDER_SIZE {
+                driven.half_extents
+            } else {
+                driven.offset
+            };
+            push_driven_f32x3_row(view, m, ctx, xyz);
+            return;
+        }
+    }
     let binding = comp_field_binding(
         ctx.comp_index as u16,
         ctx.field_index as u16,
@@ -389,100 +408,4 @@ fn push_trigger_pulse_row(
         );
     }
     m.start_y = ry + ROW_H;
-}
-
-fn field_spec_to_property_row(
-    spec: &'static FieldSpec,
-    binding_id: u32,
-    value: &PropValue,
-) -> Option<(PropertyDescriptor, PropertyValue)> {
-    match spec.kind {
-        FieldValueKind::F32Range { min, max } => {
-            let v = match *value {
-                PropValue::F32(f) => f as f64,
-                _ => 0.0,
-            };
-            Some((
-                PropertyDescriptor {
-                    binding_base: binding_id,
-                    label: spec.label,
-                    kind: PropertyKind::Float {
-                        min: min as f64,
-                        max: max as f64,
-                        decimals: 2,
-                    },
-                    edit_field_ids: &[],
-                },
-                PropertyValue::Float(v),
-            ))
-        }
-        FieldValueKind::F32Positive => {
-            let v = match *value {
-                PropValue::F32(f) => f as f64,
-                _ => 0.5,
-            };
-            Some((
-                PropertyDescriptor {
-                    binding_base: binding_id,
-                    label: spec.label,
-                    kind: PropertyKind::Float {
-                        min: 0.5,
-                        max: 100.0,
-                        decimals: 2,
-                    },
-                    edit_field_ids: &[],
-                },
-                PropertyValue::Float(v),
-            ))
-        }
-        FieldValueKind::U32Enum { labels } => {
-            let idx = match *value {
-                PropValue::U32(u) => u as usize,
-                _ => 0,
-            };
-            Some((
-                PropertyDescriptor {
-                    binding_base: binding_id,
-                    label: spec.label,
-                    kind: PropertyKind::Enum { variants: labels },
-                    edit_field_ids: &[],
-                },
-                PropertyValue::Enum(idx),
-            ))
-        }
-        FieldValueKind::Bool => {
-            let b = match *value {
-                PropValue::Bool(v) => v,
-                _ => false,
-            };
-            Some((
-                PropertyDescriptor {
-                    binding_base: binding_id,
-                    label: spec.label,
-                    kind: PropertyKind::Bool,
-                    edit_field_ids: &[],
-                },
-                PropertyValue::Bool(b),
-            ))
-        }
-        FieldValueKind::F32x4 { labels, .. } => {
-            let v = match *value {
-                PropValue::F32x4(a) => [a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64],
-                _ => [0.0; 4],
-            };
-            Some((
-                PropertyDescriptor {
-                    binding_base: binding_id,
-                    label: spec.label,
-                    kind: PropertyKind::Vec4 {
-                        decimals: 2,
-                        axis_labels: labels,
-                    },
-                    edit_field_ids: &[],
-                },
-                PropertyValue::Vec4(v),
-            ))
-        }
-        _ => None,
-    }
 }

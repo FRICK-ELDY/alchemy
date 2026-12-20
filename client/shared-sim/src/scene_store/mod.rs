@@ -86,9 +86,9 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use projection::{
-    collect_resolved_static_mesh_uris, collider_asset_view, entity_box_collider_half_extents,
-    entity_box_collider_offset, entity_box_mesh_half_extents, entity_collider_asset_view,
-    entity_collider_promote_target, entity_component_grabbable,
+    canvas_driven_target_collider_id, collect_resolved_static_mesh_uris, collider_asset_view,
+    entity_box_collider_half_extents, entity_box_collider_offset, entity_box_mesh_half_extents,
+    entity_collider_asset_view, entity_collider_promote_target, entity_component_grabbable,
     entity_enclosing_body_or_object_root, entity_enclosing_object_root,
     entity_enclosing_rigid_body, entity_first_enabled_component_by_role,
     entity_grab_hit_collider_view, entity_grab_hit_half_extent,
@@ -99,10 +99,11 @@ pub use projection::{
     entity_procedural_bounds_projection, entity_procedural_bounds_with_offset_projection,
     entity_procedural_box_half_extents, entity_procedural_box_promote_target,
     entity_projected_draw_half_extent, entity_projected_draw_mesh, entity_renderer_view,
-    entity_rigid_body_view, material_asset_view, mesh_asset_view, resolve_component_ref,
-    resolve_component_ref_by_role, resolve_same_entity_component_ref,
-    resolve_same_entity_component_ref_by_role, rigid_body_view, scene_contains_blob_blake3,
-    static_mesh_asset_uri, uniform_half_extent, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+    entity_rigid_body_view, is_box_collider_field_driven, material_asset_view, mesh_asset_view,
+    resolve_canvas_driven_box_collider, resolve_component_ref, resolve_component_ref_by_role,
+    resolve_same_entity_component_ref, resolve_same_entity_component_ref_by_role, rigid_body_view,
+    scene_contains_blob_blake3, static_mesh_asset_uri, uniform_half_extent, DrivenBoxCollider,
+    MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
 };
 pub use registry::{
     categories_with_component_specs, category_path_children, category_path_children_from,

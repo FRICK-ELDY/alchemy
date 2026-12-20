@@ -68,7 +68,7 @@ impl SceneStore {
                         | ComponentKind::Checkbox
                         | ComponentKind::Slider
                 ),
-                kind.role().is_spatial_authoring(),
+                kind.role().is_spatial_authoring() || kind == ComponentKind::Canvas,
             ),
             CrdtOp::DetachComponent { component_id, .. } => {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
@@ -83,7 +83,9 @@ impl SceneStore {
                                 | ComponentKind::Slider
                         )
                     ),
-                    kind.is_some_and(|k| k.role().is_spatial_authoring()),
+                    kind.is_some_and(|k| {
+                        k.role().is_spatial_authoring() || k == ComponentKind::Canvas
+                    }),
                 )
             }
             CrdtOp::SetComponentEnabled {
@@ -103,7 +105,9 @@ impl SceneStore {
                                 | ComponentKind::Slider
                         )
                     ),
-                    kind.is_some_and(|k| k.role().is_spatial_authoring()),
+                    kind.is_some_and(|k| {
+                        k.role().is_spatial_authoring() || k == ComponentKind::Canvas
+                    }),
                 )
             }
             CrdtOp::SetComponentProperty {
@@ -140,7 +144,13 @@ impl SceneStore {
                             ComponentRole::Mesh
                                 | ComponentRole::Collider
                                 | ComponentRole::PhysicsBody
-                        )
+                        ) || (k == ComponentKind::Canvas
+                            && matches!(
+                                prop_key,
+                                alchemy_protocol::edit_field_id::UI_CANVAS_WIDTH_M
+                                    | alchemy_protocol::edit_field_id::UI_CANVAS_HEIGHT_M
+                                    | alchemy_protocol::edit_field_id::UI_CANVAS_COLLIDER
+                            ))
                     }),
                 )
             }

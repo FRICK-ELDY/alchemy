@@ -76,6 +76,7 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::UI_CANVAS_RES_Y
             | edit_field_id::UI_CANVAS_BG_COLOR
             | edit_field_id::UI_CANVAS_INTERACTABLE
+            | edit_field_id::UI_CANVAS_COLLIDER
             | edit_field_id::UI_RECT_ANCHORS
             | edit_field_id::UI_RECT_OFFSETS
             | edit_field_id::VERTICAL_LAYOUT_SPACING

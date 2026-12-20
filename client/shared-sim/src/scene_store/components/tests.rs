@@ -383,6 +383,7 @@ fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
         edit_field_id::RIGID_BODY_MASS,
         edit_field_id::RIGID_BODY_GRAVITY_SCALE,
         edit_field_id::RIGID_BODY_LINEAR_DAMPING,
+        edit_field_id::UI_CANVAS_COLLIDER,
     ];
     for id in ids {
         let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));

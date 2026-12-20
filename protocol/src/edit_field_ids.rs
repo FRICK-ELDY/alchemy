@@ -193,6 +193,8 @@ pub mod edit_field_id {
     pub const UI_CANVAS_BG_COLOR: u32 = 1104;
     /// Canvas laser interaction toggle (`u8` bool; default `true`).
     pub const UI_CANVAS_INTERACTABLE: u32 = 1105;
+    /// Canvas driven collider `ComponentRef` (`u64` LE; `0` = unset, `BoxCollider` only at projection · s-884).
+    pub const UI_CANVAS_COLLIDER: u32 = 1106;
 
     // RectTransform (ComponentKind = 12 → band 1200..=1299)
     /// RectTransform normalized anchors `[min_x, min_y, max_x, max_y]` (`4×f32` LE in `0.0..=1.0`, `min <= max`).

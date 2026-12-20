@@ -21,6 +21,7 @@
 
 mod asset_views;
 mod body_scope;
+mod canvas_drive;
 mod draw;
 mod resolve;
 
@@ -42,6 +43,10 @@ pub use body_scope::{
     entity_enclosing_rigid_body, entity_grab_hit_collider_view, entity_grab_hit_half_extent,
     entity_object_root_collider_half_extent, entity_object_root_collider_view,
     entity_procedural_box_promote_target,
+};
+pub use canvas_drive::{
+    canvas_driven_target_collider_id, is_box_collider_field_driven,
+    resolve_canvas_driven_box_collider, DrivenBoxCollider, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
 };
 pub use draw::{
     collect_resolved_static_mesh_uris, entity_material_only_fallback_half_extent,

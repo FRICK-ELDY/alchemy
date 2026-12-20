@@ -4649,3 +4649,162 @@ fn s888_context_radial_batch_create_reparent_and_privileged_owner_rewrite_reject
 
     Ok(())
 }
+
+#[test]
+fn s884_rejects_direct_edit_set_field_on_canvas_driven_box_collider() -> Result<()> {
+    use alchemy_protocol::{
+        edit_field_id, edit_reject, encode_component_ref, encode_f32x3, EditSetField,
+    };
+    use alchemy_shared_sim::{ComponentKind, PropValue};
+
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Panel".into()));
+        assert!(led
+            .apply_attach_component(10, 101, ComponentKind::Canvas)
+            .is_success());
+        assert!(led
+            .apply_attach_component(10, 102, ComponentKind::BoxCollider)
+            .is_success());
+    }
+
+    let make_prop = |op_id: u64, ops: Vec<Op>| EditProposal {
+        room_id: "r1".into(),
+        op_id,
+        control_seq: op_id,
+        ops: ops.into_iter().map(|op| EditOp { op: Some(op) }).collect(),
+        ..Default::default()
+    };
+
+    // 1) Bind Canvas(101).Collider -> BoxCollider(102) via EditSetField.
+    let bind_f = EditSetField {
+        entity_id: 10,
+        field_id: edit_field_id::UI_CANVAS_COLLIDER,
+        value: encode_component_ref(102).to_vec(),
+        expected_value_hash: vec![],
+        component_id: 101,
+    };
+    let (commit, ready) = apply_set_field(
+        &make_prop(1, vec![Op::SetField(bind_f.clone())]),
+        bind_f,
+        &live,
+        1,
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(commit.map(|c| c.reject_reason), Some(edit_reject::NONE));
+
+    // 2) Direct EditSetField on driven BoxCollider(102) Size and Offset fails closed with OP_UNSUPPORTED.
+    for (seq, field_id, val) in [
+        (2, edit_field_id::BOX_COLLIDER_SIZE, [0.9_f32, 0.9, 0.9]),
+        (3, edit_field_id::BOX_COLLIDER_OFFSET, [0.2_f32, 0.1, 0.0]),
+    ] {
+        let f = EditSetField {
+            entity_id: 10,
+            field_id,
+            value: encode_f32x3(val).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 102,
+        };
+        let (rej, ready) =
+            apply_set_field(&make_prop(seq, vec![Op::SetField(f.clone())]), f, &live, 1)?;
+        assert!(ready.is_none());
+        assert_eq!(
+            rej.map(|c| c.reject_reason),
+            Some(edit_reject::OP_UNSUPPORTED)
+        );
+    }
+
+    // 3) Batch containing EditSetField on driven BoxCollider Offset also fails closed and rolls back.
+    let shared_scene = Arc::new(std::sync::RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        owner_sub: Some("host_owner".into()),
+        locomotion: Default::default(),
+        components: vec![],
+    }));
+    let batch_items = vec![
+        BatchSubOp::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::UI_CANVAS_WIDTH_M,
+            value: alchemy_protocol::encode_f32(1.8).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 101,
+        }),
+        BatchSubOp::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: encode_f32x3([0.5, 0.0, 0.0]).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 102,
+        }),
+    ];
+    let (rej, ready) = apply_batch(
+        &make_prop(4, vec![]),
+        batch_items,
+        &shared_scene,
+        &live,
+        1,
+        "host_owner",
+        true,
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(
+        rej.map(|c| c.reject_reason),
+        Some(edit_reject::OP_UNSUPPORTED)
+    );
+    {
+        let Ok(led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        assert_eq!(
+            led.component_property_of(101, edit_field_id::UI_CANVAS_WIDTH_M),
+            None,
+            "failed batch must roll back earlier sub-ops"
+        );
+    }
+
+    // 4) Unbind Canvas(101).Collider = 0 -> direct BoxCollider Size/Offset edits succeed again.
+    let clear_f = EditSetField {
+        entity_id: 10,
+        field_id: edit_field_id::UI_CANVAS_COLLIDER,
+        value: encode_component_ref(0).to_vec(),
+        expected_value_hash: vec![],
+        component_id: 101,
+    };
+    let (commit, _) = apply_set_field(
+        &make_prop(5, vec![Op::SetField(clear_f.clone())]),
+        clear_f,
+        &live,
+        1,
+    )?;
+    assert_eq!(commit.map(|c| c.reject_reason), Some(edit_reject::NONE));
+
+    let size_f = EditSetField {
+        entity_id: 10,
+        field_id: edit_field_id::BOX_COLLIDER_SIZE,
+        value: encode_f32x3([0.75, 0.5, 0.25]).to_vec(),
+        expected_value_hash: vec![],
+        component_id: 102,
+    };
+    let (commit, _) = apply_set_field(
+        &make_prop(6, vec![Op::SetField(size_f.clone())]),
+        size_f,
+        &live,
+        1,
+    )?;
+    assert_eq!(commit.map(|c| c.reject_reason), Some(edit_reject::NONE));
+    {
+        let Ok(led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        assert_eq!(
+            led.component_property_of(102, edit_field_id::BOX_COLLIDER_SIZE),
+            Some(&PropValue::F32x3([0.75, 0.5, 0.25]))
+        );
+    }
+
+    Ok(())
+}

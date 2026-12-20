@@ -20,7 +20,7 @@ use alchemy_protocol::{
     decode_f64, edit_reject, is_transform_field_id, known_field_id, scene_entry_is_user_root,
     EditCommit, EditOp, EditProposal,
 };
-use alchemy_shared_sim::{lookup_field_spec, PropValue};
+use alchemy_shared_sim::{is_box_collider_field_driven, lookup_field_spec, PropValue};
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, RwLock};
 
@@ -81,6 +81,10 @@ pub(super) fn apply_batch(
                         batch_err = Some(edit_reject::OP_UNSUPPORTED);
                         break;
                     };
+                    if is_box_collider_field_driven(led.store(), f.component_id, f.field_id) {
+                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                        break;
+                    }
                     let prop = match validate_and_decode_set_field(
                         spec,
                         led.component_property_of(f.component_id, f.field_id),

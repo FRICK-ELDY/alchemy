@@ -12,6 +12,7 @@ use super::super::registry::{
 };
 use super::super::store::SceneStore;
 use super::super::{ComponentId, EntityId};
+use super::canvas_drive::resolve_canvas_driven_box_collider;
 use super::resolve::{entity_first_enabled_component_by_role, resolve_same_entity_component_ref};
 
 fn f32x3_size_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option<[f32; 3]> {
@@ -184,6 +185,12 @@ pub fn collider_asset_view(
     }
     match rec.kind {
         ComponentKind::BoxCollider => {
+            if let Some(driven) = resolve_canvas_driven_box_collider(store, component_id) {
+                return Some(ColliderAssetView::Box {
+                    half_extents: driven.half_extents,
+                    offset: driven.offset,
+                });
+            }
             let half_extents = f32x3_size_or_default(
                 store.component_property(component_id, edit_field_id::BOX_COLLIDER_SIZE),
                 [0.5, 0.5, 0.5],

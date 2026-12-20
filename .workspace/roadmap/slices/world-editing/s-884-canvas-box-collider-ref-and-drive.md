@@ -1,7 +1,7 @@
 ---
 id: s-884
 slug: canvas-box-collider-ref-and-drive
-status: planned
+status: done
 area: [protocol, shared-sim, host, client]
 surface: [desktop, vr]
 depends_on: [s-883]
@@ -29,14 +29,14 @@ depends_on: [s-883]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `UI_CANVAS_COLLIDER = 1106` が登録され、`is_ui_field_id`・コンパイル時バンド検証・8 バイト LE `ComponentRef` 検証が通る
-- [ ] `client/shared-sim/src/scene_store/components/ui/canvas.rs` に `Collider` フィールド（`FieldValueKind::ComponentRef { accepts: Some(ComponentRole::Collider) }`）が追加され、Inspector の Ref Picker で `BoxCollider` を選択・解除できる
-- [ ] `client/shared-sim/src/scene_store/projection/` に `Canvas` → `BoxCollider` 駆動解決が実装され、`width_m` / `height_m` 変更時に参照先の実効 `Offset`（`[0, 0, 0]`）と `Size`（`[width_m * 0.5, height_m * 0.5, thin_z]`）が即座に反映される
-- [ ] 参照先が非 `BoxCollider`・無効化・未設定（`0`）・存在しない ID・同一 `ObjectRoot` スコープ外の場合は駆動されないユニットテストが緑
-- [ ] `client/host-server/src/edit/` が、Driven 状態の `BoxCollider` の `Offset` / `Size` への `EditSetField` を fail-closed で拒否するテストが緑
-- [ ] Inspector 表示（`client/app/src/spatial_lens/extract/inspector_fields/`）で、駆動されている `BoxCollider` の `Offset` / `Size` がロック状態として描画され、編集アクションを発行しないテストが緑
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`UI_CANVAS_COLLIDER`）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`Canvas` → `BoxCollider` Projection Drive）、[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)（Driven フィールドの編集拒否）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `UI_CANVAS_COLLIDER = 1106` が登録され、`is_ui_field_id`・コンパイル時バンド検証・8 バイト LE `ComponentRef` 検証が通る
+- [x] `client/shared-sim/src/scene_store/components/ui/canvas.rs` に `Collider` フィールド（`FieldValueKind::ComponentRef { accepts: Some(ComponentRole::Collider) }`）が追加され、Inspector の Ref Picker で `BoxCollider` を選択・解除できる
+- [x] `client/shared-sim/src/scene_store/projection/` に `Canvas` → `BoxCollider` 駆動解決が実装され、`width_m` / `height_m` 変更時に参照先の実効 `Offset`（`[0, 0, 0]`）と `Size`（`[width_m * 0.5, height_m * 0.5, thin_z]`）が即座に反映される
+- [x] 参照先が非 `BoxCollider`・無効化・未設定（`0`）・存在しない ID・同一 `ObjectRoot` スコープ外の場合は駆動されないユニットテストが緑
+- [x] `client/host-server/src/edit/` が、Driven 状態の `BoxCollider` の `Offset` / `Size` への `EditSetField` を fail-closed で拒否するテストが緑
+- [x] Inspector 表示（`client/app/src/spatial_lens/extract/inspector_fields/`）で、駆動されている `BoxCollider` の `Offset` / `Size` がロック状態として描画され、編集アクションを発行しないテストが緑
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`UI_CANVAS_COLLIDER`）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`Canvas` → `BoxCollider` Projection Drive）、[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)（Driven フィールドの編集拒否）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

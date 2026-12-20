@@ -194,6 +194,17 @@ pub enum InspectorDraft {
         base_value: f32,
         current_value: f32,
     },
+    /// Active horizontal scalar drag on one element (`sub_slot in 0..=2`) of an `F32x3` component field (s-884).
+    F32x3Element {
+        entity_id: EntityId,
+        component_id: ComponentId,
+        field_id: u32,
+        sub_slot: u8,
+        binding: u32,
+        start_u: f32,
+        base_vec: [f32; 3],
+        current_vec: [f32; 3],
+    },
     /// Active horizontal scalar drag on one element (`sub_slot in 0..=3`) of an `F32x4` component field (s-866).
     F32x4Element {
         entity_id: EntityId,
@@ -229,6 +240,15 @@ pub fn resolve_component_field(
             ..
         }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
             return PropValue::F32(*current_value);
+        }
+        Some(InspectorDraft::F32x3Element {
+            entity_id: d_eid,
+            component_id: d_cid,
+            field_id: d_fid,
+            current_vec,
+            ..
+        }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
+            return PropValue::F32x3(*current_vec);
         }
         Some(InspectorDraft::F32x4Element {
             entity_id: d_eid,
