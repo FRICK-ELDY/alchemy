@@ -1,33 +1,31 @@
 defmodule World.Rooms.Lease.Succession do
   @moduledoc """
-  Host succession and expiry sweeper: `handover/3`, `accept_handover/2`,
-  `takeover/2`, and `expire_due_host_leases/0`.
+  Host succession transitions: `handover/3`, `accept_handover/2`, and `takeover/2`.
 
   Guarantees: make-before-break handover nomination, claim-TTL accept/takeover CAS,
-  and durable sweeper cleanup of expired leases, claims, and handover candidates
-  (failing closed on overlay stride headroom).
+  and overlay clear failing closed on revision stride headroom.
 
   Non-guarantees: live host heartbeat (`World.Rooms.Lease.renew_host_lease/2`),
-  `host_generation` claim, or Room key rotation.
+  durable expiry sweeping (`World.Rooms.Lease.Sweeper`), `host_generation` claim,
+  or Room key rotation.
 
   Internal implementation unit for `World.Rooms.Lease`; external callers should use
   `World.Rooms` or `World.Rooms.Lease`.
   """
 
-  require Logger
-
   import World.Rooms.Internal,
     only: [
-      get_room: 1,
-      storage_error: 2,
-      validate_room_id: 1,
-      decode_editor_subs: 1,
       cleared_overlay_sql: 0,
+      decode_editor_subs: 1,
+      get_room: 1,
+      miss_after_overlay_clear: 1,
       overlay_clear_headroom_sql: 0,
-      miss_after_overlay_clear: 1
+      storage_error: 2,
+      validate_room_id: 1
     ]
 
   alias World.Rooms.Lease
+  alias World.Rooms.Lease.Sweeper
   alias World.Rooms.Room
   alias World.Rooms.RoomKey
 
@@ -212,6 +210,10 @@ defmodule World.Rooms.Lease.Succession do
 
   def takeover(_, _), do: {:error, :invalid_room_id}
 
+  @doc "See `World.Rooms.Lease.Sweeper.expire_due_host_leases/0`."
+  @spec expire_due_host_leases() :: {non_neg_integer(), non_neg_integer()}
+  defdelegate expire_due_host_leases(), to: Sweeper
+
   defp reject_pending_handover_steal(%Room{} = room) do
     if Lease.pending_handover_candidate?(room), do: {:error, :conflict}, else: :ok
   end
@@ -223,178 +225,6 @@ defmodule World.Rooms.Lease.Succession do
       room.owner_sub == sub -> :ok
       sub in decode_editor_subs(room.eligible_host_subs) -> :ok
       true -> {:error, :forbidden_host}
-    end
-  end
-
-  @doc """
-  x0080 / x009e / x00a1 / #308: sweep lease-expired **active** sessions to dormant,
-  clear expired **claimed-dormant** host claims, and clear expired handover candidates
-  (durable counterpart to `lease_view` projection).
-
-  Returns `{ok_count, err_count}`. `err_count` includes stride-ceiling skips
-  (due but cannot clear overlay without GenRev regression) so zombies are visible
-  in sweeper metrics.
-  """
-  @spec expire_due_host_leases() :: {non_neg_integer(), non_neg_integer()}
-  def expire_due_host_leases do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-    _ = expire_due_handover_candidates(now)
-    {claim_cleared, claim_blocked} = expire_due_host_claims(now)
-
-    # #445: do not clear unexpired handover_candidate_* here — nominate may keep a
-    # live host; lease expiry must leave the candidate for accept. Candidate TTL is
-    # expire_due_handover_candidates/1.
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        state = 'dormant',
-        host_lease_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'active'
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND #{overlay_clear_headroom_sql()}
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        blocked = count_due_overlay_stride_blocked(now) + claim_blocked
-
-        if blocked > 0 do
-          Logger.warning(
-            "host lease sweep: #{blocked} due room(s) blocked by overlay stride ceiling"
-          )
-        end
-
-        {n + claim_cleared, blocked}
-
-      {:ok, _} ->
-        {claim_cleared, count_due_overlay_stride_blocked(now) + claim_blocked}
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_leases)
-        {claim_cleared, 1 + claim_blocked}
-    end
-  end
-
-  # #308: free expired claims. Empty overlay → no revision bump; non-empty → clear+bump.
-  defp expire_due_host_claims(now) do
-    emptied = expire_due_host_claims_keep_overlay(now)
-    cleared = expire_due_host_claims_clear_overlay(now)
-    total = emptied + cleared
-
-    if total > 0 do
-      Logger.info("host claim sweep: expired=#{total}")
-    end
-
-    {total, count_due_claim_overlay_stride_blocked(now)}
-  end
-
-  defp expire_due_host_claims_keep_overlay(now) do
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        host_lease_expires_at = NULL,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) = 0
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_claims)
-        0
-    end
-  end
-
-  defp expire_due_host_claims_clear_overlay(now) do
-    sql = """
-    UPDATE rooms
-    SET active_host_sub = NULL,
-        host_lease_expires_at = NULL,
-        session_overlay = #{cleared_overlay_sql()},
-        updated_at = CURRENT_TIMESTAMP
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
-      AND #{overlay_clear_headroom_sql()}
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) ->
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_host_claims)
-        0
-    end
-  end
-
-  defp count_due_claim_overlay_stride_blocked(now) do
-    sql = """
-    SELECT COUNT(*) AS c
-    FROM rooms
-    WHERE state = 'dormant'
-      AND active_host_sub IS NOT NULL
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
-      AND NOT (#{overlay_clear_headroom_sql()})
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{rows: [[c]]}} when is_integer(c) -> c
-      _ -> 0
-    end
-  end
-
-  defp expire_due_handover_candidates(now) do
-    sql = """
-    UPDATE rooms
-    SET handover_candidate_sub = NULL,
-        handover_candidate_expires_at = NULL,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE handover_candidate_sub IS NOT NULL
-      AND (handover_candidate_expires_at IS NULL OR handover_candidate_expires_at <= ?)
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
-        Logger.info("handover candidate sweep: expired=#{n}")
-        n
-
-      {:ok, _} ->
-        0
-
-      {:error, error} ->
-        _ = storage_error(error, :expire_due_handover_candidates)
-        0
-    end
-  end
-
-  defp count_due_overlay_stride_blocked(now) do
-    sql = """
-    SELECT COUNT(*) AS c
-    FROM rooms
-    WHERE state = 'active'
-      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
-      AND NOT (#{overlay_clear_headroom_sql()})
-    """
-
-    case World.Repo.query(sql, [now]) do
-      {:ok, %{rows: [[c]]}} when is_integer(c) -> c
-      _ -> 0
     end
   end
 
