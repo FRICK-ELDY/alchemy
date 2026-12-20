@@ -224,6 +224,16 @@ impl App {
             UI_CANVAS_W as f32,
             UI_CANVAS_H as f32,
         );
+        // Re-sync shared SceneInspector Slot pose after `rebuild_intent()` updated current-frame
+        // Grab prediction so GPU packing renders with zero 1-frame lag (s-886).
+        if let Some(cmd) =
+            self.lens
+                .sync_shared_slot_from_scene(&self.shared, &frame_pair, glam::Mat4::IDENTITY)
+        {
+            if let Ok(mut q) = self.shared.spatial_lens_commands.lock() {
+                q.push(cmd);
+            }
+        }
         if self.lens.is_visible() {
             self.dash_pack.begin_boards_tier2_frame();
             self.lens.repack_with_tier2(

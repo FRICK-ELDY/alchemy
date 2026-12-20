@@ -21,6 +21,7 @@
 mod gizmo;
 mod rebase;
 mod session;
+mod shared_slot;
 mod tick;
 
 #[cfg(test)]

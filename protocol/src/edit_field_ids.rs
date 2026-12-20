@@ -359,6 +359,12 @@ pub mod edit_field_id {
     pub const ARC_LAYOUT_CLOCKWISE: u32 = 2805;
     /// ArcLayout label center radius ratio (`f32` LE, `0.0..=1.0`; `0.0` = auto midpoint of inner/outer).
     pub const ARC_LAYOUT_LABEL_RADIUS: u32 = 2806;
+
+    // --- SceneInspector (ComponentKind = 29 → band 2900..=2999; s-886) ---
+    /// SceneInspector hierarchy root entity reference (`u32` LE EntityRef; `0` = world root / unset).
+    pub const SCENE_INSPECTOR_ROOT_ENTITY: u32 = 2900;
+    /// SceneInspector selected entity reference (`u32` LE EntityRef; `0` = unset).
+    pub const SCENE_INSPECTOR_SELECTED_ENTITY: u32 = 2901;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

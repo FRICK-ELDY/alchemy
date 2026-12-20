@@ -26,8 +26,39 @@ use super::session::{SpatialLensCommand, SpatialLensController, SpatialLensPoint
 const SCRUB_PUT_MIN: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
 impl SpatialLensController {
-    /// Run one frame of Spatial Lens packing, ray picking, stickiness, click & scrub handling.
+    /// Run one frame of Spatial Lens packing, ray picking, stickiness, click & scrub handling
+    /// in world space (`space_transform = Mat4::IDENTITY`).
     pub fn tick(
+        &mut self,
+        input: SpatialLensPointerInput,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        laser_cfg: &InteractionLaserConfig,
+    ) -> Vec<SpatialLensCommand> {
+        self.tick_with_space(input, glam::Mat4::IDENTITY, shared, frame, laser_cfg)
+    }
+
+    /// Run one frame of Spatial Lens shared-Slot pose sync, packing, ray picking, stickiness,
+    /// click & scrub handling in `space_transform` (`Mat4::IDENTITY` on Desktop; `floor_model` on XR · s-886).
+    pub fn tick_with_space(
+        &mut self,
+        input: SpatialLensPointerInput,
+        space_transform: glam::Mat4,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        laser_cfg: &InteractionLaserConfig,
+    ) -> Vec<SpatialLensCommand> {
+        let sync_cmd = self.sync_shared_slot_from_scene(shared, frame, space_transform);
+        let mut commands = self.tick_without_slot_sync(input, shared, frame, laser_cfg);
+        if let Some(cmd) = sync_cmd {
+            commands.insert(0, cmd);
+        }
+        commands
+    }
+
+    /// Run one frame of Spatial Lens packing, ray picking, stickiness, click & scrub handling
+    /// assuming [`Self::sync_shared_slot_from_scene`] has already been called for this frame (s-886).
+    pub fn tick_without_slot_sync(
         &mut self,
         input: SpatialLensPointerInput,
         shared: &SharedState,
@@ -145,6 +176,16 @@ impl SpatialLensController {
             panel_hit,
             &mut commands,
         );
+        if !self.state.visible {
+            if let Some(prev) = self.state.scrub.take() {
+                shared.pending_local.clear(prev.entity_id);
+            }
+            self.headers.clear();
+            self.prims.clear();
+            self.state.hovered_binding = 0;
+            self.hit_t = None;
+            self.fresh_pack = false;
+        }
         commands
     }
 

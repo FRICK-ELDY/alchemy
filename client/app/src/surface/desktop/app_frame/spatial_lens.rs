@@ -8,12 +8,10 @@
 use crate::spatial_lens::inspector_edit::{
     publish_inspector_pos_commit, publish_inspector_pos_volatile,
 };
-use crate::spatial_lens::{
-    FrameViewPair, InspectorAction, SpatialLensCommand, SpatialLensPointerInput,
-};
+use crate::spatial_lens::{FrameViewPair, SpatialLensCommand, SpatialLensPointerInput};
 use crate::world_hit::desktop_look_ray;
 
-use crate::surface::desktop::{inventory_flow, App};
+use crate::surface::desktop::App;
 
 impl App {
     /// Toggle Personal Spatial Lens in front of the Desktop eye via shared [`SpatialLensController`] (S10).
@@ -24,9 +22,18 @@ impl App {
             self.shared.epoch.display_frame_snapshot(),
             self.shared.scene_store.load(),
         );
-        let visible = self
-            .lens
-            .toggle(ray.origin, ray.dir, Some(ray), 1.4, &self.shared, &frame);
+        let (visible, cmd) = self.lens.toggle_shared(
+            ray.origin,
+            ray.dir,
+            Some(ray),
+            1.4,
+            glam::Mat4::IDENTITY,
+            &self.shared,
+            &frame,
+        );
+        if let Some(cmd) = cmd {
+            self.dispatch_spatial_lens_command(cmd);
+        }
         log::info!("spatial_lens visible={visible}");
     }
 
@@ -38,8 +45,12 @@ impl App {
             eye_pos: glam::Vec3::new(eye.x, eye.y, eye.z),
             ray: Some(ray),
             ray_already_smoothed: false,
-            primary_down: self.primary_down,
-            trigger_analog: if self.primary_down { 0.5 } else { 0.0 },
+            primary_down: self.primary_down && self.held_grab.is_none(),
+            trigger_analog: if self.primary_down && self.held_grab.is_none() {
+                0.5
+            } else {
+                0.0
+            },
             active_grab_entity: self.held_grab.map(|g| g.entity_id),
         };
         let cmds = self
@@ -78,6 +89,45 @@ impl App {
                         crate::world_ui::publish_world_ui_commit(&self.shared, zenoh, &commit)
                     {
                         log::warn!("world_ui xr commit edit failed: {err:#}");
+                    }
+                }
+            }
+            SpatialLensCommand::SpawnSharedInspector {
+                pos,
+                rot,
+                width_m,
+                height_m,
+                res_x,
+                res_y,
+            } => {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    if let Err(err) = crate::spatial_lens::shared_slot::spawn_shared_scene_inspector(
+                        &self.shared,
+                        zenoh,
+                        pos,
+                        rot,
+                        width_m,
+                        height_m,
+                        res_x,
+                        res_y,
+                    ) {
+                        log::warn!("shared scene inspector spawn failed: {err:#}");
+                        self.lens.clear_pending_shared_spawn();
+                    }
+                } else {
+                    self.lens.clear_pending_shared_spawn();
+                }
+            }
+            SpatialLensCommand::DespawnSharedInspector { entity_id } => {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    if let Err(err) =
+                        crate::spatial_lens::inspector_edit::publish_despawn_node_no_undo(
+                            &self.shared,
+                            zenoh,
+                            entity_id,
+                        )
+                    {
+                        log::warn!("shared scene inspector despawn failed: {err:#}");
                     }
                 }
             }
@@ -198,279 +248,6 @@ impl App {
                 }
                 clear_sticky();
             }
-        }
-    }
-
-    /// Dispatch a pure [`InspectorAction`] to the S6 / S13 signed edit publisher or Drive Prefab save.
-    pub(in crate::surface::desktop) fn dispatch_inspector_action(
-        &mut self,
-        action: InspectorAction,
-    ) {
-        if let InspectorAction::SaveSubtreePrefab { root_entity_id } = action {
-            let _ = inventory_flow::run_put_back_subtree_prefab_result(
-                &mut self.ui,
-                &self.shared,
-                root_entity_id,
-            );
-            return;
-        }
-        let Some(ref zenoh) = self.zenoh else {
-            return;
-        };
-        let res = match action {
-            InspectorAction::AttachComponent {
-                entity_id,
-                component_id,
-                kind,
-            } => crate::spatial_lens::inspector_edit::publish_attach_component(
-                &self.shared,
-                zenoh,
-                entity_id,
-                component_id,
-                kind,
-            ),
-            InspectorAction::DetachComponent { component_id } => {
-                crate::spatial_lens::inspector_edit::publish_detach_component(
-                    &self.shared,
-                    zenoh,
-                    component_id,
-                )
-            }
-            InspectorAction::SetComponentEnabled {
-                component_id,
-                enabled,
-            } => crate::spatial_lens::inspector_edit::publish_set_component_enabled(
-                &self.shared,
-                zenoh,
-                component_id,
-                enabled,
-            ),
-            InspectorAction::SetComponentField {
-                entity_id,
-                component_id,
-                field_id,
-                value,
-            } => {
-                let before = self
-                    .shared
-                    .scene_store
-                    .load()
-                    .component_property(component_id, field_id)
-                    .cloned();
-                let res = crate::spatial_lens::inspector_edit::publish_set_component_field(
-                    &self.shared,
-                    zenoh,
-                    entity_id,
-                    component_id,
-                    field_id,
-                    value.clone(),
-                    vec![],
-                );
-                if res.is_ok() {
-                    if let Ok(mut stack) = self.shared.undo_stack.lock() {
-                        stack.record(entity_id, component_id, field_id, before, value);
-                    }
-                }
-                res
-            }
-            InspectorAction::SetNodeField {
-                entity_id,
-                field_id,
-                value,
-            } => {
-                let before = self
-                    .shared
-                    .scene_store
-                    .load()
-                    .property(entity_id, field_id)
-                    .cloned();
-                let res = crate::spatial_lens::inspector_edit::publish_set_node_field(
-                    &self.shared,
-                    zenoh,
-                    entity_id,
-                    field_id,
-                    value.clone(),
-                    vec![],
-                );
-                if res.is_ok() {
-                    if let Ok(mut stack) = self.shared.undo_stack.lock() {
-                        stack.record(entity_id, 0, field_id, before, value);
-                    }
-                }
-                res
-            }
-            InspectorAction::CreateNode {
-                parent_entity_id,
-                name,
-                primitive_kind,
-                attach_light,
-                attach_procedural_box,
-                reparent_child_after_create,
-            } => {
-                // s-736 procedural Box: always Empty `box` seed (size/grab from hierarchy).
-                // Legacy solid primitives delegate defaults to `legacy_compat` (s-773).
-                let (half_extent, flags, primitive_kind) = if attach_procedural_box {
-                    (0.0_f32, 0u32, alchemy_protocol::primitive_kind::EMPTY)
-                } else {
-                    alchemy_shared_sim::legacy_compat::legacy_primitive_create_defaults(
-                        primitive_kind,
-                    )
-                };
-                let eye_spawn = self
-                    .shared
-                    .eye_pose_cache
-                    .lock()
-                    .ok()
-                    .and_then(|g| {
-                        g.as_ref()
-                            .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
-                    })
-                    .unwrap_or([0.0, 1.2, -1.5]);
-                // Parent-create: spawn Empty at the selected child's world pose so the new
-                // parent sits where the selection is (Reparent preserves world of the child).
-                let spawn_pos = reparent_child_after_create
-                    .and_then(|child| {
-                        crate::spatial_lens::extract::world_pos_xyz_for_entity(
-                            &self.shared.epoch,
-                            child,
-                        )
-                    })
-                    .unwrap_or(eye_spawn);
-                // Host assigns `new_entity_id` (fail-closed if non-zero). Peer-band
-                // `make_peer_entity_id` stays out of scope until wire/host accept client IDs (P2-2).
-                let op = alchemy_protocol::EditCreateNode {
-                    parent_entity_id,
-                    name,
-                    flags,
-                    x: spawn_pos[0],
-                    y: spawn_pos[1],
-                    z: spawn_pos[2],
-                    qx: 0.0,
-                    qy: 0.0,
-                    qz: 0.0,
-                    qw: 1.0,
-                    sx: 1.0,
-                    sy: 1.0,
-                    sz: 1.0,
-                    half_extent,
-                    primitive_kind,
-                    new_entity_id: 0,
-                };
-                // Register Commit hooks before Zenoh put (parent-reparent / +L / s-736 Box).
-                match (
-                    reparent_child_after_create,
-                    attach_light,
-                    attach_procedural_box,
-                ) {
-                    (Some(_), _, true) => {
-                        log::warn!(
-                            "CreateNode reparent_child_after_create+attach_procedural_box; rejecting"
-                        );
-                        Err(anyhow::anyhow!(
-                            "reparent_child_after_create and attach_procedural_box are mutually exclusive"
-                        ))
-                    }
-                    (Some(child), light, false) => {
-                        crate::spatial_lens::inspector_edit::publish_create_node_then_reparent(
-                            &self.shared,
-                            zenoh,
-                            op,
-                            child,
-                            light,
-                        )
-                    }
-                    (None, true, false) => {
-                        crate::spatial_lens::inspector_edit::publish_create_node_with_light(
-                            &self.shared,
-                            zenoh,
-                            op,
-                        )
-                    }
-                    (None, false, true) => {
-                        crate::spatial_lens::inspector_edit::publish_create_node_with_procedural_box(
-                            &self.shared,
-                            zenoh,
-                            op,
-                        )
-                    }
-                    (None, false, false) => {
-                        crate::spatial_lens::inspector_edit::publish_create_node(
-                            &self.shared,
-                            zenoh,
-                            op,
-                        )
-                    }
-                    (None, true, true) => {
-                        // UI never sets both; fail closed rather than silent Light-only.
-                        log::warn!(
-                            "CreateNode attach_light+attach_procedural_box both set; rejecting"
-                        );
-                        Err(anyhow::anyhow!(
-                            "attach_light and attach_procedural_box are mutually exclusive"
-                        ))
-                    }
-                }
-            }
-            InspectorAction::DeleteNode { entity_id } => {
-                crate::spatial_lens::inspector_edit::publish_despawn_node(
-                    &self.shared,
-                    zenoh,
-                    entity_id,
-                )
-            }
-            InspectorAction::ReparentNode {
-                child_entity_id,
-                new_parent_entity_id,
-            } => crate::spatial_lens::inspector_edit::publish_reparent_node(
-                &self.shared,
-                zenoh,
-                child_entity_id,
-                new_parent_entity_id,
-            ),
-            InspectorAction::SetNodeRotation {
-                entity_id,
-                before_quat,
-                after_quat,
-            } => crate::spatial_lens::inspector_edit::publish_set_node_rotation(
-                &self.shared,
-                zenoh,
-                entity_id,
-                before_quat,
-                after_quat,
-            ),
-            InspectorAction::SetNodeScaleAxis {
-                entity_id,
-                field_id,
-                before,
-                after,
-            } => crate::spatial_lens::inspector_edit::publish_set_node_scale(
-                &self.shared,
-                zenoh,
-                entity_id,
-                &[(field_id, before, after)],
-            ),
-            InspectorAction::DuplicateMulti { entity_ids } => {
-                crate::spatial_lens::inspector_edit::publish_duplicate_nodes_multi(
-                    &self.shared,
-                    zenoh,
-                    &entity_ids,
-                )
-                .map(|n| n as u64)
-            }
-            InspectorAction::DeleteMulti { entity_ids } => {
-                // Selection is pruned automatically as host-confirmed deletes arrive
-                // (`prune_dead_multi_selected`), preserving any peer-leased survivors.
-                crate::spatial_lens::inspector_edit::publish_despawn_nodes_batch(
-                    &self.shared,
-                    zenoh,
-                    &entity_ids,
-                )
-                .map(|n| n as u64)
-            }
-            InspectorAction::SaveSubtreePrefab { .. } => unreachable!(),
-        };
-        if let Err(err) = res {
-            log::warn!("inspector edit publish failed: {err}");
         }
     }
 

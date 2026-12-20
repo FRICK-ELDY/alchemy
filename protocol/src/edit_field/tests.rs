@@ -235,13 +235,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (800..=2899).
+    // component band (800..=2999).
     assert!(!known_field_id(0));
-    for id in 1..=3000 {
+    for id in 1..=3100 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (8u16..=28u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (8u16..=29u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -370,6 +370,13 @@ fn uix_wave3_interaction_field_ids_stay_in_bands_and_known() {
                 edit_field_id::ARC_LAYOUT_LABEL_RADIUS,
             ],
         ),
+        (
+            29,
+            &[
+                edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY,
+                edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+            ],
+        ),
     ];
     for &(disc, ids) in cases {
         for &id in ids {
@@ -408,4 +415,37 @@ fn ui_canvas_collider_field_id_and_component_ref_codec() {
     assert_eq!(decode_component_ref(&[0u8; 4]), None);
     assert_eq!(decode_component_ref(&[0u8; 7]), None);
     assert_eq!(decode_component_ref(&[0u8; 9]), None);
+}
+
+#[test]
+fn scene_inspector_field_ids_band_and_fail_closed() {
+    assert_eq!(edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY, 2900);
+    assert_eq!(edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY, 2901);
+    assert_eq!(
+        edit_field_id::component_field_id(29, 0),
+        Some(edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY)
+    );
+    assert_eq!(
+        edit_field_id::component_field_id(29, 1),
+        Some(edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY)
+    );
+    assert!(is_ui_field_id(edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY));
+    assert!(is_ui_field_id(
+        edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY
+    ));
+    assert!(known_field_id(edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY));
+    assert!(known_field_id(
+        edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY
+    ));
+    // Unassigned offsets in band 2900..=2999 fail closed.
+    assert!(!is_ui_field_id(2902));
+    assert!(!known_field_id(2902));
+    assert!(!known_field_id(2999));
+
+    let enc = encode_entity_ref(42);
+    assert_eq!(enc, 42u32.to_le_bytes());
+    assert_eq!(decode_entity_ref(&enc), Some(42));
+    assert_eq!(decode_entity_ref(&[]), None);
+    assert_eq!(decode_entity_ref(&[0u8; 3]), None);
+    assert_eq!(decode_entity_ref(&[0u8; 5]), None);
 }

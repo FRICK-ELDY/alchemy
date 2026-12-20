@@ -12,6 +12,7 @@ mod scalar_scrub;
 mod selection;
 mod text_edit;
 
+pub(crate) use model::SharedSpawnPending;
 pub(super) use model::{
     component_kind_title, inspector_max_scroll, left_pane_width, quat_to_euler_deg, PANE_GAP,
 };

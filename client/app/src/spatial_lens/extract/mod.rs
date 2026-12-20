@@ -31,13 +31,14 @@ pub use bindings::{
 };
 pub use inspector_fields::{pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2};
 pub use layout::{place_in_front_of_ray, row_id_for_entity, scrub_selected_entity};
+pub(crate) use state::SharedSpawnPending;
 pub use state::{
     is_inspector_scalar_binding, InspectorAction, InspectorScalarScrub, InspectorScrub,
     SoftLeaseChrome, SpatialLensState,
 };
 
 #[cfg(test)]
-pub use bindings::INSPECT_FIELD_POS_X;
+pub use bindings::{INSPECT_ACTION_CLOSE_PANEL, INSPECT_FIELD_POS_X};
 
 #[cfg(test)]
 mod tests;

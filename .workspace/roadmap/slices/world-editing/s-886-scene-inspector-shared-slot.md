@@ -1,7 +1,7 @@
 ---
 id: s-886
 slug: scene-inspector-shared-slot
-status: planned
+status: done
 area: [protocol, shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-885]
@@ -28,13 +28,13 @@ depends_on: [s-885]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `SceneInspector` 帯域（`2900..=2999`: `SCENE_INSPECTOR_ROOT_ENTITY = 2900`, `SCENE_INSPECTOR_SELECTED_ENTITY = 2901`）が登録され、コンパイル時バンド検証・fail-closed 検証が通る
-- [ ] `client/shared-sim/src/scene_store/components/{catalog.rs,ui/}` に `ComponentKind::SceneInspector = 29` が登録される
-- [ ] Desktop / OpenXR でインスペクターを開くと、`ObjectRoot` + `Canvas` + 駆動 `BoxCollider` + `Grabbable` + `SceneInspector` を持つエンティティがルーム共有 `SceneStore` 上に生成され、ヒエラルキーに表示される
-- [ ] `SpatialLens` の描画・ヒットポーズが当該インスペクター Slot のワールド変換から取得され、`Grabbable` で掴んで自由に移動・回転できる（旧 `SpatialLensState.world_matrix` 固定配置への依存を解消し、`place_in_front_of_ray` は初期 Spawn 位置計算に整理）
-- [ ] 閉じる操作でインスペクター Slot が削除され、描画・ヒット対象からも即座に消えるテストが緑
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=29` 帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`SceneInspector`）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`spatial_lens` の共有 Slot 連携）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs` と `protocol/src/edit_field/{mod.rs,known.rs,band_checks.rs}` に `SceneInspector` 帯域（`2900..=2999`: `SCENE_INSPECTOR_ROOT_ENTITY = 2900`, `SCENE_INSPECTOR_SELECTED_ENTITY = 2901`）が登録され、コンパイル時バンド検証・fail-closed 検証が通る
+- [x] `client/shared-sim/src/scene_store/components/{catalog.rs,ui/}` に `ComponentKind::SceneInspector = 29` が登録される
+- [x] Desktop / OpenXR でインスペクターを開くと、`ObjectRoot` + `Canvas` + 駆動 `BoxCollider` + `Grabbable` + `SceneInspector` を持つエンティティがルーム共有 `SceneStore` 上に生成され、ヒエラルキーに表示される
+- [x] `SpatialLens` の描画・ヒットポーズが当該インスペクター Slot のワールド変換から取得され、`Grabbable` で掴んで自由に移動・回転できる（旧 `SpatialLensState.world_matrix` 固定配置への依存を解消し、`place_in_front_of_ray` は初期 Spawn 位置計算に整理）
+- [x] 閉じる操作でインスペクター Slot が削除され、描画・ヒット対象からも即座に消えるテストが緑
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=29` 帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`SceneInspector`）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`spatial_lens` の共有 Slot 連携）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

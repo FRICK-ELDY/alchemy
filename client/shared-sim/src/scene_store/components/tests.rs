@@ -38,6 +38,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::InteractionBlock,
         ComponentKind::OutlinedArc,
         ComponentKind::ArcLayout,
+        ComponentKind::SceneInspector,
         ComponentKind::ContextRadialRoot,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
@@ -70,11 +71,15 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(29), None);
+    assert_eq!(
+        ComponentKind::from_u16(29),
+        Some(ComponentKind::SceneInspector)
+    );
     assert_eq!(
         ComponentKind::from_u16(30),
         Some(ComponentKind::ContextRadialRoot)
     );
+    assert_eq!(ComponentKind::from_u16(31), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -107,6 +112,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::InteractionBlock,
         ComponentKind::OutlinedArc,
         ComponentKind::ArcLayout,
+        ComponentKind::SceneInspector,
         ComponentKind::ContextRadialRoot,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
@@ -529,6 +535,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::InteractionBlock, ComponentRole::Ui),
         (ComponentKind::OutlinedArc, ComponentRole::Ui),
         (ComponentKind::ArcLayout, ComponentRole::Ui),
+        (ComponentKind::SceneInspector, ComponentRole::Ui),
         (ComponentKind::ContextRadialRoot, ComponentRole::Marker),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
@@ -1755,4 +1762,43 @@ fn s888_context_radial_owner_queries_and_spawn_prefab_scope_fail_closed() {
     assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(b"ali\nce".to_vec())).is_none());
     assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(vec![0xff, 0xfe])).is_none());
     assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(vec![b'a'; 257])).is_none());
+}
+
+#[test]
+fn scene_inspector_component_spec_fields_and_codec() {
+    let spec = ComponentSpec::lookup(ComponentKind::SceneInspector);
+    assert_eq!(spec.kind, ComponentKind::SceneInspector);
+    assert_eq!(spec.title, "SceneInspector");
+    assert_eq!(spec.role, ComponentRole::Ui);
+    assert_eq!(spec.category, ComponentCategory::UI);
+    assert_eq!(spec.category_path, &["UI"]);
+    assert_eq!(spec.arena_summary_bit, None);
+    assert_eq!(spec.fields.len(), 2);
+
+    for (field_id, expected_label) in [
+        (edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY, "Root Entity"),
+        (
+            edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+            "Selected Entity",
+        ),
+    ] {
+        let Some(field) = lookup_field_spec(field_id) else {
+            panic!("missing FieldSpec for {field_id}");
+        };
+        assert_eq!(field.label, expected_label);
+        assert_eq!(field.kind, FieldValueKind::EntityRef);
+        assert_eq!((field.default_value)(), PropValue::EntityRef(0));
+        assert!((field.validate)(&PropValue::EntityRef(0)));
+        assert!((field.validate)(&PropValue::EntityRef(77)));
+        assert!(!(field.validate)(&PropValue::U32(77)));
+        let Some(encoded) = (field.wire_encode)(&PropValue::EntityRef(77)) else {
+            panic!("wire_encode failed for {field_id}");
+        };
+        assert_eq!(encoded, 77u32.to_le_bytes());
+        assert_eq!(
+            (field.wire_decode)(&encoded),
+            Some(PropValue::EntityRef(77))
+        );
+        assert_eq!((field.wire_decode)(&[0u8; 3]), None);
+    }
 }

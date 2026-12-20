@@ -36,6 +36,7 @@ pub mod msdf;
 pub mod prim;
 pub mod property_schema;
 pub mod shaders;
+pub mod shared_slot;
 
 pub use controller::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
 pub use extract::{InspectorAction, SpatialLensState};

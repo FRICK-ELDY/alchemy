@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{
@@ -46,6 +46,17 @@ pub enum SpatialLensCommand {
     CommitGizmoEntries(Vec<alchemy_client_core::gizmo::GizmoCommitEntry>),
     /// World UI discrete commit (`Button` pulse, `Checkbox` toggle, `Slider` release · s-868).
     WorldUiCommit(crate::world_ui::WorldUiCommit),
+    /// Spawn a shared room `SceneInspector` Slot at `(pos, rot)` in world space (s-886).
+    SpawnSharedInspector {
+        pos: Vec3,
+        rot: Quat,
+        width_m: f32,
+        height_m: f32,
+        res_x: f32,
+        res_y: f32,
+    },
+    /// Despawn a bound shared `SceneInspector` Slot without recording Undo (s-886).
+    DespawnSharedInspector { entity_id: u32 },
 }
 
 /// Device-agnostic pointer snapshot for one Spatial Lens tick.
@@ -159,25 +170,6 @@ impl SpatialLensController {
         }
     }
 
-    /// Toggle visibility. Opening places the panel `distance_m` in front of `(eye, look)`
-    /// and performs an immediate pack + pick against `pick_ray` so grab gates see real panel hits on frame 0.
-    pub fn toggle(
-        &mut self,
-        eye: Vec3,
-        look: Vec3,
-        pick_ray: Option<Ray>,
-        distance_m: f32,
-        shared: &SharedState,
-        frame: &FrameViewPair,
-    ) -> bool {
-        if self.state.visible {
-            self.close(shared);
-        } else {
-            self.open_in_front(eye, look, pick_ray, distance_m, shared, frame);
-        }
-        self.state.visible
-    }
-
     /// Open the Spatial Lens `distance_m` in front of `(eye, look)` and pick with `pick_ray`.
     pub fn open_in_front(
         &mut self,
@@ -285,6 +277,7 @@ impl SpatialLensController {
         }
         self.state.soft_lease = None;
         self.state.reset_transient_ui();
+        self.state.reset_panel_dimensions();
         self.primary_was_down = false;
         self.last_scrub_put = None;
         self.headers.clear();
