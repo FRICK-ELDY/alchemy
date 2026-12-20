@@ -1,7 +1,7 @@
 ---
 id: s-845
 slug: refactor-audio-voice-crates-500
-status: planned
+status: done
 area: [client, audio, voice]
 depends_on: [s-831]
 ---
