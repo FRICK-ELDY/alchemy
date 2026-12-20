@@ -67,7 +67,6 @@ pub struct ContextRadialState {
     pub items: Vec<ContextItem>,
     pub hover: Option<usize>,
     pub status: String,
-    pub dirty: bool,
     /// Layout / hit canvas size (fixed board px · Desktop + XR).
     pub canvas_w: f32,
     pub canvas_h: f32,
@@ -84,7 +83,6 @@ impl Default for ContextRadialState {
             items: Vec::new(),
             hover: None,
             status: String::new(),
-            dirty: false,
             canvas_w: 1280.0,
             canvas_h: 720.0,
         }
@@ -107,7 +105,6 @@ impl ContextRadialState {
         self.was_primary_down = false;
         self.hover = None;
         self.status.clear();
-        self.dirty = true;
     }
 
     /// Toggle from Desktop (no hand) or open/close for same hand.
@@ -118,7 +115,6 @@ impl ContextRadialState {
             self.open = true;
             self.owner = None;
             self.status.clear();
-            self.dirty = true;
         }
     }
 
@@ -128,7 +124,6 @@ impl ContextRadialState {
             self.open = true;
             self.owner = Some(hand);
             self.status.clear();
-            self.dirty = true;
             return true;
         }
         if self.owner == Some(hand) {
@@ -138,7 +133,6 @@ impl ContextRadialState {
         self.owner = Some(hand);
         self.pointer = None;
         self.status.clear();
-        self.dirty = true;
         true
     }
 
@@ -155,34 +149,26 @@ impl ContextRadialState {
             self.hover = self
                 .hover
                 .filter(|&i| self.items.get(i).is_some_and(|it| it.enabled));
-            self.dirty = true;
         }
     }
 
     pub fn set_pointer(&mut self, px: f32, py: f32) {
-        // Crosshair lives in the AdaptedLayout paint (x00f8 S3 / x0100). GPU upload
-        // skips unchanged prim bytes (S4); CPU still rebuilds the ring while pointer moves.
         let next = (px, py);
         if self.pointer != Some(next) {
             self.pointer = Some(next);
-            self.dirty = true;
         }
     }
 
     /// Clear laser/cursor hit + hover (board-ray Miss — no crosshair, no Arc highlight, no fire).
     pub fn clear_pointer(&mut self) {
-        let cleared_ptr = self.pointer.take().is_some();
-        let cleared_hover = self.hover.take().is_some();
-        if cleared_ptr || cleared_hover {
-            self.dirty = true;
-        }
+        self.pointer = None;
+        self.hover = None;
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         if self.status != msg {
             self.status = msg;
-            self.dirty = true;
         }
     }
 
@@ -226,7 +212,6 @@ impl ContextRadialState {
         };
         if new_hover != self.hover {
             self.hover = new_hover;
-            self.dirty = true;
         }
 
         if falling {
@@ -262,8 +247,6 @@ impl ContextRadialState {
         self.primary_down = false;
         if close {
             self.close();
-        } else {
-            self.dirty = true;
         }
         Some(ContextEvent::Fired(id))
     }
@@ -369,10 +352,8 @@ pub fn build_items(grab_save_enabled: Option<bool>) -> Vec<ContextItem> {
     }]
 }
 
-/// Polar Arc-band hit (inner..outer radius × equal sectors). Intentional vs the
-/// drawn label rect: hover/fire uses the sector wedge so multi-item rings stay
-/// usable; with one item that means the whole annulus maps to Save (not just the
-/// 110×44 button AABB in [`super::build_context_view`]).
+/// Polar Arc-band hit (inner..outer radius × equal sectors), aligned with `ArcLayout` sector
+/// wedges in [`super::ContextRadialUix`].
 pub(super) fn hit_zone(px: f32, py: f32, w: f32, h: f32, n_items: usize) -> Zone {
     let cx = w * 0.5;
     let cy = h * 0.5;

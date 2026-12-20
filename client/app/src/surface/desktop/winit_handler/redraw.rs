@@ -92,11 +92,6 @@ impl App {
         } else {
             (None, None)
         };
-        let context_view = if self.context_radial.open && !self.ui.state.open {
-            Some(&self.context_view)
-        } else {
-            None
-        };
         let context_board = self.context_board;
         #[cfg(feature = "xr-emulator")]
         let emu_sbs_holder: Option<Arc<crate::surface::xr_emu::EmuFrameSlot>> =
@@ -200,6 +195,7 @@ impl App {
                 &mut self.dash_pack.tier2_boards,
             );
         }
+        let show_context_radial = self.context_radial.open && !self.ui.state.open;
         let rendered = if let Some(gpu) = self.gpu.as_mut() {
             #[cfg(feature = "xr-emulator")]
             let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
@@ -215,7 +211,7 @@ impl App {
                 &mut self.world_ui,
                 self.world_ui_hover,
                 &self.world_ui_volatile,
-                context_view,
+                show_context_radial.then_some((&mut self.context_uix, &self.context_radial)),
                 context_board,
                 hud_toast_layout,
                 hud_help_layout,

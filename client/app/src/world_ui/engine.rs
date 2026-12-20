@@ -48,8 +48,7 @@ pub enum UixPoseSource<'a> {
     /// Missing display frame or missing entity pose is treated fail-closed (`has_valid_pose = false`).
     DisplayFrame(Option<&'a DisplayFrame>),
     /// Use a fixed world/stage matrix with unit scale for all canvases (local non-network UIX;
-    /// used by local `SceneStore` consumers such as Context Radial in s-870 and unit tests).
-    #[allow(dead_code)]
+    /// used by local `SceneStore` consumers such as Context Radial and unit tests).
     Fixed(Mat4),
 }
 
@@ -125,7 +124,6 @@ impl UixEngine {
     }
 
     /// Convenience wrapper over [`Self::sync_with_volatile`] using empty volatile state.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync(
         &mut self,
         scene: &SceneStore,

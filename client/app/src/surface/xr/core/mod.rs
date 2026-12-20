@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat4, Quat, Vec3};
 
 use super::wgpu_overlays::{LaserBeamDraw, LASER_BEAM_SLOTS};
-use crate::context_radial::{ContextRadialState, HandSide};
+use crate::context_radial::{ContextRadialState, ContextRadialUix, HandSide};
 use crate::spatial_lens::SpatialLensController;
 use crate::system_ui::dash_panel::DashPanelPack;
 use crate::system_ui::paint::AdaptedLayout;
@@ -83,7 +83,7 @@ pub struct XrFrameCore {
     context_was_down_l: bool,
     context_was_down_r: bool,
     context_radial: ContextRadialState,
-    context_view: AdaptedLayout,
+    context_uix: ContextRadialUix,
     context_board: Option<(Vec3, Quat)>,
     context_leave_miss: u32,
     context_pending_anchor: Option<(HandSide, u32)>,

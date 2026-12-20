@@ -102,8 +102,6 @@ impl App {
             self.context_radial
                 .set_pointer(self.context_pointer.0, self.context_pointer.1);
             self.sync_context_radial_items();
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
             // Hide OS cursor so only board crosshair shows (look-capture already hidden).
             if let Some(window) = self.window.as_ref() {
                 self.apply_hidden_cursor(window);
@@ -177,10 +175,6 @@ impl App {
         }
 
         let ev = self.context_radial.tick_interaction();
-        if self.context_radial.dirty {
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
-        }
         match ev {
             ContextEvent::Fired(ContextItemId::Save) => {
                 let eid = self.held_grab?.entity_id;
@@ -215,8 +209,6 @@ impl App {
                 });
                 // Same-frame ON/OFF label (sync_items ran before tick_interaction).
                 self.sync_context_radial_items();
-                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-                self.context_radial.dirty = false;
                 None
             }
             ContextEvent::None => None,
@@ -228,8 +220,6 @@ impl App {
         if !self.ui.state.room_save_live() || self.zenoh.is_none() {
             self.context_radial
                 .set_status("New Entity needs Live session");
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
             return;
         }
         self.dispatch_inspector_action(InspectorAction::CreateNode {
@@ -242,8 +232,6 @@ impl App {
         });
         self.context_radial.set_status("New Entity sent");
         self.sync_context_radial_items();
-        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-        self.context_radial.dirty = false;
     }
 
     /// Execute collaborative Undo / Redo from the Context Radial menu (S9 · 32B CAS).
@@ -251,8 +239,6 @@ impl App {
         let Some(ref zenoh) = self.zenoh else {
             self.context_radial
                 .set_status("Undo/Redo needs Live session");
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
             return;
         };
         let res = if is_undo {
@@ -268,8 +254,6 @@ impl App {
             }
         }
         self.sync_context_radial_items();
-        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-        self.context_radial.dirty = false;
     }
 
     /// Duplicate the currently grabbed entity subtree via the live edit lane (S11).
@@ -277,8 +261,6 @@ impl App {
         let Some(ref zenoh) = self.zenoh else {
             self.context_radial
                 .set_status("Duplicate needs Live session");
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
             return;
         };
         match crate::spatial_lens::inspector_edit::publish_duplicate_entity(
@@ -294,8 +276,6 @@ impl App {
             }
         }
         self.sync_context_radial_items();
-        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-        self.context_radial.dirty = false;
     }
 
     /// Ray used against the frozen Context board: look-forward when captured, else screen cursor ray.
@@ -334,8 +314,6 @@ impl App {
     pub(in crate::surface::desktop) fn handle_context_save(&mut self, entity_id: u32) {
         if self.ui.state.inventory_blocked() {
             self.context_radial.set_status("Save needs Live session");
-            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            self.context_radial.dirty = false;
             return;
         }
         self.ui.state.scene_meshes = self.shared.scene_meshes();
@@ -362,8 +340,6 @@ impl App {
             Err(msg) => {
                 log::warn!("context Save put_back failed: {msg}");
                 self.context_radial.set_status(msg);
-                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-                self.context_radial.dirty = false;
             }
         }
     }

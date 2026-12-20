@@ -11,7 +11,7 @@ use super::super::super::input::{pose_to_ray, LASER_TIP_GAP};
 use super::super::grab_scale::hand_index;
 use super::super::laser::{ray_to_world, DashClickTarget, UiStickySurface};
 use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
-use crate::context_radial::{self, HandSide};
+use crate::context_radial::HandSide;
 use crate::scene::SharedState;
 use crate::spatial_lens::{canvas_uv_to_world_pos, InteractionLaserConfig, LaserCursorKind};
 use crate::system_ui::dash_panel::{context_board_world_matrix, QUAD_HEIGHT, QUAD_WIDTH};
@@ -134,27 +134,18 @@ impl XrFrameCore {
             }
             true
         } else if self.context_radial.open {
-            if self.context_view.paint.prims.is_empty() {
-                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
-            }
             if let Some((center, orient)) = self.context_board {
-                let (bw, bh) =
-                    context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
-                self.dash_pack.pack_board(
-                    &self.context_view,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                    bw,
-                    bh,
+                self.context_uix.sync_and_append(
+                    &self.context_radial,
                     context_board_world_matrix(center, orient),
-                    0,
-                    0,
+                    boards_tier2,
+                    Some((
+                        &mut self.dash_pack.tier2_boards,
+                        crate::spatial_lens::Tier2GpuSlot::Boards,
+                    )),
+                    &mut self.ui_upload_headers,
+                    &mut self.ui_upload_prims,
                 );
-                if let Some(h) = self.dash_pack.header.take() {
-                    self.ui_upload_headers.push(h);
-                }
-                self.ui_upload_prims
-                    .extend_from_slice(&self.dash_pack.prims);
                 true
             } else {
                 false
