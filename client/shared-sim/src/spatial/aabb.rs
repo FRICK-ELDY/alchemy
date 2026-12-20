@@ -1,5 +1,7 @@
 //! World-space AABB, scene Morton bounds, collider AABB projection, and StaticSDF stub.
 
+use glam::{Mat3, Quat, Vec3};
+
 use crate::tape::{ColliderShape, WorldTransformf64};
 
 /// Axis-aligned bounds in world space (f32 for LBVH nodes).
@@ -84,6 +86,22 @@ impl Default for SceneBounds {
     }
 }
 
+#[inline]
+pub(super) fn sanitize_quat(q: [f32; 4]) -> Quat {
+    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if norm_sq.is_finite() && norm_sq > 1e-8 {
+        Quat::from_array(q).normalize()
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+#[inline]
+pub(super) fn sanitize_scale(s: [f32; 3]) -> Vec3 {
+    let fallback = |v: f32| if v.is_finite() { v } else { 1.0 };
+    Vec3::new(fallback(s[0]), fallback(s[1]), fallback(s[2]))
+}
+
 pub fn collider_world_aabb(xf: &WorldTransformf64, shape: &ColliderShape) -> Aabb {
     let c = [
         xf.position[0] as f32,
@@ -100,7 +118,24 @@ pub fn collider_world_aabb(xf: &WorldTransformf64, shape: &ColliderShape) -> Aab
             let hh = shape.extents[1];
             Aabb::from_center_half(c, [r, hh + r, r])
         }
-        ColliderShape::BOX => Aabb::from_center_half(c, shape.extents),
+        ColliderShape::BOX => {
+            if !c.iter().all(|v| v.is_finite()) {
+                return Aabb::from_center_half([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+            }
+            if !shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
+                || !shape.offset.iter().all(|v| v.is_finite())
+            {
+                return Aabb::from_center_half(c, [0.0, 0.0, 0.0]);
+            }
+            let q = sanitize_quat(xf.rotation);
+            let s = sanitize_scale(xf.scale);
+            let local_off = Vec3::from_array(shape.offset) * s;
+            let world_c = Vec3::from_array(c) + q * local_off;
+            let h = Vec3::from_array(shape.extents) * s.abs();
+            let m = Mat3::from_quat(q);
+            let ext = m.x_axis.abs() * h.x + m.y_axis.abs() * h.y + m.z_axis.abs() * h.z;
+            Aabb::from_center_half(world_c.to_array(), ext.to_array())
+        }
         ColliderShape::STATIC_SDF_ATOM => {
             // Stub: treat as large static box until Atom SDF is hydrated.
             Aabb::from_center_half(c, [shape.extents[0], shape.extents[1], shape.extents[2]])

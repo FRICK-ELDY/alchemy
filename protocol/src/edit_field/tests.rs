@@ -220,14 +220,27 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         assert!(is_static_mesh_field_id(id));
     }
 
+    // BoxCollider post-s-769 component band (`k=8` → `800..=899`; s-883).
+    assert!(!edit_field_id::is_legacy_frozen(
+        edit_field_id::BOX_COLLIDER_OFFSET
+    ));
+    assert!(edit_field_id::is_in_component_band(
+        8,
+        edit_field_id::BOX_COLLIDER_OFFSET
+    ));
+    assert!(known_field_id(edit_field_id::BOX_COLLIDER_OFFSET));
+    assert!(is_procedural_box_field_id(
+        edit_field_id::BOX_COLLIDER_OFFSET
+    ));
+
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (900..=2899).
+    // component band (800..=2899).
     assert!(!known_field_id(0));
     for id in 1..=3000 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (9u16..=28u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (8u16..=28u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }

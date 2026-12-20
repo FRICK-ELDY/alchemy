@@ -25,6 +25,13 @@ pub enum ProceduralDrawShape {
     Quad { width: f32, depth: f32 },
 }
 
+/// Local-space OBB hit volume (`half_extents`, `offset`) for Grab / client ray-pick (s-883).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrabHitObb {
+    pub half_extents: [f32; 3],
+    pub offset: [f32; 3],
+}
+
 /// Manifest cuboid / procedural draw defs shared by draw / Grab (Arc swap on Manifest apply).
 #[derive(Clone, Default)]
 pub struct BoxDefs {
@@ -40,6 +47,10 @@ pub struct BoxDefs {
     /// (s-735 ObjectRoot; Size from subtree Collider). Prefer over
     /// [`Self::half_extents`] for pick; does **not** feed GPU box draws.
     pub grab_half_extents: HashMap<u32, f32>,
+    /// Grab / client-hit anisotropic local OBB bounds (`half_extents` + `offset`) projected from
+    /// [`alchemy_shared_sim::entity_grab_hit_collider_view`] (s-883). Prefer over uniform
+    /// [`Self::grab_half_extents`] / [`Self::half_extents`] for Desktop/XR ray pick.
+    pub grab_hit_obbs: HashMap<u32, GrabHitObb>,
     /// Resolved `StaticMesh` component draw definitions (`entity_id` → canonical lowercase 64-hex
     /// `blake3` shared via `Arc<str>` to avoid per-frame clones in `refresh_draw_pose_cache`) (s-814).
     ///
@@ -57,6 +68,22 @@ impl BoxDefs {
             .or_else(|| self.half_extents.get(&id))
             .copied()
             .unwrap_or(BOX_HALF_EXTENT)
+    }
+
+    /// Local OBB (`half_extents`, `offset`) used for Desktop/XR Grab pick (s-883).
+    ///
+    /// Prefers [`Self::grab_hit_obbs`], falling back to uniform [`Self::grab_half_extent`]
+    /// with zero offset for legacy Manifest / primitive cuboids.
+    #[inline]
+    pub fn grab_hit_obb(&self, id: u32) -> GrabHitObb {
+        if let Some(&obb) = self.grab_hit_obbs.get(&id) {
+            return obb;
+        }
+        let he = self.grab_half_extent(id);
+        GrabHitObb {
+            half_extents: [he, he, he],
+            offset: [0.0, 0.0, 0.0],
+        }
     }
 
     /// Resolve procedural draw geometry for `id` (`draw_shapes` override → uniform cube from `half_extents`).

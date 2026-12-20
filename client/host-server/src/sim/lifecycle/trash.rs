@@ -25,7 +25,7 @@ impl PhysicsWorld {
         let kind = if self.meshes.contains(&entity_id) {
             TrashedBodyKind::Mesh
         } else if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
-            let is_sphere = self.world.curr.colliders[idx].shape_type == ColliderShape::SPHERE;
+            let collider = self.world.curr.colliders[idx];
             let dynamic = self.world.curr.readiness[idx].is_ready(ReadinessMask::DYNAMIC);
             TrashedBodyKind::Box {
                 half_extent: self.boxes.half_extents[pos],
@@ -34,7 +34,7 @@ impl PhysicsWorld {
                 inv_mass: xf.inv_mass,
                 gravity_scale: self.world.curr.gravity_scale[idx],
                 linear_damping: self.world.curr.linear_damping[idx],
-                is_sphere,
+                collider,
                 component_projected: self.component_projected_boxes.contains(&entity_id),
                 rigid_body_driven: self.rigid_body_rows.contains(&handle.row_id),
             }
@@ -99,7 +99,7 @@ impl PhysicsWorld {
                 inv_mass,
                 gravity_scale,
                 linear_damping,
-                is_sphere,
+                collider,
                 component_projected,
                 rigid_body_driven,
             } => {
@@ -115,14 +115,7 @@ impl PhysicsWorld {
                     self.world
                         .curr
                         .set_dynamics_params(h.row_id, gravity_scale, linear_damping);
-                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
-                    shape_type: if is_sphere {
-                        ColliderShape::SPHERE
-                    } else {
-                        ColliderShape::BOX
-                    },
-                    extents: [half_extent, half_extent, half_extent],
-                };
+                self.world.curr.colliders[h.row_id as usize] = collider;
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
                 );

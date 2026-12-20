@@ -29,6 +29,6 @@ pub(super) use uniforms::MeshVertex;
 pub use uniforms::Uniforms;
 pub(crate) use world_state::MeshRemountJob;
 pub use world_state::{
-    AssetStatusUpdate, BoxDefs, InventorySpawnBatch, PendingWorldMeshState, ProceduralDrawShape,
-    RemountedBlake3Update, VolatileVisualOverrides, WorldView,
+    AssetStatusUpdate, BoxDefs, GrabHitObb, InventorySpawnBatch, PendingWorldMeshState,
+    ProceduralDrawShape, RemountedBlake3Update, VolatileVisualOverrides, WorldView,
 };

@@ -111,6 +111,7 @@ impl SimArena {
             SimPatch::SetProceduralBounds {
                 slot,
                 half_extents,
+                offset,
                 corner_radius,
             } => {
                 if !self.slot_in_range(slot) {
@@ -120,6 +121,9 @@ impl SimArena {
                 self.bounds_half_x[i] = half_extents[0];
                 self.bounds_half_y[i] = half_extents[1];
                 self.bounds_half_z[i] = half_extents[2];
+                self.bounds_offset_x[i] = offset[0];
+                self.bounds_offset_y[i] = offset[1];
+                self.bounds_offset_z[i] = offset[2];
                 self.bounds_corner_radius[i] = corner_radius;
                 // No dedicated bounds dirty_epoch yet (roadmap §4.1 low-freq defer).
                 self.mark_dirty(slot);
@@ -156,6 +160,9 @@ impl SimArena {
         self.bounds_half_x[i] = 0.0;
         self.bounds_half_y[i] = 0.0;
         self.bounds_half_z[i] = 0.0;
+        self.bounds_offset_x[i] = 0.0;
+        self.bounds_offset_y[i] = 0.0;
+        self.bounds_offset_z[i] = 0.0;
         self.bounds_corner_radius[i] = 0.0;
         self.write_pos(slot, 0.0, 0.0, 0.0);
         self.write_rot(slot, 0.0, 0.0, 0.0, 1.0);

@@ -369,6 +369,7 @@ fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
         edit_field_id::MESH_RENDERER_MESH,
         edit_field_id::MESH_RENDERER_MATERIAL,
         edit_field_id::BOX_COLLIDER_SIZE,
+        edit_field_id::BOX_COLLIDER_OFFSET,
         edit_field_id::SPHERE_MESH_RADIUS,
         edit_field_id::SPHERE_MESH_SEGMENTS,
         edit_field_id::SPHERE_COLLIDER_RADIUS,
@@ -583,25 +584,21 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
 
     let view = ColliderAssetView::Box {
         half_extents: [0.25, 0.75, 0.5],
+        offset: [0.1, -0.2, 0.3],
     };
     assert!(view.is_valid());
     assert_eq!(view.bounding_half_extents(), [0.25, 0.75, 0.5]);
+    assert_eq!(view.local_offset(), [0.1, -0.2, 0.3]);
     assert_eq!(view.uniform_half_extent(), 0.75);
 
     let exact: ColliderShape = view.into();
     assert_eq!(
         exact,
-        ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [0.25, 0.75, 0.5],
-        }
+        ColliderShape::box_shape([0.25, 0.75, 0.5], [0.1, -0.2, 0.3])
     );
     assert_eq!(
         view.to_uniform_tape_collider_shape(),
-        ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [0.75, 0.75, 0.75],
-        }
+        ColliderShape::box_shape([0.75, 0.75, 0.75], [0.1, -0.2, 0.3])
     );
 
     // Invalid extents (NaN / Inf / <= 0 on any axis) must fail closed on both Mesh and Collider views.
@@ -612,7 +609,10 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
         [0.0, 0.5, 0.5],
         [-1.0, 0.5, 0.5],
     ] {
-        let bad_collider = ColliderAssetView::Box { half_extents: bad };
+        let bad_collider = ColliderAssetView::Box {
+            half_extents: bad,
+            offset: [0.0, 0.0, 0.0],
+        };
         assert!(
             !bad_collider.is_valid(),
             "expected invalid collider {bad:?}"
@@ -635,6 +635,31 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
         assert_eq!(bad_mesh.uniform_half_extent(), 0.0);
     }
 
+    // s-883: non-finite BoxCollider offset must fail closed on ColliderAssetView.
+    for bad_offset in [
+        [f32::NAN, 0.0, 0.0],
+        [0.0, f32::INFINITY, 0.0],
+        [0.0, 0.0, f32::NEG_INFINITY],
+    ] {
+        let bad_off_col = ColliderAssetView::Box {
+            half_extents: [0.5, 0.5, 0.5],
+            offset: bad_offset,
+        };
+        assert!(
+            !bad_off_col.is_valid(),
+            "expected invalid offset {bad_offset:?}"
+        );
+        assert_eq!(bad_off_col.uniform_half_extent(), 0.0);
+        assert_eq!(
+            bad_off_col.to_tape_collider_shape(),
+            ColliderShape::default()
+        );
+        assert_eq!(
+            bad_off_col.to_uniform_tape_collider_shape(),
+            ColliderShape::default()
+        );
+    }
+
     let bad_uv = MeshAssetView::Box {
         half_extents: [0.5, 0.5, 0.5],
         uv_scale: [1.0, f32::NAN, 1.0],
@@ -649,13 +674,7 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
     assert_eq!(sphere_col.uniform_half_extent(), 0.75);
     assert_eq!(sphere_col.corner_radius(), 0.75);
     let exact_sphere: ColliderShape = sphere_col.into();
-    assert_eq!(
-        exact_sphere,
-        ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.75, 0.0, 0.0],
-        }
-    );
+    assert_eq!(exact_sphere, ColliderShape::sphere(0.75));
     assert_eq!(sphere_col.to_uniform_tape_collider_shape(), exact_sphere);
 
     let sphere_mesh = MeshAssetView::Sphere {

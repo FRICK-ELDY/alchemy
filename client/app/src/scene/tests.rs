@@ -2206,4 +2206,58 @@ mod refresh_aead_tests {
         project_render_defs_from_scene_store(&store, &mut defs, &mut legacy_meshes);
         assert!(!defs.static_meshes.contains_key(&50));
     }
+
+    #[test]
+    fn s883_project_render_defs_projects_box_collider_anisotropic_size_and_offset() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(60, None));
+        for (lamport, cid, kind) in [
+            (1, 6001, ComponentKind::ObjectRoot),
+            (2, 6002, ComponentKind::Grabbable),
+            (3, 6003, ComponentKind::BoxCollider),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(lamport, 1),
+                    component_id: cid,
+                    owner: 60,
+                    kind,
+                })
+                .is_success());
+        }
+        let size = [0.6_f32, 0.05, 0.02];
+        let offset = [0.0_f32, 0.35, -0.01];
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(4, 1),
+                component_id: 6003,
+                prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+                value: PropValue::F32x3(size),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(5, 1),
+                component_id: 6003,
+                prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+                value: PropValue::F32x3(offset),
+            })
+            .is_success());
+
+        let mut defs = super::BoxDefs::default();
+        let mut meshes = Vec::new();
+        super::mesh_gpu::project_render_defs_from_scene_store(&store, &mut defs, &mut meshes);
+
+        assert!(defs.grabbable.contains(&60));
+        assert_eq!(
+            defs.grab_hit_obb(60),
+            super::pose_uniforms::GrabHitObb {
+                half_extents: size,
+                offset,
+            }
+        );
+    }
 }

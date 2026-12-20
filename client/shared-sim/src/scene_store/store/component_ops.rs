@@ -183,13 +183,16 @@ impl SceneStore {
         };
         let track_bounds =
             enqueue_patches && matches!(kind.role(), ComponentRole::Mesh | ComponentRole::Collider);
-        let before_bounds = track_bounds
-            .then(|| super::super::projection::entity_procedural_bounds_projection(self, owner));
+        let before_bounds = track_bounds.then(|| {
+            super::super::projection::entity_procedural_bounds_with_offset_projection(self, owner)
+        });
         if let Some(record) = self.components.get_mut(&component_id) {
             record.props.insert(prop_key, LwwValue { ts, value });
         }
         if let Some(before) = before_bounds {
-            let after = super::super::projection::entity_procedural_bounds_projection(self, owner);
+            let after = super::super::projection::entity_procedural_bounds_with_offset_projection(
+                self, owner,
+            );
             if after != before {
                 self.enqueue_procedural_bounds_projection(owner);
             }

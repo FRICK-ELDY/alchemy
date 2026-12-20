@@ -165,6 +165,10 @@ pub mod edit_field_id {
     /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
     pub const BOX_COLLIDER_SIZE: u32 = 65;
 
+    // --- BoxCollider post-s-769 component band (ComponentKind = 8 → band 800..=899; s-883) ---
+    /// BoxCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
+    pub const BOX_COLLIDER_OFFSET: u32 = 800;
+
     // --- SphereMesh (ComponentKind = 9 → band 900..=999; s-772) ---
     /// SphereMesh radius (`f32` LE meters, finite `> 0`; default `0.5`).
     pub const SPHERE_MESH_RADIUS: u32 = 900;

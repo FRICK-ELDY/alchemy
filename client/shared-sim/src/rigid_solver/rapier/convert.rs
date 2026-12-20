@@ -1,7 +1,7 @@
 //! Value sanitization and `EpochSheet` ↔ `rapier3d` primitive conversions.
 
 use rapier3d::na::{Quaternion, UnitQuaternion, Vector3};
-use rapier3d::prelude::SharedShape;
+use rapier3d::prelude::{Isometry, SharedShape};
 
 use crate::tape::ColliderShape;
 
@@ -13,7 +13,16 @@ pub(super) fn collider_is_valid(shape: Option<ColliderShape>) -> bool {
     match s.shape_type {
         ColliderShape::BOX => {
             let [hx, hy, hz] = s.extents;
-            hx.is_finite() && hy.is_finite() && hz.is_finite() && hx > 0.0 && hy > 0.0 && hz > 0.0
+            let [ox, oy, oz] = s.offset;
+            hx.is_finite()
+                && hy.is_finite()
+                && hz.is_finite()
+                && hx > 0.0
+                && hy > 0.0
+                && hz > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite()
         }
         ColliderShape::SPHERE => {
             let r = s.extents[0];
@@ -58,12 +67,16 @@ pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shared
     match s.shape_type {
         ColliderShape::BOX => {
             let [hx, hy, hz] = s.extents;
+            let [ox, oy, oz] = s.offset;
             if hx.is_finite()
                 && hy.is_finite()
                 && hz.is_finite()
                 && hx > 0.0
                 && hy > 0.0
                 && hz > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite()
             {
                 Some(SharedShape::cuboid(hx, hy, hz))
             } else {
@@ -80,6 +93,17 @@ pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shared
         }
         _ => None,
     }
+}
+
+#[inline]
+pub(super) fn collider_local_offset(shape: ColliderShape) -> Isometry<f32> {
+    if shape.shape_type == ColliderShape::BOX {
+        let [ox, oy, oz] = shape.offset;
+        if ox.is_finite() && oy.is_finite() && oz.is_finite() {
+            return Isometry::translation(ox, oy, oz);
+        }
+    }
+    Isometry::identity()
 }
 
 #[inline]

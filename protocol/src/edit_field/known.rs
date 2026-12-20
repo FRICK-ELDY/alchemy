@@ -36,7 +36,7 @@ pub fn is_logic_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a procedural-box / Resonite-like sparse property (s-714).
+/// True when `field_id` is a procedural-box / Resonite-like sparse property (s-714 / s-883).
 #[inline]
 pub fn is_procedural_box_field_id(field_id: u32) -> bool {
     matches!(
@@ -47,6 +47,7 @@ pub fn is_procedural_box_field_id(field_id: u32) -> bool {
             | edit_field_id::MESH_RENDERER_MESH
             | edit_field_id::MESH_RENDERER_MATERIAL
             | edit_field_id::BOX_COLLIDER_SIZE
+            | edit_field_id::BOX_COLLIDER_OFFSET
     )
 }
 

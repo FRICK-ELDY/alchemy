@@ -71,6 +71,7 @@ impl SharedState {
                 half_extents,
                 draw_shapes: HashMap::new(),
                 grab_half_extents: HashMap::new(),
+                grab_hit_obbs: HashMap::new(),
                 static_meshes: HashMap::new(),
             });
         }
@@ -161,6 +162,7 @@ impl SharedState {
             half_extents,
             draw_shapes: HashMap::new(),
             grab_half_extents: HashMap::new(),
+            grab_hit_obbs: HashMap::new(),
             static_meshes: HashMap::new(),
         };
         let mut next_meshes = scene_meshes;
@@ -297,6 +299,12 @@ impl SharedState {
                 }
                 if let Some(&he) = next.grab_half_extents.get(&old_id) {
                     next.grab_half_extents.insert(new_id, he);
+                    changed = true;
+                }
+                if let Some(&obb) = next.grab_hit_obbs.get(&old_id) {
+                    next.grab_hit_obbs.insert(new_id, obb);
+                    changed = true;
+                } else if next.grab_hit_obbs.remove(&new_id).is_some() {
                     changed = true;
                 }
                 if next.grabbable.contains(&old_id) {

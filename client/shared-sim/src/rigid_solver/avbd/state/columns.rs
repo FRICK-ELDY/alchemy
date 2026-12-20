@@ -15,8 +15,8 @@ pub(super) const WRITE_EPS_SQ: f64 = 1e-12;
 pub(in super::super) enum Shape {
     /// 球（半径）。
     Sphere { r: f32 },
-    /// OBB（半辺長、ローカル軸）。
-    Box { h: Vec3 },
+    /// OBB（半辺長、ローカル中心オフセット）。
+    Box { h: Vec3, offset: Vec3 },
 }
 
 impl Default for Shape {
@@ -135,16 +135,26 @@ pub(super) fn pose_diverged(
     dist_sq(pos, last_pos) > EXTERNAL_POS_SYNC_EPS_SQ || quat_diff_exceeds(rot, last_rot)
 }
 
-/// [`ColliderShape`] を AVBD の形状へ変換する（無効な寸法は `None`）。
+/// [`ColliderShape`] を AVBD の形状へ変換する（無効な寸法または非有限オフセットは `None`）。
 pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shape> {
     let s = shape?;
     match s.shape_type {
         ColliderShape::BOX => {
             let [hx, hy, hz] = s.extents;
-            (hx.is_finite() && hy.is_finite() && hz.is_finite() && hx > 0.0 && hy > 0.0 && hz > 0.0)
-                .then_some(Shape::Box {
-                    h: Vec3::new(hx, hy, hz),
-                })
+            let [ox, oy, oz] = s.offset;
+            (hx.is_finite()
+                && hy.is_finite()
+                && hz.is_finite()
+                && hx > 0.0
+                && hy > 0.0
+                && hz > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite())
+            .then_some(Shape::Box {
+                h: Vec3::new(hx, hy, hz),
+                offset: Vec3::new(ox, oy, oz),
+            })
         }
         ColliderShape::SPHERE => {
             let r = s.extents[0];
@@ -159,13 +169,20 @@ pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shape>
 pub(super) fn inertia_local(shape: Shape, mass: f32) -> Vec3 {
     match shape {
         Shape::Sphere { r } => Vec3::splat(0.4 * mass * r * r),
-        Shape::Box { h } => {
+        Shape::Box { h, offset } => {
             let k = mass / 3.0;
-            Vec3::new(
+            let base = Vec3::new(
                 k * (h.y * h.y + h.z * h.z),
                 k * (h.x * h.x + h.z * h.z),
                 k * (h.x * h.x + h.y * h.y),
-            )
+            );
+            // 平行軸の定理の対角成分（オフセット 0 では 0）。
+            let parallel = Vec3::new(
+                mass * (offset.y * offset.y + offset.z * offset.z),
+                mass * (offset.x * offset.x + offset.z * offset.z),
+                mass * (offset.x * offset.x + offset.y * offset.y),
+            );
+            base + parallel
         }
     }
 }

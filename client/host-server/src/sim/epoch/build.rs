@@ -73,11 +73,41 @@ pub(in crate::sim) fn xf_at(
 }
 
 pub(super) fn support_half_y(shape: &ColliderShape) -> f64 {
-    match shape.shape_type {
-        ColliderShape::SPHERE => shape.extents[0] as f64,
-        ColliderShape::CAPSULE => (shape.extents[0] + shape.extents[1]) as f64,
-        ColliderShape::BOX => shape.extents[1] as f64,
-        _ => shape.extents[0] as f64,
+    let raw = match shape.shape_type {
+        ColliderShape::SPHERE => {
+            if shape.extents[0].is_finite() && shape.extents[0] > 0.0 {
+                shape.extents[0] as f64
+            } else {
+                0.0
+            }
+        }
+        ColliderShape::CAPSULE => {
+            if shape.extents[0].is_finite() && shape.extents[1].is_finite() {
+                (shape.extents[0] + shape.extents[1]) as f64
+            } else {
+                0.0
+            }
+        }
+        ColliderShape::BOX => {
+            if shape.extents[1].is_finite() && shape.extents[1] > 0.0 && shape.offset[1].is_finite()
+            {
+                (shape.extents[1] - shape.offset[1]) as f64
+            } else {
+                0.0
+            }
+        }
+        _ => {
+            if shape.extents[0].is_finite() && shape.extents[0] > 0.0 {
+                shape.extents[0] as f64
+            } else {
+                0.0
+            }
+        }
+    };
+    if raw.is_finite() {
+        raw.max(0.0)
+    } else {
+        0.0
     }
 }
 
@@ -93,10 +123,7 @@ pub(in crate::sim) fn alloc_dynamic_sphere(
     let handle = world.curr.alloc_row();
     let xf = xf_at(pos, rot, scale, 1.0);
     let _ = world.curr.set_transform(handle.row_id, xf);
-    world.curr.colliders[handle.row_id as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [radius, 0.0, 0.0],
-    };
+    world.curr.colliders[handle.row_id as usize] = ColliderShape::sphere(radius);
     let mut mask = ReadinessMask(
         ReadinessMask::ALLOCATED
             | ReadinessMask::TRANSFORM
@@ -219,10 +246,8 @@ impl PhysicsWorld {
                     let inv_mass = if can_grab { 1.0 } else { 0.0 };
                     let xf = xf_at(pos, rot, scale, inv_mass);
                     let _ = world.curr.set_transform(handle.row_id, xf);
-                    world.curr.colliders[handle.row_id as usize] = ColliderShape {
-                        shape_type: ColliderShape::BOX,
-                        extents: [he, he, he],
-                    };
+                    world.curr.colliders[handle.row_id as usize] =
+                        ColliderShape::box_shape([he, he, he], [0.0, 0.0, 0.0]);
                     let mut mask = ReadinessMask(
                         ReadinessMask::ALLOCATED
                             | ReadinessMask::TRANSFORM
@@ -267,10 +292,8 @@ impl PhysicsWorld {
             let scale = scales.get(&id).copied().unwrap_or([1.0, 1.0, 1.0]);
             let xf = xf_at([ux as f64, uy as f64, uz as f64], rot, scale, 0.0);
             let _ = world.curr.set_transform(handle.row_id, xf);
-            world.curr.colliders[handle.row_id as usize] = ColliderShape {
-                shape_type: ColliderShape::SPHERE,
-                extents: [USER_ROOT_SENSOR_RADIUS, 0.0, 0.0],
-            };
+            world.curr.colliders[handle.row_id as usize] =
+                ColliderShape::sphere(USER_ROOT_SENSOR_RADIUS);
             world.curr.readiness[handle.row_id as usize] = ReadinessMask(
                 ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
             );

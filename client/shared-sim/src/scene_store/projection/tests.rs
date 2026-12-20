@@ -4,6 +4,7 @@ use crate::scene_store::{
     MaterialAssetView, MeshAssetView, OpTimestamp, PropValue, RigidBodyMotionType, RigidBodyView,
     SceneStore,
 };
+use crate::SimPatch;
 use alchemy_protocol::edit_field_id;
 
 fn ts(l: u64) -> OpTimestamp {
@@ -580,6 +581,7 @@ fn s770_asset_views_and_renderer_reject_swapped_roles() {
         entity_collider_asset_view(&store, 10),
         Some(ColliderAssetView::Box {
             half_extents: [0.5, 0.5, 0.5],
+            offset: [0.0, 0.0, 0.0],
         })
     );
     assert_eq!(
@@ -912,6 +914,7 @@ fn s772_sphere_mesh_and_collider_views_role_swap_bounds_and_fail_closed() {
         SimPatch::SetProceduralBounds {
             slot: 30,
             half_extents,
+            offset: [0.0, 0.0, 0.0],
             corner_radius,
         } if *half_extents == [1.25, 1.25, 1.25] && *corner_radius == 1.25
     )));
@@ -1021,10 +1024,7 @@ fn s772_sphere_mesh_and_collider_views_role_swap_bounds_and_fail_closed() {
     assert_eq!(col_view, ColliderAssetView::Sphere { radius: 0.85 });
     assert_eq!(
         col_view.to_tape_collider_shape(),
-        crate::tape::ColliderShape {
-            shape_type: crate::tape::ColliderShape::SPHERE,
-            extents: [0.85, 0.0, 0.0],
-        }
+        crate::tape::ColliderShape::sphere(0.85)
     );
     assert_eq!(entity_grab_hit_half_extent(&store, 10), Some(0.85));
 
@@ -1357,6 +1357,7 @@ fn s788_rigid_body_priority_nested_boundary_and_object_root_fallback() {
         entity_object_root_collider_view(&store, 20),
         Some(ColliderAssetView::Box {
             half_extents: [0.4, 0.4, 0.4],
+            offset: [0.0, 0.0, 0.0],
         })
     );
     // Grab on 10 does not cross into child RigidBody(20) scope; neither 10 nor 20 is grabbable yet.
@@ -1392,6 +1393,7 @@ fn s788_rigid_body_priority_nested_boundary_and_object_root_fallback() {
         entity_object_root_collider_view(&store, 10),
         Some(ColliderAssetView::Box {
             half_extents: [0.4, 0.4, 0.4],
+            offset: [0.0, 0.0, 0.0],
         })
     );
     assert!(entity_component_grabbable(&store, 10));
@@ -1450,6 +1452,7 @@ fn s788_rigid_body_priority_nested_boundary_and_object_root_fallback() {
         entity_object_root_collider_view(&store, 100),
         Some(ColliderAssetView::Box {
             half_extents: [0.5, 0.5, 0.5],
+            offset: [0.0, 0.0, 0.0],
         })
     );
     assert_eq!(
@@ -1496,6 +1499,7 @@ fn s788_rigid_body_priority_nested_boundary_and_object_root_fallback() {
         entity_object_root_collider_view(&store, 200),
         Some(ColliderAssetView::Box {
             half_extents: [0.7, 0.7, 0.7],
+            offset: [0.0, 0.0, 0.0],
         })
     );
 
@@ -1631,4 +1635,99 @@ fn s814_static_mesh_projection_and_known_blake3_scan() {
     assert_eq!(entity_projected_draw_mesh(&store, 50), None);
     assert!(collect_resolved_static_mesh_uris(&store).is_empty());
     assert!(scene_contains_blob_blake3(&store, hex_b));
+}
+
+#[test]
+fn s883_box_collider_offset_projects_to_view_bounds_patch_and_fails_closed() {
+    let mut store = SceneStore::new();
+    spawn(&mut store, 10, 1);
+    attach(&mut store, 2, 1, 10, ComponentKind::ObjectRoot);
+    attach(&mut store, 3, 2, 10, ComponentKind::Grabbable);
+    attach(&mut store, 4, 3, 10, ComponentKind::BoxCollider);
+    let _ = store.drain_patches();
+
+    assert_eq!(
+        entity_box_collider_offset(&store, 10),
+        Some([0.0, 0.0, 0.0])
+    );
+
+    // Set anisotropic thin Canvas header bar Size + Offset.
+    let size = [0.5_f32, 0.04, 0.02];
+    let offset = [0.0_f32, 0.28, -0.01];
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(10),
+            component_id: 3,
+            prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+            value: PropValue::F32x3(size),
+        })
+        .is_success());
+    let _ = store.drain_patches();
+
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(11),
+            component_id: 3,
+            prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: PropValue::F32x3(offset),
+        })
+        .is_success());
+    let patches = store.drain_patches();
+    assert!(
+        patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds {
+                slot: 10,
+                half_extents,
+                offset: p_off,
+                ..
+            } if *half_extents == size && *p_off == offset
+        )),
+        "editing BOX_COLLIDER_OFFSET must emit SetProceduralBounds with offset"
+    );
+
+    assert_eq!(entity_box_collider_offset(&store, 10), Some(offset));
+    assert_eq!(
+        entity_grab_hit_collider_view(&store, 10),
+        Some(ColliderAssetView::Box {
+            half_extents: size,
+            offset,
+        })
+    );
+
+    // Re-writing the exact same Offset must NOT churn SetProceduralBounds.
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(12),
+            component_id: 3,
+            prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: PropValue::F32x3(offset),
+        })
+        .is_success());
+    assert!(
+        store
+            .drain_patches()
+            .iter()
+            .all(|p| !matches!(p, SimPatch::SetProceduralBounds { .. })),
+        "no-op Offset write must not churn SetProceduralBounds"
+    );
+
+    // Corrupt Offset via direct LWW write (NaN / Inf / wrong variant) -> fail-closed.
+    for (lamport, bad) in [
+        (20, PropValue::F32x3([f32::NAN, 0.0, 0.0])),
+        (21, PropValue::F32x3([0.0, f32::INFINITY, 0.0])),
+        (22, PropValue::F32(1.0)),
+    ] {
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(lamport),
+                component_id: 3,
+                prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+                value: bad,
+            })
+            .is_success());
+        assert_eq!(entity_collider_asset_view(&store, 10), None);
+        assert_eq!(entity_grab_hit_collider_view(&store, 10), None);
+        assert!(!entity_component_grabbable(&store, 10));
+    }
 }

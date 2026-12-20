@@ -1,13 +1,15 @@
-//! World-space ray hits against grabbable box OBBs (Desktop + XR, x002b).
+//! World-space ray hits against grabbable box OBBs (Desktop + XR, x002b / s-883).
 //!
 //! Guarantees: nearest OBB among caller-supplied grabbable poses within [`MAX_HIT_DISTANCE`].
-//! Local half-extents = Manifest `half_extent` × pose `scale` (per-axis); orientation from
-//! `pose.rotation()`. Callers must pass **display TRS** (same α / ABA as SceneGpu
+//! Local half-extents + local offset from [`crate::scene::BoxDefs::grab_hit_obb`]
+//! (`BoxCollider` `Size` / `Offset`, falling back to uniform `grab_half_extent` + zero offset)
+//! scaled by pose `scale` (per-axis) and oriented by `pose.rotation()`.
+//! Callers must pass **display TRS** (same α / ABA as SceneGpu
 //! `epoch_out` — [`crate::scene::SharedState::display_pose_for`] / `grabbable_display_poses`)
 //! so hit matches draw (x0091). Wire Curr-only poses are **abolished** for this path
 //! (break alignment while α∈(0,1); see x0091「レガシー撤廃」).
 //! Non-guarantees: mesh triangles, Slot hierarchy, XR dash quad (stays in surface/xr);
-//! host Rapier / grab-distance use `half_extent` only (client OBB may disagree when Frame scale ≠ 1 — x002c);
+//! host solver uses `ColliderShape` `extents` + `offset` without Frame `scale` (client OBB may disagree when Frame scale ≠ 1 — x002c);
 //! eye origin (callers supply display eye via x0092 `user_root_pose`).
 
 use glam::{Mat4, Quat, Vec3};
@@ -94,8 +96,40 @@ pub fn ray_hit_obb(ray: Ray, center: Vec3, rotation: Quat, half_extents: Vec3) -
     ray_hit_aabb_extents(local, Vec3::ZERO, half_extents)
 }
 
+/// Ray vs oriented box with local center offset and per-axis scale (s-883).
+///
+/// Transforms `local_offset` by `scale` then `rotation` to obtain the world OBB center,
+/// and scales `local_half_extents` per axis (`abs()` preserves solid volume under mirror scale).
+/// Fails closed (`None`) on any non-finite input or negative `local_half_extents`.
+pub fn ray_hit_obb_with_offset(
+    ray: Ray,
+    center: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+    local_half_extents: Vec3,
+    local_offset: Vec3,
+) -> Option<f32> {
+    if !ray.origin.is_finite()
+        || !ray.dir.is_finite()
+        || !center.is_finite()
+        || !rotation.is_finite()
+        || !scale.is_finite()
+        || !local_half_extents.is_finite()
+        || !local_offset.is_finite()
+        || local_half_extents.x < 0.0
+        || local_half_extents.y < 0.0
+        || local_half_extents.z < 0.0
+    {
+        return None;
+    }
+    let world_center = center + rotation * (local_offset * scale);
+    let scaled_half = local_half_extents * scale.abs();
+    ray_hit_obb(ray, world_center, rotation, scaled_half)
+}
+
 /// Local half-extents: `(Manifest half [+ Desktop pad]) * Frame scale` (per-axis).
 /// Pad is applied to the Manifest scalar **before** scale, matching `half_for` callers.
+#[cfg(test)]
 fn local_half_extents(half: f32, pose: EntityPose) -> Vec3 {
     Vec3::splat(half.max(0.0)) * pose.scale().abs()
 }
@@ -110,19 +144,38 @@ pub fn ray_hit_grabbable_boxes(
     ray_hit_grabbable_boxes_with_extents(ray, boxes, |_| half_extent)
 }
 
-/// Nearest box using per-entity half-extents (`BOX_HALF_EXTENT` fallback) + Frame TRS.
+/// Nearest box using per-entity uniform half-extents (`BOX_HALF_EXTENT` fallback) + Frame TRS.
+#[cfg(test)]
 pub fn ray_hit_grabbable_boxes_with_extents(
     ray: Ray,
     boxes: &[(u32, EntityPose)],
     half_for: impl Fn(u32) -> f32,
 ) -> Option<BoxHit> {
+    ray_hit_grabbable_boxes_with_obbs(ray, boxes, |id| {
+        (Vec3::splat(half_for(id).max(0.0)), Vec3::ZERO)
+    })
+}
+
+/// Nearest box using per-entity local OBB `(half_extents, offset)` + Frame TRS (s-883).
+pub fn ray_hit_grabbable_boxes_with_obbs(
+    ray: Ray,
+    boxes: &[(u32, EntityPose)],
+    obb_for: impl Fn(u32) -> (Vec3, Vec3),
+) -> Option<BoxHit> {
     let mut best: Option<BoxHit> = None;
     for &(id, pose) in boxes {
-        let he = local_half_extents(half_for(id), pose);
-        let Some(t) = ray_hit_obb(ray, pose.position(), pose.rotation(), he) else {
+        let (local_he, local_off) = obb_for(id);
+        let Some(t) = ray_hit_obb_with_offset(
+            ray,
+            pose.position(),
+            pose.rotation(),
+            pose.scale(),
+            local_he,
+            local_off,
+        ) else {
             continue;
         };
-        if t > MAX_HIT_DISTANCE {
+        if !t.is_finite() || t > MAX_HIT_DISTANCE {
             continue;
         }
         if best.map(|b| t < b.t).unwrap_or(true) {
@@ -219,8 +272,12 @@ pub fn pick_grabbable_desktop(
     boxes: &[(u32, EntityPose)],
     box_defs: &crate::scene::BoxDefs,
 ) -> Option<BoxHit> {
-    ray_hit_grabbable_boxes_with_extents(ray, boxes, |id| {
-        box_defs.grab_half_extent(id) + DESKTOP_PICK_HALF_PAD
+    ray_hit_grabbable_boxes_with_obbs(ray, boxes, |id| {
+        let obb = box_defs.grab_hit_obb(id);
+        (
+            Vec3::from_array(obb.half_extents) + Vec3::splat(DESKTOP_PICK_HALF_PAD),
+            Vec3::from_array(obb.offset),
+        )
     })
 }
 

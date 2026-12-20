@@ -28,9 +28,10 @@ mod resolve;
 mod tests;
 
 pub use asset_views::{
-    collider_asset_view, entity_box_collider_half_extents, entity_box_mesh_half_extents,
-    entity_collider_asset_view, entity_material_asset_view, entity_mesh_asset_view,
-    entity_procedural_bounds_half_extents, entity_procedural_bounds_projection,
+    collider_asset_view, entity_box_collider_half_extents, entity_box_collider_offset,
+    entity_box_mesh_half_extents, entity_collider_asset_view, entity_material_asset_view,
+    entity_mesh_asset_view, entity_procedural_bounds_half_extents,
+    entity_procedural_bounds_projection, entity_procedural_bounds_with_offset_projection,
     entity_procedural_box_half_extents, entity_rigid_body_view, material_asset_view,
     mesh_asset_view, rigid_body_view, scene_contains_blob_blake3, static_mesh_asset_uri,
     uniform_half_extent,
@@ -38,7 +39,7 @@ pub use asset_views::{
 pub use body_scope::{
     entity_collider_promote_target, entity_component_grabbable,
     entity_enclosing_body_or_object_root, entity_enclosing_object_root,
-    entity_enclosing_rigid_body, entity_grab_hit_half_extent,
+    entity_enclosing_rigid_body, entity_grab_hit_collider_view, entity_grab_hit_half_extent,
     entity_object_root_collider_half_extent, entity_object_root_collider_view,
     entity_procedural_box_promote_target,
 };

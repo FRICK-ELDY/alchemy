@@ -183,7 +183,7 @@ enum TrashedBodyKind {
         inv_mass: f64,
         gravity_scale: f32,
         linear_damping: f32,
-        is_sphere: bool,
+        collider: ColliderShape,
         component_projected: bool,
         rigid_body_driven: bool,
     },

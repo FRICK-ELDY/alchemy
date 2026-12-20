@@ -24,7 +24,7 @@ use super::super::XrFrameCore;
 use crate::context_radial::HandSide;
 use crate::scene::{BoxDefs, EntityPose, SharedState};
 use crate::spatial_lens::SpatialLensCommand;
-use crate::world_hit::{ray_hit_grabbable_boxes_with_extents, BoxHit};
+use crate::world_hit::{ray_hit_grabbable_boxes_with_obbs, BoxHit};
 
 pub(super) struct GrabStepOutput {
     pub(super) floor_model: Mat4,
@@ -42,8 +42,12 @@ pub(super) fn pick_hand_world_hit(
     let (aim_pos, aim_orient) = pose?;
     let stage_ray = pose_to_ray(aim_pos, aim_orient);
     let world_ray = ray_to_world(stage_ray, floor_model);
-    ray_hit_grabbable_boxes_with_extents(world_ray, grabbable_boxes, |id| {
-        box_defs.grab_half_extent(id)
+    ray_hit_grabbable_boxes_with_obbs(world_ray, grabbable_boxes, |id| {
+        let obb = box_defs.grab_hit_obb(id);
+        (
+            Vec3::from_array(obb.half_extents),
+            Vec3::from_array(obb.offset),
+        )
     })
     .and_then(|hit| {
         // Prefer ObjectRoot Frame pose; seed from hit when Frame lacks the move target.

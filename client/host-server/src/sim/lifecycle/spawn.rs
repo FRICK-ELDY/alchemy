@@ -64,6 +64,7 @@ impl PhysicsWorld {
                 self.world.curr.colliders[h.row_id as usize] = ColliderShape {
                     shape_type,
                     extents: [half_extent, half_extent, half_extent],
+                    ..Default::default()
                 };
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,

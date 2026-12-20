@@ -94,10 +94,11 @@ fn wake_if_moving(cols: &mut Columns, target: usize, mover: usize) {
 fn aabb_at(cols: &Columns, i: usize, x: Vec3, q: Quat) -> (Vec3, Vec3) {
     match cols.shape[i] {
         Shape::Sphere { r } => (x - Vec3::splat(r), x + Vec3::splat(r)),
-        Shape::Box { h } => {
+        Shape::Box { h, offset } => {
             let m = Mat3::from_quat(q);
+            let c = x + m * offset;
             let ext = m.x_axis.abs() * h.x + m.y_axis.abs() * h.y + m.z_axis.abs() * h.z;
-            (x - ext, x + ext)
+            (c - ext, c + ext)
         }
     }
 }

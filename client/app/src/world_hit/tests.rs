@@ -273,3 +273,137 @@ fn looking_down_hits_floor_box() {
         .expect("look-down should hit");
     assert_eq!(hit.entity_id, 14);
 }
+
+#[test]
+fn s883_pick_grabbable_with_offset_and_rotation_hits_shifted_header_only() {
+    use crate::scene::{BoxDefs, GrabHitObb};
+
+    let mut defs = BoxDefs::default();
+    defs.grabbable.insert(77);
+    // Thin UI header bar offset +0.40m in local +Y, half-extents (0.5, 0.04, 0.02).
+    defs.grab_hit_obbs.insert(
+        77,
+        GrabHitObb {
+            half_extents: [0.5, 0.04, 0.02],
+            offset: [0.0, 0.40, 0.0],
+        },
+    );
+
+    let pose = EntityPose {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+        ..Default::default()
+    };
+    let boxes = [(77, pose)];
+
+    // XR exact OBB pick (no Desktop pad): ray at origin y=1.0 misses; ray at y=1.40 hits.
+    let ray_origin = Ray {
+        origin: Vec3::new(0.0, 1.0, 3.0),
+        dir: Vec3::NEG_Z,
+    };
+    assert!(ray_hit_grabbable_boxes_with_obbs(ray_origin, &boxes, |id| {
+        let obb = defs.grab_hit_obb(id);
+        (
+            Vec3::from_array(obb.half_extents),
+            Vec3::from_array(obb.offset),
+        )
+    })
+    .is_none());
+
+    let ray_header = Ray {
+        origin: Vec3::new(0.0, 1.40, 3.0),
+        dir: Vec3::NEG_Z,
+    };
+    let hit = match ray_hit_grabbable_boxes_with_obbs(ray_header, &boxes, |id| {
+        let obb = defs.grab_hit_obb(id);
+        (
+            Vec3::from_array(obb.half_extents),
+            Vec3::from_array(obb.offset),
+        )
+    }) {
+        Some(h) => h,
+        None => panic!("expected hit on offset header bar"),
+    };
+    assert_eq!(hit.entity_id, 77);
+
+    // Desktop pick (with DESKTOP_PICK_HALF_PAD = 0.12): ray at y=1.0 is 0.40m away (> 0.04+0.12=0.16),
+    // so origin still misses while shifted header hits.
+    assert!(pick_grabbable_desktop(ray_origin, &boxes, &defs).is_none());
+    let desk_hit = match pick_grabbable_desktop(ray_header, &boxes, &defs) {
+        Some(h) => h,
+        None => panic!("expected desktop hit on offset header bar"),
+    };
+    assert_eq!(desk_hit.entity_id, 77);
+
+    // Rotated + scaled offset: roll -90 deg around +Z maps local +Y to world +X, scale 2x -> offset +0.80m along +X.
+    let q = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    let rot_pose = EntityPose {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+        qx: q.x,
+        qy: q.y,
+        qz: q.z,
+        qw: q.w,
+        sx: 1.0,
+        sy: 2.0,
+        sz: 1.0,
+        ..pose
+    };
+    let rot_boxes = [(77, rot_pose)];
+    let ray_rot_hit = Ray {
+        origin: Vec3::new(0.80, 1.0, 3.0),
+        dir: Vec3::NEG_Z,
+    };
+    assert!(
+        ray_hit_grabbable_boxes_with_obbs(ray_header, &rot_boxes, |id| {
+            let obb = defs.grab_hit_obb(id);
+            (
+                Vec3::from_array(obb.half_extents),
+                Vec3::from_array(obb.offset),
+            )
+        })
+        .is_none()
+    );
+    let rot_hit = match ray_hit_grabbable_boxes_with_obbs(ray_rot_hit, &rot_boxes, |id| {
+        let obb = defs.grab_hit_obb(id);
+        (
+            Vec3::from_array(obb.half_extents),
+            Vec3::from_array(obb.offset),
+        )
+    }) {
+        Some(h) => h,
+        None => panic!("expected hit on rotated+scaled offset header bar"),
+    };
+    assert_eq!(rot_hit.entity_id, 77);
+
+    // Non-finite offset / half_extents / scale must fail closed (None), never Some(NaN).
+    assert!(ray_hit_obb_with_offset(
+        ray_origin,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::ONE,
+        Vec3::splat(0.5),
+        Vec3::new(f32::NAN, 0.0, 0.0),
+    )
+    .is_none());
+    assert!(ray_hit_obb_with_offset(
+        ray_origin,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::ONE,
+        Vec3::new(f32::INFINITY, 0.5, 0.5),
+        Vec3::ZERO,
+    )
+    .is_none());
+    assert!(ray_hit_obb_with_offset(
+        ray_origin,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::ONE,
+        Vec3::new(-0.5, 0.5, 0.5),
+        Vec3::ZERO,
+    )
+    .is_none());
+}

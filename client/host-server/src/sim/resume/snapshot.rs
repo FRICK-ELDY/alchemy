@@ -67,12 +67,10 @@ impl PhysicsWorld {
                     ColliderShape {
                         shape_type: ColliderShape::SPHERE,
                         extents: [he, he, he],
+                        ..Default::default()
                     }
                 } else {
-                    ColliderShape {
-                        shape_type: ColliderShape::BOX,
-                        extents: [he, he, he],
-                    }
+                    ColliderShape::box_shape([he, he, he], [0.0, 0.0, 0.0])
                 };
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,

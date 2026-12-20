@@ -130,6 +130,11 @@ fn all_finite_positive_3(v: [f32; 3]) -> bool {
         && v[2] > 0.0
 }
 
+#[inline]
+fn all_finite_3(v: [f32; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
 /// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772 / s-812 / s-814).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MeshAssetView {
@@ -201,23 +206,29 @@ impl MeshAssetView {
     }
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770 / s-772).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770 / s-772 / s-883).
 ///
 /// Intentionally distinct from [`ColliderShape`] (`#[repr(C, align(16))]` Pod Ring 2 tape).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColliderAssetView {
-    /// Axis-aligned box collider (`BoxCollider`).
-    Box { half_extents: [f32; 3] },
+    /// Axis-aligned box collider (`BoxCollider`) with local half-extents and center offset.
+    Box {
+        half_extents: [f32; 3],
+        offset: [f32; 3],
+    },
     /// Sphere collider (`SphereCollider`).
     Sphere { radius: f32 },
 }
 
 impl ColliderAssetView {
-    /// True iff all collider extents are finite and strictly positive.
+    /// True iff all collider extents are finite and strictly positive and any local offset is finite.
     #[inline]
     pub fn is_valid(self) -> bool {
         match self {
-            Self::Box { half_extents } => all_finite_positive_3(half_extents),
+            Self::Box {
+                half_extents,
+                offset,
+            } => all_finite_positive_3(half_extents) && all_finite_3(offset),
             Self::Sphere { radius } => radius.is_finite() && radius > 0.0,
         }
     }
@@ -226,14 +237,23 @@ impl ColliderAssetView {
     #[inline]
     pub const fn bounding_half_extents(self) -> [f32; 3] {
         match self {
-            Self::Box { half_extents } => half_extents,
+            Self::Box { half_extents, .. } => half_extents,
             Self::Sphere { radius } => [radius, radius, radius],
+        }
+    }
+
+    /// Local center offset `[ox, oy, oz]` in meters (`[0, 0, 0]` for spheres).
+    #[inline]
+    pub const fn local_offset(self) -> [f32; 3] {
+        match self {
+            Self::Box { offset, .. } => offset,
+            Self::Sphere { .. } => [0.0, 0.0, 0.0],
         }
     }
 
     /// Uniform bounding half-extent (max axis) for legacy uniform host `CuboidBoxes`.
     ///
-    /// Fails closed to `0.0` when any axis is non-finite or `<= 0.0`.
+    /// Fails closed to `0.0` when any axis is non-finite or `<= 0.0` (or offset is non-finite).
     #[inline]
     pub fn uniform_half_extent(self) -> f32 {
         if !self.is_valid() {
@@ -252,7 +272,7 @@ impl ColliderAssetView {
         }
     }
 
-    /// Convert into Ring 2 [`ColliderShape`] preserving exact local extents.
+    /// Convert into Ring 2 [`ColliderShape`] preserving exact local extents and offset.
     ///
     /// Fails closed to [`ColliderShape::default`] (`NONE`) when [`Self::is_valid`] is false.
     #[inline]
@@ -261,19 +281,19 @@ impl ColliderAssetView {
             return ColliderShape::default();
         }
         match self {
-            Self::Box { half_extents } => ColliderShape {
-                shape_type: ColliderShape::BOX,
-                extents: half_extents,
-            },
-            Self::Sphere { radius } => ColliderShape {
-                shape_type: ColliderShape::SPHERE,
-                extents: [radius, 0.0, 0.0],
-            },
+            Self::Box {
+                half_extents,
+                offset,
+            } => ColliderShape::box_shape(half_extents, offset),
+            Self::Sphere { radius } => ColliderShape::sphere(radius),
         }
     }
 
-    /// Convert into Ring 2 [`ColliderShape`] using the uniform max-axis mirror
-    /// required by host `CuboidBoxes` (boxes collapse to uniform cube; spheres preserve `SPHERE`).
+    /// Convert into Ring 2 [`ColliderShape`] using the uniform max-axis mirror.
+    ///
+    /// Retained for backward compatibility with callers expecting uniform cubes (e.g. legacy
+    /// tests/tools); production host projection uses [`Self::to_tape_collider_shape`] (s-883)
+    /// to preserve anisotropic `half_extents` and `offset`.
     ///
     /// Fails closed to [`ColliderShape::default`] (`NONE`) when [`Self::is_valid`] is false.
     #[inline]
@@ -282,17 +302,11 @@ impl ColliderAssetView {
             return ColliderShape::default();
         }
         match self {
-            Self::Box { .. } => {
+            Self::Box { offset, .. } => {
                 let he = self.uniform_half_extent();
-                ColliderShape {
-                    shape_type: ColliderShape::BOX,
-                    extents: [he, he, he],
-                }
+                ColliderShape::box_shape([he, he, he], offset)
             }
-            Self::Sphere { radius } => ColliderShape {
-                shape_type: ColliderShape::SPHERE,
-                extents: [radius, 0.0, 0.0],
-            },
+            Self::Sphere { radius } => ColliderShape::sphere(radius),
         }
     }
 }

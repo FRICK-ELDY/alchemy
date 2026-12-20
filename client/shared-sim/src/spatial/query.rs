@@ -1,6 +1,8 @@
 //! Narrow-phase raycast against colliders/LBVH and capsule character extrude.
 
-use super::aabb::Aabb;
+use glam::Vec3;
+
+use super::aabb::{sanitize_quat, sanitize_scale, Aabb};
 use super::lbvh::FlatLbvh;
 use crate::tape::{ColliderShape, EpochSheet, ReadinessMask, WorldTransformf64};
 
@@ -63,8 +65,24 @@ pub fn ray_collider(
             ray_capsule(origin, dir, a, b, r)
         }
         ColliderShape::BOX => {
-            let aabb = Aabb::from_center_half(c, shape.extents);
-            ray_aabb(origin, dir, &aabb)
+            if !c.iter().all(|v| v.is_finite())
+                || !origin.iter().all(|v| v.is_finite())
+                || !dir.iter().all(|v| v.is_finite())
+                || !shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
+                || !shape.offset.iter().all(|v| v.is_finite())
+            {
+                return None;
+            }
+            let q = sanitize_quat(xf.rotation);
+            let s = sanitize_scale(xf.scale);
+            let local_off = Vec3::from_array(shape.offset) * s;
+            let world_c = Vec3::from_array(c) + q * local_off;
+            let half = Vec3::from_array(shape.extents) * s.abs();
+            let inv_q = q.conjugate();
+            let local_origin = inv_q * (Vec3::from_array(origin) - world_c);
+            let local_dir = inv_q * Vec3::from_array(dir);
+            let aabb = Aabb::from_center_half([0.0, 0.0, 0.0], half.to_array());
+            ray_aabb(local_origin.to_array(), local_dir.to_array(), &aabb)
         }
         ColliderShape::STATIC_SDF_ATOM => {
             let aabb = Aabb::from_center_half(c, shape.extents);
@@ -256,32 +274,56 @@ pub fn extrude_capsule(sheet: &EpochSheet, capsule_row: u32, iterations: u32) ->
             let shape = &sheet.colliders[oi];
             match shape.shape_type {
                 ColliderShape::BOX => {
-                    let hx = shape.extents[0] as f64;
-                    let hy = shape.extents[1] as f64;
-                    let hz = shape.extents[2] as f64;
-                    // Expand box by capsule radius; push out of AABB.
-                    let min = [opos[0] - hx - r, opos[1] - hy - r - hh, opos[2] - hz - r];
-                    let max = [opos[0] + hx + r, opos[1] + hy + r + hh, opos[2] + hz + r];
-                    if pos[0] >= min[0]
-                        && pos[0] <= max[0]
-                        && pos[1] >= min[1]
-                        && pos[1] <= max[1]
-                        && pos[2] >= min[2]
-                        && pos[2] <= max[2]
+                    if !opos.iter().all(|v| v.is_finite())
+                        || !shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
+                        || !shape.offset.iter().all(|v| v.is_finite())
                     {
-                        let dx = (pos[0] - opos[0]).abs();
-                        let dy = (pos[1] - opos[1]).abs();
-                        let dz = (pos[2] - opos[2]).abs();
-                        let px = (hx + r) - dx;
-                        let py = (hy + r + hh) - dy;
-                        let pz = (hz + r) - dz;
-                        if px <= py && px <= pz {
-                            pos[0] += if pos[0] >= opos[0] { px } else { -px };
+                        continue;
+                    }
+                    let oxf = &sheet.world_transforms[oi];
+                    let q = sanitize_quat(oxf.rotation);
+                    let s = sanitize_scale(oxf.scale);
+                    let world_off = q * (Vec3::from_array(shape.offset) * s);
+                    let ocenter = [
+                        opos[0] + f64::from(world_off.x),
+                        opos[1] + f64::from(world_off.y),
+                        opos[2] + f64::from(world_off.z),
+                    ];
+                    let hx = (shape.extents[0] * s.x.abs()) as f64;
+                    let hy = (shape.extents[1] * s.y.abs()) as f64;
+                    let hz = (shape.extents[2] * s.z.abs()) as f64;
+                    // Transform capsule center into the box's rotated local frame so rotated
+                    // anisotropic OBBs extrude along the true OBB face normals.
+                    let rel = Vec3::new(
+                        (pos[0] - ocenter[0]) as f32,
+                        (pos[1] - ocenter[1]) as f32,
+                        (pos[2] - ocenter[2]) as f32,
+                    );
+                    let inv_q = q.conjugate();
+                    let local_rel = inv_q * rel;
+                    // Project world-Y capsule half-height onto each local OBB axis.
+                    let local_up = inv_q * Vec3::Y;
+                    let ex = hx + r + hh * f64::from(local_up.x.abs());
+                    let ey = hy + r + hh * f64::from(local_up.y.abs());
+                    let ez = hz + r + hh * f64::from(local_up.z.abs());
+                    let lx = f64::from(local_rel.x);
+                    let ly = f64::from(local_rel.y);
+                    let lz = f64::from(local_rel.z);
+                    if lx.abs() <= ex && ly.abs() <= ey && lz.abs() <= ez {
+                        let px = ex - lx.abs();
+                        let py = ey - ly.abs();
+                        let pz = ez - lz.abs();
+                        let local_push = if px <= py && px <= pz {
+                            Vec3::new(if lx >= 0.0 { px as f32 } else { -(px as f32) }, 0.0, 0.0)
                         } else if py <= px && py <= pz {
-                            pos[1] += if pos[1] >= opos[1] { py } else { -py };
+                            Vec3::new(0.0, if ly >= 0.0 { py as f32 } else { -(py as f32) }, 0.0)
                         } else {
-                            pos[2] += if pos[2] >= opos[2] { pz } else { -pz };
-                        }
+                            Vec3::new(0.0, 0.0, if lz >= 0.0 { pz as f32 } else { -(pz as f32) })
+                        };
+                        let world_push = q * local_push;
+                        pos[0] += f64::from(world_push.x);
+                        pos[1] += f64::from(world_push.y);
+                        pos[2] += f64::from(world_push.z);
                     }
                 }
                 ColliderShape::SPHERE => {

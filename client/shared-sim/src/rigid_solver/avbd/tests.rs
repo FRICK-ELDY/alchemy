@@ -27,10 +27,7 @@ fn ball(pos: [f64; 3], r: f32, inv_mass: f64) -> Body {
     Body {
         pos,
         rot: [0.0, 0.0, 0.0, 1.0],
-        shape: ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [r, 0.0, 0.0],
-        },
+        shape: ColliderShape::sphere(r),
         inv_mass,
         dynamic: inv_mass > 0.0,
         delta: [0.0; 3],
@@ -41,10 +38,7 @@ fn cube(pos: [f64; 3], h: f32, inv_mass: f64) -> Body {
     Body {
         pos,
         rot: [0.0, 0.0, 0.0, 1.0],
-        shape: ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [h, h, h],
-        },
+        shape: ColliderShape::box_shape([h, h, h], [0.0, 0.0, 0.0]),
         inv_mass,
         dynamic: inv_mass > 0.0,
         delta: [0.0; 3],
@@ -966,5 +960,49 @@ fn tangent_warm_start_reprojection_preserves_world_force() {
     assert!(
         (naive - back).length() > 0.1,
         "test must exercise a basis switch: naive reuse should differ (naive={naive:?}, back={back:?})"
+    );
+}
+
+#[test]
+fn s883_offset_box_collider_rests_at_shifted_ground_height() {
+    // Box with half_extents [0.5, 0.5, 0.5] and local offset [0.0, -0.5, 0.0]:
+    // bottom face is at `body.y - 1.0`, so resting on ground y = 0 settles at `body.y ~= 1.0`.
+    let body = Body {
+        pos: [0.0, 1.6, 0.0],
+        rot: [0.0, 0.0, 0.0, 1.0],
+        shape: ColliderShape::box_shape([0.5, 0.5, 0.5], [0.0, -0.5, 0.0]),
+        inv_mass: 1.0,
+        dynamic: true,
+        delta: [0.0; 3],
+    };
+    let mut ws = world(&[body]);
+    for _ in 0..180 {
+        tick(&mut ws);
+    }
+    let y = ws.sheet.world_transforms[0].position[1];
+    assert!(
+        (y - 1.0).abs() < 0.03,
+        "offset BoxCollider must settle at y ~= 1.0 (not 0.5), got y={y}"
+    );
+
+    // Rotated 180 deg around +X flips local offset (0, -0.5, 0) to world (0, +0.5, 0):
+    // bottom face is now at `body.y + 0.5 - 0.5 = body.y`, so body rests at `body.y ~= 0.0`.
+    let q_flip = Quat::from_rotation_x(std::f32::consts::PI);
+    let flipped = Body {
+        pos: [0.0, 0.6, 0.0],
+        rot: [q_flip.x, q_flip.y, q_flip.z, q_flip.w],
+        shape: ColliderShape::box_shape([0.5, 0.5, 0.5], [0.0, -0.5, 0.0]),
+        inv_mass: 1.0,
+        dynamic: true,
+        delta: [0.0; 3],
+    };
+    let mut ws_flip = world(&[flipped]);
+    for _ in 0..180 {
+        tick(&mut ws_flip);
+    }
+    let y_flip = ws_flip.sheet.world_transforms[0].position[1];
+    assert!(
+        y_flip.abs() < 0.03,
+        "180-deg rotated offset BoxCollider must settle at y ~= 0.0, got y={y_flip}"
     );
 }

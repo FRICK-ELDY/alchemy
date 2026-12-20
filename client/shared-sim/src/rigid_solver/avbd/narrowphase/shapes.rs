@@ -17,10 +17,10 @@ pub(super) struct BoxPose {
 
 pub(super) fn box_pose(cols: &Columns, i: usize) -> Option<BoxPose> {
     match cols.shape[i] {
-        Shape::Box { h } => {
+        Shape::Box { h, offset } => {
             let m = Mat3::from_quat(cols.q[i]);
             Some(BoxPose {
-                c: cols.x[i],
+                c: cols.x[i] + m * offset,
                 axes: [m.x_axis, m.y_axis, m.z_axis],
                 h,
             })

@@ -3,17 +3,11 @@ use crate::sim_pages::arena::MvccPageArena;
 use crate::sim_pages::page::HISTORY_TICKS;
 
 fn box_shape(half: f32) -> ColliderShape {
-    ColliderShape {
-        shape_type: ColliderShape::BOX,
-        extents: [half, half, half],
-    }
+    ColliderShape::box_shape([half, half, half], [0.0, 0.0, 0.0])
 }
 
 fn sphere_shape(r: f32) -> ColliderShape {
-    ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [r, 0.0, 0.0],
-    }
+    ColliderShape::sphere(r)
 }
 
 #[test]

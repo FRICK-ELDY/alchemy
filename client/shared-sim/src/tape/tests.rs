@@ -13,7 +13,7 @@ fn readiness_tombstone_fails_ready() {
 fn pod_layout_asserts() {
     assert_eq!(size_of::<NodeHandle>(), 8);
     assert_eq!(size_of::<ReadinessMask>(), 8);
-    assert_eq!(size_of::<ColliderShape>(), 16);
+    assert_eq!(size_of::<ColliderShape>(), 32);
     assert_eq!(align_of::<ColliderShape>(), 16);
     assert_eq!(size_of::<XpbdConstraintRow>(), 64);
     assert_eq!(align_of::<XpbdConstraintRow>(), 32);

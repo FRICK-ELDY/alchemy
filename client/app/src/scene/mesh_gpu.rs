@@ -178,8 +178,9 @@ pub(super) struct GpuWorldMesh {
 /// Manifest / primitive nodes without enabled `Material` or `Renderer` roles may still
 /// project node `HALF_EXTENT` (draw gate is narrower than Grab FLAGS gate; s-737
 /// only removes Material-only draw).
-/// Grab: ObjectRoot-subtree (or Phase1 same-entity) `Grab` + valid `Collider` roles; hit Size
-/// from `ColliderAssetView` via [`alchemy_shared_sim::entity_grab_hit_half_extent`] (kept out
+/// Grab: ObjectRoot-subtree (or Phase1 same-entity) `Grab` + valid `Collider` roles; hit OBB
+/// (`half_extents` + `offset`, s-883) from `ColliderAssetView` via
+/// [`alchemy_shared_sim::entity_grab_hit_collider_view`] (kept out
 /// of draw map so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` is suppressed
 /// whenever [`alchemy_shared_sim::entity_has_component_authoring_role`] is true
 /// (component authoring path; FLAGS are not Grab SSoT there).
@@ -196,6 +197,7 @@ pub(crate) fn project_render_defs_from_scene_store(
         box_defs
             .grab_half_extents
             .retain(|&eid, _| store.is_live(eid));
+        box_defs.grab_hit_obbs.retain(|&eid, _| store.is_live(eid));
         box_defs.grabbable.retain(|&eid| store.is_live(eid));
         box_defs.static_meshes.retain(|&eid, _| store.is_live(eid));
         scene_meshes.retain(|(eid, _)| store.is_live(*eid));
@@ -212,6 +214,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.half_extents.remove(&eid);
             box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
+            box_defs.grab_hit_obbs.remove(&eid);
             box_defs.grabbable.remove(&eid);
             box_defs.static_meshes.remove(&eid);
             scene_meshes.retain(|(id, _)| *id != eid);
@@ -221,6 +224,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.half_extents.remove(&eid);
             box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
+            box_defs.grab_hit_obbs.remove(&eid);
             box_defs.grabbable.remove(&eid);
             box_defs.static_meshes.remove(&eid);
             if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
@@ -295,10 +299,20 @@ pub(crate) fn project_render_defs_from_scene_store(
         } else {
             box_defs.grabbable.remove(&eid);
         }
-        if let Some(he) = alchemy_shared_sim::entity_grab_hit_half_extent(store, eid) {
-            box_defs.grab_half_extents.insert(eid, he);
+        if let Some(collider) = alchemy_shared_sim::entity_grab_hit_collider_view(store, eid) {
+            box_defs
+                .grab_half_extents
+                .insert(eid, collider.uniform_half_extent());
+            box_defs.grab_hit_obbs.insert(
+                eid,
+                super::pose_uniforms::GrabHitObb {
+                    half_extents: collider.bounding_half_extents(),
+                    offset: collider.local_offset(),
+                },
+            );
         } else {
             box_defs.grab_half_extents.remove(&eid);
+            box_defs.grab_hit_obbs.remove(&eid);
         }
     }
 
