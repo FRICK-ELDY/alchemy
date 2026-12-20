@@ -1,7 +1,7 @@
 ---
 id: s-834
 slug: refactor-shared-sim-scene-store-500
-status: planned
+status: done
 area: [shared-sim]
 depends_on: [s-830]
 ---
