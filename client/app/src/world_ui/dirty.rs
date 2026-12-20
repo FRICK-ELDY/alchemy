@@ -1,0 +1,303 @@
+//! Per-canvas Layout vs Visual dirty signature hashing (FNV-1a 64-bit, zero allocation).
+//!
+//! Guarantees:
+//! - Separates layout-affecting fields (`RectTransform`, `VerticalLayout`/`HorizontalLayout`,
+//!   `LayoutElement`, `Mask`, tree structure, canvas resolution) from visual-only fields
+//!   (`Image` colors/borders, `Text` content/color/size/align, `Button` pulse/colors, canvas bg).
+//! - Traverses the exact same ascending `EntityId` DFS order, root accounting, and ceilings
+//!   ([`MAX_NODES_PER_CANVAS`], [`MAX_UI_TREE_DEPTH`]) as `layout::solver`, reusing
+//!   [`LayoutScratch`] (`visited` + `child_pool`) for zero per-frame heap allocation.
+//!
+//! Non-guarantees:
+//! - Cryptographic collision resistance (intended solely for intra-session dirty gating).
+
+use alchemy_protocol::edit_field_id;
+use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
+
+use super::layout::{
+    first_enabled_component, is_node_active, LayoutScratch, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
+};
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[derive(Clone, Copy)]
+struct Fnv64(u64);
+
+impl Fnv64 {
+    #[inline]
+    fn new() -> Self {
+        Self(FNV_OFFSET)
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(FNV_PRIME);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn write_opt_cid(&mut self, cid: Option<ComponentId>) {
+        match cid {
+            Some(id) => {
+                self.write_u32(1);
+                self.write_u64(id);
+            }
+            None => self.write_u32(0),
+        }
+    }
+
+    #[inline]
+    fn write_prop(&mut self, prop: Option<&PropValue>) {
+        match prop {
+            None => self.write_u32(0),
+            Some(PropValue::Bool(b)) => {
+                self.write_u32(1);
+                self.write_u32(u32::from(*b));
+            }
+            Some(PropValue::U32(v)) => {
+                self.write_u32(2);
+                self.write_u32(*v);
+            }
+            Some(PropValue::F32(v)) => {
+                self.write_u32(3);
+                self.write_u32(v.to_bits());
+            }
+            Some(PropValue::F32x3(v)) => {
+                self.write_u32(4);
+                for x in v {
+                    self.write_u32(x.to_bits());
+                }
+            }
+            Some(PropValue::F32x4(v)) => {
+                self.write_u32(5);
+                for x in v {
+                    self.write_u32(x.to_bits());
+                }
+            }
+            Some(PropValue::Bytes(b)) => {
+                self.write_u32(6);
+                self.write_u64(b.len() as u64);
+                self.write_bytes(b);
+            }
+            Some(PropValue::ComponentRef(id)) => {
+                self.write_u32(7);
+                self.write_u64(*id);
+            }
+            Some(PropValue::Blake3(hash)) => {
+                self.write_u32(8);
+                self.write_bytes(hash);
+            }
+            Some(PropValue::EntityRef(eid)) => {
+                self.write_u32(9);
+                self.write_u32(*eid);
+            }
+        }
+    }
+}
+
+/// Separate Layout and Visual signatures for one `Canvas` subtree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CanvasSignatures {
+    pub layout_sig: u64,
+    pub visual_sig: u64,
+}
+
+/// Compute `(layout_sig, visual_sig)` for `canvas_entity` using reusable `scratch`.
+pub(crate) fn compute_canvas_signatures(
+    store: &SceneStore,
+    canvas_entity: EntityId,
+    canvas_cid: ComponentId,
+    res_x: f32,
+    res_y: f32,
+    scratch: &mut LayoutScratch,
+) -> CanvasSignatures {
+    scratch.clear_for_canvas();
+
+    let mut lhash = Fnv64::new();
+    let mut vhash = Fnv64::new();
+
+    // Canvas root properties.
+    lhash.write_u32(canvas_entity);
+    lhash.write_u64(canvas_cid);
+    lhash.write_u32(res_x.to_bits());
+    lhash.write_u32(res_y.to_bits());
+
+    vhash.write_u32(canvas_entity);
+    vhash.write_u64(canvas_cid);
+    vhash.write_prop(store.component_property(canvas_cid, edit_field_id::UI_CANVAS_BG_COLOR));
+    vhash.write_prop(store.component_property(canvas_cid, edit_field_id::UI_CANVAS_INTERACTABLE));
+
+    if !is_node_active(store, canvas_entity) || !scratch.mark_visited(canvas_entity) {
+        return CanvasSignatures {
+            layout_sig: lhash.0,
+            visual_sig: vhash.0,
+        };
+    }
+
+    let mut emitted_nodes = 0usize;
+    visit_signature_node(
+        store,
+        canvas_entity,
+        0,
+        true,
+        scratch,
+        &mut emitted_nodes,
+        &mut lhash,
+        &mut vhash,
+    );
+
+    CanvasSignatures {
+        layout_sig: lhash.0,
+        visual_sig: vhash.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_signature_node(
+    store: &SceneStore,
+    entity_id: EntityId,
+    depth: usize,
+    is_canvas_root: bool,
+    scratch: &mut LayoutScratch,
+    emitted_nodes: &mut usize,
+    lhash: &mut Fnv64,
+    vhash: &mut Fnv64,
+) {
+    if *emitted_nodes >= MAX_NODES_PER_CANVAS {
+        return;
+    }
+
+    let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
+    let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
+    let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
+    let rect_cid = first_enabled_component(store, entity_id, ComponentKind::RectTransform);
+    let vlayout_cid = first_enabled_component(store, entity_id, ComponentKind::VerticalLayout);
+    let hlayout_cid = first_enabled_component(store, entity_id, ComponentKind::HorizontalLayout);
+    let elem_cid = first_enabled_component(store, entity_id, ComponentKind::LayoutElement);
+    let mask_cid = first_enabled_component(store, entity_id, ComponentKind::Mask);
+
+    // Match `layout::solver::visit_node` emitted node accounting exactly.
+    if !is_canvas_root || image_cid.is_some() || text_cid.is_some() || button_cid.is_some() {
+        *emitted_nodes += 1;
+    }
+
+    // Layout signature: tree structure + layout components + presence of emitted components.
+    lhash.write_u32(entity_id);
+    lhash.write_u32(depth as u32);
+    lhash.write_opt_cid(image_cid);
+    lhash.write_opt_cid(text_cid);
+    lhash.write_opt_cid(button_cid);
+    lhash.write_opt_cid(rect_cid);
+    lhash.write_opt_cid(vlayout_cid);
+    lhash.write_opt_cid(hlayout_cid);
+    lhash.write_opt_cid(elem_cid);
+    lhash.write_opt_cid(mask_cid);
+
+    if let Some(cid) = rect_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::UI_RECT_ANCHORS));
+        lhash.write_prop(store.component_property(cid, edit_field_id::UI_RECT_OFFSETS));
+    }
+    if let Some(cid) = vlayout_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::VERTICAL_LAYOUT_SPACING));
+        lhash.write_prop(store.component_property(cid, edit_field_id::VERTICAL_LAYOUT_PADDING));
+        lhash.write_prop(store.component_property(cid, edit_field_id::VERTICAL_LAYOUT_ALIGN));
+    }
+    if let Some(cid) = hlayout_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::HORIZONTAL_LAYOUT_SPACING));
+        lhash.write_prop(store.component_property(cid, edit_field_id::HORIZONTAL_LAYOUT_PADDING));
+        lhash.write_prop(store.component_property(cid, edit_field_id::HORIZONTAL_LAYOUT_ALIGN));
+    }
+    if let Some(cid) = elem_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_MIN_WIDTH));
+        lhash.write_prop(store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_MIN_HEIGHT));
+        lhash.write_prop(
+            store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_PREFERRED_WIDTH),
+        );
+        lhash.write_prop(
+            store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_PREFERRED_HEIGHT),
+        );
+        lhash.write_prop(
+            store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_WIDTH),
+        );
+        lhash.write_prop(
+            store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_HEIGHT),
+        );
+        lhash
+            .write_prop(store.component_property(cid, edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT));
+    }
+    if let Some(cid) = mask_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::MASK_SHOW_MASK_GRAPHIC));
+    }
+
+    // Visual signature: image, text, button visual/state fields.
+    vhash.write_u32(entity_id);
+    if let Some(cid) = image_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_BORDER_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_CORNER_RADIUS));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_BORDER_WIDTH));
+    }
+    if let Some(cid) = text_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_TEXT_CONTENT));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_TEXT_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_TEXT_SIZE));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_TEXT_ALIGN));
+    }
+    if let Some(cid) = button_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_PULSE));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_HOVER_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_PRESS_COLOR));
+    }
+
+    if depth >= MAX_UI_TREE_DEPTH || *emitted_nodes >= MAX_NODES_PER_CANVAS {
+        return;
+    }
+
+    // Traverse direct active children in deterministic ascending EntityId order matching solver.
+    let child_base = scratch.child_pool.len();
+    for &child_id in store.children_of(Some(entity_id)) {
+        if !scratch.is_visited(child_id)
+            && is_node_active(store, child_id)
+            && first_enabled_component(store, child_id, ComponentKind::Canvas).is_none()
+        {
+            scratch.child_pool.push(child_id);
+        }
+    }
+    let child_end = scratch.child_pool.len();
+    lhash.write_u32((child_end - child_base) as u32);
+
+    for idx in child_base..child_end {
+        if *emitted_nodes >= MAX_NODES_PER_CANVAS {
+            break;
+        }
+        let child_id = scratch.child_pool[idx];
+        if !scratch.mark_visited(child_id) {
+            continue;
+        }
+        visit_signature_node(
+            store,
+            child_id,
+            depth + 1,
+            false,
+            scratch,
+            emitted_nodes,
+            lhash,
+            vhash,
+        );
+    }
+
+    scratch.child_pool.truncate(child_base);
+}

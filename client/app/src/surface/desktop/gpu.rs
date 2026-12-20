@@ -142,7 +142,7 @@ impl DesktopGpu {
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
         lens_prims: &[crate::spatial_lens::GpuUiPrim],
         dash_pack: &mut DashPanelPack,
-        world_ui: &mut crate::world_ui::WorldUiCache,
+        world_ui: &mut crate::world_ui::UixEngine,
         world_ui_hover: crate::world_ui::WorldUiHoverState,
         context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
@@ -306,10 +306,10 @@ impl DesktopGpu {
         }
 
         // Official default nameplates (x0152 Phase 2): world-space boards, Dash-independent.
+        // Face boards toward the render camera (TPS offset when s-700 ThirdPerson).
+        let eye_pos = desktop_camera_position(eye.position(), look, desktop_pov);
         {
             let anchors = shared.remote_nameplate_anchors();
-            // Face boards toward the render camera (TPS offset when s-700 ThirdPerson).
-            let eye_pos = desktop_camera_position(eye.position(), look, desktop_pov);
             let _ = self.nameplate_cache.pack_from_shared(
                 shared,
                 dash_pack,
@@ -321,17 +321,16 @@ impl DesktopGpu {
             );
         }
 
-        // World-space component-driven UIX (`Canvas` / `Button` / `Text`).
+        // World-space component-driven UIX (`Canvas` / `LayoutElement` / `Mask` / `Button` / `Text`).
         {
-            if world_ui.needs_rebake(&frame_pair.scene, world_ui_hover, boards_tier2_begun)
-                && !boards_tier2_begun
-            {
+            if !boards_tier2_begun && world_ui.needs_tier2_rebake(&frame_pair.scene) {
                 dash_pack.begin_boards_tier2_frame();
                 boards_tier2_begun = true;
             }
             world_ui.sync(
                 &frame_pair.scene,
-                frame_pair.display.as_deref(),
+                crate::world_ui::UixPoseSource::DisplayFrame(frame_pair.display.as_deref()),
+                Some(eye_pos),
                 world_ui_hover,
                 boards_tier2_begun,
                 Some((

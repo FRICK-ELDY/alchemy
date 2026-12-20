@@ -18,7 +18,7 @@ use crate::spatial_lens::inspector_edit::publish_set_component_field;
 use crate::spatial_lens::ray_dash_canvas_uv;
 use crate::world_hit::Ray;
 
-use super::bake::BakedWorldCanvas;
+use super::bake::BakedCanvas;
 
 /// Result of hitting a world-space `Button` with a 3D laser / pointer ray.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,7 +32,7 @@ pub struct WorldUiButtonHit {
 }
 
 /// Find the nearest interactable `Button` hit by `ray` across `canvases`.
-pub fn pick_world_ui_button(ray: Ray, canvases: &[BakedWorldCanvas]) -> Option<WorldUiButtonHit> {
+pub fn pick_world_ui_button(ray: Ray, canvases: &[BakedCanvas]) -> Option<WorldUiButtonHit> {
     let mut best: Option<WorldUiButtonHit> = None;
 
     for canvas in canvases {
