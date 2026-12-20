@@ -187,7 +187,7 @@ impl PhysicsWorld {
                 continue;
             };
             let he = scope_collider.uniform_half_extent();
-            let tape_collider = scope_collider.to_uniform_tape_collider_shape();
+            let tape_collider = scope_collider.to_tape_collider_shape();
             let can_grab = alchemy_shared_sim::entity_component_grabbable(store, promote_eid);
             let rigid_body = alchemy_shared_sim::entity_rigid_body_view(store, promote_eid);
 
@@ -225,8 +225,12 @@ impl PhysicsWorld {
                 self.boxes.grabbable[idx] = can_grab;
                 if let Some(&handle) = self.entity_rows.get(&promote_eid) {
                     let row = handle.row_id as usize;
-                    if row < self.world.curr.len() {
+                    if row < self.world.curr.len()
+                        && self.world.curr.colliders[row] != tape_collider
+                    {
                         self.world.curr.colliders[row] = tape_collider;
+                        self.world.curr.readiness[row] =
+                            self.world.curr.readiness[row].without_bits(ReadinessMask::SLEEPING);
                     }
                 }
                 let _ = self.apply_row_rigid_body_dynamics(promote_eid, rigid_body);

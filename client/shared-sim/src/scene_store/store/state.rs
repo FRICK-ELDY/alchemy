@@ -231,16 +231,17 @@ impl SceneStore {
         }
     }
 
-    /// Enqueue [`SimPatch::SetProceduralBounds`] from enabled `Collider` / `Mesh` roles (s-715 / s-770).
+    /// Enqueue [`SimPatch::SetProceduralBounds`] from enabled `Collider` / `Mesh` roles (s-715 / s-770 / s-883).
     ///
     /// When no enabled `Collider` or `Mesh` role provides bounds, clears Arena bounds columns to zero.
     pub(super) fn enqueue_procedural_bounds_projection(&mut self, owner: EntityId) {
-        let (half_extents, corner_radius) =
-            super::super::projection::entity_procedural_bounds_projection(self, owner)
-                .unwrap_or(([0.0, 0.0, 0.0], 0.0));
+        let (half_extents, offset, corner_radius) =
+            super::super::projection::entity_procedural_bounds_with_offset_projection(self, owner)
+                .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0));
         self.patches.push(SimPatch::SetProceduralBounds {
             slot: owner,
             half_extents,
+            offset,
             corner_radius,
         });
     }

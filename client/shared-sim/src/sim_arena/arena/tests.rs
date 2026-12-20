@@ -386,6 +386,7 @@ fn reallocate_resets_stale_durable_defaults() {
         SimPatch::SetProceduralBounds {
             slot: 0,
             half_extents: [1.0, 1.0, 1.0],
+            offset: [0.25, -0.5, 0.75],
             corner_radius: 0.2,
         },
     ]);
@@ -403,6 +404,7 @@ fn reallocate_resets_stale_durable_defaults() {
     assert_eq!(arena.attached_bits(0), 0);
     assert_eq!(arena.scale(0), [1.0, 1.0, 1.0]);
     assert_eq!(arena.procedural_bounds(0), ([0.0, 0.0, 0.0], 0.0));
+    assert_eq!(arena.procedural_bounds_offset(0), [0.0, 0.0, 0.0]);
     assert_eq!(arena.work().pos(0), [0.0, 0.0, 0.0]);
     assert!(arena.work().is_teleport(0));
     assert_eq!(arena.work_epoch(), work_before);
@@ -559,17 +561,20 @@ fn patch_bits_and_box_and_free_slot() {
         SimPatch::SetProceduralBounds {
             slot: 0,
             half_extents: [0.5, 0.25, 0.125],
+            offset: [0.1, 0.2, -0.3],
             corner_radius: 0.05,
         },
     ]);
     assert_eq!(arena.attached_bits(0), 0b0011);
     assert_eq!(arena.enabled_bits(0), 0b0100);
     assert_eq!(arena.procedural_bounds(0), ([0.5, 0.25, 0.125], 0.05));
+    assert_eq!(arena.procedural_bounds_offset(0), [0.1, 0.2, -0.3]);
 
     arena.apply_patches(&[SimPatch::FreeSlot { slot: 0 }]);
     assert_eq!(arena.parent(0), None);
     assert_eq!(arena.attached_bits(0), 0);
     assert_eq!(arena.enabled_bits(0), 0);
+    assert_eq!(arena.procedural_bounds_offset(0), [0.0, 0.0, 0.0]);
     assert_eq!(arena.work().pos(0), [0.0, 0.0, 0.0]);
     assert!(!arena.work().is_teleport(0));
 }

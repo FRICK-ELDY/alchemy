@@ -66,6 +66,9 @@ pub struct SimArena {
     pub(super) bounds_half_x: Vec<f32>,
     pub(super) bounds_half_y: Vec<f32>,
     pub(super) bounds_half_z: Vec<f32>,
+    pub(super) bounds_offset_x: Vec<f32>,
+    pub(super) bounds_offset_y: Vec<f32>,
+    pub(super) bounds_offset_z: Vec<f32>,
     pub(super) bounds_corner_radius: Vec<f32>,
 }
 
@@ -99,6 +102,9 @@ impl SimArena {
             bounds_half_x: vec![0.0; slot_count],
             bounds_half_y: vec![0.0; slot_count],
             bounds_half_z: vec![0.0; slot_count],
+            bounds_offset_x: vec![0.0; slot_count],
+            bounds_offset_y: vec![0.0; slot_count],
+            bounds_offset_z: vec![0.0; slot_count],
             bounds_corner_radius: vec![0.0; slot_count],
         }
     }
@@ -124,6 +130,9 @@ impl SimArena {
         self.bounds_half_x.resize(slot_count, 0.0);
         self.bounds_half_y.resize(slot_count, 0.0);
         self.bounds_half_z.resize(slot_count, 0.0);
+        self.bounds_offset_x.resize(slot_count, 0.0);
+        self.bounds_offset_y.resize(slot_count, 0.0);
+        self.bounds_offset_z.resize(slot_count, 0.0);
         self.bounds_corner_radius.resize(slot_count, 0.0);
         self.this_tick_dirty.retain(|&s| (s as usize) < slot_count);
         self.prev_dirty_slots.retain(|&s| (s as usize) < slot_count);
@@ -372,6 +381,23 @@ impl SimArena {
         }
     }
 
+    /// Durable role-projected procedural bounds local center offset `[ox, oy, oz]` (s-883).
+    ///
+    /// Work-update-side only (see [`Self::parent`]).
+    #[inline]
+    pub fn procedural_bounds_offset(&self, slot: LocalSlotId) -> [f32; 3] {
+        let i = slot as usize;
+        if i >= self.bounds_offset_x.len() {
+            [0.0, 0.0, 0.0]
+        } else {
+            [
+                self.bounds_offset_x[i],
+                self.bounds_offset_y[i],
+                self.bounds_offset_z[i],
+            ]
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn durable_columns_aligned(&self) -> bool {
         let n = self.slot_count();
@@ -385,6 +411,9 @@ impl SimArena {
             && self.bounds_half_x.len() == n
             && self.bounds_half_y.len() == n
             && self.bounds_half_z.len() == n
+            && self.bounds_offset_x.len() == n
+            && self.bounds_offset_y.len() == n
+            && self.bounds_offset_z.len() == n
             && self.bounds_corner_radius.len() == n
             && self.this_tick_marked.len() == n
             && self.carry_seen.len() == n

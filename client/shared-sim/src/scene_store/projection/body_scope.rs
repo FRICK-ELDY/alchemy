@@ -182,8 +182,18 @@ pub fn entity_procedural_box_promote_target(
 /// or `ObjectRoot` fallback scope (or on `owner` for Phase1). Independent of `Renderer` draw
 /// projection so a body / `ObjectRoot` can carry hit size without a local `Renderer`.
 pub fn entity_grab_hit_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    entity_grab_hit_collider_view(store, owner).map(ColliderAssetView::uniform_half_extent)
+}
+
+/// Full [`ColliderAssetView`] (anisotropic `half_extents` + local `offset` for `BoxCollider`,
+/// or `radius` for `SphereCollider`) for Grab / client OBB ray-pick when `owner` is the Grab
+/// move target (s-883).
+pub fn entity_grab_hit_collider_view(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<ColliderAssetView> {
     if !entity_component_grabbable(store, owner) {
         return None;
     }
-    entity_object_root_collider_half_extent(store, owner)
+    entity_object_root_collider_view(store, owner)
 }

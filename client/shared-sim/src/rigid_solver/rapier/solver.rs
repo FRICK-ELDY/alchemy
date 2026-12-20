@@ -26,6 +26,7 @@ pub(super) struct TrackedRow {
     pub is_dynamic: bool,
     pub shape_type: u32,
     pub extents: [f32; 3],
+    pub offset: [f32; 3],
     pub inv_mass: f64,
     pub gravity_scale: f32,
     pub last_written_pos: [f64; 3],

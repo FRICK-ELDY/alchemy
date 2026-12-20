@@ -243,19 +243,14 @@ fn contact_keeps_sphere_above_floor_estimate() {
         let mut xf = WorldTransformf64::identity_at([0.0, -1.0, 0.0]);
         xf.inv_mass = 0.0;
         world.curr.set_transform(h.row_id, xf).unwrap();
-        world.curr.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [5.0, 1.0, 5.0],
-        };
+        world.curr.colliders[h.row_id as usize] =
+            ColliderShape::box_shape([5.0, 1.0, 5.0], [0.0, 0.0, 0.0]);
         world.curr.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER | ReadinessMask::TRANSFORM,
         );
         h.row_id
     };
-    world.curr.colliders[ball as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [0.5, 0.0, 0.0],
-    };
+    world.curr.colliders[ball as usize] = ColliderShape::sphere(0.5);
     world.curr.readiness[ball as usize] =
         world.curr.readiness[ball as usize].with_bits(ReadinessMask::COLLIDER);
     sync_prev_capacity(&mut world);
@@ -313,10 +308,7 @@ fn step_rebuilds_once_then_refits_remaining_substeps() {
     let a = dynamic_at(&mut world.curr, [-0.1, 0.0, 0.0]);
     let b = dynamic_at(&mut world.curr, [0.1, 0.0, 0.0]);
     for row in [a, b] {
-        world.curr.colliders[row as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        };
+        world.curr.colliders[row as usize] = ColliderShape::sphere(0.5);
         world.curr.readiness[row as usize] =
             world.curr.readiness[row as usize].with_bits(ReadinessMask::COLLIDER);
     }
@@ -350,14 +342,8 @@ fn contact_never_attracts_via_lbvh_step() {
     let a = dynamic_at(&mut world.curr, [-0.1, 0.0, 0.0]);
     let b = dynamic_at(&mut world.curr, [0.1, 0.0, 0.0]);
     let radius = 0.5_f32;
-    world.curr.colliders[a as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [radius, 0.0, 0.0],
-    };
-    world.curr.colliders[b as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [radius, 0.0, 0.0],
-    };
+    world.curr.colliders[a as usize] = ColliderShape::sphere(radius);
+    world.curr.colliders[b as usize] = ColliderShape::sphere(radius);
     world.curr.readiness[a as usize] =
         world.curr.readiness[a as usize].with_bits(ReadinessMask::COLLIDER);
     world.curr.readiness[b as usize] =
@@ -431,10 +417,7 @@ fn sensor_sphere_emits_no_contact_with_dynamic() {
         let mut xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
         xf.inv_mass = 0.0;
         sheet.set_transform(h.row_id, xf).unwrap();
-        sheet.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        };
+        sheet.colliders[h.row_id as usize] = ColliderShape::sphere(0.5);
         sheet.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
         );
@@ -445,10 +428,7 @@ fn sensor_sphere_emits_no_contact_with_dynamic() {
         let mut xf = WorldTransformf64::identity_at([0.2, 0.0, 0.0]);
         xf.inv_mass = 1.0;
         sheet.set_transform(h.row_id, xf).unwrap();
-        sheet.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        };
+        sheet.colliders[h.row_id as usize] = ColliderShape::sphere(0.5);
         sheet.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED
                 | ReadinessMask::TRANSFORM
@@ -478,10 +458,8 @@ fn static_box_emits_contact_with_dynamic() {
         let mut xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
         xf.inv_mass = 0.0;
         sheet.set_transform(h.row_id, xf).unwrap();
-        sheet.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [0.5, 0.5, 0.5],
-        };
+        sheet.colliders[h.row_id as usize] =
+            ColliderShape::box_shape([0.5, 0.5, 0.5], [0.0, 0.0, 0.0]);
         sheet.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
         );
@@ -492,10 +470,7 @@ fn static_box_emits_contact_with_dynamic() {
         let mut xf = WorldTransformf64::identity_at([0.2, 0.0, 0.0]);
         xf.inv_mass = 1.0;
         sheet.set_transform(h.row_id, xf).unwrap();
-        sheet.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        };
+        sheet.colliders[h.row_id as usize] = ColliderShape::sphere(0.5);
         sheet.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED
                 | ReadinessMask::TRANSFORM
@@ -601,10 +576,8 @@ fn epoch_xpbd_1k_entities_500_ticks_hot_grow_bounded() {
         let mut xf = WorldTransformf64::identity_at([0.0, -1.0, 0.0]);
         xf.inv_mass = 0.0;
         world.curr.set_transform(h.row_id, xf).unwrap();
-        world.curr.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::BOX,
-            extents: [20.0, 1.0, 20.0],
-        };
+        world.curr.colliders[h.row_id as usize] =
+            ColliderShape::box_shape([20.0, 1.0, 20.0], [0.0, 0.0, 0.0]);
         world.curr.readiness[h.row_id as usize] = ReadinessMask(
             ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
         );
@@ -615,10 +588,7 @@ fn epoch_xpbd_1k_entities_500_ticks_hot_grow_bounded() {
         let x = (i % 32) as f64 * SPACING - 2.4;
         let z = (i / 32) as f64 * SPACING - 2.4;
         let row = dynamic_at(&mut world.curr, [x, 1.5 + (i % 7) as f64 * 0.01, z]);
-        world.curr.colliders[row as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [RADIUS, 0.0, 0.0],
-        };
+        world.curr.colliders[row as usize] = ColliderShape::sphere(RADIUS);
         world.curr.readiness[row as usize] =
             world.curr.readiness[row as usize].with_bits(ReadinessMask::COLLIDER);
     }
@@ -678,10 +648,7 @@ fn epoch_step_timing_1024_4096() {
             let x = (i % 64) as f64 * 0.2 - 6.4;
             let z = (i / 64) as f64 * 0.2 - 6.4;
             let row = dynamic_at(&mut world.curr, [x, 1.0, z]);
-            world.curr.colliders[row as usize] = ColliderShape {
-                shape_type: ColliderShape::SPHERE,
-                extents: [0.2, 0.0, 0.0],
-            };
+            world.curr.colliders[row as usize] = ColliderShape::sphere(0.2);
             world.curr.readiness[row as usize] =
                 world.curr.readiness[row as usize].with_bits(ReadinessMask::COLLIDER);
         }
@@ -726,10 +693,8 @@ fn s788_grabbed_static_body_follows_target_and_stays_in_air_after_release() {
     let mut xf = WorldTransformf64::identity_at([0.0, 2.0, 0.0]);
     xf.inv_mass = 0.0;
     let _ = world.curr.set_transform(grabbed_row, xf);
-    world.curr.colliders[grabbed_row as usize] = ColliderShape {
-        shape_type: ColliderShape::BOX,
-        extents: [0.5, 0.5, 0.5],
-    };
+    world.curr.colliders[grabbed_row as usize] =
+        ColliderShape::box_shape([0.5, 0.5, 0.5], [0.0, 0.0, 0.0]);
     world.curr.readiness[grabbed_row as usize] = ReadinessMask(
         ReadinessMask::ALLOCATED
             | ReadinessMask::TRANSFORM

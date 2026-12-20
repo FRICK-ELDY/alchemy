@@ -265,6 +265,7 @@ impl PhysicsWorld {
                 SimPatch::SetProceduralBounds {
                     slot,
                     half_extents,
+                    offset,
                     corner_radius,
                 } => {
                     let Some(&h) = self.entity_rows.get(&slot) else {
@@ -273,6 +274,7 @@ impl PhysicsWorld {
                     SimPatch::SetProceduralBounds {
                         slot: h.row_id,
                         half_extents,
+                        offset,
                         corner_radius,
                     }
                 }

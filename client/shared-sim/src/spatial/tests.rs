@@ -41,14 +41,8 @@ fn lbvh_root_contains_leaves() {
     sheet
         .set_transform(b.row_id, WorldTransformf64::identity_at([1.0, 0.0, 0.0]))
         .unwrap();
-    sheet.colliders[0] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [0.5, 0.0, 0.0],
-    };
-    sheet.colliders[1] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [0.5, 0.0, 0.0],
-    };
+    sheet.colliders[0] = ColliderShape::sphere(0.5);
+    sheet.colliders[1] = ColliderShape::sphere(0.5);
     sheet.readiness[0] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     sheet.readiness[1] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
@@ -60,10 +54,7 @@ fn lbvh_root_contains_leaves() {
 #[test]
 fn ray_sphere_hit_and_miss() {
     let xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
-    let shape = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [1.0, 0.0, 0.0],
-    };
+    let shape = ColliderShape::sphere(1.0);
     assert!(ray_collider([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0], &xf, &shape).is_some());
     assert!(ray_collider([-5.0, 3.0, 0.0], [1.0, 0.0, 0.0], &xf, &shape).is_none());
 }
@@ -102,10 +93,7 @@ fn raycast_respects_collider_bit_and_occlusion() {
         .set_transform(far.row_id, WorldTransformf64::identity_at([3.0, 0.0, 0.0]))
         .unwrap();
     for i in 0..2 {
-        sheet.colliders[i] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        };
+        sheet.colliders[i] = ColliderShape::sphere(0.5);
         sheet.readiness[i] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     }
     let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
@@ -135,10 +123,7 @@ fn lbvh_overlap_pairs_find_neighbors_not_all_pairs() {
         .set_transform(c.row_id, WorldTransformf64::identity_at([50.0, 0.0, 0.0]))
         .unwrap();
     for i in 0..3 {
-        sheet.colliders[i] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.4, 0.0, 0.0],
-        };
+        sheet.colliders[i] = ColliderShape::sphere(0.4);
         sheet.readiness[i] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     }
     let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
@@ -163,11 +148,10 @@ fn capsule_extrude_out_of_box() {
     sheet.colliders[cap.row_id as usize] = ColliderShape {
         shape_type: ColliderShape::CAPSULE,
         extents: [0.3, 0.5, 0.0],
+        ..Default::default()
     };
-    sheet.colliders[wall.row_id as usize] = ColliderShape {
-        shape_type: ColliderShape::BOX,
-        extents: [1.0, 1.0, 1.0],
-    };
+    sheet.colliders[wall.row_id as usize] =
+        ColliderShape::box_shape([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
     sheet.readiness[cap.row_id as usize] =
         ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     sheet.readiness[wall.row_id as usize] =
@@ -185,10 +169,7 @@ fn sheet_with_n_spheres(n: usize, spacing: f64) -> EpochSheet {
         sheet
             .set_transform(h.row_id, WorldTransformf64::identity_at([x, 0.0, 0.0]))
             .unwrap();
-        sheet.colliders[h.row_id as usize] = ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.4, 0.0, 0.0],
-        };
+        sheet.colliders[h.row_id as usize] = ColliderShape::sphere(0.4);
         sheet.readiness[h.row_id as usize] =
             ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     }
@@ -234,10 +215,7 @@ fn lbvh_refit_rejects_topology_change() {
             WorldTransformf64::identity_at([4.0, 0.0, 0.0]),
         )
         .unwrap();
-    sheet.colliders[extra.row_id as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [0.4, 0.0, 0.0],
-    };
+    sheet.colliders[extra.row_id as usize] = ColliderShape::sphere(0.4);
     sheet.readiness[extra.row_id as usize] =
         ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     assert!(!tree.refit_from_sheet(&sheet));
@@ -288,10 +266,7 @@ fn lbvh_refit_fail_leaves_tree_unmodified() {
             WorldTransformf64::identity_at([4.0, 0.0, 0.0]),
         )
         .unwrap();
-    sheet.colliders[extra.row_id as usize] = ColliderShape {
-        shape_type: ColliderShape::SPHERE,
-        extents: [0.4, 0.0, 0.0],
-    };
+    sheet.colliders[extra.row_id as usize] = ColliderShape::sphere(0.4);
     sheet.readiness[extra.row_id as usize] =
         ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     let mut sheet_colliders = 0usize;
@@ -350,5 +325,111 @@ fn lbvh_build_timing_1024_4096() {
     assert!(
         ratio < 10.0,
         "rebuild time scaled {ratio:.1}× for 4× n (O(n²) would be ~16×)"
+    );
+}
+
+#[test]
+fn s883_box_collider_offset_and_rotation_aabb_and_raycast() {
+    let mut sheet = EpochSheet::with_capacity(1);
+    let row = sheet.alloc_row();
+    // Yaw +90 deg around +Y maps local +Z to world +X.
+    let mut xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
+    let half_angle = std::f32::consts::FRAC_PI_4;
+    xf.rotation = [0.0, half_angle.sin(), 0.0, half_angle.cos()];
+    xf.scale = [1.0, 1.0, 2.0];
+    if let Err(err) = sheet.set_transform(row.row_id, xf) {
+        panic!("set_transform failed: {err:?}");
+    }
+    // Local offset (0, 1, 1) with scale (1, 1, 2) -> (0, 1, 2), then yaw +90° -> world (2, 1, 0).
+    let shape = ColliderShape::box_shape([0.5, 0.05, 0.05], [0.0, 1.0, 1.0]);
+    sheet.colliders[row.row_id as usize] = shape;
+    sheet.readiness[row.row_id as usize] =
+        ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
+
+    let aabb = collider_world_aabb(&xf, &shape);
+    assert!(aabb.contains_point([2.0, 1.0, 0.0]), "aabb={aabb:?}");
+    assert!(!aabb.contains_point([0.0, 0.0, 0.0]), "aabb={aabb:?}");
+
+    let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
+    // Ray through rotated+scaled offset center (2, 1, 0) hits.
+    let hit = match raycast(&tree, &sheet, [2.0, 1.0, 5.0], [0.0, 0.0, -1.0], 20.0) {
+        Some(h) => h,
+        None => panic!("expected raycast hit on rotated offset BoxCollider"),
+    };
+    assert_eq!(hit.row_id, row.row_id);
+    assert!((hit.t - 4.5).abs() < 1e-3, "hit.t={}", hit.t);
+
+    // Ray through entity origin (0, 0, 0) or unrotated offset (0, 1, 2) must miss.
+    assert!(raycast(&tree, &sheet, [0.0, 0.0, 5.0], [0.0, 0.0, -1.0], 20.0).is_none());
+    assert!(raycast(&tree, &sheet, [0.0, 1.0, 5.0], [0.0, 0.0, -1.0], 20.0).is_none());
+}
+
+#[test]
+fn s883_spatial_box_collider_fail_closed_and_rotated_extrude_capsule() {
+    // 1. Fail-closed on NaN/Inf offset or non-positive extents in AABB and raycast.
+    let xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
+    for bad in [
+        ColliderShape::box_shape([0.5, 0.5, 0.5], [f32::NAN, 0.0, 0.0]),
+        ColliderShape::box_shape([0.5, 0.5, 0.5], [0.0, f32::INFINITY, 0.0]),
+        ColliderShape::box_shape([-0.5, 0.5, 0.5], [0.0, 0.0, 0.0]),
+        ColliderShape::box_shape([0.0, 0.5, 0.5], [0.0, 0.0, 0.0]),
+    ] {
+        let aabb = collider_world_aabb(&xf, &bad);
+        assert!(aabb.min.iter().all(|v| v.is_finite()));
+        assert!(aabb.max.iter().all(|v| v.is_finite()));
+        let mut s = EpochSheet::with_capacity(1);
+        let r = s.alloc_row();
+        if let Err(err) = s.set_transform(r.row_id, xf) {
+            panic!("set_transform failed: {err:?}");
+        }
+        s.colliders[r.row_id as usize] = bad;
+        s.readiness[r.row_id as usize] =
+            ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
+        let tree = FlatLbvh::build_from_sheet(&s, SceneBounds::default());
+        assert!(raycast(&tree, &s, [0.0, 0.0, 3.0], [0.0, 0.0, -1.0], 10.0).is_none());
+    }
+
+    // 2. Rotated thin anisotropic wall + offset: extrude_capsule uses true rotated OBB normals.
+    // Wall local half-extents [2.0, 1.0, 0.1] (thin along local Z) rotated +90° around +Y
+    // becomes thin along world X, centered at world (1.0, 1.0, 0.0) via local offset (0, 1, 1).
+    let mut sheet = EpochSheet::with_capacity(2);
+    let wall = sheet.alloc_row();
+    let cap = sheet.alloc_row();
+    let mut wall_xf = WorldTransformf64::identity_at([0.0, 0.0, 0.0]);
+    let half_angle = std::f32::consts::FRAC_PI_4;
+    wall_xf.rotation = [0.0, half_angle.sin(), 0.0, half_angle.cos()];
+    if let Err(err) = sheet.set_transform(wall.row_id, wall_xf) {
+        panic!("set_transform wall failed: {err:?}");
+    }
+    sheet.colliders[wall.row_id as usize] =
+        ColliderShape::box_shape([2.0, 1.0, 0.1], [0.0, 1.0, 1.0]);
+    sheet.readiness[wall.row_id as usize] =
+        ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
+
+    // Capsule overlapping the rotated wall on +X side of wall center (x=1.25, z=1.5):
+    // world X penetration is shallow, so extrusion pushes along +X out past 1.0 + 0.1 + 0.3 = 1.4.
+    let cap_xf = WorldTransformf64::identity_at([1.25, 1.0, 1.5]);
+    if let Err(err) = sheet.set_transform(cap.row_id, cap_xf) {
+        panic!("set_transform cap failed: {err:?}");
+    }
+    sheet.colliders[cap.row_id as usize] = ColliderShape {
+        shape_type: ColliderShape::CAPSULE,
+        extents: [0.3, 0.5, 0.0],
+        ..Default::default()
+    };
+    sheet.readiness[cap.row_id as usize] =
+        ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
+
+    let extruded = match extrude_capsule(&sheet, cap.row_id, 4) {
+        Some(p) => p,
+        None => panic!("expected finite extruded position"),
+    };
+    assert!(
+        extruded[0] >= 1.39,
+        "capsule must be pushed out along rotated wall +X normal, got {extruded:?}"
+    );
+    assert!(
+        (extruded[2] - 1.5).abs() < 1e-3,
+        "capsule Z should remain unchanged along wall plane, got {extruded:?}"
     );
 }

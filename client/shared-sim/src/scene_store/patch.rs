@@ -57,11 +57,12 @@ pub enum SimPatch {
         add: u64,
         remove: u64,
     },
-    /// Role-projected local AABB half-extents + optional corner radius from enabled
-    /// `ComponentRole::Collider` / `ComponentRole::Mesh` components (s-715 / s-770).
+    /// Role-projected local AABB half-extents + local center offset + optional corner radius
+    /// from enabled `ComponentRole::Collider` / `ComponentRole::Mesh` components (s-715 / s-770 / s-883).
     SetProceduralBounds {
         slot: LocalSlotId,
         half_extents: [f32; 3],
+        offset: [f32; 3],
         corner_radius: f32,
     },
 }

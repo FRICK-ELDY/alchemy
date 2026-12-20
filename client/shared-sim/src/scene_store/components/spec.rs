@@ -370,3 +370,7 @@ pub(super) fn validate_component_ref(v: &PropValue) -> bool {
 pub(super) fn validate_positive_f32x3(v: &PropValue) -> bool {
     matches!(v, PropValue::F32x3(a) if a.iter().all(|&x| x.is_finite() && x > 0.0))
 }
+
+pub(super) fn validate_finite_f32x3(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32x3(a) if a.iter().all(|x| x.is_finite()))
+}

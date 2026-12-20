@@ -18,5 +18,7 @@
 mod convert;
 mod solver;
 mod sync;
+#[cfg(test)]
+mod tests;
 
 pub use solver::RapierRigidSolver;

@@ -3345,10 +3345,7 @@ fn s772_sphere_collider_promotes_sphere_shape_supports_radius_edit_grab_detach_a
     let root_row = world.entity_row(root).expect("root row").row_id as usize;
     assert_eq!(
         world.world.curr.colliders[root_row],
-        ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [0.5, 0.0, 0.0],
-        }
+        ColliderShape::sphere(0.5)
     );
     let box_idx = world
         .boxes
@@ -3379,10 +3376,7 @@ fn s772_sphere_collider_promotes_sphere_shape_supports_radius_edit_grab_detach_a
     let _ = world.step_dt(DEFAULT_DT as f32);
     assert_eq!(
         world.world.curr.colliders[root_row],
-        ColliderShape {
-            shape_type: ColliderShape::SPHERE,
-            extents: [1.2, 0.0, 0.0],
-        }
+        ColliderShape::sphere(1.2)
     );
     assert!((world.boxes.half_extents[box_idx] - 1.2).abs() < 1e-6);
     let col_slot = world.entity_row(col_node).expect("col_node row").row_id;
@@ -5420,4 +5414,102 @@ fn s810_default_room_light_entity_tracks_rot_quat_live_edit_and_stays_idle_empty
         .expect("Light entity pose present after ROT_QUAT edit");
     assert!((rot[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
     assert!((rot[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+}
+
+/// s-883: Host projects anisotropic `BoxCollider` `Size` + `Offset` into Ring 2 `ColliderShape`
+/// and `SimArena` without collapsing to a uniform cube, updates on live `BOX_COLLIDER_OFFSET` edit,
+/// and supports Grab on the promoted `ObjectRoot`.
+#[test]
+fn s883_host_projects_anisotropic_box_collider_size_and_offset_and_grabs() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ColliderShape, ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore,
+    };
+
+    let root = 900u32;
+    let mut entries = demo_entries_for_test();
+    entries.push(alchemy_protocol::SceneEntry {
+        entity_id: root,
+        x: 0.0,
+        y: 1.5,
+        z: 3.0,
+        half_extent: 0.0,
+        flags: 0,
+        ..Default::default()
+    });
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(root, None));
+    for (lamport, cid, kind) in [
+        (1, 9001, ComponentKind::ObjectRoot),
+        (2, 9002, ComponentKind::Grabbable),
+        (3, 9003, ComponentKind::BoxCollider),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(lamport, 0),
+                component_id: cid,
+                owner: root,
+                kind,
+            })
+            .is_success());
+    }
+    let size = [0.5_f32, 0.04, 0.02];
+    let offset1 = [0.0_f32, 0.28, 0.0];
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(4, 0),
+            component_id: 9003,
+            prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+            value: PropValue::F32x3(size),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(5, 0),
+            component_id: 9003,
+            prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: PropValue::F32x3(offset1),
+        })
+        .is_success());
+
+    let patches = store.drain_patches();
+    let _ = world.apply_sim_patches(&patches);
+    world.sync_procedural_box_projection(&store);
+
+    let root_row = match world.entity_row(root) {
+        Some(h) => h.row_id,
+        None => panic!("expected root row"),
+    };
+    assert_eq!(
+        world.world.curr.colliders[root_row as usize],
+        ColliderShape::box_shape(size, offset1)
+    );
+
+    // Live Offset update emits SetProceduralBounds -> updates SimArena + Ring 2 ColliderShape.
+    let offset2 = [0.0_f32, -0.25, 0.05];
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(6, 0),
+            component_id: 9003,
+            prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: PropValue::F32x3(offset2),
+        })
+        .is_success());
+    let patches2 = store.drain_patches();
+    assert!(world.apply_sim_patches(&patches2) >= 1);
+    world.sync_procedural_box_projection(&store);
+    if let Err(err) = world.step_dt(DEFAULT_DT as f32) {
+        panic!("step_dt failed: {err:?}");
+    }
+    assert_eq!(
+        world.world.curr.colliders[root_row as usize],
+        ColliderShape::box_shape(size, offset2)
+    );
+    assert_eq!(world.arena.procedural_bounds_offset(root_row), offset2);
+
+    // Grab moves ObjectRoot cleanly.
+    world.teleport_user_root(0, (0.0, 1.5, 4.0));
+    world.apply_grab_with_rot_gated(0, true, root, (0.0, 1.5, 3.0), [0.0; 4], true);
+    assert_eq!(world.grab_entity_id(0), Some(root));
 }

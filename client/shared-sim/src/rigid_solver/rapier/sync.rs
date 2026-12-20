@@ -6,9 +6,9 @@ use rapier3d::na::Vector3;
 use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, RigidBodyType};
 
 use super::convert::{
-    collider_is_valid, dist_sq, pos_is_finite, quat_diff_exceeds, quat_diff_micro, quat_from_xyzw,
-    sanitize_gravity_scale, sanitize_linear_damping, shape_from_collider, vec3_from_f64,
-    vel_from_delta,
+    collider_is_valid, collider_local_offset, dist_sq, pos_is_finite, quat_diff_exceeds,
+    quat_diff_micro, quat_from_xyzw, sanitize_gravity_scale, sanitize_linear_damping,
+    shape_from_collider, vec3_from_f64, vel_from_delta,
 };
 use super::solver::{RapierRigidSolver, TrackedRow};
 use crate::tape::{EpochSheet, ReadinessMask};
@@ -139,18 +139,27 @@ impl RapierRigidSolver {
             let generation = curr.generation(row_u32).unwrap_or(0);
 
             if let Some(tracked) = self.rows.get_mut(&row_u32) {
-                // Update collider shape only if extents or shape_type changed (zero alloc in steady state).
-                if tracked.shape_type != collider_shape.shape_type
-                    || tracked.extents != collider_shape.extents
-                {
-                    if let (Some(col), Some(shared_shape)) = (
-                        self.colliders.get_mut(tracked.collider),
-                        shape_from_collider(Some(collider_shape)),
-                    ) {
-                        col.set_shape(shared_shape);
+                // Update collider shape / local offset only if changed (zero alloc in steady state).
+                let shape_changed = tracked.shape_type != collider_shape.shape_type
+                    || tracked.extents != collider_shape.extents;
+                let offset_changed = tracked.offset != collider_shape.offset;
+                if shape_changed || offset_changed {
+                    if let Some(col) = self.colliders.get_mut(tracked.collider) {
+                        if shape_changed {
+                            if let Some(shared_shape) = shape_from_collider(Some(collider_shape)) {
+                                col.set_shape(shared_shape);
+                            }
+                        }
+                        if offset_changed || shape_changed {
+                            col.set_position_wrt_parent(collider_local_offset(collider_shape));
+                        }
+                    }
+                    if let Some(rb) = self.bodies.get_mut(tracked.body) {
+                        rb.wake_up(true);
                     }
                     tracked.shape_type = collider_shape.shape_type;
                     tracked.extents = collider_shape.extents;
+                    tracked.offset = collider_shape.offset;
                 }
 
                 if let Some(rb) = self.bodies.get_mut(tracked.body) {
@@ -250,6 +259,7 @@ impl RapierRigidSolver {
 
                 let rb_handle = self.bodies.insert(builder.build());
                 let mut col_builder = ColliderBuilder::new(shared_shape)
+                    .position(collider_local_offset(collider_shape))
                     .friction(0.5)
                     .restitution(0.15);
                 if is_dynamic {
@@ -272,6 +282,7 @@ impl RapierRigidSolver {
                         is_dynamic,
                         shape_type: collider_shape.shape_type,
                         extents: collider_shape.extents,
+                        offset: collider_shape.offset,
                         inv_mass: curr_inv_mass,
                         gravity_scale,
                         last_written_pos: src.position,

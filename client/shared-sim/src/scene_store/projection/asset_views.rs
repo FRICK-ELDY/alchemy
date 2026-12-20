@@ -28,6 +28,14 @@ fn f32x3_size_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option
     }
 }
 
+fn f32x3_finite_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option<[f32; 3]> {
+    match value {
+        Some(PropValue::F32x3(a)) if a.iter().all(|x| x.is_finite()) => Some(*a),
+        None => default.iter().all(|x| x.is_finite()).then_some(default),
+        Some(_) => None,
+    }
+}
+
 /// Extract a [`MeshAssetView`] from a live, enabled [`ComponentRole::Mesh`] component (s-770).
 pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<MeshAssetView> {
     let rec = store.component(component_id)?;
@@ -180,7 +188,14 @@ pub fn collider_asset_view(
                 store.component_property(component_id, edit_field_id::BOX_COLLIDER_SIZE),
                 [0.5, 0.5, 0.5],
             )?;
-            Some(ColliderAssetView::Box { half_extents })
+            let offset = f32x3_finite_or_default(
+                store.component_property(component_id, edit_field_id::BOX_COLLIDER_OFFSET),
+                [0.0, 0.0, 0.0],
+            )?;
+            Some(ColliderAssetView::Box {
+                half_extents,
+                offset,
+            })
         }
         ComponentKind::SphereCollider => {
             let radius = match store
@@ -351,18 +366,44 @@ pub fn entity_box_collider_half_extents(store: &SceneStore, owner: EntityId) -> 
     collider_asset_view(store, cid).map(ColliderAssetView::bounding_half_extents)
 }
 
+/// Local center offset from an enabled `BoxCollider` on `owner` (FieldSpec default when unset · s-883).
+pub fn entity_box_collider_offset(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
+    let cid = resolve_same_entity_component_ref(store, owner, ComponentKind::BoxCollider, 0)?;
+    collider_asset_view(store, cid).map(ColliderAssetView::local_offset)
+}
+
+/// Role-driven local bounds `(half_extents, offset, corner_radius)`: prefers enabled `Collider`,
+/// else enabled `Mesh` on `owner` (`SimPatch::SetProceduralBounds` projection · s-770 / s-883).
+pub fn entity_procedural_bounds_with_offset_projection(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<([f32; 3], [f32; 3], f32)> {
+    entity_collider_asset_view(store, owner)
+        .map(|v| {
+            (
+                v.bounding_half_extents(),
+                v.local_offset(),
+                v.corner_radius(),
+            )
+        })
+        .or_else(|| {
+            entity_mesh_asset_view(store, owner).map(|v| {
+                (
+                    v.bounding_half_extents(),
+                    [0.0, 0.0, 0.0],
+                    v.corner_radius(),
+                )
+            })
+        })
+}
+
 /// Role-driven local bounds `(half_extents, corner_radius)`: prefers enabled `Collider`,
 /// else enabled `Mesh` on `owner` (`SimPatch::SetProceduralBounds` projection · s-770).
 pub fn entity_procedural_bounds_projection(
     store: &SceneStore,
     owner: EntityId,
 ) -> Option<([f32; 3], f32)> {
-    entity_collider_asset_view(store, owner)
-        .map(|v| (v.bounding_half_extents(), v.corner_radius()))
-        .or_else(|| {
-            entity_mesh_asset_view(store, owner)
-                .map(|v| (v.bounding_half_extents(), v.corner_radius()))
-        })
+    entity_procedural_bounds_with_offset_projection(store, owner).map(|(he, _, cr)| (he, cr))
 }
 
 /// Role-driven local half-extents: prefers enabled `Collider`, else enabled `Mesh` on `owner` (s-770).
