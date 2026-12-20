@@ -1,7 +1,7 @@
 ---
 id: s-830
 slug: refactor-test-extract-protocol-sim
-status: planned
+status: done
 area: [protocol, relay, shared-sim]
 depends_on: []
 ---

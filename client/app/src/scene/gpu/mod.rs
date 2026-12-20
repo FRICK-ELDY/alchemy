@@ -1,0 +1,22 @@
+//! Shared scene GPU pipelines, dynamic uniform pool, frame synchronization, and world draw pass.
+//!
+//! Guarantees: single dynamic-offset uniform pool per pass and Epoch Prev/Curr GPU interpolation
+//! before `draw_world`.
+//! Non-guarantees: swapchain lifecycle or XR compositor ownership (caller-supplied views).
+
+mod draw_pass;
+mod draw_prepare;
+mod frame_sync;
+mod init;
+mod primitives;
+mod toon_pipeline;
+mod uniform_pool;
+
+#[cfg(test)]
+pub(crate) use draw_prepare::presence_outline_mode;
+pub use init::SceneGpu;
+pub use primitives::{create_depth_view, create_wgpu_for_window};
+#[cfg(test)]
+pub(super) use primitives::{unit_cube_mesh, unit_sphere_mesh};
+#[cfg(test)]
+pub(crate) use uniform_pool::{align_uniform_stride, DrawUniformStaging};
