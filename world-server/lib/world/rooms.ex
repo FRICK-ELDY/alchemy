@@ -4,7 +4,7 @@ defmodule World.Rooms do
 
   **x00d6 / s-847 module split:** this module is the stable public facade (`defdelegate` to
   guarantee-scoped submodules). Implementation lives in:
-  - `World.Rooms.Internal` (shared storage-error / overlay-SQL / lease helpers; not public API),
+  - internal storage-error / overlay-SQL / lease helpers (not public API),
   - `World.Rooms.Create` (Room creation + atomic `OwnerQuota` TX enforcement),
   - `World.Rooms.Access` (owner / editors / eligible hosts / visibility reads and updates),
   - `World.Rooms.RoomKey` (rotate / grace / due sweep / narrow-rotate CAS / deny-list),
