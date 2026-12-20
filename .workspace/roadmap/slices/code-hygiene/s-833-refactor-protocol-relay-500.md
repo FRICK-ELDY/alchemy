@@ -1,7 +1,7 @@
 ---
 id: s-833
 slug: refactor-protocol-relay-500
-status: planned
+status: done
 area: [protocol, relay]
 depends_on: [s-830]
 ---
