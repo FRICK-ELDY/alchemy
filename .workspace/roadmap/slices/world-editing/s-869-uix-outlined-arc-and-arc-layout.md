@@ -1,7 +1,7 @@
 ---
 id: s-869
 slug: uix-outlined-arc-and-arc-layout
-status: planned
+status: done
 area: [protocol, shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-867]
@@ -27,12 +27,12 @@ depends_on: [s-867]
 
 ## 完了条件
 
-- [ ] `GpuUiPrim` が 64 Byte 固定（`align(16)`）を維持したまま `UiPrimKind::OutlinedArc = 6` と専用 payload パッカーが追加され、`instanced_prim.wgsl` が valid（シェーダ検証テスト緑）
-- [ ] `OutlinedArc` (`27`) / `ArcLayout` (`28`) が `protocol` と `shared-sim` に登録され、不正角度・内外半径逆転・非有限値を fail-closed で拒否する単体テスト
-- [ ] `ArcLayout` が子要素数 `N` に応じてセクター角度・間隔・ラベル中心座標を決定的に計算する単体テスト
-- [ ] `world_ui/hit` が `OutlinedArc` 付き `Button` の内外半径・角度範囲で正確にヒット判定し、`clip_rect` も尊重する単体テスト
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=27..=28` の帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` 一覧）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`spatial_lens/prim.rs` の `UiPrimKind` 一覧・`world_ui/hit` の極座標ヒット）
-- [ ] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `GpuUiPrim` が 64 Byte 固定（`align(16)`）を維持したまま `UiPrimKind::OutlinedArc = 6` と専用 payload パッカーが追加され、`instanced_prim.wgsl` が valid（シェーダ検証テスト緑）
+- [x] `OutlinedArc` (`27`) / `ArcLayout` (`28`) が `protocol` と `shared-sim` に登録され、不正角度・内外半径逆転・非有限値を fail-closed で拒否する単体テスト
+- [x] `ArcLayout` が子要素数 `N` に応じてセクター角度・間隔・ラベル中心座標を決定的に計算する単体テスト
+- [x] `world_ui/hit` が `OutlinedArc` 付き `Button` の内外半径・角度範囲で正確にヒット判定し、`clip_rect` も尊重する単体テスト
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=27..=28` の帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` 一覧）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`spatial_lens/prim.rs` の `UiPrimKind` 一覧・`world_ui/hit` の極座標ヒット）
+- [x] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

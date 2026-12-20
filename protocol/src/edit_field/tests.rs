@@ -221,13 +221,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     }
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (900..=2699).
+    // component band (900..=2899).
     assert!(!known_field_id(0));
-    for id in 1..=2800 {
+    for id in 1..=3000 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (9u16..=26u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (9u16..=28u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -330,6 +330,30 @@ fn uix_wave3_interaction_field_ids_stay_in_bands_and_known() {
             &[
                 edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS,
                 edit_field_id::INTERACTION_BLOCK_CURSOR_KIND,
+            ],
+        ),
+        (
+            27,
+            &[
+                edit_field_id::OUTLINED_ARC_START_ANGLE,
+                edit_field_id::OUTLINED_ARC_SWEEP_ANGLE,
+                edit_field_id::OUTLINED_ARC_INNER_RADIUS,
+                edit_field_id::OUTLINED_ARC_OUTER_RADIUS,
+                edit_field_id::OUTLINED_ARC_FILL_COLOR,
+                edit_field_id::OUTLINED_ARC_BORDER_COLOR,
+                edit_field_id::OUTLINED_ARC_BORDER_WIDTH,
+            ],
+        ),
+        (
+            28,
+            &[
+                edit_field_id::ARC_LAYOUT_START_ANGLE,
+                edit_field_id::ARC_LAYOUT_TOTAL_ARC,
+                edit_field_id::ARC_LAYOUT_SEPARATION,
+                edit_field_id::ARC_LAYOUT_INNER_RADIUS,
+                edit_field_id::ARC_LAYOUT_OUTER_RADIUS,
+                edit_field_id::ARC_LAYOUT_CLOCKWISE,
+                edit_field_id::ARC_LAYOUT_LABEL_RADIUS,
             ],
         ),
     ];

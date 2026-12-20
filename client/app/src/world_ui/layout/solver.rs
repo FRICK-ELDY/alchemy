@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, SceneStore};
 
+use super::arc::{
+    layout_arc_children, read_arc_layout_spec, read_outlined_arc_geometry_by_cid,
+    resolve_standalone_outlined_arc, ResolvedArcSector,
+};
 use super::soa::{
     LaidOutNodes, LayoutDirection, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
 };
@@ -86,6 +90,7 @@ pub fn compute_canvas_layout_with_scroll(
         0,
         true,
         None,
+        None,
         scroll_offsets,
         scratch,
         out,
@@ -101,6 +106,7 @@ fn visit_node(
     depth: usize,
     is_canvas_root: bool,
     enclosing_scroll_cid: Option<ComponentId>,
+    assigned_arc_sector: Option<ResolvedArcSector>,
     scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     scratch: &mut LayoutScratch,
     out: &mut LaidOutNodes,
@@ -110,6 +116,7 @@ fn visit_node(
     }
 
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
+    let outlined_arc_cid = first_enabled_component(store, entity_id, ComponentKind::OutlinedArc);
     let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
     let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
     let checkbox_cid = first_enabled_component(store, entity_id, ComponentKind::Checkbox);
@@ -121,7 +128,16 @@ fn visit_node(
     let suppress_image = mask_spec.is_some_and(|m| !m.show_mask_graphic);
     let next_enclosing_scroll = scroll_rect_cid.or(enclosing_scroll_cid);
 
+    let resolved_arc_sector = outlined_arc_cid.and_then(|arc_cid| {
+        assigned_arc_sector.or_else(|| {
+            let (start_deg, sweep_deg, inner, outer) =
+                read_outlined_arc_geometry_by_cid(store, arc_cid)?;
+            resolve_standalone_outlined_arc(rect, start_deg, sweep_deg, inner, outer)
+        })
+    });
+
     let has_emitted_component = image_cid.is_some()
+        || outlined_arc_cid.is_some()
         || text_cid.is_some()
         || button_cid.is_some()
         || checkbox_cid.is_some()
@@ -135,6 +151,8 @@ fn visit_node(
             rect,
             clip,
             image_cid,
+            outlined_arc_cid,
+            resolved_arc_sector,
             text_cid,
             button_cid,
             checkbox_cid,
@@ -227,7 +245,26 @@ fn visit_node(
     let content_rect = scroll_state.map(|(_, _, _, cr)| cr).unwrap_or(rect);
     let desc_start = out.len();
 
-    if let Some(layout) = read_layout_spec(store, entity_id) {
+    if let Some(arc_res) = read_arc_layout_spec(store, entity_id) {
+        if let Ok(arc_spec) = arc_res {
+            layout_arc_children(
+                store,
+                content_rect,
+                child_clip,
+                depth,
+                next_enclosing_scroll,
+                scroll_offsets,
+                arc_spec,
+                child_base,
+                child_end,
+                scratch,
+                out,
+                |s, cid, crect, cclip, d, esc, sec, soff, sc, o| {
+                    visit_node(s, cid, crect, cclip, d, false, esc, sec, soff, sc, o);
+                },
+            );
+        }
+    } else if let Some(layout) = read_layout_spec(store, entity_id) {
         layout_stack_children(
             store,
             content_rect,
@@ -259,6 +296,7 @@ fn visit_node(
                 depth + 1,
                 false,
                 next_enclosing_scroll,
+                None,
                 scroll_offsets,
                 scratch,
                 out,
@@ -308,6 +346,9 @@ fn visit_node(
             for r in &mut out.rects[desc_start..] {
                 r.x += dx;
                 r.y += dy;
+            }
+            for s in out.arc_sectors[desc_start..].iter_mut().flatten() {
+                s.translate(dx, dy);
             }
         }
     }
@@ -410,6 +451,7 @@ fn layout_stack_children(
                 depth + 1,
                 false,
                 enclosing_scroll_cid,
+                None,
                 scroll_offsets,
                 scratch,
                 out,
@@ -434,6 +476,7 @@ fn layout_stack_children(
             depth + 1,
             false,
             enclosing_scroll_cid,
+            None,
             scroll_offsets,
             scratch,
             out,

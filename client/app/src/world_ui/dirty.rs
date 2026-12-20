@@ -2,8 +2,9 @@
 //!
 //! Guarantees:
 //! - Separates layout-affecting fields (`RectTransform`, `VerticalLayout`/`HorizontalLayout`,
-//!   `LayoutElement`, `Mask`, tree structure, canvas resolution) from visual-only fields
-//!   (`Image` colors/borders, `Text` content/color/size/align, `Button` pulse/colors, canvas bg).
+//!   `ArcLayout`, `OutlinedArc` geometry, `LayoutElement`, `Mask`, tree structure, canvas resolution)
+//!   from visual-only fields (`Image` colors/borders, `OutlinedArc` fill/border colors/width,
+//!   `Text` content/color/size/align, `Button` pulse/colors, canvas bg).
 //! - Traverses the exact same ascending `EntityId` DFS order, root accounting, and ceilings
 //!   ([`MAX_NODES_PER_CANVAS`], [`MAX_UI_TREE_DEPTH`]) as `layout::solver`, reusing
 //!   [`LayoutScratch`] (`visited` + `child_pool`) for zero per-frame heap allocation.
@@ -190,6 +191,7 @@ fn visit_signature_node(
     }
 
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
+    let outlined_arc_cid = first_enabled_component(store, entity_id, ComponentKind::OutlinedArc);
     let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
     let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
     let checkbox_cid = first_enabled_component(store, entity_id, ComponentKind::Checkbox);
@@ -200,11 +202,13 @@ fn visit_signature_node(
     let rect_cid = first_enabled_component(store, entity_id, ComponentKind::RectTransform);
     let vlayout_cid = first_enabled_component(store, entity_id, ComponentKind::VerticalLayout);
     let hlayout_cid = first_enabled_component(store, entity_id, ComponentKind::HorizontalLayout);
+    let arc_layout_cid = first_enabled_component(store, entity_id, ComponentKind::ArcLayout);
     let elem_cid = first_enabled_component(store, entity_id, ComponentKind::LayoutElement);
     let mask_cid = first_enabled_component(store, entity_id, ComponentKind::Mask);
 
     // Match `layout::solver::visit_node` emitted node accounting exactly.
     let has_emitted_component = image_cid.is_some()
+        || outlined_arc_cid.is_some()
         || text_cid.is_some()
         || button_cid.is_some()
         || checkbox_cid.is_some()
@@ -219,6 +223,7 @@ fn visit_signature_node(
     lhash.write_u32(entity_id);
     lhash.write_u32(depth as u32);
     lhash.write_opt_cid(image_cid);
+    lhash.write_opt_cid(outlined_arc_cid);
     lhash.write_opt_cid(text_cid);
     lhash.write_opt_cid(button_cid);
     lhash.write_opt_cid(checkbox_cid);
@@ -228,8 +233,25 @@ fn visit_signature_node(
     lhash.write_opt_cid(rect_cid);
     lhash.write_opt_cid(vlayout_cid);
     lhash.write_opt_cid(hlayout_cid);
+    lhash.write_opt_cid(arc_layout_cid);
     lhash.write_opt_cid(elem_cid);
     lhash.write_opt_cid(mask_cid);
+
+    if let Some(cid) = outlined_arc_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_START_ANGLE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_SWEEP_ANGLE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_INNER_RADIUS));
+        lhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_OUTER_RADIUS));
+    }
+    if let Some(cid) = arc_layout_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_START_ANGLE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_TOTAL_ARC));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_SEPARATION));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_INNER_RADIUS));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_OUTER_RADIUS));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_CLOCKWISE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::ARC_LAYOUT_LABEL_RADIUS));
+    }
 
     if let Some(cid) = rect_cid {
         lhash.write_prop(store.component_property(cid, edit_field_id::UI_RECT_ANCHORS));
@@ -284,6 +306,11 @@ fn visit_signature_node(
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_BORDER_COLOR));
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_CORNER_RADIUS));
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_BORDER_WIDTH));
+    }
+    if let Some(cid) = outlined_arc_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_FILL_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_BORDER_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_BORDER_WIDTH));
     }
     if let Some(cid) = text_cid {
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_TEXT_CONTENT));

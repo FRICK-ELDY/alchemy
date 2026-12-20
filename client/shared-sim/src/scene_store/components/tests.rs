@@ -36,6 +36,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::Slider,
         ComponentKind::ScrollRect,
         ComponentKind::InteractionBlock,
+        ComponentKind::OutlinedArc,
+        ComponentKind::ArcLayout,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -67,7 +69,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(27), None);
+    assert_eq!(ComponentKind::from_u16(29), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -98,6 +100,8 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::Slider,
         ComponentKind::ScrollRect,
         ComponentKind::InteractionBlock,
+        ComponentKind::OutlinedArc,
+        ComponentKind::ArcLayout,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -515,6 +519,8 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::Slider, ComponentRole::Ui),
         (ComponentKind::ScrollRect, ComponentRole::Ui),
         (ComponentKind::InteractionBlock, ComponentRole::Ui),
+        (ComponentKind::OutlinedArc, ComponentRole::Ui),
+        (ComponentKind::ArcLayout, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -1191,7 +1197,7 @@ fn s866_uix_naming_categories_f32x4_and_validation() {
     use alchemy_protocol::encode_bool_u8;
 
     // Resonite-aligned titles and hierarchical category paths.
-    let expected_ui: [(ComponentKind, u16, &str, &[&str]); 13] = [
+    let expected_ui: [(ComponentKind, u16, &str, &[&str]); 15] = [
         (ComponentKind::Canvas, 11, "Canvas", &["UI"]),
         (ComponentKind::RectTransform, 12, "RectTransform", &["UI"]),
         (
@@ -1235,6 +1241,13 @@ fn s866_uix_naming_categories_f32x4_and_validation() {
             "InteractionBlock",
             &["UI", "Interaction"],
         ),
+        (
+            ComponentKind::OutlinedArc,
+            27,
+            "OutlinedArc",
+            &["UI", "Graphics"],
+        ),
+        (ComponentKind::ArcLayout, 28, "ArcLayout", &["UI", "Layout"]),
     ];
     for (kind, disc, title, path) in expected_ui {
         assert_eq!(kind.as_u16(), disc);
@@ -1470,4 +1483,135 @@ fn uix_wave3_interaction_specs_fail_closed_validation() {
             .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
             .is_none());
     }
+}
+
+#[test]
+fn uix_wave4_outlined_arc_and_arc_layout_fail_closed_validation() {
+    // OutlinedArc angle, radius, border width, and non-finite rejection.
+    for fid in [
+        edit_field_id::OUTLINED_ARC_START_ANGLE,
+        edit_field_id::ARC_LAYOUT_START_ANGLE,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing start angle field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(90.0)),
+            Some(PropValue::F32(90.0))
+        );
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(-360.0)),
+            Some(PropValue::F32(-360.0))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(360.1)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(-360.1)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::INFINITY))
+            .is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
+            .is_none());
+    }
+
+    for fid in [
+        edit_field_id::OUTLINED_ARC_SWEEP_ANGLE,
+        edit_field_id::ARC_LAYOUT_TOTAL_ARC,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing sweep/total arc field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(180.0)),
+            Some(PropValue::F32(180.0))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(0.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(-15.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(360.1)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+    }
+
+    for fid in [
+        edit_field_id::OUTLINED_ARC_INNER_RADIUS,
+        edit_field_id::OUTLINED_ARC_OUTER_RADIUS,
+        edit_field_id::ARC_LAYOUT_INNER_RADIUS,
+        edit_field_id::ARC_LAYOUT_OUTER_RADIUS,
+        edit_field_id::ARC_LAYOUT_LABEL_RADIUS,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing radius ratio field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(0.5)),
+            Some(PropValue::F32(0.5))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(-0.01)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(1.01)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::INFINITY))
+            .is_none());
+    }
+
+    let Some(sep_spec) = lookup_field_spec(edit_field_id::ARC_LAYOUT_SEPARATION) else {
+        panic!("missing ARC_LAYOUT_SEPARATION");
+    };
+    assert_eq!(
+        sep_spec.decode_and_validate(&encode_f32(6.0)),
+        Some(PropValue::F32(6.0))
+    );
+    assert!(sep_spec.decode_and_validate(&encode_f32(-1.0)).is_none());
+    assert!(sep_spec.decode_and_validate(&encode_f32(90.5)).is_none());
+    assert!(sep_spec
+        .decode_and_validate(&encode_f32(f32::NAN))
+        .is_none());
+
+    let Some(cw_spec) = lookup_field_spec(edit_field_id::ARC_LAYOUT_CLOCKWISE) else {
+        panic!("missing ARC_LAYOUT_CLOCKWISE");
+    };
+    assert_eq!(cw_spec.default_prop(), PropValue::Bool(true));
+    assert_eq!(
+        cw_spec.decode_and_validate(&alchemy_protocol::encode_bool_u8(false)),
+        Some(PropValue::Bool(false))
+    );
+    assert!(cw_spec.decode_and_validate(&[2]).is_none());
+
+    // Combined geometry validators reject inverted/degenerate radii, bad angles, and non-finite inputs.
+    assert!(validate_outlined_arc_geometry(0.0, 90.0, 0.3, 0.9));
+    assert!(!validate_outlined_arc_geometry(0.0, 90.0, 0.8, 0.4)); // inverted radii
+    assert!(!validate_outlined_arc_geometry(0.0, 90.0, 0.5, 0.5)); // zero thickness
+    assert!(!validate_outlined_arc_geometry(0.0, 0.0, 0.3, 0.9)); // zero sweep
+    assert!(!validate_outlined_arc_geometry(0.0, 361.0, 0.3, 0.9)); // > 360 sweep
+    assert!(!validate_outlined_arc_geometry(400.0, 90.0, 0.3, 0.9)); // start out of range
+    assert!(!validate_outlined_arc_geometry(f32::NAN, 90.0, 0.3, 0.9));
+    assert!(!validate_outlined_arc_geometry(
+        0.0,
+        90.0,
+        f32::INFINITY,
+        0.9
+    ));
+
+    assert!(validate_arc_layout_geometry(
+        90.0, 360.0, 4.0, 0.35, 0.95, 0.0
+    ));
+    assert!(!validate_arc_layout_geometry(
+        90.0, 360.0, 4.0, 0.9, 0.3, 0.0
+    )); // inverted radii
+    assert!(!validate_arc_layout_geometry(
+        90.0, 360.0, 4.0, 0.5, 0.5, 0.0
+    )); // equal radii
+    assert!(!validate_arc_layout_geometry(
+        90.0, 0.0, 4.0, 0.35, 0.95, 0.0
+    )); // zero total arc
+    assert!(!validate_arc_layout_geometry(
+        90.0, 360.0, -1.0, 0.35, 0.95, 0.0
+    )); // negative separation
+    assert!(!validate_arc_layout_geometry(
+        90.0,
+        360.0,
+        4.0,
+        0.35,
+        0.95,
+        f32::NAN
+    ));
 }

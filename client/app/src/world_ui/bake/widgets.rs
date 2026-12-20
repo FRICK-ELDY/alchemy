@@ -18,10 +18,10 @@ use super::super::layout::{
     read_interaction_block_spec_by_cid, read_scroll_rect_spec_by_cid, read_slider_spec_by_cid,
     SliderDirection, UiRectPx,
 };
-use super::canvas::{WidgetHitRect, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
+use super::canvas::{PolarArcHit, WidgetHitRect, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
 use super::emit::{canvas_to_board_rect, pack_rgba_f32, read_rgba};
 
-/// Per-node context for emitting Wave 3 interactive widgets.
+/// Per-node context for emitting Wave 3/4 interactive widgets.
 pub(super) struct Wave3NodeCtx {
     pub(super) entity_id: EntityId,
     pub(super) node_rect: UiRectPx,
@@ -29,6 +29,8 @@ pub(super) struct Wave3NodeCtx {
     pub(super) board_clip: [f32; 4],
     pub(super) res_y: f32,
     pub(super) image_cid: Option<ComponentId>,
+    pub(super) outlined_arc_cid: Option<ComponentId>,
+    pub(super) polar_arc: Option<PolarArcHit>,
     pub(super) interactive_prim_index: Option<usize>,
     pub(super) scroll_parent: Option<ComponentId>,
 }
@@ -79,7 +81,9 @@ pub(super) fn emit_node_widgets(
                 sensitivity: spec.sensitivity,
             },
             prim_index: None,
+            polar_arc: None,
             image_cid: ctx.image_cid,
+            outlined_arc_cid: None,
             scroll_parent: Some(scid),
         });
     }
@@ -98,8 +102,10 @@ pub(super) fn emit_node_widgets(
             kind: WorldUiWidgetKind::Button {
                 current_pulse: pulse,
             },
+            polar_arc: ctx.polar_arc,
             prim_index: ctx.interactive_prim_index,
             image_cid: ctx.image_cid,
+            outlined_arc_cid: ctx.outlined_arc_cid,
             scroll_parent: ctx.scroll_parent,
         });
     }
@@ -126,8 +132,10 @@ pub(super) fn emit_node_widgets(
                 kind: WorldUiWidgetKind::InteractionBlock {
                     cursor_kind: spec.cursor_kind,
                 },
+                polar_arc: None,
                 prim_index: None,
                 image_cid: ctx.image_cid,
+                outlined_arc_cid: None,
                 scroll_parent: ctx.scroll_parent,
             });
         }
@@ -175,8 +183,10 @@ fn emit_checkbox(
         rect: ctx.node_rect,
         clip: ctx.node_clip,
         kind: WorldUiWidgetKind::Checkbox { checked },
+        polar_arc: None,
         prim_index: ctx.interactive_prim_index,
         image_cid: ctx.image_cid,
+        outlined_arc_cid: None,
         scroll_parent: ctx.scroll_parent,
     });
 }
@@ -291,8 +301,10 @@ fn emit_slider(
             whole_numbers: spec.whole_numbers,
             direction: spec.direction,
         },
+        polar_arc: None,
         prim_index: None,
         image_cid: ctx.image_cid,
+        outlined_arc_cid: None,
         scroll_parent: ctx.scroll_parent,
     });
 }

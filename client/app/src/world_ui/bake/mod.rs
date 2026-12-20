@@ -10,9 +10,13 @@
 //! Non-guarantees:
 //! - Multi-line text wrapping or stencil-buffer masking.
 
+mod arc;
 mod canvas;
 mod emit;
+mod text;
 mod widgets;
 
+#[cfg(test)]
+pub(crate) use canvas::PolarArcHit;
 pub use canvas::{BakedCanvas, WorldUiHoverState, WorldUiWidgetKind};
 pub(crate) use emit::{apply_hover_patch, emit_canvas_prims, read_f32_range, read_rgba};

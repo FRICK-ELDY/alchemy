@@ -189,7 +189,14 @@ fn pick_widget_in_canvas(canvas: &BakedCanvas, u: f32, v: f32, t: f32) -> Option
     // Top-most widget in DFS draw order (last wins).
     let mut matched = None;
     for w in &canvas.widgets {
-        if w.clip.contains(u, v) && w.rect.contains(u, v) {
+        if !w.clip.contains(u, v) {
+            continue;
+        }
+        let inside = match w.polar_arc {
+            Some(arc) => arc.contains(u, v),
+            None => w.rect.contains(u, v),
+        };
+        if inside {
             matched = Some(*w);
         }
     }

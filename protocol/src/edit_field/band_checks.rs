@@ -1,12 +1,16 @@
 //! Compile-time `k * 100 + local_idx` band membership assertions for all post-s-769 component fields.
 
 use crate::edit_field_id::{
-    component_field_id, CHECKBOX_CHECKED, CHECKBOX_CHECK_COLOR, CHECKBOX_HOVER_COLOR,
-    HORIZONTAL_LAYOUT_ALIGN, HORIZONTAL_LAYOUT_PADDING, HORIZONTAL_LAYOUT_SPACING,
-    INTERACTION_BLOCK_BLOCKS_RAYS, INTERACTION_BLOCK_CURSOR_KIND, LAYOUT_ELEMENT_FLEXIBLE_HEIGHT,
-    LAYOUT_ELEMENT_FLEXIBLE_WIDTH, LAYOUT_ELEMENT_IGNORE_LAYOUT, LAYOUT_ELEMENT_MIN_HEIGHT,
-    LAYOUT_ELEMENT_MIN_WIDTH, LAYOUT_ELEMENT_PREFERRED_HEIGHT, LAYOUT_ELEMENT_PREFERRED_WIDTH,
-    MASK_SHOW_MASK_GRAPHIC, QUAD_MESH_DEPTH, QUAD_MESH_WIDTH, RIGID_BODY_GRAVITY_SCALE,
+    component_field_id, ARC_LAYOUT_CLOCKWISE, ARC_LAYOUT_INNER_RADIUS, ARC_LAYOUT_LABEL_RADIUS,
+    ARC_LAYOUT_OUTER_RADIUS, ARC_LAYOUT_SEPARATION, ARC_LAYOUT_START_ANGLE, ARC_LAYOUT_TOTAL_ARC,
+    CHECKBOX_CHECKED, CHECKBOX_CHECK_COLOR, CHECKBOX_HOVER_COLOR, HORIZONTAL_LAYOUT_ALIGN,
+    HORIZONTAL_LAYOUT_PADDING, HORIZONTAL_LAYOUT_SPACING, INTERACTION_BLOCK_BLOCKS_RAYS,
+    INTERACTION_BLOCK_CURSOR_KIND, LAYOUT_ELEMENT_FLEXIBLE_HEIGHT, LAYOUT_ELEMENT_FLEXIBLE_WIDTH,
+    LAYOUT_ELEMENT_IGNORE_LAYOUT, LAYOUT_ELEMENT_MIN_HEIGHT, LAYOUT_ELEMENT_MIN_WIDTH,
+    LAYOUT_ELEMENT_PREFERRED_HEIGHT, LAYOUT_ELEMENT_PREFERRED_WIDTH, MASK_SHOW_MASK_GRAPHIC,
+    OUTLINED_ARC_BORDER_COLOR, OUTLINED_ARC_BORDER_WIDTH, OUTLINED_ARC_FILL_COLOR,
+    OUTLINED_ARC_INNER_RADIUS, OUTLINED_ARC_OUTER_RADIUS, OUTLINED_ARC_START_ANGLE,
+    OUTLINED_ARC_SWEEP_ANGLE, QUAD_MESH_DEPTH, QUAD_MESH_WIDTH, RIGID_BODY_GRAVITY_SCALE,
     RIGID_BODY_LINEAR_DAMPING, RIGID_BODY_MASS, RIGID_BODY_MOTION_TYPE, SCROLL_RECT_CONTENT_HEIGHT,
     SCROLL_RECT_CONTENT_WIDTH, SCROLL_RECT_HORIZONTAL, SCROLL_RECT_SENSITIVITY,
     SCROLL_RECT_VERTICAL, SLIDER_DIRECTION, SLIDER_FILL_COLOR, SLIDER_HANDLE_COLOR, SLIDER_MAX,
@@ -196,5 +200,61 @@ const _: () = {
     assert!(matches!(
         component_field_id(26, 1),
         Some(INTERACTION_BLOCK_CURSOR_KIND)
+    ));
+    assert!(matches!(
+        component_field_id(27, 0),
+        Some(OUTLINED_ARC_START_ANGLE)
+    ));
+    assert!(matches!(
+        component_field_id(27, 1),
+        Some(OUTLINED_ARC_SWEEP_ANGLE)
+    ));
+    assert!(matches!(
+        component_field_id(27, 2),
+        Some(OUTLINED_ARC_INNER_RADIUS)
+    ));
+    assert!(matches!(
+        component_field_id(27, 3),
+        Some(OUTLINED_ARC_OUTER_RADIUS)
+    ));
+    assert!(matches!(
+        component_field_id(27, 4),
+        Some(OUTLINED_ARC_FILL_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(27, 5),
+        Some(OUTLINED_ARC_BORDER_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(27, 6),
+        Some(OUTLINED_ARC_BORDER_WIDTH)
+    ));
+    assert!(matches!(
+        component_field_id(28, 0),
+        Some(ARC_LAYOUT_START_ANGLE)
+    ));
+    assert!(matches!(
+        component_field_id(28, 1),
+        Some(ARC_LAYOUT_TOTAL_ARC)
+    ));
+    assert!(matches!(
+        component_field_id(28, 2),
+        Some(ARC_LAYOUT_SEPARATION)
+    ));
+    assert!(matches!(
+        component_field_id(28, 3),
+        Some(ARC_LAYOUT_INNER_RADIUS)
+    ));
+    assert!(matches!(
+        component_field_id(28, 4),
+        Some(ARC_LAYOUT_OUTER_RADIUS)
+    ));
+    assert!(matches!(
+        component_field_id(28, 5),
+        Some(ARC_LAYOUT_CLOCKWISE)
+    ));
+    assert!(matches!(
+        component_field_id(28, 6),
+        Some(ARC_LAYOUT_LABEL_RADIUS)
     ));
 };

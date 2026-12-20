@@ -96,7 +96,9 @@ pub fn pick_binding_at(
             | UiPrimKind::FlatRect
             | UiPrimKind::DirectNumber
             | UiPrimKind::MsdfGlyph => {}
-            UiPrimKind::CubicBezierWire | UiPrimKind::ImageQuad => continue,
+            UiPrimKind::CubicBezierWire | UiPrimKind::ImageQuad | UiPrimKind::OutlinedArc => {
+                continue
+            }
         }
         let [x, y, w, h] = p.rect;
         let [c0, c1, c2, c3] = p.clip_rect;

@@ -20,6 +20,8 @@ pub enum UiPrimKind {
     ImageQuad = 4,
     /// Axis-aligned solid fill without rounded SDF / border / glow (#574).
     FlatRect = 5,
+    /// SDF annular sector (outlined arc ring · 1 sector = 1 quad · s-869).
+    OutlinedArc = 6,
 }
 
 /// 64-byte GPU UI primitive (one cache line).
@@ -71,6 +73,7 @@ pub fn unpack_kind(panel_and_kind: u32) -> UiPrimKind {
         3 => UiPrimKind::CubicBezierWire,
         4 => UiPrimKind::ImageQuad,
         5 => UiPrimKind::FlatRect,
+        6 => UiPrimKind::OutlinedArc,
         _ => UiPrimKind::RoundedBox,
     }
 }
@@ -153,6 +156,57 @@ pub fn rounded_box_payload(corner_radius: f32, border_thickness: f32, glow: f32)
     ]
 }
 
+/// Pack two normalized `0.0..=1.0` ratios into a `u32` compatible with WGSL `unpack2x16unorm`.
+#[inline]
+pub fn pack_unorm16x2(lo: f32, hi: f32) -> u32 {
+    let a = if lo.is_finite() {
+        (lo.clamp(0.0, 1.0) * 65535.0).round() as u32
+    } else {
+        0
+    };
+    let b = if hi.is_finite() {
+        (hi.clamp(0.0, 1.0) * 65535.0).round() as u32
+    } else {
+        0
+    };
+    (a & 0xffff) | ((b & 0xffff) << 16)
+}
+
+/// Pack `UiPrimKind::OutlinedArc` payload (`[mid_angle_rad, half_sweep_rad, radii_unorm16x2, border_px]`).
+///
+/// Angles use visual Y-up radians (`0 = +X`, `PI/2 = +Y`). `inner_ratio` / `outer_ratio` are
+/// normalized to `min(rect.w, rect.h) * 0.5` and unpacked via WGSL `unpack2x16unorm`.
+#[inline]
+pub fn outlined_arc_payload(
+    mid_angle_rad: f32,
+    half_sweep_rad: f32,
+    inner_ratio: f32,
+    outer_ratio: f32,
+    border_thickness: f32,
+) -> [u32; 4] {
+    let mid = if mid_angle_rad.is_finite() {
+        mid_angle_rad
+    } else {
+        0.0
+    };
+    let half = if half_sweep_rad.is_finite() {
+        half_sweep_rad.clamp(0.0, core::f32::consts::PI)
+    } else {
+        0.0
+    };
+    let border = if border_thickness.is_finite() {
+        border_thickness.max(0.0)
+    } else {
+        0.0
+    };
+    [
+        mid.to_bits(),
+        half.to_bits(),
+        pack_unorm16x2(inner_ratio, outer_ratio),
+        border.to_bits(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +242,23 @@ mod tests {
         assert_eq!(v & 0xffff, 3);
         assert_eq!(unpack_kind(v), UiPrimKind::DirectNumber);
         assert_eq!((v >> 24) & 0xff, 0x0a);
+    }
+
+    #[test]
+    fn pack_outlined_arc_kind_and_payload() {
+        let v = pack_panel_kind(7, UiPrimKind::OutlinedArc, 0);
+        assert_eq!(v & 0xffff, 7);
+        assert_eq!(unpack_kind(v), UiPrimKind::OutlinedArc);
+
+        let mid = core::f32::consts::FRAC_PI_2;
+        let half = core::f32::consts::FRAC_PI_4;
+        let p = outlined_arc_payload(mid, half, 0.35, 0.95, 2.0);
+        assert!((f32::from_bits(p[0]) - mid).abs() < 1e-6);
+        assert!((f32::from_bits(p[1]) - half).abs() < 1e-6);
+        let lo = (p[2] & 0xffff) as f32 / 65535.0;
+        let hi = ((p[2] >> 16) & 0xffff) as f32 / 65535.0;
+        assert!((lo - 0.35).abs() < 1e-4, "inner ratio got {lo}");
+        assert!((hi - 0.95).abs() < 1e-4, "outer ratio got {hi}");
+        assert!((f32::from_bits(p[3]) - 2.0).abs() < 1e-6);
     }
 }

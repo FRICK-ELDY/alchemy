@@ -1,5 +1,6 @@
-//! Unit tests for `world_ui` split by guarantee boundary (`layout` solver vs `engine` dirty/LOD/hit vs `interactions` Wave 3).
+//! Unit tests for `world_ui` split by guarantee boundary (`layout` solver vs `engine` dirty/LOD/hit vs `interactions` Wave 3 vs `arc` Wave 4).
 
+mod arc;
 mod engine;
 mod interactions;
 mod layout;
