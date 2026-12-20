@@ -1,7 +1,7 @@
 ---
 id: s-835
 slug: refactor-shared-sim-physics-ast-500
-status: planned
+status: done
 area: [shared-sim]
 depends_on: [s-830]
 ---
