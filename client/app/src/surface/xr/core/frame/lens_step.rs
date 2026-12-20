@@ -24,6 +24,7 @@ pub(super) struct LensStepOutput {
     pub(super) lens_active: bool,
     pub(super) kb_tip_stage: Option<(Vec3, LaserCursorKind)>,
     pub(super) gizmo_mesh: Option<Arc<alchemy_client_core::gizmo::GizmoMeshData>>,
+    pub(super) ref_bind_consumed: bool,
 }
 
 impl XrFrameCore {
@@ -60,6 +61,7 @@ impl XrFrameCore {
         let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
         let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
         let mut gizmo_mesh: Option<Arc<alchemy_client_core::gizmo::GizmoMeshData>> = None;
+        let mut ref_bind_consumed = false;
 
         if lens_active {
             let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
@@ -130,6 +132,7 @@ impl XrFrameCore {
                 if let Some(eid) = world_hit_id {
                     if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame) {
                         cmds.push(SpatialLensCommand::Action(act));
+                        ref_bind_consumed = true;
                     }
                 }
             }
@@ -198,6 +201,7 @@ impl XrFrameCore {
             lens_active,
             kb_tip_stage: lens_kb_tip_stage,
             gizmo_mesh,
+            ref_bind_consumed,
         }
     }
 

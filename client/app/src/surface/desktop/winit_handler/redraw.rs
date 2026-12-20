@@ -110,12 +110,29 @@ impl App {
             .lock()
             .ok()
             .and_then(|g| g.local_sub.clone());
-        let world_ui_eligible = owns_input
-            && !self.ui.state.open
-            && !self.context_radial.open
-            && self.look_captured
-            && self.lens.hit_t().is_none()
-            && !self.lens.gizmo.captures_pointer();
+        let world_ui_eligible =
+            crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
+                owns_input,
+                dash_open: self.ui.state.open,
+                context_radial_open: self.context_radial.open,
+                pointer_available: self.look_captured,
+                higher_priority_ui_active: self.lens.hit_t().is_some()
+                    || self.lens.gizmo.captures_pointer()
+                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                held_grab_active: self.held_grab.is_some(),
+            });
+        // Refresh cached canvas poses against current-frame Grab prediction before hit-testing (s-885).
+        // Use the same render camera position as `gpu.rs` so LOD hysteresis stays consistent in TPS.
+        let (eye_pose, look) = self.eye_and_look();
+        let cam_pos =
+            crate::scene::desktop_camera_position(eye_pose.position(), look, self.desktop_pov);
+        self.world_ui.sync_poses(
+            crate::world_ui::UixPoseSource::Shared {
+                shared: &self.shared,
+                display: frame_pair.display.as_deref(),
+            },
+            Some(cam_pos),
+        );
         if world_ui_eligible {
             if let Some(ray) = self.context_aim_ray() {
                 // Cancel drag fail-closed if the target Canvas despawned or became non-interactable.
@@ -162,7 +179,15 @@ impl App {
                         &frame_pair.scene,
                         local_sub.as_deref(),
                     )
-                    .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt));
+                    .filter(|h| {
+                        !crate::world_ui::world_ui_occluded_by_world_hit(
+                            &frame_pair.scene,
+                            h.canvas_entity_id,
+                            h.t,
+                            highlight,
+                            world_hit_t,
+                        )
+                    });
                 }
             } else {
                 self.world_ui_hit = None;

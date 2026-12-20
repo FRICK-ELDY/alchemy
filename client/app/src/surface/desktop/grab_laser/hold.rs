@@ -79,8 +79,20 @@ impl App {
             return;
         }
         if button {
-            // Looking at Spatial Lens board: do not start world Grab through the panel.
-            if self.held_grab.is_none() && may_start && self.lens.hit_t().is_none() {
+            // Looking at Spatial Lens board or dragging a World UI Slider/ScrollRect:
+            // do not start world Grab through the panel or steal an active UI drag (s-885).
+            let suppressed_by_world_ui =
+                crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
+            if self.held_grab.is_none() && suppressed_by_world_ui {
+                // Latch until RMB is released so ending a Slider/ScrollRect drag while RMB is held
+                // cannot unexpectedly fire a Grab on the release frame (matches XR rising-edge grip).
+                self.grab_needs_release = true;
+            }
+            if self.held_grab.is_none()
+                && may_start
+                && self.lens.hit_t().is_none()
+                && !suppressed_by_world_ui
+            {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
@@ -142,6 +154,9 @@ impl App {
                             start_scale,
                             current_scale: scale_f32,
                         });
+                        self.world_ui_volatile.cancel_drags();
+                        self.world_ui_hit = None;
+                        self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
                         self.last_grab_scale_scrub = None;
                         self.hud_toast.clear();
                         log::info!("desktop grab begin entity={}", hit.entity_id);

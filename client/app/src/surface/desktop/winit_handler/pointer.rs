@@ -216,14 +216,33 @@ impl App {
             }
             self.world_ui_volatile.end_scroll_drag();
         } else if pressed
-            && self.owns_input()
-            && self.look_captured
-            && self.lens.hit_t().is_none()
-            && !self.lens.gizmo.captures_pointer()
+            && crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
+                owns_input: self.owns_input(),
+                dash_open: self.ui.state.open,
+                context_radial_open: self.context_radial.open,
+                pointer_available: self.look_captured,
+                higher_priority_ui_active: self.lens.hit_t().is_some()
+                    || self.lens.gizmo.captures_pointer()
+                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                held_grab_active: self.held_grab.is_some(),
+            })
         {
-            // World UI widget interaction (occluded by world geometry).
+            // World UI widget interaction (occluded by foreign world geometry, not self collider · s-885).
+            // Sync cached canvas poses against current SharedState before picking so clicks
+            // immediately after Grab release or Frame arrival never hit stale 1-frame-old OBBs.
+            let (eye, look) = self.eye_and_look();
+            let cam_pos =
+                crate::scene::desktop_camera_position(eye.position(), look, self.desktop_pov);
+            let display_snap = self.shared.epoch.display_frame_snapshot();
+            self.world_ui.sync_poses(
+                crate::world_ui::UixPoseSource::Shared {
+                    shared: &self.shared,
+                    display: display_snap.as_deref(),
+                },
+                Some(cam_pos),
+            );
             if let Some(ray) = self.context_aim_ray() {
-                let (_, world_hit_t) = self.aim_highlight_and_hit();
+                let (world_hit_entity, world_hit_t) = self.aim_highlight_and_hit();
                 let scene = self.shared.scene_store.load();
                 let local_sub = self
                     .shared
@@ -237,8 +256,15 @@ impl App {
                     &scene,
                     local_sub.as_deref(),
                 )
-                .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
-                {
+                .filter(|h| {
+                    !crate::world_ui::world_ui_occluded_by_world_hit(
+                        &scene,
+                        h.canvas_entity_id,
+                        h.t,
+                        world_hit_entity,
+                        world_hit_t,
+                    )
+                }) {
                     match hit.kind {
                         crate::world_ui::WorldUiWidgetKind::Button { .. }
                         | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {

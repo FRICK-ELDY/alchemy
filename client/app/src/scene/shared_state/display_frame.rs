@@ -69,6 +69,15 @@ impl SharedState {
     /// that prediction so the drawn Slot follows the move target (host topo follows on Frame;
     /// local prediction must not leave `view/render` behind).
     pub fn display_pose_for_draw(&self, entity_id: u32, wire: EntityPose) -> (EntityPose, bool) {
+        self.display_pose_for_draw_with_display(entity_id, wire, None)
+    }
+
+    fn display_pose_for_draw_with_display(
+        &self,
+        entity_id: u32,
+        wire: EntityPose,
+        display: Option<&crate::sync::epoch_view::DisplayFrame>,
+    ) -> (EntityPose, bool) {
         let scale_override = self.draw_scale_override(entity_id, [wire.sx, wire.sy, wire.sz]);
         // Snapshot prediction without holding the lock across `world` / `scene_store`.
         let (direct_pred, inherit_held) = if let Ok(owned) = self.owned_prediction.lock() {
@@ -171,15 +180,21 @@ impl SharedState {
                 );
             }
         }
-        let pose = self
-            .epoch
-            .with_display_frame(std::time::Instant::now(), |frame| {
-                frame
-                    .pose_for_entity(entity_id)
-                    .map(|out| entity_pose_from_gpu_row(out, wire))
-                    .unwrap_or(wire)
-            })
-            .unwrap_or(wire);
+        let pose = if let Some(frame) = display {
+            frame
+                .pose_for_entity(entity_id)
+                .map(|out| entity_pose_from_gpu_row(out, wire))
+                .unwrap_or(wire)
+        } else {
+            self.epoch
+                .with_display_frame(std::time::Instant::now(), |frame| {
+                    frame
+                        .pose_for_entity(entity_id)
+                        .map(|out| entity_pose_from_gpu_row(out, wire))
+                        .unwrap_or(wire)
+                })
+                .unwrap_or(wire)
+        };
         (pose, false)
     }
 
@@ -349,6 +364,30 @@ impl SharedState {
     pub fn grab_move_display_pose(&self, grab_eid: u32) -> Option<EntityPose> {
         let wire = self.world.lock().ok()?.entities.get(&grab_eid).copied()?;
         Some(self.display_pose_for(grab_eid, wire))
+    }
+
+    /// Resolve a `Canvas` entity's current display pose including live local Grab prediction,
+    /// parent `ObjectRoot` prediction inheritance, scale overrides, and frozen `DisplayFrame`
+    /// fallback (s-885). Returns `None` fail-closed when neither `world` nor `display` has a pose.
+    pub fn canvas_display_pose(
+        &self,
+        entity_id: u32,
+        display: Option<&crate::sync::epoch_view::DisplayFrame>,
+    ) -> Option<EntityPose> {
+        let wire = self
+            .world
+            .lock()
+            .ok()
+            .and_then(|w| w.entities.get(&entity_id).copied())
+            .or_else(|| {
+                display
+                    .and_then(|d| d.pose_for_entity(entity_id))
+                    .map(|row| entity_pose_from_gpu_row(row, EntityPose::default()))
+            })?;
+        Some(
+            self.display_pose_for_draw_with_display(entity_id, wire, display)
+                .0,
+        )
     }
 
     /// Resolve Grab begin pose: Frame move-target first; if absent (Empty wire gap), seed from

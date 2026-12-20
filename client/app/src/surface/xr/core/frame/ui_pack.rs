@@ -36,6 +36,9 @@ impl XrFrameCore {
         select_bool: bool,
         dash_click_target: Option<DashClickTarget>,
         world_hit_raw: Option<BoxHit>,
+        world_hit_id: Option<u32>,
+        grab_released_this_frame: bool,
+        lens_ref_bind_consumed: bool,
         select_down_for_ui: bool,
         spatial_laser_cfg: &InteractionLaserConfig,
         dt: f32,
@@ -223,7 +226,10 @@ impl XrFrameCore {
         }
         self.world_ui.sync_with_volatile(
             &scene_snap,
-            crate::world_ui::UixPoseSource::DisplayFrame(display_snap.as_deref()),
+            crate::world_ui::UixPoseSource::Shared {
+                shared,
+                display: display_snap.as_deref(),
+            },
             Some(eye_world),
             self.world_ui_hover,
             &self.world_ui_volatile,
@@ -233,13 +239,20 @@ impl XrFrameCore {
                 crate::spatial_lens::Tier2GpuSlot::Boards,
             )),
         );
-        let world_ui_eligible = !self.ui.state.open
-            && !self.context_radial.open
-            && dash_click_target.is_none()
-            && self.lens.hit_t().is_none()
-            && !self.lens.gizmo.captures_pointer()
-            && !self.lens_kb_hit_active
-            && self.held_grab.is_none();
+        let world_ui_eligible =
+            crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
+                owns_input: true,
+                dash_open: self.ui.state.open,
+                context_radial_open: self.context_radial.open,
+                pointer_available: true,
+                higher_priority_ui_active: dash_click_target.is_some()
+                    || self.lens.hit_t().is_some()
+                    || self.lens.gizmo.captures_pointer()
+                    || self.lens_kb_hit_active
+                    || lens_ref_bind_consumed
+                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                held_grab_active: self.held_grab.is_some() || grab_released_this_frame,
+            });
         let mut volatile_updated = false;
         let mut xr_world_ui_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
         let xr_world_ui_hit = if world_ui_eligible {
@@ -296,7 +309,15 @@ impl XrFrameCore {
                     &scene_snap,
                     local_sub.as_deref(),
                 )
-                .filter(|(_, t, _)| world_hit_raw.is_none_or(|wh| *t <= wh.t))
+                .filter(|(canvas_eid, t, _)| {
+                    !crate::world_ui::world_ui_occluded_by_world_hit(
+                        &scene_snap,
+                        *canvas_eid,
+                        *t,
+                        world_hit_id,
+                        world_hit_raw.map(|wh| wh.t),
+                    )
+                })
             });
             if let Some((canvas_eid, canvas_t, canvas_uv)) = nearest_canvas {
                 let raw = crate::world_ui::pick_world_ui_widget_at_uv(
@@ -415,7 +436,10 @@ impl XrFrameCore {
             }
             self.world_ui.sync_with_volatile(
                 &scene_snap,
-                crate::world_ui::UixPoseSource::DisplayFrame(display_snap.as_deref()),
+                crate::world_ui::UixPoseSource::Shared {
+                    shared,
+                    display: display_snap.as_deref(),
+                },
                 Some(eye_world),
                 self.world_ui_hover,
                 &self.world_ui_volatile,

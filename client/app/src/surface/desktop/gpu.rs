@@ -333,7 +333,10 @@ impl DesktopGpu {
             }
             world_ui.sync_with_volatile(
                 &frame_pair.scene,
-                crate::world_ui::UixPoseSource::DisplayFrame(frame_pair.display.as_deref()),
+                crate::world_ui::UixPoseSource::Shared {
+                    shared,
+                    display: frame_pair.display.as_deref(),
+                },
                 Some(eye_pos),
                 world_ui_hover,
                 world_ui_volatile,

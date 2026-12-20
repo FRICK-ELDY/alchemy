@@ -2,8 +2,10 @@
 //! local volatile preview integration (`Slider` / `ScrollRect`), and distance LOD.
 //!
 //! Guarantees:
-//! - Drives both room-synced `SceneStore` (`UixPoseSource::DisplayFrame`) and independent local
-//!   non-network `SceneStore` (`UixPoseSource::Fixed`) through a single `sync` API.
+//! - Drives both room-synced `SceneStore` (`UixPoseSource::Shared`, backed by `SharedState`
+//!   live Grab prediction + frozen `DisplayFrame`; `UixPoseSource::DisplayFrame` retained for
+//!   display-only tests) and independent local non-network `SceneStore` (`UixPoseSource::Fixed`)
+//!   through a single `sync` API.
 //! - Reuses pre-allocated `LayoutScratch`, `canvas_candidates`, and `BakedCanvas` pools so steady-state
 //!   frames perform zero inter-frame heap allocations.
 //! - Separates per-canvas Layout Dirty (`layout_rebuild_count`) from Visual/Hover Dirty
@@ -25,6 +27,7 @@ use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneS
 use alchemy_ui_text::Tier2Atlas;
 use glam::{Mat4, Vec3};
 
+use crate::scene::SharedState;
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::spatial_lens::Tier2GpuSlot;
 use crate::sync::epoch_view::DisplayFrame;
@@ -44,8 +47,17 @@ use super::pose::{
 /// Pose resolver for `Canvas` entities during [`UixEngine::sync`].
 #[derive(Clone, Copy)]
 pub enum UixPoseSource<'a> {
-    /// Resolve each `Canvas` world transform + `(scale_x, scale_y)` from `DisplayFrame`.
+    /// Resolve each `Canvas` world transform + `(scale_x, scale_y)` from `SharedState`
+    /// (including live `owned_prediction` Grab pose/rotation/scale, parent `ObjectRoot`
+    /// inheritance, and `pending_local` release overrides) backed by frozen `DisplayFrame` (s-885).
+    /// Missing pose in both `SharedState` and `DisplayFrame` fails closed (`has_valid_pose = false`).
+    Shared {
+        shared: &'a SharedState,
+        display: Option<&'a DisplayFrame>,
+    },
+    /// Resolve each `Canvas` world transform + `(scale_x, scale_y)` directly from `DisplayFrame`.
     /// Missing display frame or missing entity pose is treated fail-closed (`has_valid_pose = false`).
+    #[cfg_attr(not(test), allow(dead_code))]
     DisplayFrame(Option<&'a DisplayFrame>),
     /// Use a fixed world/stage matrix with unit scale for all canvases (local non-network UIX;
     /// used by local `SceneStore` consumers such as Context Radial and unit tests).
@@ -113,6 +125,17 @@ impl UixEngine {
     #[inline]
     pub fn canvases(&self) -> &[BakedCanvas] {
         &self.canvases
+    }
+
+    /// Refresh only cached canvas world poses, scaled physical dimensions, and distance LODs
+    /// without mutating layout, primitives, or Tier2 glyph state (s-885).
+    ///
+    /// Used by surfaces that hit-test `canvases()` earlier in the frame than GPU Tier2 packing
+    /// so 2D OBB picking tracks live Grab prediction with zero 1-frame lag.
+    pub fn sync_poses(&mut self, pose_source: UixPoseSource<'_>, camera_eye: Option<Vec3>) {
+        for canvas in &mut self.canvases {
+            update_canvas_pose_and_lod(canvas, pose_source, camera_eye);
+        }
     }
 
     /// True when `scene` or local volatile scroll/slider state has mutated since the last sync,
