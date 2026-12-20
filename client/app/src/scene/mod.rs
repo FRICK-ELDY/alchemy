@@ -43,16 +43,12 @@ pub use shared_state::SharedState;
 
 #[cfg(test)]
 use gpu::{
-    align_uniform_stride, apply_pending_local_reconcile_action, default_eye_pose,
-    drain_grab_release_commits_except_in, entity_holder_for_user_root, eye_cache_hit,
-    presence_outline_mode, queue_grab_release_commit_into, reconcile_held_step,
-    resolve_local_acked_intent_seq, resolve_user_root_display_pose, unit_cube_mesh,
-    unit_sphere_mesh, DrawUniformStaging, PendingLocalReconcileAction,
+    align_uniform_stride, presence_outline_mode, unit_cube_mesh, unit_sphere_mesh,
+    DrawUniformStaging,
 };
 #[cfg(test)]
 use pose_uniforms::inherit_grab_prediction_under_parent;
 #[cfg(test)]
 pub use pose_uniforms::BOX_HALF_EXTENT;
-
 #[cfg(test)]
 mod tests;

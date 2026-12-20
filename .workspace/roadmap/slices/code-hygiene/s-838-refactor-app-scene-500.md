@@ -1,7 +1,7 @@
 ---
 id: s-838
 slug: refactor-app-scene-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---

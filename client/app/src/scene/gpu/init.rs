@@ -1,0 +1,344 @@
+//! `SceneGpu` state container and wgpu PBS/Epoch/Material pipeline initialization.
+//!
+//! Guarantees: creates PBS render pipeline, material/epoch bind group layouts, default 1×1
+//! fallback textures, primitive buffers, and dynamic uniform pool for a given `surface_format`.
+//! Non-guarantees: per-frame draw encoding (`draw_pass`) or Toon pipeline details (`toon_pipeline`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::Result;
+
+use crate::mesh::CpuMesh;
+use crate::scene::{
+    create_srgb_texture_bind_group, world_mesh_buffers, GpuWorldMesh, MeshVertex, SharedState,
+    Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY,
+};
+
+use super::draw_prepare::MeshLodCache;
+use super::primitives::{
+    create_box_buffers, create_quad_buffers, create_sphere_meshes, GpuPrimitiveMesh,
+};
+use super::toon_pipeline::create_toon_pipelines;
+use super::uniform_pool::{DrawFrameCache, DrawUniformPool};
+
+pub struct SceneGpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub pipeline: wgpu::RenderPipeline,
+    /// Surface / swapchain format used when this SceneGpu's pipelines were built.
+    pub surface_format: wgpu::TextureFormat,
+    /// blake3 → GPU mesh cache (multi-GLB; #354).
+    pub(super) world_meshes: HashMap<String, GpuWorldMesh>,
+    /// Per-entity distance LOD hysteresis state with pass-generation pruning (S16 / S23).
+    pub(super) mesh_lod_state: MeshLodCache,
+    /// MainHub / Leave: skip world GLB draw.
+    pub(super) empty_shell: bool,
+    /// Pre-uploaded unit XZ quad (`[-0.5, +0.5]`, `y = 0`, normal `+Y`) for `QuadMesh` (s-812).
+    pub(super) quad_vertex_buffer: wgpu::Buffer,
+    pub(super) quad_index_buffer: wgpu::Buffer,
+    pub(super) quad_index_count: u32,
+    pub(super) box_vertex_buffer: wgpu::Buffer,
+    pub(super) box_index_buffer: wgpu::Buffer,
+    pub(super) box_index_count: u32,
+    /// Pre-uploaded unit UV spheres (`radius = 0.5`) indexed by `SPHERE_MESH_SEGMENT_COUNTS` preset (s-772).
+    pub(super) sphere_meshes:
+        [GpuPrimitiveMesh; alchemy_shared_sim::SPHERE_MESH_SEGMENT_COUNTS.len()],
+    /// Dynamic-offset uniform slot pool shared by floor, meshes, boxes, and remotes (S23).
+    pub(super) draw_uniforms: DrawUniformPool,
+    /// Reusable per-frame pose & draw-list cache populated once per frame in `sync_epoch_gpu` (S23).
+    pub(super) draw_cache: DrawFrameCache,
+    pub(super) shared: Arc<SharedState>,
+    pub(super) last_pose_log: Instant,
+    /// Prev/Curr/Out storage + params for appearance-only interpolate (x0090/x0091).
+    pub(super) epoch_buffers: crate::sync::epoch_view::EpochGpuBuffers,
+    pub(super) epoch_interp_pipeline: wgpu::ComputePipeline,
+    pub(super) epoch_interp_bg: wgpu::BindGroup,
+    /// Render bind layout (uniform + epoch_out storage).
+    pub(super) draw_bgl: wgpu::BindGroupLayout,
+    /// Material bind layout (@group(1): baseColor texture + sampler; R0-2).
+    pub(super) material_bgl: wgpu::BindGroupLayout,
+    /// Shared linear sampler for world baseColor textures (R0-2).
+    pub(super) base_color_sampler: wgpu::Sampler,
+    /// 1×1 white sRGB fallback bind group for untextured meshes / floor / boxes (R0-2).
+    pub(super) default_white_bg: wgpu::BindGroup,
+    /// Per-entity dynamic-offset PBS & Toon material uniform table (S18).
+    pub(super) material_table: crate::material::MaterialTableGpu,
+    /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3).
+    /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
+    pub(super) toon_pipeline: wgpu::RenderPipeline,
+    pub(super) toon_outline_pipeline: wgpu::RenderPipeline,
+    #[allow(dead_code)]
+    // P2-2: 未結線 — retained layout; per-draw Toon uses material_table dynamic offsets
+    pub(super) toon_material_bgl: wgpu::BindGroupLayout,
+    /// Default Toon bind group (1x1 white baseColor + MatCap + dynamic Toon uniform buffer).
+    pub(super) toon_default_bg: wgpu::BindGroup,
+    /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
+    pub(super) frame_lights_gpu: crate::lighting::FrameLightsGpu,
+    /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
+    pub(super) epoch_entity_pack: HashMap<u32, u32>,
+    /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10 / S23).
+    pub(super) coedit_presence_buf: HashMap<u32, crate::sync::soft_lease_hint::CoeditPresenceKind>,
+}
+
+impl SceneGpu {
+    pub fn from_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+        mesh: &CpuMesh,
+        shared: Arc<SharedState>,
+    ) -> Result<Self> {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../shader.wgsl").into()),
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("uniform-epoch-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<Uniforms>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material-base-color-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            crate::material::MaterialPbsUniform,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let material_table = crate::material::MaterialTableGpu::new(&device, &queue);
+
+        let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("world-base-color-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let default_white_bg = create_srgb_texture_bind_group(
+            &device,
+            &queue,
+            &material_bgl,
+            &base_color_sampler,
+            &material_table.pbs_buffer,
+            1,
+            1,
+            &[255, 255, 255, 255],
+            "default-white-base-color",
+        )
+        .expect("1x1 white fallback texture must always fit device limits");
+
+        let initial_lights = crate::lighting::FrameLightsPacker::new_default();
+        let frame_lights_gpu =
+            crate::lighting::FrameLightsGpu::new(&device, &queue, &initial_lights);
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pipeline-layout"),
+            bind_group_layouts: &[&bind_group_layout, &material_bgl, &frame_lights_gpu.bgl],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<MeshVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4,
+                        3 => Float32x2,
+                    ],
+                }],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let toon = create_toon_pipelines(
+            &device,
+            &queue,
+            surface_format,
+            &bind_group_layout,
+            &frame_lights_gpu.bgl,
+            &base_color_sampler,
+            &material_table.toon_buffer,
+        );
+
+        // Boot / Leave empty shell: no world GLB until Manifest remount upserts (#354).
+        let empty_shell = mesh.indices.is_empty();
+        let mut world_meshes = HashMap::new();
+        if !empty_shell {
+            // Non-empty boot mesh (tests / rare): treat as anonymous key so draw can fall back.
+            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
+            let base_color_bg = mesh.base_color.as_ref().and_then(|img| {
+                create_srgb_texture_bind_group(
+                    &device,
+                    &queue,
+                    &material_bgl,
+                    &base_color_sampler,
+                    &material_table.pbs_buffer,
+                    img.width,
+                    img.height,
+                    &img.pixels,
+                    "world-mesh-base-color",
+                )
+            });
+            world_meshes.insert(
+                String::new(),
+                GpuWorldMesh {
+                    vertex_buffer,
+                    index_buffer,
+                    index_count,
+                    radius: mesh.radius.max(1e-3),
+                    base_color_bg,
+                    has_source_base_color: mesh.base_color.is_some(),
+                },
+            );
+        }
+
+        let (quad_vertex_buffer, quad_index_buffer, quad_index_count) =
+            create_quad_buffers(&device);
+
+        const EPOCH_GPU_INITIAL_CAPACITY: u32 = 64;
+        let (epoch_interp_pipeline, epoch_interp_bgl) =
+            crate::sync::epoch_view::create_interpolate_pipeline(&device);
+        let epoch_buffers =
+            crate::sync::epoch_view::EpochGpuBuffers::new(&device, EPOCH_GPU_INITIAL_CAPACITY);
+        let epoch_interp_bg = crate::sync::epoch_view::make_interp_bind_group(
+            &device,
+            &epoch_interp_bgl,
+            &epoch_buffers,
+        );
+
+        let (box_vertex_buffer, box_index_buffer, box_index_count) = create_box_buffers(&device);
+        let sphere_meshes = create_sphere_meshes(&device);
+
+        let draw_uniforms = DrawUniformPool::new(
+            &device,
+            &bind_group_layout,
+            &epoch_buffers.out,
+            INITIAL_DRAW_UNIFORM_CAPACITY,
+        );
+
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            surface_format,
+            world_meshes,
+            mesh_lod_state: MeshLodCache::default(),
+            empty_shell,
+            quad_vertex_buffer,
+            quad_index_buffer,
+            quad_index_count,
+            box_vertex_buffer,
+            box_index_buffer,
+            box_index_count,
+            sphere_meshes,
+            draw_uniforms,
+            draw_cache: DrawFrameCache::default(),
+            shared,
+            last_pose_log: Instant::now(),
+            epoch_buffers,
+            epoch_interp_pipeline,
+            epoch_interp_bg,
+            draw_bgl: bind_group_layout,
+            material_bgl,
+            base_color_sampler,
+            default_white_bg,
+            material_table,
+            toon_pipeline: toon.toon_pipeline,
+            toon_outline_pipeline: toon.toon_outline_pipeline,
+            toon_material_bgl: toon.toon_material_bgl,
+            toon_default_bg: toon.toon_default_bg,
+            frame_lights_gpu,
+            epoch_entity_pack: HashMap::new(),
+            coedit_presence_buf: HashMap::new(),
+        })
+    }
+}

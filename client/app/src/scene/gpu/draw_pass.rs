@@ -1,0 +1,260 @@
+//! Phase-2 world render pass command encoding (`SceneGpu::draw_world`).
+//!
+//! Guarantees: issues PBS, Toon, Outline, StaticMesh, procedural primitive, and remote-avatar
+//! indexed draws against the single dynamic-offset uniform bind group prepared in `draw_prepare`.
+//! Non-guarantees: Epoch compute sync (callers must run `sync_epoch_gpu` once per frame first).
+
+use glam::{Mat4, Vec3};
+
+use super::init::SceneGpu;
+use super::primitives::PrimitiveMeshSlot;
+
+impl SceneGpu {
+    /// Render the world into `color_view` / `depth_view`.
+    ///
+    /// # Precondition
+    /// Callers must call [`Self::sync_epoch_gpu`] once per displayed frame before calling
+    /// [`Self::draw_world`] (Desktop once; XR once before the eye loop) so `draw_cache` and
+    /// `epoch_buffers` hold the current frame's frozen pose snapshot.
+    #[allow(clippy::too_many_arguments)] // render pass bundling; highlight is Desktop-only pad
+    pub fn draw_world(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view: Mat4,
+        proj: Mat4,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+        // Desktop aim / held Grab highlight (entity id), if any.
+        highlight_entity: Option<u32>,
+    ) {
+        let view_proj = proj * view;
+        let view_det = view.determinant();
+        let camera_pos = if view_det.is_finite() && view_det.abs() > 1e-12 {
+            view.inverse().col(3).truncate()
+        } else {
+            Vec3::ZERO
+        };
+
+        self.prepare_draw_lists(view_proj, camera_pos, highlight_entity);
+
+        // Phase 2: render pass reading the single dynamic-offset uniform bind group.
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
+
+        if !self.empty_shell {
+            for draw in &self.draw_cache.mesh_draws {
+                let (_, ref blake3, _) = self.draw_cache.mesh_poses[draw.pose_idx];
+                let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
+                    continue;
+                };
+                pass.set_pipeline(if draw.entity_is_toon {
+                    &self.toon_pipeline
+                } else {
+                    &self.pipeline
+                });
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                pass.set_bind_group(
+                    1,
+                    if draw.entity_is_toon {
+                        &self.toon_default_bg
+                    } else if draw.use_proxy_box {
+                        &self.default_white_bg
+                    } else {
+                        gpu_mesh
+                            .base_color_bg
+                            .as_ref()
+                            .unwrap_or(&self.default_white_bg)
+                    },
+                    &[draw.mat_offset],
+                );
+                let draw_index_count = if draw.use_proxy_box {
+                    pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        self.box_index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    self.box_index_count
+                } else {
+                    pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        gpu_mesh.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    gpu_mesh.index_count
+                };
+                pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                if draw.entity_is_toon || draw.presence_mode > 0.5 {
+                    let outline_offset = if draw.entity_is_toon {
+                        draw.mat_offset
+                    } else {
+                        0
+                    };
+                    pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
+                    pass.set_pipeline(&self.toon_outline_pipeline);
+                    pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                }
+            }
+        }
+
+        // s-814: Render resolved `StaticMesh` draws outside `if !self.empty_shell` so
+        // loading placeholder boxes remain visible while GLB downloads are in flight.
+        for draw in &self.draw_cache.static_mesh_draws {
+            let (_, ref blake3, _) = self.draw_cache.static_mesh_poses[draw.pose_idx];
+            let gpu_mesh = (!self.empty_shell && !draw.use_proxy_box)
+                .then(|| self.world_meshes.get(blake3.as_ref()))
+                .flatten()
+                .filter(|m| m.index_count > 0);
+            let use_box = gpu_mesh.is_none();
+            pass.set_pipeline(if draw.entity_is_toon {
+                &self.toon_pipeline
+            } else {
+                &self.pipeline
+            });
+            pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+            pass.set_bind_group(
+                1,
+                if draw.entity_is_toon {
+                    &self.toon_default_bg
+                } else if let Some(gm) = gpu_mesh {
+                    gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
+                } else {
+                    &self.default_white_bg
+                },
+                &[draw.mat_offset],
+            );
+            let draw_index_count = if use_box {
+                pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                self.box_index_count
+            } else if let Some(gm) = gpu_mesh {
+                pass.set_vertex_buffer(0, gm.vertex_buffer.slice(..));
+                pass.set_index_buffer(gm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                gm.index_count
+            } else {
+                continue;
+            };
+            pass.draw_indexed(0..draw_index_count, 0, 0..1);
+            if draw.entity_is_toon || draw.presence_mode > 0.5 {
+                let outline_offset = if draw.entity_is_toon {
+                    draw.mat_offset
+                } else {
+                    0
+                };
+                pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
+                pass.set_pipeline(&self.toon_outline_pipeline);
+                pass.draw_indexed(0..draw_index_count, 0, 0..1);
+            }
+        }
+
+        let bind_primitive = |pass: &mut wgpu::RenderPass<'_>,
+                              bound: &mut Option<PrimitiveMeshSlot>,
+                              slot: PrimitiveMeshSlot|
+         -> u32 {
+            let index_count = match slot {
+                PrimitiveMeshSlot::Cube => self.box_index_count,
+                PrimitiveMeshSlot::Sphere(idx) => self.sphere_meshes[idx].index_count,
+                PrimitiveMeshSlot::Quad => self.quad_index_count,
+            };
+            if *bound != Some(slot) {
+                match slot {
+                    PrimitiveMeshSlot::Cube => {
+                        pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.box_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                    PrimitiveMeshSlot::Sphere(idx) => {
+                        let mesh = &self.sphere_meshes[idx];
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                    PrimitiveMeshSlot::Quad => {
+                        pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.quad_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                }
+                *bound = Some(slot);
+            }
+            index_count
+        };
+        let mut bound_primitive: Option<PrimitiveMeshSlot> = None;
+
+        if !self.draw_cache.pbs_box_draws.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.pbs_box_draws {
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                pass.set_bind_group(1, &self.default_white_bg, &[mat_offset]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+            let mut outline_bound = false;
+            for &(uniform_offset, _, presence_mode, slot) in &self.draw_cache.pbs_box_draws {
+                if presence_mode > 0.5 {
+                    if !outline_bound {
+                        pass.set_pipeline(&self.toon_outline_pipeline);
+                        pass.set_bind_group(1, &self.toon_default_bg, &[0]);
+                        outline_bound = true;
+                    }
+                    let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
+                }
+            }
+        }
+        if !self.draw_cache.toon_box_draws.is_empty() {
+            pass.set_pipeline(&self.toon_pipeline);
+            for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+            pass.set_pipeline(&self.toon_outline_pipeline);
+            for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+        }
+        if !self.draw_cache.remote_draws.is_empty() {
+            let index_count =
+                bind_primitive(&mut pass, &mut bound_primitive, PrimitiveMeshSlot::Cube);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.default_white_bg, &[0]);
+            for &uniform_offset in &self.draw_cache.remote_draws {
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+        }
+    }
+}
