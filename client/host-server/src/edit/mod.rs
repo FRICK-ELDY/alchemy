@@ -66,7 +66,10 @@ use crate::live_edit::ReadyLiveEdit;
 #[cfg(test)]
 use crate::room_token::SharedHostHttpAuth;
 #[cfg(test)]
-use acl::{op_blocked_by_protection_lock, op_blocked_by_subtree_acl};
+use acl::{
+    op_blocked_by_context_radial_acl_locked, op_blocked_by_protection_lock,
+    op_blocked_by_subtree_acl,
+};
 #[cfg(test)]
 use alchemy_protocol::{
     EditAttachComponent, EditCreateNode, EditDetachComponent, EditDuplicate, EditReparent,
@@ -78,6 +81,8 @@ use alchemy_shared_sim::{actor_id_from_sub, PropValue};
 use batch::apply_batch;
 #[cfg(test)]
 use commit::classify_ops;
+#[cfg(test)]
+use listener::process_proposal;
 #[cfg(test)]
 use ops::{
     apply_attach_component, apply_create_node, apply_despawn, apply_detach_component,

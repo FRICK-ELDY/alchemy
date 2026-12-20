@@ -197,6 +197,8 @@ pub struct SharedState {
     pub duplicate_requests: Mutex<Vec<u32>>,
     /// Queued XR Spatial Lens commands drained by the Zenoh-owning App loop (S10).
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
+    /// Queued XR Context Radial shared SceneStore sync commands drained by Desktop (s-888).
+    pub context_radial_commands: Mutex<Vec<crate::context_radial::SharedContextRadialCommand>>,
     /// CreateNode op_ids that should auto-attach a Light component upon host EditCommit (S13).
     pub pending_light_attach_ops: Mutex<HashSet<u64>>,
     /// CreateNode op_id → next s-736 +B hierarchy step after Commit (`box`…`render` chain).

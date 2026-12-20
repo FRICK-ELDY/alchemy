@@ -84,6 +84,7 @@ pub struct XrFrameCore {
     context_was_down_r: bool,
     context_radial: ContextRadialState,
     context_uix: ContextRadialUix,
+    context_sync: crate::context_radial::ContextRadialSyncTracker,
     context_board: Option<(Vec3, Quat)>,
     context_leave_miss: u32,
     context_pending_anchor: Option<(HandSide, u32)>,

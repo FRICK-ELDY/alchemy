@@ -43,6 +43,7 @@ fn core_for_logic_tests() -> XrFrameCore {
         context_was_down_r: false,
         context_radial,
         context_uix: crate::context_radial::ContextRadialUix::new(),
+        context_sync: crate::context_radial::ContextRadialSyncTracker::new(),
         context_board: None,
         context_leave_miss: 0,
         context_pending_anchor: None,

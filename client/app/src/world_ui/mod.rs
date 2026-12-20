@@ -33,10 +33,12 @@ mod tests;
 
 pub use bake::{WorldUiHoverState, WorldUiWidgetKind};
 pub use engine::{UixEngine, UixPoseSource};
+#[cfg(test)]
+pub use hit::{can_interact_with_canvas, pick_world_ui_widget};
 pub use hit::{
-    find_scroll_rect_on_canvas, has_interactable_canvas, pick_nearest_world_ui_canvas,
-    pick_world_ui_canvas_uv, pick_world_ui_widget, pick_world_ui_widget_at_uv,
-    publish_world_ui_commit, WorldUiHit,
+    find_scroll_rect_on_canvas, has_interactable_canvas_for_user,
+    pick_nearest_world_ui_canvas_for_user, pick_world_ui_canvas_uv, pick_world_ui_widget_at_uv,
+    pick_world_ui_widget_for_user, publish_world_ui_commit, WorldUiHit,
 };
 pub use interaction::{WorldUiCommit, WorldUiVolatileState};
 #[cfg(test)]

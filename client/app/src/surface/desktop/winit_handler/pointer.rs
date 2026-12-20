@@ -224,11 +224,21 @@ impl App {
             // World UI widget interaction (occluded by world geometry).
             if let Some(ray) = self.context_aim_ray() {
                 let (_, world_hit_t) = self.aim_highlight_and_hit();
-                if let Some(hit) =
-                    crate::world_ui::pick_world_ui_widget(ray, self.world_ui.canvases())
-                        .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
+                let scene = self.shared.scene_store.load();
+                let local_sub = self
+                    .shared
+                    .auth
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.local_sub.clone());
+                if let Some(hit) = crate::world_ui::pick_world_ui_widget_for_user(
+                    ray,
+                    self.world_ui.canvases(),
+                    &scene,
+                    local_sub.as_deref(),
+                )
+                .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
                 {
-                    let scene = self.shared.scene_store.load();
                     match hit.kind {
                         crate::world_ui::WorldUiWidgetKind::Button { .. }
                         | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {

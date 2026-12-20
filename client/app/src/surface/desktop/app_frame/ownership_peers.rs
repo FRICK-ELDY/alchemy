@@ -283,6 +283,21 @@ impl App {
         for cmd in pending_lens_cmds {
             self.dispatch_spatial_lens_command(cmd);
         }
+        let pending_radial_cmds = self
+            .shared
+            .context_radial_commands
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        if let Some(ref zenoh) = self.zenoh {
+            for cmd in pending_radial_cmds {
+                crate::context_radial::apply_shared_context_radial_command(
+                    &self.shared,
+                    zenoh,
+                    cmd,
+                );
+            }
+        }
         // s-717: after parent-create Reparent accepts, select the new Empty parent.
         if let Ok(mut slot) = self.shared.pending_hierarchy_select.lock() {
             if let Some(eid) = slot.take() {

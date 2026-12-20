@@ -268,6 +268,10 @@ pub fn leave_room(shared: &SharedState, zenoh: &mut Option<zenoh::Session>) {
             }
         }
     }
+    // s-888: Clean up owned shared Context Radial Slot before closing Zenoh so no ghost remains.
+    if let Some(session) = zenoh.as_ref() {
+        let _ = crate::context_radial::despawn_owned_context_radials(shared, session);
+    }
     // Drop liveliness before session close so host sees Delete promptly.
     if let Ok(mut token) = shared.liveliness.lock() {
         *token = None;

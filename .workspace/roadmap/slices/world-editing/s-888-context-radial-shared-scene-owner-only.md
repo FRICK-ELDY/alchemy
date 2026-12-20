@@ -1,7 +1,7 @@
 ---
 id: s-888
 slug: context-radial-shared-scene-owner-only
-status: planned
+status: done
 area: [shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-870]

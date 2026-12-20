@@ -81,6 +81,65 @@ impl SceneStore {
         Err("parent hop limit exceeded")
     }
 
+    /// True when `entity_id` has an attached [`ComponentKind::ContextRadialRoot`] marker (s-888).
+    ///
+    /// Matches regardless of `enabled` so disabling the marker cannot bypass owner-only ACL.
+    #[inline]
+    pub fn has_context_radial_root(&self, entity_id: EntityId) -> bool {
+        self.entity_components(entity_id)
+            .any(|c| c.kind == ComponentKind::ContextRadialRoot)
+    }
+
+    /// Walk ancestors from `entity_id` up to `MAX_PARENT_HOPS` (64) to determine whether
+    /// `entity_id` lives inside a shared `ContextRadialRoot` subtree (s-888).
+    ///
+    /// - `Ok(None)`: not inside any `ContextRadialRoot` subtree.
+    /// - `Ok(Some(owner_sub))`: inside a `ContextRadialRoot` subtree owned by `owner_sub`.
+    /// - `Err(_)`: ancestor cycle/overflow, or `ContextRadialRoot` lacks a valid non-empty
+    ///   `EDIT_SCOPE_OWNER_SUB` (fail-closed).
+    pub fn effective_context_radial_owner(
+        &self,
+        entity_id: EntityId,
+    ) -> Result<Option<&str>, &'static str> {
+        const MAX_PARENT_HOPS: usize = 64;
+        let mut cur = Some(entity_id);
+        for _ in 0..=MAX_PARENT_HOPS {
+            let Some(eid) = cur else {
+                return Ok(None);
+            };
+            if self.has_context_radial_root(eid) {
+                return match self.effective_edit_scope_owner(eid)? {
+                    Some(owner) => Ok(Some(owner)),
+                    None => Err("ContextRadialRoot missing EDIT_SCOPE_OWNER_SUB"),
+                };
+            }
+            cur = self.parent(eid).filter(|&p| !is_trash_entity_id(p));
+        }
+        Err("parent hop limit exceeded")
+    }
+
+    /// Live `ContextRadialRoot` entity IDs owned by `owner_sub`, in deterministic ascending order (s-888).
+    pub fn context_radial_roots_for_owner(&self, owner_sub: &str) -> Vec<EntityId> {
+        if owner_sub.is_empty() {
+            return Vec::new();
+        }
+        let mut roots: Vec<EntityId> = self
+            .components_of_kind(ComponentKind::ContextRadialRoot)
+            .filter_map(|comp| {
+                if !self.is_live(comp.owner) {
+                    return None;
+                }
+                match self.effective_edit_scope_owner(comp.owner) {
+                    Ok(Some(owner)) if owner == owner_sub => Some(comp.owner),
+                    _ => None,
+                }
+            })
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
+    }
+
     /// `true` when the node is present and parented under the virtual trash.
     #[inline]
     pub fn is_trashed(&self, entity_id: EntityId) -> bool {

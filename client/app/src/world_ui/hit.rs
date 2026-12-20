@@ -70,15 +70,59 @@ impl WorldUiHit {
     }
 }
 
+/// True when `local_sub` is allowed to interact with `canvas_entity_id` (s-888).
+///
+/// Regular World UI canvases (`effective_context_radial_owner == Ok(None)`) are interactable
+/// by any user. Shared Context Radial canvases (`ContextRadialRoot`) are strictly owner-only:
+/// non-owners (including `Privileged` users with a different `sub`) and missing/corrupt owner
+/// scopes fail closed (`false`).
+pub fn can_interact_with_canvas(
+    scene: &alchemy_shared_sim::SceneStore,
+    canvas_entity_id: EntityId,
+    local_sub: Option<&str>,
+) -> bool {
+    match scene.effective_context_radial_owner(canvas_entity_id) {
+        Ok(None) => true,
+        Ok(Some(owner)) => local_sub.is_some_and(|sub| !sub.is_empty() && sub == owner),
+        Err(_) => false,
+    }
+}
+
 /// Find the nearest interactable UIX widget hit by `ray` across `canvases`.
 ///
 /// Respects `Mask` clip rectangles (`clip.contains(u, v)`) and `InteractionBlock` ray-blocking
 /// (top-most widget in DFS draw order wins, blocking widgets underneath).
+#[cfg(test)]
 pub fn pick_world_ui_widget(ray: Ray, canvases: &[BakedCanvas]) -> Option<WorldUiHit> {
+    pick_world_ui_widget_filtered(ray, canvases, |_| true)
+}
+
+/// Find the nearest interactable UIX widget hit by `ray` across `canvases`, skipping foreign
+/// `ContextRadialRoot` canvases via [`can_interact_with_canvas`] (s-888).
+pub fn pick_world_ui_widget_for_user(
+    ray: Ray,
+    canvases: &[BakedCanvas],
+    scene: &alchemy_shared_sim::SceneStore,
+    local_sub: Option<&str>,
+) -> Option<WorldUiHit> {
+    pick_world_ui_widget_filtered(ray, canvases, |eid| {
+        can_interact_with_canvas(scene, eid, local_sub)
+    })
+}
+
+fn pick_world_ui_widget_filtered(
+    ray: Ray,
+    canvases: &[BakedCanvas],
+    allow_canvas: impl Fn(EntityId) -> bool,
+) -> Option<WorldUiHit> {
     let mut best: Option<WorldUiHit> = None;
 
     for canvas in canvases {
-        if !canvas.has_valid_pose || !canvas.interactable || canvas.widgets.is_empty() {
+        if !canvas.has_valid_pose
+            || !canvas.interactable
+            || canvas.widgets.is_empty()
+            || !allow_canvas(canvas.entity_id)
+        {
             continue;
         }
         let Some((t, u, v)) = ray_dash_canvas_uv(ray, &canvas.header) else {
@@ -110,16 +154,32 @@ pub fn pick_world_ui_widget_at_uv(
     pick_widget_in_canvas(canvas, uv[0], uv[1], t)
 }
 
-/// Find the nearest interactable `Canvas` plane intersected by `ray`, returning
-/// `(canvas_entity_id, t, [u, v])` even when the ray lands on empty canvas margin (used by XR
-/// Stickiness / Press-Lock so leaving a widget's rect onto margin preserves adhesion).
-pub fn pick_nearest_world_ui_canvas(
+/// Owner-aware variant that skips foreign `ContextRadialRoot` canvases via
+/// [`can_interact_with_canvas`] (s-888), returning `(canvas_entity_id, t, [u, v])` even when
+/// the ray lands on empty canvas margin (used by XR Stickiness / Press-Lock).
+pub fn pick_nearest_world_ui_canvas_for_user(
     ray: Ray,
     canvases: &[BakedCanvas],
+    scene: &alchemy_shared_sim::SceneStore,
+    local_sub: Option<&str>,
+) -> Option<(EntityId, f32, [f32; 2])> {
+    pick_nearest_world_ui_canvas_filtered(ray, canvases, |eid| {
+        can_interact_with_canvas(scene, eid, local_sub)
+    })
+}
+
+fn pick_nearest_world_ui_canvas_filtered(
+    ray: Ray,
+    canvases: &[BakedCanvas],
+    allow_canvas: impl Fn(EntityId) -> bool,
 ) -> Option<(EntityId, f32, [f32; 2])> {
     let mut best: Option<(EntityId, f32, [f32; 2])> = None;
     for canvas in canvases {
-        if !canvas.has_valid_pose || !canvas.interactable || canvas.widgets.is_empty() {
+        if !canvas.has_valid_pose
+            || !canvas.interactable
+            || canvas.widgets.is_empty()
+            || !allow_canvas(canvas.entity_id)
+        {
             continue;
         }
         let Some((t, u, v)) = ray_dash_canvas_uv(ray, &canvas.header) else {
@@ -133,12 +193,19 @@ pub fn pick_nearest_world_ui_canvas(
     best
 }
 
-/// True when `canvas_entity_id` is still present, pose-valid, and interactable in `canvases`.
+/// Owner-aware check for whether `canvas_entity_id` is present, pose-valid, interactable, and
+/// allowed for `local_sub` (s-888).
 #[inline]
-pub fn has_interactable_canvas(canvases: &[BakedCanvas], canvas_entity_id: EntityId) -> bool {
+pub fn has_interactable_canvas_for_user(
+    canvases: &[BakedCanvas],
+    canvas_entity_id: EntityId,
+    scene: &alchemy_shared_sim::SceneStore,
+    local_sub: Option<&str>,
+) -> bool {
     canvases
         .iter()
         .any(|c| c.entity_id == canvas_entity_id && c.has_valid_pose && c.interactable)
+        && can_interact_with_canvas(scene, canvas_entity_id, local_sub)
 }
 
 /// Intersect `ray` with a specific `Canvas` entity (for continuous drag UV tracking).

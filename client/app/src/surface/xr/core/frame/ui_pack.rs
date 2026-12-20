@@ -14,7 +14,7 @@ use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
 use crate::context_radial::HandSide;
 use crate::scene::SharedState;
 use crate::spatial_lens::{canvas_uv_to_world_pos, InteractionLaserConfig, LaserCursorKind};
-use crate::system_ui::dash_panel::{context_board_world_matrix, QUAD_HEIGHT, QUAD_WIDTH};
+use crate::system_ui::dash_panel::{QUAD_HEIGHT, QUAD_WIDTH};
 use crate::virtual_keyboard::{apply_keyboard_hover_colors, build_keyboard_view, PaintDirty};
 use crate::world_hit::BoxHit;
 
@@ -59,11 +59,12 @@ impl XrFrameCore {
         if boards_tier2 {
             self.dash_pack.begin_boards_tier2_frame();
         }
+        let scene_snap = shared.scene_store.load();
+        let display_snap = shared.epoch.display_frame_snapshot();
+        let local_sub = shared.auth.lock().ok().and_then(|g| g.local_sub.clone());
         if self.lens.is_visible() {
-            let lens_frame = crate::spatial_lens::FrameViewPair::new(
-                shared.epoch.display_frame_snapshot(),
-                shared.scene_store.load(),
-            );
+            let lens_frame =
+                crate::spatial_lens::FrameViewPair::new(display_snap.clone(), scene_snap.clone());
             self.lens
                 .repack_with_tier2(shared, &lens_frame, &mut self.dash_pack.tier2_boards);
         }
@@ -134,22 +135,7 @@ impl XrFrameCore {
             }
             true
         } else if self.context_radial.open {
-            if let Some((center, orient)) = self.context_board {
-                self.context_uix.sync_and_append(
-                    &self.context_radial,
-                    context_board_world_matrix(center, orient),
-                    boards_tier2,
-                    Some((
-                        &mut self.dash_pack.tier2_boards,
-                        crate::spatial_lens::Tier2GpuSlot::Boards,
-                    )),
-                    &mut self.ui_upload_headers,
-                    &mut self.ui_upload_prims,
-                );
-                true
-            } else {
-                false
-            }
+            self.pack_local_context_radial_fallback(&scene_snap, local_sub.as_deref(), boards_tier2)
         } else if self.lens.is_visible() {
             self.lens
                 .append_panels_to(&mut self.ui_upload_headers, &mut self.ui_upload_prims);
@@ -224,9 +210,9 @@ impl XrFrameCore {
         // World-space component-driven UIX (`Canvas` / `LayoutElement` / `Mask` / `Button` / `Checkbox` / `Slider` / `ScrollRect` / `Text`).
         // Sync first so hit-testing uses current-frame poses/pulses (no 1-frame lag), then
         // upload headers transformed into Stage space (`floor_model`) to match `view_stage`.
-        let scene_snap = shared.scene_store.load();
-        let display_snap = shared.epoch.display_frame_snapshot();
-        let eye_world = floor_model.inverse().transform_point3(head_pos);
+        let inv_floor = floor_model.inverse();
+        self.sync_shared_context_radial_xr(inv_floor, shared);
+        let eye_world = inv_floor.transform_point3(head_pos);
         if !boards_tier2_begun
             && self
                 .world_ui
@@ -266,9 +252,11 @@ impl XrFrameCore {
             .max(if select_bool { 1.0 } else { 0.0 });
             if select_down_for_ui && self.world_ui_volatile.is_dragging() {
                 if let Some(canvas_eid) = self.world_ui_volatile.active_drag_canvas() {
-                    if !crate::world_ui::has_interactable_canvas(
+                    if !crate::world_ui::has_interactable_canvas_for_user(
                         self.world_ui.canvases(),
                         canvas_eid,
+                        &scene_snap,
+                        local_sub.as_deref(),
                     ) {
                         self.world_ui_volatile.cancel_drags();
                         volatile_updated = true;
@@ -302,8 +290,13 @@ impl XrFrameCore {
                 }
             }
             let nearest_canvas = aim_world_ray.and_then(|ray| {
-                crate::world_ui::pick_nearest_world_ui_canvas(ray, self.world_ui.canvases())
-                    .filter(|(_, t, _)| world_hit_raw.is_none_or(|wh| *t <= wh.t))
+                crate::world_ui::pick_nearest_world_ui_canvas_for_user(
+                    ray,
+                    self.world_ui.canvases(),
+                    &scene_snap,
+                    local_sub.as_deref(),
+                )
+                .filter(|(_, t, _)| world_hit_raw.is_none_or(|wh| *t <= wh.t))
             });
             if let Some((canvas_eid, canvas_t, canvas_uv)) = nearest_canvas {
                 let raw = crate::world_ui::pick_world_ui_widget_at_uv(
@@ -405,12 +398,12 @@ impl XrFrameCore {
             }
             None
         };
-        let next_hover = crate::world_ui::WorldUiHoverState {
-            hovered_widget: xr_world_ui_hit.map(|h| h.component_id),
-            pressed_widget: select_down_for_ui
-                .then_some(xr_world_ui_hit.map(|h| h.component_id))
-                .flatten(),
-        };
+        let next_hover = self.compute_xr_world_ui_hover(
+            &scene_snap,
+            local_sub.as_deref(),
+            xr_world_ui_hit,
+            select_down_for_ui,
+        );
         if next_hover != self.world_ui_hover || volatile_updated {
             self.world_ui_hover = next_hover;
             let newly_begun = !boards_tier2_begun

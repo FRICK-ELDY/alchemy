@@ -104,6 +104,12 @@ impl App {
             };
         let now = std::time::Instant::now();
         let owns_input = self.owns_input();
+        let local_sub = self
+            .shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|g| g.local_sub.clone());
         let world_ui_eligible = owns_input
             && !self.ui.state.open
             && !self.context_radial.open
@@ -117,9 +123,11 @@ impl App {
                     None;
                 if self.primary_down && self.world_ui_volatile.is_dragging() {
                     if let Some(canvas_eid) = self.world_ui_volatile.active_drag_canvas() {
-                        if !crate::world_ui::has_interactable_canvas(
+                        if !crate::world_ui::has_interactable_canvas_for_user(
                             self.world_ui.canvases(),
                             canvas_eid,
+                            &frame_pair.scene,
+                            local_sub.as_deref(),
                         ) {
                             self.world_ui_volatile.cancel_drags();
                         } else if let Some((t, uv)) = crate::world_ui::pick_world_ui_canvas_uv(
@@ -148,9 +156,13 @@ impl App {
                         canvas_uv: uv,
                     });
                 } else {
-                    self.world_ui_hit =
-                        crate::world_ui::pick_world_ui_widget(ray, self.world_ui.canvases())
-                            .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt));
+                    self.world_ui_hit = crate::world_ui::pick_world_ui_widget_for_user(
+                        ray,
+                        self.world_ui.canvases(),
+                        &frame_pair.scene,
+                        local_sub.as_deref(),
+                    )
+                    .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt));
                 }
             } else {
                 self.world_ui_hit = None;
@@ -196,6 +208,23 @@ impl App {
             );
         }
         let show_context_radial = self.context_radial.open && !self.ui.state.open;
+        let shared_radial_live = show_context_radial
+            && crate::context_radial::has_live_shared_context_radial(
+                &frame_pair.scene,
+                local_sub.as_deref(),
+            );
+        if shared_radial_live {
+            let hovered = crate::context_radial::resolve_owned_hover_button_cid(
+                &frame_pair.scene,
+                local_sub.as_deref(),
+                self.context_radial.hover,
+            );
+            self.world_ui_hover = crate::world_ui::WorldUiHoverState {
+                hovered_widget: hovered,
+                pressed_widget: self.primary_down.then_some(hovered).flatten(),
+            };
+        }
+        let show_local_context_fallback = show_context_radial && !shared_radial_live;
         let rendered = if let Some(gpu) = self.gpu.as_mut() {
             #[cfg(feature = "xr-emulator")]
             let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
@@ -211,7 +240,8 @@ impl App {
                 &mut self.world_ui,
                 self.world_ui_hover,
                 &self.world_ui_volatile,
-                show_context_radial.then_some((&mut self.context_uix, &self.context_radial)),
+                show_local_context_fallback
+                    .then_some((&mut self.context_uix, &self.context_radial)),
                 context_board,
                 hud_toast_layout,
                 hud_help_layout,
