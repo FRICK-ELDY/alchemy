@@ -73,3 +73,6 @@ Thumbs.db
 
 # Elixir LS
 **/.elixir_ls/
+
+# 開発者ローカルのツール（code-map など）。リポジトリには含めない
+.tools/
