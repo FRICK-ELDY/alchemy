@@ -1,0 +1,10 @@
+//! Per-frame `App` logic: Dash / Context / Spatial Lens / Gizmo updates, cursor look, and render.
+//!
+//! Guarantees: deterministic Desktop frame step and GPU submission from current `App` state.
+//! Non-guarantees: winit event-loop wiring (see `winit_handler`) or async worker HTTP I/O.
+
+mod context_radial;
+mod grab_scale;
+mod look_cursor;
+mod ownership_peers;
+mod spatial_lens;

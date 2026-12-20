@@ -1,0 +1,209 @@
+//! Desktop `WindowEvent::RedrawRequested` per-frame update and render submission.
+//!
+//! Guarantees: polls UI/session/hotswitch/IME state, freezes a single `FrameViewPair` per frame,
+//! updates Spatial Lens / Context / World UI hover / HUD overlays, and submits to `DesktopGpu`.
+//! Non-guarantees: wgpu pipeline internals (see `gpu.rs`).
+
+#[cfg(feature = "xr-emulator")]
+use std::sync::Arc;
+
+use winit::event_loop::ActiveEventLoop;
+
+use crate::spatial_lens::FrameViewPair;
+use crate::system_ui::UiAction;
+
+use super::ui_action::handle_ui_action;
+use crate::surface::desktop::session_flow::RoomBindDefer;
+use crate::surface::desktop::{session_flow, App, UI_CANVAS_H, UI_CANVAS_W};
+
+impl App {
+    pub(super) fn handle_redraw_requested(&mut self, event_loop: &ActiveEventLoop) {
+        self.ui.pull_dash_logic(&self.shared);
+        if self.ui.pull_voice(&self.shared) {
+            self.ui.rebuild();
+        }
+        session_flow::tick_worlds_session_ui(
+            &mut self.ui,
+            &self.shared,
+            &mut self.zenoh,
+            &mut self.auth_job,
+            &mut self.waiting_session_job,
+        );
+        self.on_input_ownership_edge();
+        self.refresh_window_title();
+        self.sync_hotswitch_ui();
+        self.poll_presentation_requests();
+        // After pull_dash_logic above — never from about_to_wait (stale operator/host).
+        self.poll_presentation_auth_requests();
+        self.poll_auth_job();
+        // LoginOk / RegisterOk clear editable focus without a key/pointer event.
+        self.sync_ime_allowed();
+        self.poll_ime_bridge();
+        self.drain_inventory_peer_actions(event_loop);
+        self.drain_worlds_peer_actions(event_loop);
+        self.poll_mtls_reopen();
+        // Freeze display α/PrevCurr and SceneStore once per frame (S7 single FrameViewPair).
+        self.shared.begin_display_frame();
+        let frame_pair = FrameViewPair::new(
+            self.shared.epoch.display_frame_snapshot(),
+            self.shared.scene_store.load(),
+        );
+        // Lens hit before Grab so panel look blocks world pick this frame.
+        self.tick_spatial_lens(&frame_pair);
+        if self.owns_input() {
+            self.maintain_look_capture();
+            self.rebuild_intent();
+        } else {
+            #[cfg(feature = "xr-emulator")]
+            if self.forward_emu_input() {
+                if !self.look_captured {
+                    self.set_look_capture(true);
+                }
+            } else if self.look_captured {
+                self.set_look_capture(false);
+            }
+            #[cfg(not(feature = "xr-emulator"))]
+            if self.look_captured {
+                self.set_look_capture(false);
+            }
+        }
+        if let Some(action) = self.tick_context_radial(true) {
+            match action {
+                UiAction::GrabRadialSave(eid) => self.handle_context_save(eid),
+                UiAction::GrabRadialDuplicate(eid) => self.handle_context_duplicate(eid),
+                other => handle_ui_action(
+                    other,
+                    &mut self.ui,
+                    &self.shared,
+                    &mut self.zenoh,
+                    &mut self.auth_job,
+                    RoomBindDefer {
+                        pending: &mut self.pending_room_bind,
+                        painted: &mut self.room_bind_progress_painted,
+                    },
+                    event_loop,
+                ),
+            }
+        }
+        // Mirror while VR-active is intentional (non-guarantee GPU cost).
+        // Emulator path blits SBS instead of world mirror.
+        let (highlight, world_hit_t) = if self.owns_input() {
+            self.aim_highlight_and_hit()
+        } else {
+            (None, None)
+        };
+        let context_view = if self.context_radial.open && !self.ui.state.open {
+            Some(&self.context_view)
+        } else {
+            None
+        };
+        let context_board = self.context_board;
+        let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
+        #[cfg(feature = "xr-emulator")]
+        let emu_sbs_holder: Option<Arc<crate::surface::xr_emu::EmuFrameSlot>> =
+            if self.emu_presenting() {
+                self.emu
+                    .as_ref()
+                    .and_then(|e| e.frames.lock().ok().and_then(|g| g.clone()))
+            } else {
+                None
+            };
+        let now = std::time::Instant::now();
+        let owns_input = self.owns_input();
+        self.world_ui_hover = if owns_input
+            && !self.ui.state.open
+            && !self.context_radial.open
+            && self.look_captured
+            && self.lens.hit_t().is_none()
+            && !self.lens.gizmo.captures_pointer()
+        {
+            let hovered = self.context_aim_ray().and_then(|ray| {
+                crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                    .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
+                    .map(|h| h.button_component_id)
+            });
+            crate::world_ui::WorldUiHoverState {
+                hovered_button: hovered,
+                pressed_button: self.primary_down.then_some(hovered).flatten(),
+            }
+        } else {
+            crate::world_ui::WorldUiHoverState::default()
+        };
+        let hud_toast_layout = (!self.ui.state.open && owns_input)
+            .then(|| {
+                self.hud_toast
+                    .layout_at(now, UI_CANVAS_W as f32, UI_CANVAS_H as f32)
+            })
+            .flatten();
+        let hud_help_eligible = !self.ui.state.open
+            && !self.context_radial.open
+            && owns_input
+            && self.ui.state.show_desktop_hud_help
+            && self.keys_down.is_empty()
+            && !self.primary_down
+            && !self.grab_down;
+        let hud_help_layout = self.hud_help.layout_at(
+            hud_help_eligible,
+            now,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+        );
+        if self.lens.is_visible() {
+            self.dash_pack.begin_boards_tier2_frame();
+            self.lens.repack_with_tier2(
+                &self.shared,
+                &frame_pair,
+                &mut self.dash_pack.tier2_boards,
+            );
+        }
+        let rendered = if let Some(gpu) = self.gpu.as_mut() {
+            #[cfg(feature = "xr-emulator")]
+            let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
+            match gpu.render(
+                &mut self.ui,
+                &self.shared,
+                highlight,
+                &frame_pair,
+                &self.lens.state,
+                &self.lens.headers,
+                &self.lens.prims,
+                &mut self.dash_pack,
+                &mut self.world_ui,
+                self.world_ui_hover,
+                context_view,
+                context_board,
+                hud_toast_layout,
+                hud_help_layout,
+                &mut self.ui_upload_headers,
+                &mut self.ui_upload_prims,
+                laser_draw,
+                self.gizmo_mesh_visible
+                    .then(|| self.lens.gizmo.cached_mesh())
+                    .flatten(),
+                self.desktop_pov,
+                #[cfg(feature = "xr-emulator")]
+                emu_sbs,
+            ) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::error!("render failed: {err:#}");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        // Only after a successful paint — never skip the Binding frame on gpu miss/fail.
+        if rendered && self.pending_room_bind.is_some() {
+            self.room_bind_progress_painted = true;
+        }
+        self.ui.push_dash_logic(&self.shared);
+        // After context / UI actions that may change focus this frame.
+        self.sync_ime_allowed();
+        if let Some(interval) = self.frame_interval {
+            self.next_redraw_at = Some(std::time::Instant::now() + interval);
+        } else if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+}
