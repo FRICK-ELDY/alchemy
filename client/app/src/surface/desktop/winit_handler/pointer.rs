@@ -1,0 +1,245 @@
+//! Desktop pointer, mouse-wheel, and mouse-button event handlers.
+//!
+//! Guarantees: routes cursor movement, scroll gestures, and LMB/MMB/RMB transitions across
+//! Dash UI, Context radial, Spatial Lens, World UI buttons, and Grab intent.
+//! Non-guarantees: keyboard shortcuts or frame rendering.
+
+#[cfg(feature = "xr-emulator")]
+use winit::event::MouseButton;
+use winit::event::{ElementState, MouseScrollDelta};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::KeyCode;
+
+use crate::system_ui::UiAction;
+
+use super::ui_action::handle_ui_action;
+use crate::surface::desktop::grab_laser::{
+    adjust_desktop_grab_local_distance, desktop_lens_scroll_steps, desktop_wheel_mode,
+    DesktopWheelMode,
+};
+use crate::surface::desktop::session_flow::RoomBindDefer;
+use crate::surface::desktop::App;
+
+impl App {
+    pub(super) fn handle_cursor_moved(&mut self, x: f64, y: f64) {
+        if self.ui.state.open {
+            self.cursor = (x, y);
+            if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                self.ui.on_pointer(px, py, self.primary_down);
+            } else {
+                self.ui.clear_pointer();
+            }
+        } else if self.context_radial.open && self.look_captured {
+            // Same dual path as look: DeviceEvent sets device_look_active; if it never
+            // arrives (Linux/WSL Confined), CursorMoved relative is the fallback.
+            // Board UV / leave are applied in `tick_context_radial` via look ray.
+            self.on_cursor_moved_look(x, y);
+        } else if self.context_radial.open {
+            // Uncaptured: store cursor; board UV / leave in `tick_context_radial`.
+            self.cursor = (x, y);
+        } else if self.look_captured {
+            self.on_cursor_moved_look(x, y);
+        } else {
+            if (x - self.cursor.0).abs() > 0.5 || (y - self.cursor.1).abs() > 0.5 {
+                self.hud_help.note_activity(std::time::Instant::now());
+            }
+            self.cursor = (x, y);
+        }
+    }
+
+    pub(super) fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if !self.ui.state.open {
+            self.hud_help.note_activity(std::time::Instant::now());
+        }
+        if self.ui.state.open {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
+                MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+            };
+            if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                self.ui.on_scroll(px, py, dy);
+            }
+        } else if !self.context_radial.open && self.look_captured && self.owns_input() {
+            let scroll_steps = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                // Same 48 px/line conversion as Dash UI scroll above.
+                MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 48.0,
+            };
+            let shift = self.keys_down.contains(&KeyCode::ShiftLeft)
+                || self.keys_down.contains(&KeyCode::ShiftRight)
+                || self.modifiers.shift_key();
+            let ctrl = self.keys_down.contains(&KeyCode::ControlLeft)
+                || self.keys_down.contains(&KeyCode::ControlRight)
+                || self.modifiers.control_key();
+            let mode = desktop_wheel_mode(shift, ctrl, self.shared.scale_mode());
+            if self.held_grab.is_some() {
+                match mode {
+                    DesktopWheelMode::Distance => {
+                        if let Some(held) = self.held_grab.as_mut() {
+                            held.look_local =
+                                adjust_desktop_grab_local_distance(held.look_local, scroll_steps);
+                        }
+                        self.rebuild_intent();
+                    }
+                    DesktopWheelMode::Scale => {
+                        self.apply_held_grab_scale_scroll(scroll_steps);
+                    }
+                    DesktopWheelMode::SelfScale => {
+                        self.apply_user_scale_scroll(scroll_steps);
+                    }
+                }
+            } else if mode == DesktopWheelMode::SelfScale {
+                // look-captured, no Grab, Context Scale ON: Ctrl+wheel self-scales (s-699).
+                // Wins over Spatial Lens scroll while look-captured.
+                self.apply_user_scale_scroll(scroll_steps);
+            } else if self.lens.is_visible() {
+                let steps = desktop_lens_scroll_steps(delta);
+                if steps != 0 {
+                    self.lens.scroll_at_hover(steps);
+                }
+            }
+        } else if self.lens.is_visible() {
+            let steps = desktop_lens_scroll_steps(delta);
+            if steps != 0 {
+                // Route to left (Hierarchy) or right (Inspector) pane based on hover UV (I-1).
+                self.lens.scroll_at_hover(steps);
+            }
+        }
+    }
+
+    pub(super) fn handle_mouse_left(&mut self, state: ElementState, event_loop: &ActiveEventLoop) {
+        let pressed = state == ElementState::Pressed;
+        self.primary_down = pressed;
+        #[cfg(feature = "xr-emulator")]
+        if self.forward_emu_input() {
+            if let Some(emu) = self.emu.as_ref() {
+                if let Ok(mut input) = emu.input.lock() {
+                    input.on_mouse_button(MouseButton::Left, pressed);
+                }
+            }
+            return;
+        }
+        if !self.ui.state.open {
+            self.hud_help.note_activity(std::time::Instant::now());
+        }
+        if self.ui.state.open {
+            if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                self.ui.on_pointer(px, py, self.primary_down);
+                if self.primary_down {
+                    let action = self.ui.on_click(px, py);
+                    handle_ui_action(
+                        action,
+                        &mut self.ui,
+                        &self.shared,
+                        &mut self.zenoh,
+                        &mut self.auth_job,
+                        RoomBindDefer {
+                            pending: &mut self.pending_room_bind,
+                            painted: &mut self.room_bind_progress_painted,
+                        },
+                        event_loop,
+                    );
+                }
+            } else {
+                self.ui.clear_pointer();
+            }
+            self.sync_ime_allowed();
+        } else if self.context_radial.open {
+            self.context_radial.primary_down = pressed;
+            // Interaction only — leave Miss frames advance on Redraw.
+            match self.tick_context_radial(false) {
+                Some(UiAction::GrabRadialSave(eid)) => self.handle_context_save(eid),
+                Some(UiAction::GrabRadialDuplicate(eid)) => {
+                    self.handle_context_duplicate(eid);
+                }
+                _ => {}
+            }
+        } else if pressed && !self.look_captured && self.owns_input() {
+            self.set_look_capture(true);
+        } else if pressed
+            && self.look_captured
+            && self.lens.is_visible()
+            && self.lens.state.is_ref_bind_pending()
+            && self.lens.hit_t().is_none()
+            && !self.lens.gizmo.captures_pointer()
+        {
+            // S15: LMB on a 3D world entity while reference-bind mode is active binds
+            // the targeted EntityRef / ComponentRef (world Grab is RMB-only · s-695).
+            if let (Some(eid), _) = self.aim_highlight_and_hit() {
+                let frame = crate::spatial_lens::FrameViewPair::new(
+                    self.shared.epoch.display_frame_snapshot(),
+                    self.shared.scene_store.load(),
+                );
+                if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame) {
+                    self.dispatch_inspector_action(act);
+                }
+            }
+        } else if pressed
+            && self.look_captured
+            && self.lens.is_visible()
+            && self.modifiers.shift_key()
+            && self.lens.hit_t().is_none()
+            && !self.lens.gizmo.captures_pointer()
+        {
+            // S14: Shift+LMB toggles multi-selection (world Grab is RMB-only · s-695).
+            if let (Some(eid), _) = self.aim_highlight_and_hit() {
+                self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
+            }
+        } else if pressed
+            && self.owns_input()
+            && self.look_captured
+            && self.lens.hit_t().is_none()
+            && !self.lens.gizmo.captures_pointer()
+        {
+            // World UI button click → signed EditSetField(UI_BUTTON_PULSE), occluded by world geometry.
+            if let Some(ray) = self.context_aim_ray() {
+                let (_, world_hit_t) = self.aim_highlight_and_hit();
+                if let Some(hit) =
+                    crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                        .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
+                {
+                    if let Some(zenoh) = self.zenoh.as_ref() {
+                        let scene = self.shared.scene_store.load();
+                        if let Err(err) = crate::world_ui::publish_world_ui_button_click(
+                            &self.shared,
+                            zenoh,
+                            &scene,
+                            hit,
+                        ) {
+                            log::warn!("world_ui button click edit failed: {err:#}");
+                        }
+                    }
+                }
+            }
+        }
+        self.rebuild_intent();
+    }
+
+    pub(super) fn handle_mouse_middle(&mut self, state: ElementState) {
+        if !self.ui.state.open {
+            self.hud_help.note_activity(std::time::Instant::now());
+        }
+        if state == ElementState::Pressed && self.owns_input() && !self.ui.state.open {
+            self.toggle_context_radial();
+        }
+    }
+
+    pub(super) fn handle_mouse_right(&mut self, state: ElementState) {
+        #[cfg(feature = "xr-emulator")]
+        if self.forward_emu_input() {
+            if let Some(emu) = self.emu.as_ref() {
+                if let Ok(mut input) = emu.input.lock() {
+                    input.on_mouse_button(MouseButton::Right, state == ElementState::Pressed);
+                }
+            }
+            return;
+        }
+        if !self.ui.state.open {
+            self.hud_help.note_activity(std::time::Instant::now());
+        }
+        if self.owns_input() {
+            self.grab_down = state == ElementState::Pressed;
+        }
+        self.rebuild_intent();
+    }
+}

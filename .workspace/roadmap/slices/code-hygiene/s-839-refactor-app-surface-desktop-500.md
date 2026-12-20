@@ -1,7 +1,7 @@
 ---
 id: s-839
 slug: refactor-app-surface-desktop-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---

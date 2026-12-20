@@ -613,7 +613,7 @@ mod eye_display_tests {
     /// Wiring: Desktop `eye_and_look` must route through `desktop_display_eye`.
     #[test]
     fn desktop_session_wires_feet_pivot_display_eye() {
-        let src = include_str!("../surface/desktop/app_frame.rs");
+        let src = include_str!("../surface/desktop/app_frame/look_cursor.rs");
         let eye_fn = src.find("fn eye_and_look(").expect("eye_and_look");
         let call_in_eye = src[eye_fn..]
             .find("desktop_display_eye(")

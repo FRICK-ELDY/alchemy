@@ -1,0 +1,39 @@
+//! Desktop auth / session / Worlds / host orchestration (x002e / x0080 / x00a1).
+//!
+//! Guarantees: Sign in / Register / Logout, Start / Join, Worlds Join · Host · Rescue ·
+//! Takeover · Leave · Rejoin, the deferred room-bus bind (one painted "Binding…" frame
+//! before `bind_room_after_join`), the Waiting host-session poll and the per-frame
+//! Live / stall shell. HTTP runs on the auth worker (`super::job`); the UI thread only
+//! applies outcomes. Leave precedes `set_room_id`; Logout / Leave bump the auth epoch
+//! before touching Zenoh.
+//! Non-guarantee: host claim / lease / ACL authority stays on world / auth servers; this
+//! module only mirrors their results into `SystemUi`.
+
+mod auth_actions;
+mod auth_poll;
+mod enter_join;
+mod leave_rejoin;
+mod room_bind;
+mod session_tick;
+#[cfg(test)]
+mod tests;
+mod worlds_catalog;
+mod worlds_host;
+
+pub(super) use auth_actions::{auth_login, auth_logout, auth_register, sync_viewer_age_tier};
+pub(super) use auth_poll::poll_auth_job;
+pub(super) use enter_join::{join_room, start_session, worlds_join_guest};
+pub(super) use leave_rejoin::{
+    apply_operator_endpoints, poll_mtls_reopen, room_kick, worlds_leave, worlds_rejoin,
+};
+pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
+pub(super) use session_tick::{
+    clear_worlds_session_shell, tick_worlds_session_ui, WaitingSessionSnapshot,
+};
+pub(super) use worlds_catalog::{
+    apply_worlds_peer_request, clear_worlds_catalog, start_worlds_catalog_refresh,
+};
+pub(super) use worlds_host::{
+    exit_stop_supervised_host, maybe_handover_before_leave, worlds_host_rescue, worlds_host_room,
+    worlds_takeover,
+};
