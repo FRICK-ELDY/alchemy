@@ -1,0 +1,51 @@
+//! On-demand local `host-server` child (replaces alchemy-launcher PM).
+//!
+//! Guarantees:
+//! - Spawn only on host path ([`HostSupervisor::ensure_running`]); Join leaves it idle
+//! - Ready file `ipc=127.0.0.1:port` after host IPC bind (not after first frame)
+//! - Windows: Job Object `KILL_ON_JOB_CLOSE` when child is the real host binary
+//! - Linux: `PR_SET_PDEATHSIG` on the spawned process image, forked from a
+//!   **process-lifetime** helper thread (PDEATHSIG tracks the forking *thread*,
+//!   not the process — ephemeral `auth-http` callers must not fork; see #425)
+//! - Graceful stop: localhost IPC `SHUTDOWN` then wait (exit 0)
+//! - `ensure_running` does **not** hold the state mutex across ready-wait; Exit can cancel
+//! - [`HostSupervisor::latch_exit_and_shutdown`] sticks an exit latch that `ensure_running` never clears
+//!   (so Exit during Start's HTTP phase cannot be undone by a later ensure clearing cancel)
+//!
+//! Non-guarantees:
+//! - Exit Client only / host kept after client exit (abolished)
+//! - host crash auto-restart / launcher discovery LOOKUP
+//! - Handover success (see `supervisor::request_handover_stub`; MVP fails → room ends)
+//! - macOS hard-kill orphan prevention (Drop best-effort kill only)
+//! - Crash 道連れ when spawning via `cargo run -p host-server` (PDEATHSIG/Job attach to
+//!   cargo, not the eventual host binary — use `ALCHEMY_HOST_BIN` or adjacent exe)
+//! - Dev (`target/debug|release` sibling): always spawn the **exe**. If the sibling is
+//!   already present, use it without running `cargo build` (a workspace build often links
+//!   `host-server` before `alchemy-client`, so `host.mtime < client.mtime` is normal and
+//!   must not trigger a rebuild on every launch; see #433). Only when the sibling is
+//!   **missing** does [`spawn_warm_dev_host_bin`] / `host_command` run one
+//!   `cargo build -p host-server` (not `cargo run`). Non-artifact dirs (shipped bundles)
+//!   never run `cargo build`, and when an adjacent `host-server` exe is present they never
+//!   invoke `cargo` at all. (**no timeout / Enter progress** on missing-sibling sync build
+//!   — accepted for local target/dev only; ship with `ALCHEMY_HOST_BIN` or an adjacent exe)
+//! - Leave/Logout do **not** stop the supervised host (only Exit / failed Start / Drop)
+//! - UI access JWT handoff (`ALCHEMY_AUTH_TOKEN` on child): **only when** parent env lacks
+//!   `AUTH_USER` (password optional — debug host may seed it) and lacks `ALCHEMY_AUTH_TOKEN`.
+//!   Injected path sets `ALCHEMY_AUTH_BROKER=1` + `ALCHEMY_AUTH_EXPIRES_IN` and parent
+//!   pushes refreshed access JWT via IPC `AUTH_PUSH` (x009f) before hard expiry.
+//! - `refresh_token` is **never** passed to the child (parent broker owns refresh).
+//! - Durable env `AUTH_USER`(+password) / long-lived parent `ALCHEMY_AUTH_TOKEN` skip broker.
+
+mod auth_ipc;
+mod spawn;
+mod supervisor;
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod winjob;
+
+pub use spawn::spawn_warm_dev_host_bin;
+pub use supervisor::HostSupervisor;
+
+#[cfg(test)]
+pub use supervisor::request_handover_stub;
