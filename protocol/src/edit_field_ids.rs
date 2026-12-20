@@ -321,6 +321,38 @@ pub mod edit_field_id {
     pub const INTERACTION_BLOCK_BLOCKS_RAYS: u32 = 2600;
     /// InteractionBlock laser cursor hint (`u32` LE enum: `0 = Default`, `1 = Interaction`, `2 = Slider`).
     pub const INTERACTION_BLOCK_CURSOR_KIND: u32 = 2601;
+
+    // --- OutlinedArc (ComponentKind = 27 → band 2700..=2799; s-869) ---
+    /// OutlinedArc start angle in degrees (`f32` LE, `-360.0..=360.0`, visual Y-up `0° = +X`, `90° = +Y`; default `0.0`).
+    pub const OUTLINED_ARC_START_ANGLE: u32 = 2700;
+    /// OutlinedArc sweep angle in degrees (`f32` LE, `> 0.0` and `<= 360.0`; default `90.0`).
+    pub const OUTLINED_ARC_SWEEP_ANGLE: u32 = 2701;
+    /// OutlinedArc inner radius ratio relative to `min(w, h) * 0.5` (`f32` LE, `0.0..=1.0`, `< outer`; default `0.4`).
+    pub const OUTLINED_ARC_INNER_RADIUS: u32 = 2702;
+    /// OutlinedArc outer radius ratio relative to `min(w, h) * 0.5` (`f32` LE, `0.0..=1.0`, `> inner`; default `0.95`).
+    pub const OUTLINED_ARC_OUTER_RADIUS: u32 = 2703;
+    /// OutlinedArc fill RGBA (`4×f32` LE).
+    pub const OUTLINED_ARC_FILL_COLOR: u32 = 2704;
+    /// OutlinedArc outline border RGBA (`4×f32` LE).
+    pub const OUTLINED_ARC_BORDER_COLOR: u32 = 2705;
+    /// OutlinedArc outline border width in virtual px (`f32` LE, `0.0..=64.0`; default `1.5`).
+    pub const OUTLINED_ARC_BORDER_WIDTH: u32 = 2706;
+
+    // --- ArcLayout (ComponentKind = 28 → band 2800..=2899; s-869) ---
+    /// ArcLayout starting angle in degrees (`f32` LE, `-360.0..=360.0`; default `90.0` = 12 o'clock).
+    pub const ARC_LAYOUT_START_ANGLE: u32 = 2800;
+    /// ArcLayout total arc span in degrees (`f32` LE, `> 0.0` and `<= 360.0`; default `360.0`).
+    pub const ARC_LAYOUT_TOTAL_ARC: u32 = 2801;
+    /// ArcLayout angular gap between adjacent sectors in degrees (`f32` LE, `0.0..=90.0`; default `4.0`).
+    pub const ARC_LAYOUT_SEPARATION: u32 = 2802;
+    /// ArcLayout sector inner radius ratio (`f32` LE, `0.0..=1.0`, `< outer`; default `0.38`).
+    pub const ARC_LAYOUT_INNER_RADIUS: u32 = 2803;
+    /// ArcLayout sector outer radius ratio (`f32` LE, `0.0..=1.0`, `> inner`; default `0.94`).
+    pub const ARC_LAYOUT_OUTER_RADIUS: u32 = 2804;
+    /// ArcLayout clockwise ordering toggle (`u8` bool: `true` = clockwise, `false` = CCW; default `true`).
+    pub const ARC_LAYOUT_CLOCKWISE: u32 = 2805;
+    /// ArcLayout label center radius ratio (`f32` LE, `0.0..=1.0`; `0.0` = auto midpoint of inner/outer).
+    pub const ARC_LAYOUT_LABEL_RADIUS: u32 = 2806;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

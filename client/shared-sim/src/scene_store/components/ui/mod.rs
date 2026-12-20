@@ -1,14 +1,15 @@
-//! World-space UIX component specifications (`UI` category · s-866 / s-868).
+//! World-space UIX component specifications (`UI` category · s-866 / s-868 / s-869).
 //!
 //! Guarantees:
 //! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
-//! - Exports all Wave 1 & Wave 3 UIX `ComponentSpec` tables (`Canvas`, `RectTransform`,
+//! - Exports all Wave 1, Wave 3 & Wave 4 UIX `ComponentSpec` tables (`Canvas`, `RectTransform`,
 //!   `VerticalLayout`, `HorizontalLayout`, `LayoutElement`, `Image`, `Text`, `Mask`, `Button`,
-//!   `Checkbox`, `Slider`, `ScrollRect`, `InteractionBlock`).
+//!   `Checkbox`, `Slider`, `ScrollRect`, `InteractionBlock`, `OutlinedArc`, `ArcLayout`).
 //!
 //! Non-guarantees:
 //! - Runtime 2D layout solving or GPU packing (lives in `client/app/src/world_ui`).
 
+mod arc_layout;
 mod button;
 mod canvas;
 mod checkbox;
@@ -17,11 +18,18 @@ mod interaction_block;
 mod layout;
 mod layout_element;
 mod mask;
+mod outlined_arc;
 mod rect;
 mod scroll_rect;
 mod slider;
 mod text;
 
+pub use arc_layout::{
+    validate_arc_layout_geometry, ARC_LAYOUT_COMPONENT_SPEC, ARC_LAYOUT_DEFAULT_INNER_RADIUS,
+    ARC_LAYOUT_DEFAULT_LABEL_RADIUS, ARC_LAYOUT_DEFAULT_OUTER_RADIUS,
+    ARC_LAYOUT_DEFAULT_SEPARATION, ARC_LAYOUT_DEFAULT_START_ANGLE, ARC_LAYOUT_DEFAULT_TOTAL_ARC,
+    ARC_LAYOUT_FIELD_SPECS,
+};
 pub use button::{
     UI_BUTTON_COMPONENT_SPEC, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
     UI_BUTTON_FIELD_SPECS,
@@ -49,6 +57,12 @@ pub use layout_element::{
     LAYOUT_ELEMENT_MAX_SIZE_PX, LAYOUT_ELEMENT_UNSET,
 };
 pub use mask::{MASK_COMPONENT_SPEC, MASK_FIELD_SPECS};
+pub use outlined_arc::{
+    validate_outlined_arc_geometry, OUTLINED_ARC_COMPONENT_SPEC, OUTLINED_ARC_DEFAULT_BORDER_COLOR,
+    OUTLINED_ARC_DEFAULT_BORDER_WIDTH, OUTLINED_ARC_DEFAULT_FILL_COLOR,
+    OUTLINED_ARC_DEFAULT_INNER_RADIUS, OUTLINED_ARC_DEFAULT_OUTER_RADIUS,
+    OUTLINED_ARC_DEFAULT_START_ANGLE, OUTLINED_ARC_DEFAULT_SWEEP_ANGLE, OUTLINED_ARC_FIELD_SPECS,
+};
 pub use rect::{
     UI_RECT_COMPONENT_SPEC, UI_RECT_DEFAULT_ANCHORS, UI_RECT_DEFAULT_OFFSETS, UI_RECT_FIELD_SPECS,
 };

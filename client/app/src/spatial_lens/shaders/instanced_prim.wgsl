@@ -69,6 +69,29 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// Exact signed distance to an annular sector centered at origin (Y-up board space · s-869).
+// Full-circle threshold (3.14149 rad ~= PI - 1e-4) matches CPU PolarArcHit::contains.
+fn sd_outlined_arc(p: vec2<f32>, mid_angle: f32, half_sweep: f32, r_in: f32, r_out: f32) -> f32 {
+    let cs_m = vec2(cos(mid_angle), sin(mid_angle));
+    let q = vec2(
+        p.x * cs_m.x + p.y * cs_m.y,
+        abs(-p.x * cs_m.y + p.y * cs_m.x),
+    );
+    let r = length(q);
+    let r_mid = 0.5 * (r_in + r_out);
+    let r_half = 0.5 * (r_out - r_in);
+    // For solid disk/pie (r_in == 0), omit inner hole boundary so center has no pinhole/border dot.
+    let d_radial = select(abs(r - r_mid) - r_half, r - r_out, r_in <= 1e-4);
+    if (half_sweep >= 3.14149) {
+        return d_radial;
+    }
+    let sc = vec2(cos(half_sweep), sin(half_sweep));
+    let proj = clamp(dot(q, sc), r_in, r_out);
+    let dist_to_edge = length(q - sc * proj);
+    let in_sector = (q.y * sc.x) <= (q.x * sc.y);
+    return select(dist_to_edge, max(d_radial, -dist_to_edge), in_sector);
+}
+
 fn median3(a: f32, b: f32, c: f32) -> f32 {
     return max(min(a, b), min(max(a, b), c));
 }
@@ -257,6 +280,8 @@ fn vs_prim_quad(
     var pad = 0.0;
     if (kind == 0u) {
         pad = rounded_box_pad_px(prim);
+    } else if (kind == 6u) {
+        pad = max(bitcast<f32>(prim.payload.w), 0.0) + 1.5;
     }
     let x0 = prim.rect.x - pad;
     let y0 = prim.rect.y - pad;
@@ -359,6 +384,33 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
         let grad = mix(0.94, 1.06, clamp(in.local_uv.y, 0.0, 1.0));
         let fill_a = fill.a;
         color = vec4(fill.rgb * grad * fill_a, fill_a);
+    } else if (kind == 6u) {
+        // SDF annular sector (OutlinedArc · 1 sector = 1 quad · s-869).
+        let mid_angle = bitcast<f32>(prim.payload.x);
+        let half_sweep = bitcast<f32>(prim.payload.y);
+        let radii_norm = unpack2x16unorm(prim.payload.z);
+        let border_t = max(bitcast<f32>(prim.payload.w), 0.0);
+        let half = prim.rect.zw * 0.5;
+        let center = prim.rect.xy + half;
+        let max_r = min(half.x, half.y);
+        let r_in = radii_norm.x * max_r;
+        let r_out = radii_norm.y * max_r;
+        let local = px - center;
+        let valid = half_sweep > 0.0 && r_out > r_in && max_r > 0.0;
+        let safe_r_in = select(0.0, r_in, valid);
+        let safe_r_out = select(1.0, r_out, valid);
+        let safe_half_sweep = select(0.01, half_sweep, valid);
+        let d = sd_outlined_arc(local, mid_angle, safe_half_sweep, safe_r_in, safe_r_out);
+        let aa = max(fwidth(d), 0.75);
+        let fill = unpack_rgba(prim.color_rgba);
+        let border = unpack_rgba(prim.border_rgba);
+        let inside = select(0.0, 1.0 - smoothstep(-aa, aa, d), valid);
+        let edge = select(0.0, 1.0 - smoothstep(-aa, aa, abs(d) - border_t), valid && border_t > 0.0);
+        let fill_a = fill.a * inside;
+        var c = vec4(fill.rgb * fill_a, fill_a);
+        let edge_a = edge * border.a;
+        c = over_premul(c, vec4(border.rgb * edge_a, edge_a));
+        color = c;
     }
     return color * in_clip;
 }

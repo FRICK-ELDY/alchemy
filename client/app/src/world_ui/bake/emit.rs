@@ -15,16 +15,15 @@ use alchemy_shared_sim::scene_store::{
 use alchemy_shared_sim::{ComponentId, PropValue, SceneStore};
 use alchemy_ui_text::Tier2Atlas;
 
-use crate::spatial_lens::msdf::{
-    measure_ascii_width, msdf_glyph_payload, push_ascii_glyphs, AsciiGlyphBlit, DASH_ADVANCE_SCALE,
-};
 use crate::spatial_lens::prim::{
     pack_panel_kind, pack_rgba8, rounded_box_payload, GpuUiPrim, UiPrimKind,
 };
 use crate::spatial_lens::Tier2GpuSlot;
 
 use super::super::layout::{LaidOutNodes, UiRectPx};
+use super::arc::{emit_outlined_arc_prim, polar_hit_from_sector, resolve_outlined_arc_fill_rgba};
 use super::canvas::{WidgetHitRect, WorldUiHoverState, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
+use super::text::pack_ui_text;
 use super::widgets::{emit_node_widgets, Wave3NodeCtx, Wave3NodeWidgets};
 
 /// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
@@ -117,8 +116,11 @@ pub(crate) fn apply_hover_patch(
         };
         match w.kind {
             WorldUiWidgetKind::Button { .. } => {
-                prim.color_rgba =
-                    resolve_button_fill_rgba(scene, w.component_id, w.image_cid, next_hover);
+                prim.color_rgba = if let Some(arc_cid) = w.outlined_arc_cid {
+                    resolve_outlined_arc_fill_rgba(scene, arc_cid, Some(w.component_id), next_hover)
+                } else {
+                    resolve_button_fill_rgba(scene, w.component_id, w.image_cid, next_hover)
+                };
                 updated = true;
             }
             WorldUiWidgetKind::Checkbox { .. } => {
@@ -172,6 +174,8 @@ pub(crate) fn emit_canvas_prims(
         let node_rect = layout.rects[i];
         let node_clip = layout.clips[i];
         let image_cid = layout.image_cids[i];
+        let outlined_arc_cid = layout.outlined_arc_cids[i];
+        let arc_sector = layout.arc_sectors[i];
         let text_cid = layout.text_cids[i];
         let button_cid = layout.button_cids[i];
         let checkbox_cid = layout.checkbox_cids[i];
@@ -186,9 +190,20 @@ pub(crate) fn emit_canvas_prims(
 
         let mut interactive_prim_index: Option<usize> = None;
 
-        // Emit Image (unless suppressed by `Mask.ShowMaskGraphic == false`) or fallback widget plate.
+        // Emit OutlinedArc, Image (unless suppressed by `Mask.ShowMaskGraphic == false`), or fallback plate.
         if out_prims.len() < MAX_PRIMS_PER_CANVAS {
-            if let Some(icid) = image_cid {
+            if let Some(arc_cid) = outlined_arc_cid {
+                if !suppress_image {
+                    if let Some(sector) = arc_sector {
+                        let prim_idx = emit_outlined_arc_prim(
+                            scene, arc_cid, button_cid, sector, board_clip, res_y, hover, out_prims,
+                        );
+                        if button_cid.is_some() {
+                            interactive_prim_index = prim_idx;
+                        }
+                    }
+                }
+            } else if let Some(icid) = image_cid {
                 if !suppress_image {
                     let fill_rgba = if let Some(bcid) = button_cid {
                         resolve_button_fill_rgba(scene, bcid, Some(icid), hover)
@@ -277,22 +292,33 @@ pub(crate) fn emit_canvas_prims(
             }
         }
 
+        // Fail-closed: if `OutlinedArc` is attached with invalid geometry (`arc_sector.is_none()`),
+        // suppress `Button` hit registration rather than falling back to a rectangular hit.
+        let effective_button_cid = if outlined_arc_cid.is_some() && arc_sector.is_none() {
+            None
+        } else {
+            button_cid
+        };
+        let polar_arc = arc_sector.map(polar_hit_from_sector);
+
         emit_node_widgets(
             scene,
             &Wave3NodeCtx {
                 entity_id,
-                node_rect,
+                node_rect: arc_sector.map(|s| s.label_rect).unwrap_or(node_rect),
                 node_clip,
                 board_clip,
                 res_y,
                 image_cid,
+                outlined_arc_cid,
+                polar_arc,
                 interactive_prim_index,
                 scroll_parent,
             },
             Wave3NodeWidgets {
                 scroll_rect_cid,
                 scroll_content_size: layout.scroll_content_sizes[i],
-                button_cid,
+                button_cid: effective_button_cid,
                 checkbox_cid,
                 slider_cid,
                 interaction_block_cid,
@@ -302,7 +328,10 @@ pub(crate) fn emit_canvas_prims(
             out_widgets,
         );
 
-        // Text label.
+        // Text label (for `OutlinedArc`, center on the resolved sector `label_rect`).
+        let text_board_rect = arc_sector
+            .map(|s| canvas_to_board_rect(s.label_rect, res_y))
+            .unwrap_or(board_rect);
         if let Some(tcid) = text_cid {
             let text = match scene.component_property(tcid, edit_field_id::UI_TEXT_CONTENT) {
                 Some(PropValue::Bytes(b)) => std::str::from_utf8(b).unwrap_or("Label"),
@@ -329,7 +358,7 @@ pub(crate) fn emit_canvas_prims(
                 };
                 let used_tier2 = pack_ui_text(
                     text,
-                    board_rect,
+                    text_board_rect,
                     board_clip,
                     size_px,
                     align,
@@ -343,92 +372,6 @@ pub(crate) fn emit_canvas_prims(
     }
 
     has_tier2_glyphs
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pack_ui_text(
-    text: &str,
-    board_rect: [f32; 4],
-    board_clip: [f32; 4],
-    size_px: f32,
-    align: u32,
-    color_rgba: u32,
-    out: &mut Vec<GpuUiPrim>,
-    tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
-) -> bool {
-    let remaining = MAX_PRIMS_PER_CANVAS.saturating_sub(out.len());
-    if remaining == 0 {
-        return false;
-    }
-    let origin_y = board_rect[1] + (board_rect[3] - size_px) * 0.5;
-    if text.is_ascii() {
-        let clipped = if text.len() > remaining {
-            &text[..remaining]
-        } else {
-            text
-        };
-        let text_w = measure_ascii_width(clipped, size_px, DASH_ADVANCE_SCALE);
-        let origin_x = match align {
-            1 => board_rect[0] + (board_rect[2] - text_w) * 0.5,
-            2 => board_rect[0] + (board_rect[2] - text_w - 6.0).max(0.0),
-            _ => board_rect[0] + 6.0,
-        };
-        push_ascii_glyphs(
-            out,
-            AsciiGlyphBlit {
-                panel: 0,
-                origin_x,
-                origin_y,
-                size_px,
-                tracking: DASH_ADVANCE_SCALE,
-                clip: board_clip,
-                color_rgba,
-                binding_id: 0,
-                text: clipped,
-                flags_override: None,
-            },
-        );
-        false
-    } else if let Some((atlas, slot)) = tier2 {
-        let base_origin_x = board_rect[0] + 6.0;
-        let layout = atlas.layout_glyphs(text, base_origin_x, origin_y, size_px);
-        // Fail-closed: do not emit partially truncated glyph runs when atlas pin pressure omits glyphs.
-        if layout.omitted_glyphs {
-            return false;
-        }
-        let text_w = layout
-            .quads
-            .iter()
-            .map(|q| (q.rect[0] + q.rect[2]) - base_origin_x)
-            .fold(0.0_f32, f32::max);
-        let align_dx = match align {
-            1 => (board_rect[2] - text_w) * 0.5 - 6.0,
-            2 => (board_rect[2] - text_w - 12.0).max(-6.0),
-            _ => 0.0,
-        };
-        let flags_or = slot.flags_or();
-        let mut emitted = false;
-        for q in layout.quads {
-            if out.len() >= MAX_PRIMS_PER_CANVAS {
-                break;
-            }
-            let mut rect = q.rect;
-            rect[0] += align_dx;
-            out.push(GpuUiPrim {
-                rect,
-                clip_rect: board_clip,
-                payload: msdf_glyph_payload(q.uv),
-                panel_and_kind: pack_panel_kind(0, UiPrimKind::MsdfGlyph, q.flags | flags_or),
-                color_rgba,
-                border_rgba: 0,
-                binding_id: 0,
-            });
-            emitted = true;
-        }
-        emitted
-    } else {
-        false
-    }
 }
 
 /// Convert canvas-space rect (top-left origin, Y-down) to board-space rect (bottom-left, Y-up).

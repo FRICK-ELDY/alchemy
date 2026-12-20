@@ -10,6 +10,8 @@
 
 use alchemy_shared_sim::{ComponentId, EntityId};
 
+use super::arc::ResolvedArcSector;
+
 /// Maximum concurrent `Canvas` panels baked per frame (DoS ceiling).
 pub const MAX_WORLD_UI_CANVASES: usize = 32;
 /// Maximum descendant nodes visited per `Canvas` (DoS ceiling).
@@ -73,6 +75,8 @@ pub struct LaidOutNodes {
     pub rects: Vec<UiRectPx>,
     pub clips: Vec<UiRectPx>,
     pub image_cids: Vec<Option<ComponentId>>,
+    pub outlined_arc_cids: Vec<Option<ComponentId>>,
+    pub arc_sectors: Vec<Option<ResolvedArcSector>>,
     pub text_cids: Vec<Option<ComponentId>>,
     pub button_cids: Vec<Option<ComponentId>>,
     pub checkbox_cids: Vec<Option<ComponentId>>,
@@ -95,6 +99,8 @@ impl LaidOutNodes {
             rects: Vec::with_capacity(cap),
             clips: Vec::with_capacity(cap),
             image_cids: Vec::with_capacity(cap),
+            outlined_arc_cids: Vec::with_capacity(cap),
+            arc_sectors: Vec::with_capacity(cap),
             text_cids: Vec::with_capacity(cap),
             button_cids: Vec::with_capacity(cap),
             checkbox_cids: Vec::with_capacity(cap),
@@ -114,6 +120,8 @@ impl LaidOutNodes {
         self.rects.clear();
         self.clips.clear();
         self.image_cids.clear();
+        self.outlined_arc_cids.clear();
+        self.arc_sectors.clear();
         self.text_cids.clear();
         self.button_cids.clear();
         self.checkbox_cids.clear();
@@ -140,6 +148,8 @@ impl LaidOutNodes {
         rect: UiRectPx,
         clip: UiRectPx,
         image_cid: Option<ComponentId>,
+        outlined_arc_cid: Option<ComponentId>,
+        arc_sector: Option<ResolvedArcSector>,
         text_cid: Option<ComponentId>,
         button_cid: Option<ComponentId>,
         checkbox_cid: Option<ComponentId>,
@@ -153,6 +163,8 @@ impl LaidOutNodes {
         self.rects.push(rect);
         self.clips.push(clip);
         self.image_cids.push(image_cid);
+        self.outlined_arc_cids.push(outlined_arc_cid);
+        self.arc_sectors.push(arc_sector);
         self.text_cids.push(text_cid);
         self.button_cids.push(button_cid);
         self.checkbox_cids.push(checkbox_cid);
@@ -187,6 +199,8 @@ pub struct LayoutScratch {
     pub(crate) child_pool: Vec<EntityId>,
     /// Flat stack-frame pool for `IgnoreLayout` children inside layout containers.
     pub(super) ignored_pool: Vec<EntityId>,
+    /// Flat stack-frame pool for participating children inside `ArcLayout` containers.
+    pub(super) arc_child_pool: Vec<EntityId>,
     /// Flat stack-frame pool for Pass-1 child axis measurements.
     pub(super) measure_pool: Vec<ChildAxisMeasure>,
     /// Flat stack-frame pool for Pass-2 resolved main-axis sizes.
@@ -206,6 +220,7 @@ impl LayoutScratch {
             visited: Vec::with_capacity(MAX_NODES_PER_CANVAS + 1),
             child_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
             ignored_pool: Vec::with_capacity(32),
+            arc_child_pool: Vec::with_capacity(32),
             measure_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
             size_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
         }
@@ -217,6 +232,7 @@ impl LayoutScratch {
         self.visited.clear();
         self.child_pool.clear();
         self.ignored_pool.clear();
+        self.arc_child_pool.clear();
         self.measure_pool.clear();
         self.size_pool.clear();
     }

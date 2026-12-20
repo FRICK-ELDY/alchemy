@@ -359,6 +359,12 @@ fn instanced_prim_mentions_contract() {
             "instanced_prim missing atlas contract literal `{lit}`"
         );
     }
+    assert!(
+        instanced_prim_wgsl().contains("fn sd_outlined_arc(")
+            && instanced_prim_wgsl().contains("kind == 6u")
+            && instanced_prim_wgsl().contains("unpack2x16unorm(prim.payload.z)"),
+        "instanced_prim missing OutlinedArc (kind == 6u) SDF contract"
+    );
 }
 
 #[test]

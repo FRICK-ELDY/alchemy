@@ -12,11 +12,15 @@
 //! Non-guarantees:
 //! - CSS Flexbox multi-line wrapping (`flex-wrap`), `GridLayout`, or stencil-buffer non-rectangular masking.
 
+mod arc;
 mod soa;
 mod solver;
 mod spec;
 mod stack;
 
+pub use arc::ResolvedArcSector;
+#[cfg(test)]
+pub use arc::{compute_arc_sector, ArcLayoutSpec};
 pub use soa::{
     LaidOutNodes, LayoutScratch, SliderDirection, UiRectPx, MAX_NODES_PER_CANVAS,
     MAX_UI_TREE_DEPTH, MAX_WORLD_UI_CANVASES,

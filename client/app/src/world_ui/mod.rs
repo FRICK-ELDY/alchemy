@@ -41,5 +41,6 @@ pub use hit::{
 pub use interaction::{WorldUiCommit, WorldUiVolatileState};
 #[cfg(test)]
 pub use layout::{
-    compute_canvas_layout, LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS,
+    compute_arc_sector, compute_canvas_layout, ArcLayoutSpec, LaidOutNodes, LayoutScratch,
+    UiRectPx, MAX_NODES_PER_CANVAS,
 };

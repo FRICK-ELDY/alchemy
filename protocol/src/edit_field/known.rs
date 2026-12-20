@@ -63,7 +63,8 @@ pub fn is_procedural_sphere_field_id(field_id: u32) -> bool {
 
 /// True when `field_id` is a UIX component property (`Canvas`..`Button` `1100..=1699`,
 /// `HorizontalLayout`/`LayoutElement`/`Mask` `2000..=2299`,
-/// `Checkbox`/`Slider`/`ScrollRect`/`InteractionBlock` `2300..=2699` · s-866 / s-868).
+/// `Checkbox`/`Slider`/`ScrollRect`/`InteractionBlock` `2300..=2699`,
+/// `OutlinedArc`/`ArcLayout` `2700..=2899` · s-866 / s-868 / s-869).
 #[inline]
 pub fn is_ui_field_id(field_id: u32) -> bool {
     matches!(
@@ -118,6 +119,20 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::SCROLL_RECT_SENSITIVITY
             | edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS
             | edit_field_id::INTERACTION_BLOCK_CURSOR_KIND
+            | edit_field_id::OUTLINED_ARC_START_ANGLE
+            | edit_field_id::OUTLINED_ARC_SWEEP_ANGLE
+            | edit_field_id::OUTLINED_ARC_INNER_RADIUS
+            | edit_field_id::OUTLINED_ARC_OUTER_RADIUS
+            | edit_field_id::OUTLINED_ARC_FILL_COLOR
+            | edit_field_id::OUTLINED_ARC_BORDER_COLOR
+            | edit_field_id::OUTLINED_ARC_BORDER_WIDTH
+            | edit_field_id::ARC_LAYOUT_START_ANGLE
+            | edit_field_id::ARC_LAYOUT_TOTAL_ARC
+            | edit_field_id::ARC_LAYOUT_SEPARATION
+            | edit_field_id::ARC_LAYOUT_INNER_RADIUS
+            | edit_field_id::ARC_LAYOUT_OUTER_RADIUS
+            | edit_field_id::ARC_LAYOUT_CLOCKWISE
+            | edit_field_id::ARC_LAYOUT_LABEL_RADIUS
     )
 }
 
