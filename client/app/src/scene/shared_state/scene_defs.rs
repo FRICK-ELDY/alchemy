@@ -239,6 +239,9 @@ impl SharedState {
         if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
             cmds.clear();
         }
+        if let Ok(mut cmds) = self.context_radial_commands.lock() {
+            cmds.clear();
+        }
         if let Ok(mut ov) = self.volatile_visual_overrides.lock() {
             ov.clear();
         }

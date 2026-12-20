@@ -86,6 +86,21 @@ impl App {
         self.context_board = Some((c, o));
     }
 
+    pub(in crate::surface::desktop) fn sync_shared_context_radial(&mut self) {
+        let can_share = self.ui.state.room_save_live() && self.zenoh.is_some();
+        let open = self.context_radial.open && !self.ui.state.open;
+        if let Some(cmd) = self.context_sync.poll_command(
+            open,
+            can_share,
+            self.context_board,
+            &self.context_radial,
+        ) {
+            if let Some(ref zenoh) = self.zenoh {
+                context_radial::apply_shared_context_radial_command(&self.shared, zenoh, cmd);
+            }
+        }
+    }
+
     pub(in crate::surface::desktop) fn toggle_context_radial(&mut self) {
         if self.ui.state.open {
             return;
@@ -106,10 +121,12 @@ impl App {
             if let Some(window) = self.window.as_ref() {
                 self.apply_hidden_cursor(window);
             }
+            self.sync_shared_context_radial();
             log::info!("context radial open");
         } else {
             self.context_leave_miss = 0;
             self.context_board = None;
+            self.sync_shared_context_radial();
             if !self.look_captured {
                 if let Some(window) = self.window.as_ref() {
                     self.apply_default_cursor(window);
@@ -123,6 +140,7 @@ impl App {
         self.context_radial.close();
         self.context_leave_miss = 0;
         self.context_board = None;
+        self.sync_shared_context_radial();
         if !self.look_captured {
             if let Some(window) = self.window.as_ref() {
                 self.apply_default_cursor(window);
@@ -175,15 +193,13 @@ impl App {
         }
 
         let ev = self.context_radial.tick_interaction();
-        match ev {
-            ContextEvent::Fired(ContextItemId::Save) => {
-                let eid = self.held_grab?.entity_id;
-                Some(UiAction::GrabRadialSave(eid))
-            }
-            ContextEvent::Fired(ContextItemId::Duplicate) => {
-                let eid = self.held_grab?.entity_id;
-                Some(UiAction::GrabRadialDuplicate(eid))
-            }
+        let action = match ev {
+            ContextEvent::Fired(ContextItemId::Save) => self
+                .held_grab
+                .map(|g| UiAction::GrabRadialSave(g.entity_id)),
+            ContextEvent::Fired(ContextItemId::Duplicate) => self
+                .held_grab
+                .map(|g| UiAction::GrabRadialDuplicate(g.entity_id)),
             ContextEvent::Fired(ContextItemId::CreateEntity) => {
                 self.handle_context_create_entity();
                 None
@@ -212,7 +228,13 @@ impl App {
                 None
             }
             ContextEvent::None => None,
+        };
+        if !self.context_radial.open {
+            self.context_board = None;
+            self.context_leave_miss = 0;
         }
+        self.sync_shared_context_radial();
+        action
     }
 
     /// Create a root Empty entity from Context Radial (s-717 · Live only).

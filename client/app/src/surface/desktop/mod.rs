@@ -132,9 +132,10 @@ struct App {
     grab_needs_release: bool,
     /// RMB held (world Grab · s-695; LMB is look-capture / UI / Lens only).
     grab_down: bool,
-    /// Resonite-style Context radial (x00ce / s-870); local UIX, independent of Dash.
+    /// Resonite-style Context radial (x00ce / s-870 / s-888); shared SceneStore + local fallback.
     context_radial: ContextRadialState,
     context_uix: ContextRadialUix,
+    context_sync: crate::context_radial::ContextRadialSyncTracker,
     /// Frozen world board while Context is open (same contract as XR).
     context_board: Option<(glam::Vec3, glam::Quat)>,
     /// Last board-UV from Inside/Edge (scratch; SoT is `context_radial.pointer`).

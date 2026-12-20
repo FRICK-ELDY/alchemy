@@ -480,3 +480,226 @@ fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
     );
     assert!(!s.open, "Duplicate must close context radial after firing");
 }
+
+fn apply_prefab_to_scene_store(
+    store: &mut alchemy_shared_sim::SceneStore,
+    prefab: &alchemy_protocol::EditSpawnPrefab,
+    entity_base: u32,
+    comp_base: u64,
+    lamport: u64,
+) -> u32 {
+    let Some(doc) = alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(prefab) else {
+        panic!("shared context radial prefab must pass fail-closed wire validation");
+    };
+    let entity_map: Vec<(u32, u32)> = prefab
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.local_entity_id, entity_base + i as u32))
+        .collect();
+    let component_map: Vec<(u64, u64)> = prefab
+        .components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.local_component_id, comp_base + i as u64))
+        .collect();
+    let Some(plan) = alchemy_shared_sim::remap_subtree_with_fixed_map(
+        &doc.prefab,
+        Some(None),
+        &entity_map,
+        &component_map,
+        alchemy_shared_sim::ExternalRefPolicy::Clear,
+        alchemy_shared_sim::OpTimestamp::new(lamport, 1),
+    ) else {
+        panic!("remap_subtree_with_fixed_map must succeed");
+    };
+    assert!(alchemy_shared_sim::apply_duplicate_plan_sparse(
+        store, &plan
+    ));
+    plan.remap.root_entity_id
+}
+
+#[test]
+fn s888_shared_context_radial_prefab_renders_and_blocks_non_owner_pointer() {
+    use crate::world_hit::Ray;
+    use crate::world_ui::{
+        can_interact_with_canvas, pick_nearest_world_ui_canvas_for_user,
+        pick_world_ui_widget_for_user, UixEngine, UixPoseSource, WorldUiHoverState,
+    };
+    use alchemy_shared_sim::SceneStore;
+    use glam::{Quat, Vec3};
+
+    let items = build_items_with_history(Some(true), Some(true), true, false, false, true);
+    let center = Vec3::new(0.0, 1.5, -1.0);
+    let orient = Quat::IDENTITY;
+    let Some(prefab) =
+        build_shared_context_radial_prefab(center, orient, 960.0, 540.0, &items, "Ready", "alice")
+    else {
+        panic!("build_shared_context_radial_prefab must succeed for valid owner_sub");
+    };
+
+    // Fail-closed on empty/padded/control owner_sub.
+    assert!(
+        build_shared_context_radial_prefab(center, orient, 960.0, 540.0, &items, "", "").is_none()
+    );
+    assert!(build_shared_context_radial_prefab(
+        center, orient, 960.0, 540.0, &items, "", " alice "
+    )
+    .is_none());
+
+    let mut store = SceneStore::new();
+    let root_eid = apply_prefab_to_scene_store(&mut store, &prefab, 100, 1000, 1);
+
+    assert!(store.has_context_radial_root(root_eid));
+    assert_eq!(
+        store.effective_context_radial_owner(root_eid),
+        Ok(Some("alice"))
+    );
+    assert!(has_live_shared_context_radial(&store, Some("alice")));
+    assert!(!has_live_shared_context_radial(&store, Some("bob")));
+    assert!(!has_live_shared_context_radial(&store, None));
+
+    // Both owner ("alice") and non-owner ("bob" / host) render the exact same shared Canvas.
+    let mut peer_engine = UixEngine::new();
+    let board_mat = Mat4::from_rotation_translation(orient, center);
+    peer_engine.sync(
+        &store,
+        UixPoseSource::Fixed(board_mat),
+        None,
+        WorldUiHoverState::default(),
+        false,
+        None,
+    );
+    assert_eq!(peer_engine.canvases().len(), 1);
+    assert_eq!(peer_engine.canvases()[0].entity_id, root_eid);
+
+    // Ray aimed at the center of the first enabled arc sector (item 0).
+    let slot_arc_deg = 360.0 / (items.len() as f32);
+    let mid_rad = (90.0 - 0.5 * slot_arc_deg).to_radians();
+    let mid_r_m = 0.098;
+    let aim_target = center + Vec3::new(mid_r_m * mid_rad.cos(), mid_r_m * mid_rad.sin(), 0.0);
+    let ray = Ray {
+        origin: Vec3::new(0.0, 1.5, 0.0),
+        dir: (aim_target - Vec3::new(0.0, 1.5, 0.0)).normalize(),
+    };
+
+    // Owner ("alice") can interact and resolves her hover Button component ID.
+    assert!(can_interact_with_canvas(&store, root_eid, Some("alice")));
+    assert!(
+        pick_world_ui_widget_for_user(ray, peer_engine.canvases(), &store, Some("alice")).is_some()
+    );
+    assert!(pick_nearest_world_ui_canvas_for_user(
+        ray,
+        peer_engine.canvases(),
+        &store,
+        Some("alice")
+    )
+    .is_some());
+    assert!(resolve_owned_hover_button_cid(&store, Some("alice"), Some(0)).is_some());
+
+    // Non-owner ("bob", including Privileged host with different sub) and unauthenticated (None)
+    // cannot hover or click Alice's shared Context Radial.
+    for foreign in [Some("bob"), Some("host_owner"), None] {
+        assert!(!can_interact_with_canvas(&store, root_eid, foreign));
+        assert!(
+            pick_world_ui_widget_for_user(ray, peer_engine.canvases(), &store, foreign).is_none()
+        );
+        assert!(pick_nearest_world_ui_canvas_for_user(
+            ray,
+            peer_engine.canvases(),
+            &store,
+            foreign
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn s888_sync_tracker_and_leave_cleanup_leave_no_ghost_radials() {
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore, TRASH_ENTITY_ID};
+    use glam::{Quat, Vec3};
+
+    let mut tracker = ContextRadialSyncTracker::new();
+    let mut state = open_state(960.0, 540.0);
+    state.set_items(build_items_with_history(
+        None, None, false, false, false, true,
+    ));
+    let pose = (Vec3::new(0.0, 1.4, -0.8), Quat::IDENTITY);
+
+    // Offline / disconnected -> no shared command emitted (local fallback).
+    assert!(tracker
+        .poll_command(true, false, Some(pose), &state)
+        .is_none());
+
+    // Connected + open -> OpenOrRebuild.
+    assert!(matches!(
+        tracker.poll_command(true, true, Some(pose), &state),
+        Some(SharedContextRadialCommand::OpenOrRebuild { .. })
+    ));
+    // Unchanged frame -> no-op.
+    assert!(tracker
+        .poll_command(true, true, Some(pose), &state)
+        .is_none());
+
+    // Status-only change -> lightweight UpdateStatus.
+    state.set_status("Undo applied");
+    assert!(matches!(
+        tracker.poll_command(true, true, Some(pose), &state),
+        Some(SharedContextRadialCommand::UpdateStatus(ref s)) if s == "Undo applied"
+    ));
+
+    // Close (or session disconnect) -> Close.
+    assert!(matches!(
+        tracker.poll_command(false, true, None, &state),
+        Some(SharedContextRadialCommand::Close)
+    ));
+    assert!(tracker.poll_command(false, true, None, &state).is_none());
+
+    // Open -> disconnect resets tracker without emitting Close; reconnect re-emits OpenOrRebuild.
+    assert!(matches!(
+        tracker.poll_command(true, true, Some(pose), &state),
+        Some(SharedContextRadialCommand::OpenOrRebuild { .. })
+    ));
+    assert!(tracker
+        .poll_command(true, false, Some(pose), &state)
+        .is_none());
+    assert!(matches!(
+        tracker.poll_command(true, true, Some(pose), &state),
+        Some(SharedContextRadialCommand::OpenOrRebuild { .. })
+    ));
+
+    // Cleanup on leave/despawn removes only the leaving user's ContextRadialRoot with zero ghosts.
+    let Some(alice_prefab) =
+        build_shared_context_radial_prefab(pose.0, pose.1, 960.0, 540.0, &state.items, "", "alice")
+    else {
+        panic!("alice prefab must build");
+    };
+    let Some(bob_prefab) =
+        build_shared_context_radial_prefab(pose.0, pose.1, 960.0, 540.0, &state.items, "", "bob")
+    else {
+        panic!("bob prefab must build");
+    };
+    let mut store = SceneStore::new();
+    let alice_root = apply_prefab_to_scene_store(&mut store, &alice_prefab, 100, 1000, 1);
+    let bob_root = apply_prefab_to_scene_store(&mut store, &bob_prefab, 300, 3000, 2);
+
+    assert_eq!(
+        store.context_radial_roots_for_owner("alice"),
+        vec![alice_root]
+    );
+    assert_eq!(store.context_radial_roots_for_owner("bob"), vec![bob_root]);
+
+    // Simulate leave_room despawn (MoveNode to TRASH_ENTITY_ID) for Alice.
+    for eid in store.context_radial_roots_for_owner("alice") {
+        assert!(store
+            .apply_sparse(CrdtOp::MoveNode {
+                ts: OpTimestamp::new(10, 1),
+                node: eid,
+                new_parent: Some(TRASH_ENTITY_ID),
+            })
+            .is_success());
+    }
+    assert!(store.context_radial_roots_for_owner("alice").is_empty());
+    assert!(!has_live_shared_context_radial(&store, Some("alice")));
+    assert_eq!(store.context_radial_roots_for_owner("bob"), vec![bob_root]);
+}

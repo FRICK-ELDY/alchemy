@@ -162,6 +162,7 @@ pub fn run(
         grab_down: false,
         context_radial: ContextRadialState::default(),
         context_uix: ContextRadialUix::new(),
+        context_sync: crate::context_radial::ContextRadialSyncTracker::new(),
         context_board: None,
         context_pointer: (480.0, 270.0),
         context_leave_miss: 0,

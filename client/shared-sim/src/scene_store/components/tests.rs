@@ -38,6 +38,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::InteractionBlock,
         ComponentKind::OutlinedArc,
         ComponentKind::ArcLayout,
+        ComponentKind::ContextRadialRoot,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -70,6 +71,10 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
     }
     assert_eq!(ComponentKind::from_u16(0), None);
     assert_eq!(ComponentKind::from_u16(29), None);
+    assert_eq!(
+        ComponentKind::from_u16(30),
+        Some(ComponentKind::ContextRadialRoot)
+    );
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -102,6 +107,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::InteractionBlock,
         ComponentKind::OutlinedArc,
         ComponentKind::ArcLayout,
+        ComponentKind::ContextRadialRoot,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -522,6 +528,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::InteractionBlock, ComponentRole::Ui),
         (ComponentKind::OutlinedArc, ComponentRole::Ui),
         (ComponentKind::ArcLayout, ComponentRole::Ui),
+        (ComponentKind::ContextRadialRoot, ComponentRole::Marker),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -1633,4 +1640,118 @@ fn uix_wave4_outlined_arc_and_arc_layout_fail_closed_validation() {
         0.95,
         f32::NAN
     ));
+}
+
+#[test]
+fn s888_context_radial_owner_queries_and_spawn_prefab_scope_fail_closed() {
+    use crate::scene_store::{
+        subtree_prefab_from_edit_spawn_prefab, CrdtOp, OpTimestamp, SceneStore,
+    };
+    use alchemy_protocol::{
+        edit_field_id, prefab_spawn_prop, EditSpawnPrefab, PrefabSpawnNode, PrefabSpawnProp,
+    };
+
+    let mut store = SceneStore::new();
+    let ts = |l: u64| OpTimestamp::new(l, 1);
+
+    // Root 100 with ContextRadialRoot (later disabled) but NO EDIT_SCOPE_OWNER_SUB -> Err.
+    assert!(store
+        .apply_sparse(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 100,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: ts(2),
+            component_id: 1,
+            owner: 100,
+            kind: ComponentKind::ContextRadialRoot,
+        })
+        .is_success());
+    assert!(store.has_context_radial_root(100));
+    assert!(store.effective_context_radial_owner(100).is_err());
+
+    // Disabling ContextRadialRoot does NOT bypass detection.
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: ts(3),
+            component_id: 1,
+            enabled: false,
+        })
+        .is_success());
+    assert!(store.has_context_radial_root(100));
+    assert!(store.effective_context_radial_owner(100).is_err());
+
+    // Invalid UTF-8 EDIT_SCOPE_OWNER_SUB -> Err.
+    assert!(store
+        .apply_sparse(CrdtOp::SetProperty {
+            ts: ts(4),
+            node: 100,
+            prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: PropValue::Bytes(vec![0xff, 0xfe]),
+        })
+        .is_success());
+    assert!(store.effective_context_radial_owner(100).is_err());
+
+    // Valid EDIT_SCOPE_OWNER_SUB resolves for both root and descendant, and is listed by owner.
+    assert!(store
+        .apply_sparse(CrdtOp::SetProperty {
+            ts: ts(5),
+            node: 100,
+            prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: PropValue::Bytes(b"alice".to_vec()),
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::SpawnNode {
+            ts: ts(6),
+            node: 101,
+            parent: Some(100),
+        })
+        .is_success());
+    assert_eq!(store.effective_context_radial_owner(100), Ok(Some("alice")));
+    assert_eq!(store.effective_context_radial_owner(101), Ok(Some("alice")));
+    assert_eq!(store.context_radial_roots_for_owner("alice"), vec![100]);
+    assert!(store.context_radial_roots_for_owner("bob").is_empty());
+
+    // SpawnPrefab wire validation rejects empty, padded, control-char, invalid UTF-8, and >256B owner_sub.
+    let mk_prefab = |raw: Vec<u8>| EditSpawnPrefab {
+        parent_entity_id: 0,
+        root_local_entity_id: 1,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        nodes: vec![PrefabSpawnNode {
+            local_entity_id: 1,
+            parent_local_id: 0,
+            blake3: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            props: vec![PrefabSpawnProp {
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: Some(prefab_spawn_prop::Value::BytesVal(raw)),
+            }],
+        }],
+        components: vec![],
+        spawn_ticket: String::new(),
+        new_root_entity_id: 0,
+        entity_remap: vec![],
+        component_remap: vec![],
+    };
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(b"alice".to_vec())).is_some());
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(Vec::new())).is_none());
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(b" alice ".to_vec())).is_none());
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(b"ali\nce".to_vec())).is_none());
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(vec![0xff, 0xfe])).is_none());
+    assert!(subtree_prefab_from_edit_spawn_prefab(&mk_prefab(vec![b'a'; 257])).is_none());
 }

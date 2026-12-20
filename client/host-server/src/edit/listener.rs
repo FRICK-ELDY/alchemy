@@ -6,7 +6,10 @@
 //! advancing `tip`.
 //! Non-guarantees: physics barrier confirmation (deferred to HostLoop).
 
-use super::acl::{op_blocked_by_protection_lock_locked, op_blocked_by_subtree_acl_locked};
+use super::acl::{
+    op_blocked_by_context_radial_acl_locked, op_blocked_by_protection_lock_locked,
+    op_blocked_by_subtree_acl_locked,
+};
 use super::batch::apply_batch;
 use super::commit::{classify_ops, publish_commit, reject_commit, OpKind, ReadyEdit};
 use super::ops::{
@@ -356,22 +359,28 @@ pub(super) fn process_proposal(
         (actor_id_from_sub(sub), sub.to_string(), level)
     };
 
-    // S9 / S22: Enforce entity protection lock (`SCENE_FLAG_LOCKED`) and subtree partial ACL
-    // (`EDIT_SCOPE_OWNER_SUB`) under a single ledger lock for non-privileged Co-Editors.
-    if auth_level != crate::session::EditAuthLevel::Privileged {
-        let blocked = {
-            let led = live_edit
-                .lock()
-                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    // S9 / S22 / s-888: Enforce protection lock (`SCENE_FLAG_LOCKED`), subtree partial ACL
+    // (`EDIT_SCOPE_OWNER_SUB`), and `ContextRadialRoot` owner-only ACL under a single ledger lock.
+    // `Privileged` overrides regular S22 zones, but is fail-closed blocked from operating on
+    // another user's `ContextRadialRoot` subtree (only `Despawn` is permitted for moderation).
+    let is_privileged = auth_level == crate::session::EditAuthLevel::Privileged;
+    let blocked = {
+        let led = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+        if is_privileged {
+            op_blocked_by_context_radial_acl_locked(&op, &led, &editor_sub, true)
+        } else {
             op_blocked_by_protection_lock_locked(&op, &led)
                 || op_blocked_by_subtree_acl_locked(&op, &led, &editor_sub)
-        };
-        if blocked {
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-                None,
-            ));
+                || op_blocked_by_context_radial_acl_locked(&op, &led, &editor_sub, false)
         }
+    };
+    if blocked {
+        return Ok((
+            Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
+            None,
+        ));
     }
 
     match op {
@@ -432,6 +441,14 @@ pub(super) fn process_proposal(
             live_edit,
             actor_id,
         ),
-        OpKind::Batch(items) => apply_batch(&proposal, items, shared_scene, live_edit, actor_id),
+        OpKind::Batch(items) => apply_batch(
+            &proposal,
+            items,
+            shared_scene,
+            live_edit,
+            actor_id,
+            &editor_sub,
+            is_privileged,
+        ),
     }
 }

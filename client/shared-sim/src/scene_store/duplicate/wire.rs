@@ -154,6 +154,19 @@ pub fn subtree_prefab_from_edit_spawn_prefab(
                 {
                     return None;
                 }
+            } else if k == alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB {
+                let PropValue::Bytes(raw) = &v else {
+                    return None;
+                };
+                if raw.is_empty() || raw.len() > 256 {
+                    return None;
+                }
+                let Ok(sub) = core::str::from_utf8(raw) else {
+                    return None;
+                };
+                if sub.trim() != sub || sub.chars().any(|c| c.is_control()) {
+                    return None;
+                }
             } else if !matches!(v, PropValue::EntityRef(_) | PropValue::ComponentRef(_)) {
                 return None;
             }

@@ -13,6 +13,7 @@ mod arc_layout;
 mod button;
 mod canvas;
 mod checkbox;
+mod context_radial_root;
 mod image;
 mod interaction_block;
 mod layout;
@@ -43,6 +44,7 @@ pub use checkbox::{
     CHECKBOX_COMPONENT_SPEC, CHECKBOX_DEFAULT_CHECK_COLOR, CHECKBOX_DEFAULT_HOVER_COLOR,
     CHECKBOX_FIELD_SPECS,
 };
+pub use context_radial_root::CONTEXT_RADIAL_ROOT_COMPONENT_SPEC;
 pub use image::{
     UI_IMAGE_COMPONENT_SPEC, UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH,
     UI_IMAGE_DEFAULT_COLOR, UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_IMAGE_FIELD_SPECS,

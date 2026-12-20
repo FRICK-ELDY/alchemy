@@ -1827,8 +1827,8 @@ fn batch_transaction_atomic_apply_and_rollback_on_failure() {
         sig: vec![],
         room_id: "local".into(),
     };
-    let (imm1, ready1) =
-        apply_batch(&prop1, ops_ok, &shared_scene, &live, 7).expect("atomic sparse batch");
+    let (imm1, ready1) = apply_batch(&prop1, ops_ok, &shared_scene, &live, 7, "", false)
+        .expect("atomic sparse batch");
     assert!(ready1.is_none());
     let c1 = imm1.expect("immediate commit");
     assert!(c1.accepted);
@@ -1854,7 +1854,7 @@ fn batch_transaction_atomic_apply_and_rollback_on_failure() {
         BatchSubOp::Despawn(99999),
     ];
     let (imm2, ready2) =
-        apply_batch(&prop1, ops_fail, &shared_scene, &live, 7).expect("failing batch");
+        apply_batch(&prop1, ops_fail, &shared_scene, &live, 7, "", false).expect("failing batch");
     assert!(ready2.is_none());
     let c2 = imm2.expect("reject commit");
     assert!(!c2.accepted);
@@ -1988,6 +1988,8 @@ fn s14_grab_soft_lease_rejects_peer_edits_on_self_and_descendants_and_releases_o
         &shared_scene,
         &live,
         actor_b,
+        "",
+        false,
     )
     .unwrap();
     let c_batch = imm_batch.expect("batch reject");
@@ -2053,6 +2055,8 @@ fn s14_grab_soft_lease_rejects_peer_edits_on_self_and_descendants_and_releases_o
         &shared_scene,
         &live,
         actor_a,
+        "",
+        false,
     )
     .unwrap();
     let c_rep = imm_batch_reparent.expect("batch reparent + lease conflict reject");
@@ -2083,6 +2087,8 @@ fn s14_grab_soft_lease_rejects_peer_edits_on_self_and_descendants_and_releases_o
         &shared_scene,
         &live,
         actor_a,
+        "",
+        false,
     )
     .unwrap();
     let c_bp = imm_batch_pos.expect("parent batch transform blocked by child lease");
@@ -2662,6 +2668,8 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
             &shared_scene,
             &live,
             1,
+            "",
+            false,
         )
         .unwrap();
         let batch_rej =
@@ -3305,7 +3313,16 @@ fn static_mesh_batch_and_spawn_prefab_provenance_and_canonicalization() {
         sig: vec![],
         room_id: "local".into(),
     };
-    let (rej, ready) = apply_batch(&prop_launder, ops_launder, &shared_scene, &live, 1).unwrap();
+    let (rej, ready) = apply_batch(
+        &prop_launder,
+        ops_launder,
+        &shared_scene,
+        &live,
+        1,
+        "",
+        false,
+    )
+    .unwrap();
     assert!(ready.is_none());
     let rej = rej.expect("batch laundering must reject");
     assert!(!rej.accepted);
@@ -3333,7 +3350,7 @@ fn static_mesh_batch_and_spawn_prefab_provenance_and_canonicalization() {
         sig: vec![],
         room_id: "local".into(),
     };
-    let (imm_ok, _) = apply_batch(&prop_ok, ops_ok, &shared_scene, &live, 1).unwrap();
+    let (imm_ok, _) = apply_batch(&prop_ok, ops_ok, &shared_scene, &live, 1, "", false).unwrap();
     let ok_commit = imm_ok.expect("valid StaticMesh batch must commit");
     assert!(ok_commit.accepted);
     match ok_commit.ops[0].op.as_ref() {
@@ -3468,4 +3485,1167 @@ fn static_mesh_batch_and_spawn_prefab_provenance_and_canonicalization() {
             Some(expected_canon.as_str())
         );
     }
+}
+
+#[test]
+fn s888_context_radial_acl_coeditor_spawn_and_privileged_plan_a_via_process_proposal() -> Result<()>
+{
+    use crate::control_rate::SharedControlRate;
+    use crate::session::SessionTable;
+    use alchemy_protocol::prefab_spawn_prop::Value as PropVal;
+    use alchemy_protocol::{
+        edit_field_id, encode_f64, EditSpawnPrefab, Message, PrefabSpawnComponent, PrefabSpawnNode,
+        PrefabSpawnProp,
+    };
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp};
+    use std::sync::atomic::AtomicBool;
+
+    let host_key = generate_signing_key();
+    let co_a_key = generate_signing_key();
+    let co_b_key = generate_signing_key();
+
+    let sessions = Arc::new(Mutex::new(SessionTable::default()));
+    {
+        use crate::session::PendingBind;
+        use alchemy_protocol::sim_capability::intent_caps_for_role;
+        use alchemy_protocol::InputEvent;
+        let Ok(mut table) = sessions.lock() else {
+            panic!("SessionTable poisoned");
+        };
+        for (key, sub, role) in [
+            (&host_key, "host_owner", "host"),
+            (&co_a_key, "co_editor_a", "guest"),
+            (&co_b_key, "co_editor_b", "guest"),
+        ] {
+            let ev = InputEvent {
+                session_pub: public_key_bytes(key),
+                intent_seq: 1,
+                ..Default::default()
+            };
+            table.commit_bind(
+                &ev,
+                PendingBind {
+                    sub: sub.into(),
+                    jti: format!("jti-{sub}"),
+                    caps: intent_caps_for_role(role),
+                    role: role.into(),
+                },
+            );
+        }
+        table.grant_co_editor("co_editor_a");
+        table.grant_co_editor("co_editor_b");
+    }
+
+    let pop_key = generate_signing_key();
+    let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key, "host_owner".into());
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        owner_sub: Some("host_owner".into()),
+        locomotion: Default::default(),
+        components: vec![],
+    }));
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        // Regular S22 zone owned by co_editor_a (NO ContextRadialRoot).
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "RegularZone".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(1, 1),
+                node: 10,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"co_editor_a".to_vec()),
+            })
+            .is_success());
+        // Existing unrelated entity for SetField attach-after-spawn rejection check.
+        assert!(led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "PlainEntity".into()));
+    }
+
+    let control_rate = SharedControlRate::new_shared();
+    let force_reseal = Arc::new(AtomicBool::new(false));
+    let snapshot_cache = Arc::new(Mutex::new(alchemy_protocol::RenderFrame::default()));
+
+    let run = |rate: &Arc<Mutex<SharedControlRate>>,
+               key: &SigningKey,
+               seq: u64,
+               op: Op|
+     -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(key),
+            control_seq: seq,
+            base_scene_rev: 0,
+            op_id: seq,
+            ops: vec![EditOp { op: Some(op) }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(key, &mut p);
+        process_proposal(
+            &p.encode_to_vec(),
+            "local",
+            "http://127.0.0.1:9",
+            &sessions,
+            &http_auth,
+            &shared_scene,
+            &live,
+            rate,
+            &force_reseal,
+            &snapshot_cache,
+        )
+    };
+
+    let mk_radial_prefab = |owner_sub: &str, with_marker: bool, child_scope: bool| {
+        let mut root_props = vec![PrefabSpawnProp {
+            prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: Some(PropVal::BytesVal(owner_sub.as_bytes().to_vec())),
+        }];
+        let mut child_props = vec![];
+        if child_scope {
+            root_props.clear();
+            child_props.push(PrefabSpawnProp {
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: Some(PropVal::BytesVal(owner_sub.as_bytes().to_vec())),
+            });
+        }
+        let mut components = vec![PrefabSpawnComponent {
+            local_component_id: 1,
+            owner_local_id: 1,
+            component_kind: ComponentKind::Canvas.as_u16() as u32,
+            enabled: true,
+            props: vec![],
+        }];
+        if with_marker {
+            components.push(PrefabSpawnComponent {
+                local_component_id: 2,
+                owner_local_id: 1,
+                component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+                enabled: true,
+                props: vec![],
+            });
+        }
+        EditSpawnPrefab {
+            parent_entity_id: 0,
+            root_local_entity_id: 1,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            nodes: vec![
+                PrefabSpawnNode {
+                    local_entity_id: 1,
+                    parent_local_id: 0,
+                    blake3: String::new(),
+                    x: 0.0,
+                    y: 1.5,
+                    z: -0.5,
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: 0.0,
+                    qw: 1.0,
+                    sx: 1.0,
+                    sy: 1.0,
+                    sz: 1.0,
+                    props: root_props,
+                },
+                PrefabSpawnNode {
+                    local_entity_id: 2,
+                    parent_local_id: 1,
+                    blake3: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: 0.0,
+                    qw: 1.0,
+                    sx: 1.0,
+                    sy: 1.0,
+                    sz: 1.0,
+                    props: child_props,
+                },
+            ],
+            components,
+            spawn_ticket: String::new(),
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        }
+    };
+
+    // 1) CoEditor A spawns their own ContextRadialRoot prefab -> accepted (ReadyLiveEdit::SpawnPrefab).
+    let (imm, ready) = run(
+        &control_rate,
+        &co_a_key,
+        1,
+        Op::SpawnPrefab(mk_radial_prefab("co_editor_a", true, false)),
+    )?;
+    assert!(imm.is_none());
+    let (radial_root_eid, radial_child_eid) = match ready {
+        Some(ReadyEdit::Live(ReadyLiveEdit::SpawnPrefab { plan, .. })) => {
+            let root = plan.remap.root_entity_id;
+            let child = plan
+                .remap
+                .entity_map
+                .iter()
+                .find_map(|&(old, new)| (old == 2).then_some(new))
+                .ok_or_else(|| anyhow!("missing child entity remap"))?;
+            (root, child)
+        }
+        _ => panic!("expected ReadyLiveEdit::SpawnPrefab"),
+    };
+
+    // 2) CoEditor A cannot attach EDIT_SCOPE_OWNER_SUB via SetField on an existing entity -> AUTH.
+    let (rej, ready) = run(
+        &control_rate,
+        &co_a_key,
+        2,
+        Op::SetField(EditSetField {
+            entity_id: 20,
+            field_id: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: b"co_editor_a".to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 3) CoEditor A cannot SpawnPrefab with another user's sub -> AUTH.
+    let (rej, ready) = run(
+        &control_rate,
+        &co_a_key,
+        3,
+        Op::SpawnPrefab(mk_radial_prefab("co_editor_b", true, false)),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 4) CoEditor A cannot SpawnPrefab with own sub WITHOUT ContextRadialRoot -> AUTH.
+    let (rej, ready) = run(
+        &control_rate,
+        &co_a_key,
+        4,
+        Op::SpawnPrefab(mk_radial_prefab("co_editor_a", false, false)),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 5) CoEditor A cannot set EDIT_SCOPE_OWNER_SUB on a non-root child Slot -> AUTH.
+    let (rej, ready) = run(
+        &control_rate,
+        &co_a_key,
+        5,
+        Op::SpawnPrefab(mk_radial_prefab("co_editor_a", true, true)),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // Fresh rate window for Privileged + CoEditor B checks below.
+    let control_rate = SharedControlRate::new_shared();
+
+    // 6) Privileged (Host/world owner) is fail-closed BLOCKED from operating on CoEditor A's
+    //    ContextRadialRoot subtree (SetField / AttachComponent / Reparent) -> AUTH.
+    let (rej, ready) = run(
+        &control_rate,
+        &host_key,
+        1,
+        Op::SetField(EditSetField {
+            entity_id: radial_child_eid,
+            field_id: edit_field_id::NODE_NAME,
+            value: b"tampered".to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run(
+        &control_rate,
+        &host_key,
+        2,
+        Op::AttachComponent(EditAttachComponent {
+            entity_id: radial_child_eid,
+            component_id: 9001,
+            component_kind: ComponentKind::Button.as_u16() as u32,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run(
+        &control_rate,
+        &host_key,
+        3,
+        Op::Reparent(EditReparent {
+            child_entity_id: radial_child_eid,
+            new_parent_entity_id: 0,
+            expected_parent_entity_id: radial_root_eid,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 7) Regular S22 zone (without ContextRadialRoot) STILL allows Privileged override.
+    let (imm, ready) = run(
+        &control_rate,
+        &host_key,
+        4,
+        Op::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::POS_X,
+            value: encode_f64(2.5).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        }),
+    )?;
+    assert!(imm.is_none());
+    assert!(matches!(ready, Some(ReadyEdit::Live(_))));
+
+    // 8) CoEditor B is blocked from both operating AND despawning CoEditor A's ContextRadialRoot.
+    let (rej, ready) = run(
+        &control_rate,
+        &co_b_key,
+        1,
+        Op::Despawn(EditDespawn {
+            entity_id: radial_root_eid,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 9) Privileged IS permitted to Despawn another user's ContextRadialRoot (moderation / ghost cleanup).
+    //    SoftLease is still enforced (never weakened); once the owner's SoftLease expires/releases,
+    //    Privileged Despawn passes ACL and queues ReadyEdit::Despawn.
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        assert!(!op_blocked_by_context_radial_acl_locked(
+            &OpKind::Despawn(radial_root_eid),
+            &led,
+            "host_owner",
+            true
+        ));
+        led.release_own_soft_lease(radial_root_eid, actor_id_from_sub("co_editor_a"));
+    }
+    let (imm, ready) = run(
+        &control_rate,
+        &host_key,
+        5,
+        Op::Despawn(EditDespawn {
+            entity_id: radial_root_eid,
+        }),
+    )?;
+    assert!(imm.is_none());
+    assert!(matches!(ready, Some(ReadyEdit::Despawn { .. })));
+
+    Ok(())
+}
+
+#[test]
+fn s888_context_radial_marker_immutability_and_spawn_prefab_bypass_rejected() -> Result<()> {
+    use crate::control_rate::SharedControlRate;
+    use crate::room_token::SharedHostHttpAuth;
+    use crate::session::{PendingBind, SessionTable};
+    use alchemy_protocol::sim_capability::intent_caps_for_role;
+    use alchemy_protocol::{
+        edit_field_id, edit_reject, prefab_spawn_prop, EditAttachComponent, EditDetachComponent,
+        EditSetComponentEnabled, EditSpawnPrefab, InputEvent, Message, PrefabSpawnComponent,
+        PrefabSpawnNode, PrefabSpawnProp,
+    };
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::RwLock;
+
+    let host_key = generate_signing_key();
+    let co_a_key = generate_signing_key();
+    let sessions = Arc::new(Mutex::new(SessionTable::default()));
+    {
+        let Ok(mut table) = sessions.lock() else {
+            panic!("SessionTable poisoned");
+        };
+        for (key, sub, role) in [
+            (&host_key, "host_owner", "host"),
+            (&co_a_key, "co_editor_a", "guest"),
+        ] {
+            let ev = InputEvent {
+                session_pub: public_key_bytes(key),
+                intent_seq: 1,
+                ..Default::default()
+            };
+            table.commit_bind(
+                &ev,
+                PendingBind {
+                    sub: sub.into(),
+                    jti: format!("jti-{sub}"),
+                    caps: intent_caps_for_role(role),
+                    role: role.into(),
+                },
+            );
+        }
+        table.grant_co_editor("co_editor_a");
+    }
+
+    let pop_key = generate_signing_key();
+    let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key, "host_owner".into());
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        owner_sub: Some("host_owner".into()),
+        locomotion: Default::default(),
+        components: vec![],
+    }));
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        // Entity 10: regular S22 zone owned by co_editor_a.
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "RegularZone".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(1, 1),
+                node: 10,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"co_editor_a".to_vec()),
+            })
+            .is_success());
+        // Entity 20: ContextRadialRoot owned by co_editor_a with component id 500.
+        assert!(led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "RadialRoot".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(3, 1),
+                node: 20,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"co_editor_a".to_vec()),
+            })
+            .is_success());
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(4, 1),
+                component_id: 500,
+                owner: 20,
+                kind: ComponentKind::ContextRadialRoot,
+            })
+            .is_success());
+    }
+
+    let control_rate = SharedControlRate::new_shared();
+    let force_reseal = Arc::new(AtomicBool::new(false));
+    let snapshot_cache = Arc::new(Mutex::new(alchemy_protocol::RenderFrame::default()));
+    let run =
+        |key: &SigningKey, seq: u64, op: Op| -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+            let mut p = EditProposal {
+                session_pub: public_key_bytes(key),
+                control_seq: seq,
+                base_scene_rev: 0,
+                op_id: seq,
+                ops: vec![EditOp { op: Some(op) }],
+                sig: vec![],
+                room_id: "local".into(),
+            };
+            sign_edit_proposal(key, &mut p);
+            process_proposal(
+                &p.encode_to_vec(),
+                "local",
+                "http://127.0.0.1:9",
+                &sessions,
+                &http_auth,
+                &shared_scene,
+                &live,
+                &control_rate,
+                &force_reseal,
+                &snapshot_cache,
+            )
+        };
+
+    // 1) CoEditor CANNOT attach ContextRadialRoot onto an existing S22 zone or regular entity.
+    let (rej, ready) = run(
+        &co_a_key,
+        1,
+        Op::AttachComponent(EditAttachComponent {
+            entity_id: 10,
+            component_id: 9100,
+            component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 2) Even the owner CANNOT DetachComponent or SetComponentEnabled(false) on ContextRadialRoot
+    //    (prevents stripping the marker to mint a regular S22 zone).
+    let (rej, ready) = run(
+        &co_a_key,
+        2,
+        Op::DetachComponent(EditDetachComponent { component_id: 500 }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run(
+        &co_a_key,
+        3,
+        Op::SetComponentEnabled(EditSetComponentEnabled {
+            component_id: 500,
+            enabled: false,
+        }),
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 3) SpawnPrefab with ContextRadialRoot but WITHOUT EDIT_SCOPE_OWNER_SUB is rejected
+    //    for both CoEditor and Privileged (prevents owner-less zombie ContextRadialRoot).
+    let marker_without_owner = EditSpawnPrefab {
+        parent_entity_id: 0,
+        root_local_entity_id: 1,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        nodes: vec![PrefabSpawnNode {
+            local_entity_id: 1,
+            parent_local_id: 0,
+            blake3: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            props: vec![],
+        }],
+        components: vec![PrefabSpawnComponent {
+            local_component_id: 1,
+            owner_local_id: 1,
+            component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+            enabled: true,
+            props: vec![],
+        }],
+        spawn_ticket: String::new(),
+        new_root_entity_id: 0,
+        entity_remap: vec![],
+        component_remap: vec![],
+    };
+    let (rej, ready) = run(&co_a_key, 4, Op::SpawnPrefab(marker_without_owner.clone()))?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run(&host_key, 1, Op::SpawnPrefab(marker_without_owner))?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 4) SpawnPrefab with ContextRadialRoot attached on a child node is rejected.
+    let marker_on_child = EditSpawnPrefab {
+        parent_entity_id: 0,
+        root_local_entity_id: 1,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        nodes: vec![
+            PrefabSpawnNode {
+                local_entity_id: 1,
+                parent_local_id: 0,
+                blake3: String::new(),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                props: vec![PrefabSpawnProp {
+                    prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                    value: Some(prefab_spawn_prop::Value::BytesVal(b"co_editor_a".to_vec())),
+                }],
+            },
+            PrefabSpawnNode {
+                local_entity_id: 2,
+                parent_local_id: 1,
+                blake3: String::new(),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                props: vec![],
+            },
+        ],
+        components: vec![PrefabSpawnComponent {
+            local_component_id: 1,
+            owner_local_id: 2,
+            component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+            enabled: true,
+            props: vec![],
+        }],
+        spawn_ticket: String::new(),
+        new_root_entity_id: 0,
+        entity_remap: vec![],
+        component_remap: vec![],
+    };
+    let (rej, ready) = run(&co_a_key, 5, Op::SpawnPrefab(marker_on_child))?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    Ok(())
+}
+
+#[test]
+fn s888_context_radial_reparent_hijack_and_batch_bypass_rejected() -> Result<()> {
+    use crate::control_rate::SharedControlRate;
+    use crate::room_token::SharedHostHttpAuth;
+    use crate::session::{PendingBind, SessionTable};
+    use alchemy_protocol::sim_capability::intent_caps_for_role;
+    use alchemy_protocol::{
+        edit_field_id, edit_reject, prefab_spawn_prop, EditAttachComponent, EditDetachComponent,
+        EditReparent, EditRestoreFromTrash, EditSpawnPrefab, InputEvent, Message,
+        PrefabSpawnComponent, PrefabSpawnNode, PrefabSpawnProp,
+    };
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::RwLock;
+
+    let host_key = generate_signing_key();
+    let co_a_key = generate_signing_key();
+    let sessions = Arc::new(Mutex::new(SessionTable::default()));
+    {
+        let Ok(mut table) = sessions.lock() else {
+            panic!("SessionTable poisoned");
+        };
+        for (key, sub, role) in [
+            (&host_key, "host_owner", "host"),
+            (&co_a_key, "co_editor_a", "guest"),
+        ] {
+            let ev = InputEvent {
+                session_pub: public_key_bytes(key),
+                intent_seq: 1,
+                ..Default::default()
+            };
+            table.commit_bind(
+                &ev,
+                PendingBind {
+                    sub: sub.into(),
+                    jti: format!("jti-{sub}"),
+                    caps: intent_caps_for_role(role),
+                    role: role.into(),
+                },
+            );
+        }
+        table.grant_co_editor("co_editor_a");
+    }
+
+    let pop_key = generate_signing_key();
+    let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key, "host_owner".into());
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        owner_sub: Some("host_owner".into()),
+        locomotion: Default::default(),
+        components: vec![],
+    }));
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        // Entity 10: shared world entity (unlocked, no EDIT_SCOPE_OWNER_SUB).
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "WorldBox".into()));
+        // Entity 20: co_editor_a's ContextRadialRoot with marker component id 500.
+        assert!(led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "RadialRoot".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(1, 1),
+                node: 20,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"co_editor_a".to_vec()),
+            })
+            .is_success());
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 1),
+                component_id: 500,
+                owner: 20,
+                kind: ComponentKind::ContextRadialRoot,
+            })
+            .is_success());
+        // Entity 30: trashed entity for RestoreFromTrash hijack attempt.
+        assert!(led.note_spawn_with_parent(30, 0, 0, [1.0; 4], "TrashedBox".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::MoveNode {
+                ts: OpTimestamp::new(100, 1),
+                node: 30,
+                new_parent: Some(alchemy_shared_sim::TRASH_ENTITY_ID),
+            })
+            .is_success());
+    }
+
+    let control_rate = SharedControlRate::new_shared();
+    let force_reseal = Arc::new(AtomicBool::new(false));
+    let snapshot_cache = Arc::new(Mutex::new(alchemy_protocol::RenderFrame::default()));
+    let run_ops = |key: &SigningKey,
+                   seq: u64,
+                   ops: Vec<Op>|
+     -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(key),
+            control_seq: seq,
+            base_scene_rev: 0,
+            op_id: seq,
+            ops: ops.into_iter().map(|op| EditOp { op: Some(op) }).collect(),
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(key, &mut p);
+        process_proposal(
+            &p.encode_to_vec(),
+            "local",
+            "http://127.0.0.1:9",
+            &sessions,
+            &http_auth,
+            &shared_scene,
+            &live,
+            &control_rate,
+            &force_reseal,
+            &snapshot_cache,
+        )
+    };
+
+    // 1) Even the radial's owner CANNOT pull an external world entity under their ContextRadialRoot via Reparent.
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        1,
+        vec![Op::Reparent(EditReparent {
+            child_entity_id: 10,
+            new_parent_entity_id: 20,
+            expected_parent_entity_id: 0,
+        })],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 2) Even the radial's owner CANNOT RestoreFromTrash into their ContextRadialRoot subtree.
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        2,
+        vec![Op::RestoreFromTrash(EditRestoreFromTrash {
+            entity_id: 30,
+            restore_parent_entity_id: 20,
+        })],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 3) Batch containing AttachComponent(ContextRadialRoot) is rejected.
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        3,
+        vec![
+            Op::AttachComponent(EditAttachComponent {
+                entity_id: 10,
+                component_id: 9200,
+                component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+            }),
+            Op::AttachComponent(EditAttachComponent {
+                entity_id: 10,
+                component_id: 9201,
+                component_kind: ComponentKind::Button.as_u16() as u32,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 4) Batch containing DetachComponent(ContextRadialRoot) is rejected.
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        4,
+        vec![
+            Op::DetachComponent(EditDetachComponent { component_id: 500 }),
+            Op::AttachComponent(EditAttachComponent {
+                entity_id: 10,
+                component_id: 9202,
+                component_kind: ComponentKind::Button.as_u16() as u32,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 5) Batch containing external Reparent into ContextRadialRoot is rejected.
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        5,
+        vec![
+            Op::Reparent(EditReparent {
+                child_entity_id: 10,
+                new_parent_entity_id: 20,
+                expected_parent_entity_id: 0,
+            }),
+            Op::AttachComponent(EditAttachComponent {
+                entity_id: 10,
+                component_id: 9203,
+                component_kind: ComponentKind::Button.as_u16() as u32,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 6) Even Privileged CANNOT spawn a ContextRadialRoot under another user's sub.
+    let spoofed_radial = EditSpawnPrefab {
+        parent_entity_id: 0,
+        root_local_entity_id: 1,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        nodes: vec![PrefabSpawnNode {
+            local_entity_id: 1,
+            parent_local_id: 0,
+            blake3: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            props: vec![PrefabSpawnProp {
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: Some(prefab_spawn_prop::Value::BytesVal(b"co_editor_a".to_vec())),
+            }],
+        }],
+        components: vec![PrefabSpawnComponent {
+            local_component_id: 1,
+            owner_local_id: 1,
+            component_kind: ComponentKind::ContextRadialRoot.as_u16() as u32,
+            enabled: true,
+            props: vec![],
+        }],
+        spawn_ticket: String::new(),
+        new_root_entity_id: 0,
+        entity_remap: vec![],
+        component_remap: vec![],
+    };
+    let (rej, ready) = run_ops(&host_key, 1, vec![Op::SpawnPrefab(spoofed_radial)])?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    Ok(())
+}
+
+#[test]
+fn s888_context_radial_batch_create_reparent_and_privileged_owner_rewrite_rejected() -> Result<()> {
+    use crate::control_rate::SharedControlRate;
+    use crate::room_token::SharedHostHttpAuth;
+    use crate::session::{PendingBind, SessionTable};
+    use alchemy_protocol::sim_capability::intent_caps_for_role;
+    use alchemy_protocol::{edit_field_id, edit_reject, EditReparent, InputEvent, Message};
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::RwLock;
+
+    let host_key = generate_signing_key();
+    let co_a_key = generate_signing_key();
+    let sessions = Arc::new(Mutex::new(SessionTable::default()));
+    {
+        let Ok(mut table) = sessions.lock() else {
+            panic!("SessionTable poisoned");
+        };
+        for (key, sub, role) in [
+            (&host_key, "host_owner", "host"),
+            (&co_a_key, "co_editor_a", "guest"),
+        ] {
+            let ev = InputEvent {
+                session_pub: public_key_bytes(key),
+                intent_seq: 1,
+                ..Default::default()
+            };
+            table.commit_bind(
+                &ev,
+                PendingBind {
+                    sub: sub.into(),
+                    jti: format!("jti-{sub}"),
+                    caps: intent_caps_for_role(role),
+                    role: role.into(),
+                },
+            );
+        }
+        table.grant_co_editor("co_editor_a");
+    }
+
+    let pop_key = generate_signing_key();
+    let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key, "host_owner".into());
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        owner_sub: Some("host_owner".into()),
+        locomotion: Default::default(),
+        components: vec![],
+    }));
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        // Entity 10: shared world entity (unlocked, no EDIT_SCOPE_OWNER_SUB).
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "WorldBox".into()));
+        // Entity 20: co_editor_a's ContextRadialRoot (marker id 500).
+        assert!(led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "RadialRoot".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(1, 1),
+                node: 20,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"co_editor_a".to_vec()),
+            })
+            .is_success());
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 1),
+                component_id: 500,
+                owner: 20,
+                kind: ComponentKind::ContextRadialRoot,
+            })
+            .is_success());
+        // Entity 40: host_owner's ContextRadialRoot (marker id 501) + child Entity 41.
+        assert!(led.note_spawn_with_parent(40, 0, 0, [1.0; 4], "HostRadialRoot".into()));
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(3, 1),
+                node: 40,
+                prop_key: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: PropValue::Bytes(b"host_owner".to_vec()),
+            })
+            .is_success());
+        assert!(led
+            .store_mut()
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(4, 1),
+                component_id: 501,
+                owner: 40,
+                kind: ComponentKind::ContextRadialRoot,
+            })
+            .is_success());
+        assert!(led.note_spawn_with_parent(41, 40, 0, [1.0; 4], "HostRadialChild".into()));
+    }
+
+    let control_rate = SharedControlRate::new_shared();
+    let force_reseal = Arc::new(AtomicBool::new(false));
+    let snapshot_cache = Arc::new(Mutex::new(alchemy_protocol::RenderFrame::default()));
+    let run_ops = |key: &SigningKey,
+                   seq: u64,
+                   ops: Vec<Op>|
+     -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(key),
+            control_seq: seq,
+            base_scene_rev: 0,
+            op_id: seq,
+            ops: ops.into_iter().map(|op| EditOp { op: Some(op) }).collect(),
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(key, &mut p);
+        process_proposal(
+            &p.encode_to_vec(),
+            "local",
+            "http://127.0.0.1:9",
+            &sessions,
+            &http_auth,
+            &shared_scene,
+            &live,
+            &control_rate,
+            &force_reseal,
+            &snapshot_cache,
+        )
+    };
+
+    // 1) Batch([CreateNode(parent = own_radial_root), Reparent(child = external, new_parent = predicted_next_eid)])
+    //    must be rejected for both CoEditor and Privileged (no predicted-ID pull-in bypass).
+    let make_create_node = |parent_entity_id: u32| alchemy_protocol::EditCreateNode {
+        parent_entity_id,
+        name: "Pivot".into(),
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        qx: 0.0,
+        qy: 0.0,
+        qz: 0.0,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        flags: 0,
+        half_extent: 0.0,
+        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+        new_entity_id: 0,
+    };
+    let (rej, ready) = run_ops(
+        &co_a_key,
+        1,
+        vec![
+            Op::CreateNode(make_create_node(20)),
+            Op::Reparent(EditReparent {
+                child_entity_id: 10,
+                new_parent_entity_id: 42,
+                expected_parent_entity_id: 0,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run_ops(
+        &host_key,
+        1,
+        vec![
+            Op::CreateNode(make_create_node(40)),
+            Op::Reparent(EditReparent {
+                child_entity_id: 10,
+                new_parent_entity_id: 42,
+                expected_parent_entity_id: 0,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 2) Direct apply_batch defense-in-depth also blocks CreateNode -> Reparent pull-in
+    //    and rolls back the newly created node atomically.
+    let direct_prop = EditProposal {
+        session_pub: public_key_bytes(&co_a_key),
+        control_seq: 99,
+        base_scene_rev: 0,
+        op_id: 99,
+        ops: vec![],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    let (rej, ready) = apply_batch(
+        &direct_prop,
+        vec![
+            BatchSubOp::CreateNode(make_create_node(20)),
+            BatchSubOp::Reparent(EditReparent {
+                child_entity_id: 10,
+                new_parent_entity_id: 42,
+                expected_parent_entity_id: 0,
+            }),
+        ],
+        &shared_scene,
+        &live,
+        1,
+        "co_editor_a",
+        false,
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+    {
+        let Ok(led) = live.lock() else {
+            panic!("LiveEditLedger poisoned");
+        };
+        assert_eq!(led.parent_of(10), 0);
+        assert!(!led.contains_entity(42));
+    }
+
+    // 3) Privileged CANNOT mutate EDIT_SCOPE_OWNER_SUB on its own ContextRadialRoot
+    //    or any descendant (single SetField or Batch).
+    let (rej, ready) = run_ops(
+        &host_key,
+        2,
+        vec![Op::SetField(EditSetField {
+            entity_id: 40,
+            field_id: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: b"co_editor_a".to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        })],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run_ops(
+        &host_key,
+        3,
+        vec![Op::SetField(EditSetField {
+            entity_id: 41,
+            field_id: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: vec![],
+            expected_value_hash: vec![],
+            component_id: 0,
+        })],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    let (rej, ready) = run_ops(
+        &host_key,
+        4,
+        vec![
+            Op::SetField(EditSetField {
+                entity_id: 40,
+                field_id: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                value: vec![],
+                expected_value_hash: vec![],
+                component_id: 0,
+            }),
+            Op::SetField(EditSetField {
+                entity_id: 41,
+                field_id: edit_field_id::NODE_NAME,
+                value: alchemy_protocol::encode_node_name("Renamed")
+                    .ok_or_else(|| anyhow!("encode_node_name failed"))?,
+                expected_value_hash: vec![],
+                component_id: 0,
+            }),
+        ],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(rej.map(|c| c.reject_reason), Some(edit_reject::AUTH));
+
+    // 4) On a regular non-radial entity (10), Privileged is NOT blocked by ContextRadialRoot ACL
+    //    (passes the ACL gate; rejected downstream only as OP_UNSUPPORTED because EDIT_SCOPE_OWNER_SUB
+    //    is not in NODE_FIELD_SPECS).
+    let (rej, ready) = run_ops(
+        &host_key,
+        5,
+        vec![Op::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: b"co_editor_a".to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        })],
+    )?;
+    assert!(ready.is_none());
+    assert_eq!(
+        rej.map(|c| c.reject_reason),
+        Some(edit_reject::OP_UNSUPPORTED)
+    );
+
+    Ok(())
 }

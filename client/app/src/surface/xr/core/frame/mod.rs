@@ -5,6 +5,7 @@
 //! Non-guarantees: GPU rendering or OpenXR session lifecycle.
 
 mod context_input;
+mod context_radial_pack;
 mod context_step;
 mod dash_actions;
 mod grab_step;

@@ -4,6 +4,7 @@
 //! any sub-op failure (`tip` unchanged); SoftLease conflict reports conflicting holder actor ID.
 //! Non-guarantees: Save persistence or overlay world-HTTP deletes inside a batch.
 
+use super::acl::batch_sub_op_blocked_by_context_radial_acl_locked;
 use super::commit::{
     accept_commit, reject_commit, reject_soft_lease_with_holder, BatchSubOp, ReadyEdit,
 };
@@ -32,6 +33,8 @@ pub(super) fn apply_batch(
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+    editor_sub: &str,
+    is_privileged: bool,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let max_eid = max_scene_entity_id(shared_scene)?;
     let mut led = live_edit
@@ -48,6 +51,11 @@ pub(super) fn apply_batch(
     let mut batch_err: Option<u32> = None;
 
     for item in items {
+        if batch_sub_op_blocked_by_context_radial_acl_locked(&item, &led, editor_sub, is_privileged)
+        {
+            batch_err = Some(edit_reject::AUTH);
+            break;
+        }
         match item {
             BatchSubOp::SetField(mut f) => {
                 if !known_field_id(f.field_id) {

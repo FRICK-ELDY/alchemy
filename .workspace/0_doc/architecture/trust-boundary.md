@@ -106,15 +106,15 @@ flowchart TB
 | op | 発行者（host 制御面） | 検証箇所 | 失敗時の挙動 |
 |:---|:---|:---|:---|
 | `spawn` | Privileged / CoEditor | **host** payload 形状（blake3 長・ticket 非空等）；**world** overlay POST で SpawnTicket 署名・消費（active host） | `PAYLOAD` / `AUTH`(403 ticket/writer) / `STALE_PRECONDITION`(409) / `WORLD` / `APPLY` |
-| `despawn` | Privileged / CoEditor（ロック・サブツリー ACL・SoftLease） | **host** SoftLease/ACL；**world** overlay DELETE | `AUTH`(ロック/ACL) / `SOFT_LEASE` / `PAYLOAD`(overlay 欠落) / `WORLD` / `APPLY` |
-| `reparent` | Privileged / CoEditor | **host** live（楽観 `expected_parent`・cycle・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `STALE_PRECONDITION` / `CYCLE` / `SOFT_LEASE` / `APPLY` |
-| `set_field` | Privileged / CoEditor（`FLAGS` LOCKED 書込・`EDIT_SCOPE_OWNER_SUB` 書換は Privileged のみ） | **host** live（`expected_value_hash`・ComponentSpec・SoftLease・**s-814:** `STATIC_MESH_ASSET_URI` の `alch://` 構文検証＋正規化と `STATIC_MESH_ASSET_URI`／レガシー `BLAKE3` 双方の部屋既出 `blake3` 照合で所有権ロンダリング拒否） | `OP_UNSUPPORTED` / `NOT_FOUND` / `PAYLOAD` / `STALE_PRECONDITION` / `SOFT_LEASE` / `AUTH` / `APPLY` |
+| `despawn` | Privileged / CoEditor（ロック・サブツリー ACL・SoftLease；**s-888:** `ContextRadialRoot` 配下の削除は本人および `Privileged` モデレーション例外を許可） | **host** SoftLease/ACL；**world** overlay DELETE | `AUTH`(ロック/ACL) / `SOFT_LEASE` / `PAYLOAD`(overlay 欠落) / `WORLD` / `APPLY` |
+| `reparent` | Privileged / CoEditor（**s-888:** `ContextRadialRoot` 配下は `Privileged` を含め本人のみ。外部エンティティの `ContextRadialRoot` 配下への取り込みは所有者本人を含め拒否） | **host** live（楽観 `expected_parent`・cycle・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `STALE_PRECONDITION` / `CYCLE` / `SOFT_LEASE` / `APPLY` |
+| `set_field` | Privileged / CoEditor（`FLAGS` LOCKED 書込・`EDIT_SCOPE_OWNER_SUB` 書換は Privileged のみ；**s-888:** `ContextRadialRoot` 配下は `Privileged` を含め本人のみ、かつ `ContextRadialRoot` 配下での `EDIT_SCOPE_OWNER_SUB` 書換は `Privileged` 本人を含め全アクター禁止、`CoEditor` の `SetField` による `EDIT_SCOPE_OWNER_SUB` 後付けも拒否） | **host** live（`expected_value_hash`・ComponentSpec・SoftLease・**s-814:** `STATIC_MESH_ASSET_URI` の `alch://` 構文検証＋正規化と `STATIC_MESH_ASSET_URI`／レガシー `BLAKE3` 双方の部屋既出 `blake3` 照合で所有権ロンダリング拒否） | `OP_UNSUPPORTED` / `NOT_FOUND` / `PAYLOAD` / `STALE_PRECONDITION` / `SOFT_LEASE` / `AUTH` / `APPLY` |
 | `save` | **Privileged のみ**（CoEditor は保護ロック検査で `AUTH`） | **host** → **world** `POST …/scene/save`（active host + `owner∪editor_subs`・packed CAS・`verify_ripple(:save)` で owner 以外の canonical despawn 拒否・duplicate 出所・任意 `components` 全置換・**s-814:** `StaticMesh` URI 構文検証＋既出/チケット確認済み `blake3` 出所検査） | `SAVE_FORBIDDEN`(403) / `SAVE_CONFLICT`(409) / `PAYLOAD` / `CYCLE` / `WORLD`；HTTP 422 `destructive_save_rejected` |
-| `attach_component` / `detach_component` / `set_component_enabled` | Privileged / CoEditor | **host** live（owner・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
+| `attach_component` / `detach_component` / `set_component_enabled` | Privileged / CoEditor（**s-888:** `ContextRadialRoot` 配下は `Privileged` を含め本人のみ。`ContextRadialRoot` マーカー自体の後付け・除去・無効化は全アクター禁止［`SpawnPrefab` 生成・`Despawn` 削除のみ］） | **host** live（owner・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
 | `duplicate` | Privileged / CoEditor（サブツリー LOCKED 含む） | **host** live（決定論的 ID remap・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
 | `create_node` | Privileged / CoEditor（親ロック・ACL） | **host** live（payload・ID 採番・SoftLease） | `PAYLOAD` / `NOT_FOUND` / `SOFT_LEASE` / `AUTH` |
-| `restore_from_trash` | Privileged / CoEditor | **host** live（TrashStore） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `STALE_PRECONDITION` |
-| `spawn_prefab` | Privileged / CoEditor（prefab 内 LOCKED / scope owner prop は Co 制限） | **host** live payload；blake3 付き（および **s-814:** prefab 内 `StaticMesh` URI）は既出 `blake3` または **world**/assets の SpawnTicket 検証 | `NOT_FOUND` / `SOFT_LEASE` / `PAYLOAD` / `AUTH`(403) / `WORLD` |
+| `restore_from_trash` | Privileged / CoEditor（**s-888:** `ContextRadialRoot` 配下への復元取り込みは所有者本人を含め拒否） | **host** live（TrashStore） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `STALE_PRECONDITION` |
+| `spawn_prefab` | Privileged / CoEditor（prefab 内 LOCKED / scope owner prop は Co 制限；**s-888:** `ContextRadialRoot` を含む場合は `Privileged` 含めルートのみ有効・ルートのみ `EDIT_SCOPE_OWNER_SUB == editor_sub` 必須。子付与・他人 `sub`・マーカーのみは fail-closed 拒否） | **host** live payload；blake3 付き（および **s-814:** prefab 内 `StaticMesh` URI）は既出 `blake3` または **world**/assets の SpawnTicket 検証 | `NOT_FOUND` / `SOFT_LEASE` / `PAYLOAD` / `AUTH`(403) / `WORLD` |
 | POS バッチ（≤3） | Privileged / CoEditor | **host** live（単一 entity の `POS_*`） | 軸重複 `OPS_COUNT`；他は `set_field` と同型（共通前段の `AUTH` 含む） |
 | 原子 `Batch`（2..32） | Privileged / CoEditor | **host** live（snapshot＋LIFO ロールバックで 1 `scene_rev`） | 不許可 op 混在・同一 `(entity,component,field)` 重複は `OPS_COUNT`；途中失敗は全体 rollback + 当該 reject；共通前段の `AUTH` |
 
@@ -205,3 +205,4 @@ flowchart TB
 | x0152 | client パーソナルスペース結合・Voice UI（`FriendCache`・`peer_shield`・話者／PTT／デバイス／参加者別音量・既定ネームプレート・Safe Mode・ローカル永続ブロック） |
 | x0153 | world 音声通報受付（帰属検証・隔離保存・空ボディ可） |
 | x0154 | client 当事者通報 UI・Hermetic WAN E2E（5+3 シナリオ）・Compose 負荷記録・正本整合 |
+| s-888 | Context Radial 共有 SceneStore 化（`CoEditor` の `ContextRadialRoot` ルート限定 `SpawnPrefab` 自己スコープ許可、`ContextRadialRoot` 配下の操作 Op を `Privileged` 含め本人限定・`Despawn` のみ `Privileged` 例外許可［案 A］） |

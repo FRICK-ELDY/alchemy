@@ -51,28 +51,28 @@ const CID_STATUS_RECT: ComponentId = 2100;
 const CID_STATUS_TEXT: ComponentId = 2101;
 const CID_CROSSHAIR_BASE: ComponentId = 3000;
 
-const RING_RADIUS: f32 = RING_DIAMETER * 0.5;
-const SECTOR_SEPARATION_DEG: f32 = 4.0;
+pub(super) const RING_RADIUS: f32 = RING_DIAMETER * 0.5;
+pub(super) const SECTOR_SEPARATION_DEG: f32 = 4.0;
 /// Upper bound on rendered radial sectors so item IDs never collide with hub/status/crosshair
 /// (`EID_HUB = 200`, `CID_HUB_RECT = 2000`) and `slot_arc` stays strictly above separation.
-const MAX_RADIAL_ITEMS: usize = 32;
+pub(super) const MAX_RADIAL_ITEMS: usize = 32;
 const FALLBACK_CANVAS_W: f32 = 960.0;
 const FALLBACK_CANVAS_H: f32 = 540.0;
 
-const COLOR_TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
-const COLOR_BACKDROP_FILL: [f32; 4] = [0.06, 0.08, 0.12, 0.78];
-const COLOR_BACKDROP_BORDER: [f32; 4] = [0.22, 0.30, 0.42, 0.65];
-const COLOR_ITEM_FILL: [f32; 4] = [0.16, 0.28, 0.44, 0.94];
-const COLOR_ITEM_BORDER: [f32; 4] = [0.45, 0.68, 0.92, 0.95];
-const COLOR_ITEM_HOVER: [f32; 4] = [0.25, 0.56, 0.86, 0.98];
-const COLOR_ITEM_PRESS: [f32; 4] = [0.18, 0.44, 0.74, 0.98];
-const COLOR_ITEM_DISABLED_FILL: [f32; 4] = [0.20, 0.21, 0.25, 0.88];
-const COLOR_ITEM_DISABLED_BORDER: [f32; 4] = [0.32, 0.34, 0.40, 0.75];
-const COLOR_LABEL_ENABLED: [f32; 4] = [0.96, 0.97, 0.99, 1.0];
-const COLOR_LABEL_DISABLED: [f32; 4] = [0.62, 0.64, 0.70, 0.90];
-const COLOR_HUB_FILL: [f32; 4] = [0.14, 0.17, 0.24, 0.95];
-const COLOR_HUB_BORDER: [f32; 4] = [0.42, 0.56, 0.76, 0.92];
-const COLOR_STATUS_TEXT: [f32; 4] = [0.94, 0.88, 0.62, 1.0];
+pub(super) const COLOR_TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+pub(super) const COLOR_BACKDROP_FILL: [f32; 4] = [0.06, 0.08, 0.12, 0.78];
+pub(super) const COLOR_BACKDROP_BORDER: [f32; 4] = [0.22, 0.30, 0.42, 0.65];
+pub(super) const COLOR_ITEM_FILL: [f32; 4] = [0.16, 0.28, 0.44, 0.94];
+pub(super) const COLOR_ITEM_BORDER: [f32; 4] = [0.45, 0.68, 0.92, 0.95];
+pub(super) const COLOR_ITEM_HOVER: [f32; 4] = [0.25, 0.56, 0.86, 0.98];
+pub(super) const COLOR_ITEM_PRESS: [f32; 4] = [0.18, 0.44, 0.74, 0.98];
+pub(super) const COLOR_ITEM_DISABLED_FILL: [f32; 4] = [0.20, 0.21, 0.25, 0.88];
+pub(super) const COLOR_ITEM_DISABLED_BORDER: [f32; 4] = [0.32, 0.34, 0.40, 0.75];
+pub(super) const COLOR_LABEL_ENABLED: [f32; 4] = [0.96, 0.97, 0.99, 1.0];
+pub(super) const COLOR_LABEL_DISABLED: [f32; 4] = [0.62, 0.64, 0.70, 0.90];
+pub(super) const COLOR_HUB_FILL: [f32; 4] = [0.14, 0.17, 0.24, 0.95];
+pub(super) const COLOR_HUB_BORDER: [f32; 4] = [0.42, 0.56, 0.76, 0.92];
+pub(super) const COLOR_STATUS_TEXT: [f32; 4] = [0.94, 0.88, 0.62, 1.0];
 const COLOR_CROSSHAIR_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
 const COLOR_CROSSHAIR_TIP: [f32; 4] = [89.0 / 255.0, 217.0 / 255.0, 1.0, 1.0];
 
@@ -81,10 +81,10 @@ const CROSSHAIR_THICK: f32 = 3.0;
 const CROSSHAIR_TIP: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ItemSig {
-    id: ContextItemId,
-    label: &'static str,
-    enabled: bool,
+pub(super) struct ItemSig {
+    pub(super) id: ContextItemId,
+    pub(super) label: &'static str,
+    pub(super) enabled: bool,
 }
 
 /// Local non-network UIX renderer for [`ContextRadialState`].
@@ -444,7 +444,7 @@ impl ContextRadialUix {
     }
 }
 
-fn sanitize_canvas_size(w: f32, h: f32) -> (f32, f32) {
+pub(super) fn sanitize_canvas_size(w: f32, h: f32) -> (f32, f32) {
     let cw = if w.is_finite() && (64.0..=4096.0).contains(&w) {
         w
     } else {
@@ -458,7 +458,7 @@ fn sanitize_canvas_size(w: f32, h: f32) -> (f32, f32) {
     (cw, ch)
 }
 
-fn items_match(prev: &[ItemSig], next: &[ContextItem]) -> bool {
+pub(super) fn items_match(prev: &[ItemSig], next: &[ContextItem]) -> bool {
     prev.len() == next.len()
         && prev
             .iter()
