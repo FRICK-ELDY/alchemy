@@ -262,9 +262,12 @@ impl DualAstKernel {
                 continue;
             }
 
-            // Read upstream output (if connected to a live Logic component) before mutating self.
+            // Read upstream output (live Logic component, or Checkbox/Slider UIX source) before mutating self.
             let upstream_val = if node.source_component != 0 {
-                self.states.get(&node.source_component).map(|s| s.output)
+                self.states
+                    .get(&node.source_component)
+                    .map(|s| s.output)
+                    .or(node.source_ui_value)
             } else {
                 None
             };

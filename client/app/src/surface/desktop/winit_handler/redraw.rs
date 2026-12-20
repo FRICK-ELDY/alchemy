@@ -98,7 +98,6 @@ impl App {
             None
         };
         let context_board = self.context_board;
-        let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
         #[cfg(feature = "xr-emulator")]
         let emu_sbs_holder: Option<Arc<crate::surface::xr_emu::EmuFrameSlot>> =
             if self.emu_presenting() {
@@ -110,25 +109,70 @@ impl App {
             };
         let now = std::time::Instant::now();
         let owns_input = self.owns_input();
-        self.world_ui_hover = if owns_input
+        let world_ui_eligible = owns_input
             && !self.ui.state.open
             && !self.context_radial.open
             && self.look_captured
             && self.lens.hit_t().is_none()
-            && !self.lens.gizmo.captures_pointer()
-        {
-            let hovered = self.context_aim_ray().and_then(|ray| {
-                crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
-                    .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
-                    .map(|h| h.button_component_id)
-            });
-            crate::world_ui::WorldUiHoverState {
-                hovered_button: hovered,
-                pressed_button: self.primary_down.then_some(hovered).flatten(),
+            && !self.lens.gizmo.captures_pointer();
+        if world_ui_eligible {
+            if let Some(ray) = self.context_aim_ray() {
+                // Cancel drag fail-closed if the target Canvas despawned or became non-interactable.
+                let mut active_drag_tip: Option<(alchemy_shared_sim::EntityId, f32, [f32; 2])> =
+                    None;
+                if self.primary_down && self.world_ui_volatile.is_dragging() {
+                    if let Some(canvas_eid) = self.world_ui_volatile.active_drag_canvas() {
+                        if !crate::world_ui::has_interactable_canvas(
+                            self.world_ui.canvases(),
+                            canvas_eid,
+                        ) {
+                            self.world_ui_volatile.cancel_drags();
+                        } else if let Some((t, uv)) = crate::world_ui::pick_world_ui_canvas_uv(
+                            ray,
+                            self.world_ui.canvases(),
+                            canvas_eid,
+                        ) {
+                            let _ = self.world_ui_volatile.update_slider_drag(uv);
+                            let _ = self.world_ui_volatile.update_scroll_drag(uv);
+                            active_drag_tip = Some((canvas_eid, t, uv));
+                        }
+                    }
+                }
+                if let Some((canvas_eid, t, uv)) = active_drag_tip {
+                    // Preserve Slider cursor & canvas tip distance while dragging even outside widget rect.
+                    self.world_ui_hit = Some(crate::world_ui::WorldUiHit {
+                        canvas_entity_id: canvas_eid,
+                        entity_id: canvas_eid,
+                        component_id: 0,
+                        rect: Default::default(),
+                        kind: crate::world_ui::WorldUiWidgetKind::InteractionBlock {
+                            cursor_kind: crate::spatial_lens::LaserCursorKind::Slider,
+                        },
+                        scroll_parent: None,
+                        t,
+                        canvas_uv: uv,
+                    });
+                } else {
+                    self.world_ui_hit =
+                        crate::world_ui::pick_world_ui_widget(ray, self.world_ui.canvases())
+                            .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt));
+                }
+            } else {
+                self.world_ui_hit = None;
             }
+            let hovered = self.world_ui_hit.map(|h| h.component_id);
+            self.world_ui_hover = crate::world_ui::WorldUiHoverState {
+                hovered_widget: hovered,
+                pressed_widget: self.primary_down.then_some(hovered).flatten(),
+            };
         } else {
-            crate::world_ui::WorldUiHoverState::default()
-        };
+            self.world_ui_hit = None;
+            self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
+            if self.world_ui_volatile.is_dragging() {
+                self.world_ui_volatile.cancel_drags();
+            }
+        }
+        let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
         let hud_toast_layout = (!self.ui.state.open && owns_input)
             .then(|| {
                 self.hud_toast
@@ -170,6 +214,7 @@ impl App {
                 &mut self.dash_pack,
                 &mut self.world_ui,
                 self.world_ui_hover,
+                &self.world_ui_volatile,
                 context_view,
                 context_board,
                 hud_toast_layout,

@@ -144,10 +144,14 @@ struct App {
     context_leave_miss: u32,
     /// Scratch pack for Dash / Context → SpatialLensGpu.
     dash_pack: DashPanelPack,
-    /// Dirty-gated world-space component UIX cache (`Canvas` / `Button` / `Text`).
+    /// Dirty-gated world-space component UIX cache (`Canvas` / `Button` / `Checkbox` / `Slider` / `ScrollRect`).
     world_ui: crate::world_ui::UixEngine,
-    /// Current desktop pointer hover/press state for world-space `Button`s.
+    /// Current desktop pointer hover/press state for world-space UIX widgets.
     world_ui_hover: crate::world_ui::WorldUiHoverState,
+    /// Local volatile `Slider` drag preview and `ScrollRect` offsets (0-Byte network · s-868).
+    world_ui_volatile: crate::world_ui::WorldUiVolatileState,
+    /// Latest frame World UI widget hit (for cursor kind, laser tip, and wheel scroll routing).
+    world_ui_hit: Option<crate::world_ui::WorldUiHit>,
     /// Merged Lens + Dash/Context headers for one upload.
     ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
     ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,

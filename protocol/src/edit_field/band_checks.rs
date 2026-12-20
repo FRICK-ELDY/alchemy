@@ -1,0 +1,200 @@
+//! Compile-time `k * 100 + local_idx` band membership assertions for all post-s-769 component fields.
+
+use crate::edit_field_id::{
+    component_field_id, CHECKBOX_CHECKED, CHECKBOX_CHECK_COLOR, CHECKBOX_HOVER_COLOR,
+    HORIZONTAL_LAYOUT_ALIGN, HORIZONTAL_LAYOUT_PADDING, HORIZONTAL_LAYOUT_SPACING,
+    INTERACTION_BLOCK_BLOCKS_RAYS, INTERACTION_BLOCK_CURSOR_KIND, LAYOUT_ELEMENT_FLEXIBLE_HEIGHT,
+    LAYOUT_ELEMENT_FLEXIBLE_WIDTH, LAYOUT_ELEMENT_IGNORE_LAYOUT, LAYOUT_ELEMENT_MIN_HEIGHT,
+    LAYOUT_ELEMENT_MIN_WIDTH, LAYOUT_ELEMENT_PREFERRED_HEIGHT, LAYOUT_ELEMENT_PREFERRED_WIDTH,
+    MASK_SHOW_MASK_GRAPHIC, QUAD_MESH_DEPTH, QUAD_MESH_WIDTH, RIGID_BODY_GRAVITY_SCALE,
+    RIGID_BODY_LINEAR_DAMPING, RIGID_BODY_MASS, RIGID_BODY_MOTION_TYPE, SCROLL_RECT_CONTENT_HEIGHT,
+    SCROLL_RECT_CONTENT_WIDTH, SCROLL_RECT_HORIZONTAL, SCROLL_RECT_SENSITIVITY,
+    SCROLL_RECT_VERTICAL, SLIDER_DIRECTION, SLIDER_FILL_COLOR, SLIDER_HANDLE_COLOR, SLIDER_MAX,
+    SLIDER_MIN, SLIDER_VALUE, SLIDER_WHOLE_NUMBERS, SPHERE_COLLIDER_RADIUS, SPHERE_MESH_RADIUS,
+    SPHERE_MESH_SEGMENTS, STATIC_MESH_ASSET_URI, UI_BUTTON_HOVER_COLOR, UI_BUTTON_PRESS_COLOR,
+    UI_BUTTON_PULSE, UI_CANVAS_BG_COLOR, UI_CANVAS_HEIGHT_M, UI_CANVAS_INTERACTABLE,
+    UI_CANVAS_RES_X, UI_CANVAS_RES_Y, UI_CANVAS_WIDTH_M, UI_IMAGE_BORDER_COLOR,
+    UI_IMAGE_BORDER_WIDTH, UI_IMAGE_COLOR, UI_IMAGE_CORNER_RADIUS, UI_RECT_ANCHORS,
+    UI_RECT_OFFSETS, UI_TEXT_ALIGN, UI_TEXT_COLOR, UI_TEXT_CONTENT, UI_TEXT_SIZE,
+    VERTICAL_LAYOUT_ALIGN, VERTICAL_LAYOUT_PADDING, VERTICAL_LAYOUT_SPACING,
+};
+
+const _: () = {
+    assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
+    assert!(matches!(
+        component_field_id(9, 1),
+        Some(SPHERE_MESH_SEGMENTS)
+    ));
+    assert!(matches!(
+        component_field_id(10, 0),
+        Some(SPHERE_COLLIDER_RADIUS)
+    ));
+    assert!(matches!(component_field_id(11, 0), Some(UI_CANVAS_WIDTH_M)));
+    assert!(matches!(
+        component_field_id(11, 1),
+        Some(UI_CANVAS_HEIGHT_M)
+    ));
+    assert!(matches!(component_field_id(11, 2), Some(UI_CANVAS_RES_X)));
+    assert!(matches!(component_field_id(11, 3), Some(UI_CANVAS_RES_Y)));
+    assert!(matches!(
+        component_field_id(11, 4),
+        Some(UI_CANVAS_BG_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(11, 5),
+        Some(UI_CANVAS_INTERACTABLE)
+    ));
+    assert!(matches!(component_field_id(12, 0), Some(UI_RECT_ANCHORS)));
+    assert!(matches!(component_field_id(12, 1), Some(UI_RECT_OFFSETS)));
+    assert!(matches!(
+        component_field_id(13, 1),
+        Some(VERTICAL_LAYOUT_SPACING)
+    ));
+    assert!(matches!(
+        component_field_id(13, 2),
+        Some(VERTICAL_LAYOUT_PADDING)
+    ));
+    assert!(matches!(
+        component_field_id(13, 3),
+        Some(VERTICAL_LAYOUT_ALIGN)
+    ));
+    assert!(matches!(component_field_id(14, 0), Some(UI_IMAGE_COLOR)));
+    assert!(matches!(
+        component_field_id(14, 1),
+        Some(UI_IMAGE_BORDER_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(14, 2),
+        Some(UI_IMAGE_CORNER_RADIUS)
+    ));
+    assert!(matches!(
+        component_field_id(14, 3),
+        Some(UI_IMAGE_BORDER_WIDTH)
+    ));
+    assert!(matches!(component_field_id(15, 0), Some(UI_TEXT_CONTENT)));
+    assert!(matches!(component_field_id(15, 1), Some(UI_TEXT_COLOR)));
+    assert!(matches!(component_field_id(15, 2), Some(UI_TEXT_SIZE)));
+    assert!(matches!(component_field_id(15, 3), Some(UI_TEXT_ALIGN)));
+    assert!(matches!(
+        component_field_id(16, 0),
+        Some(UI_BUTTON_HOVER_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(16, 1),
+        Some(UI_BUTTON_PRESS_COLOR)
+    ));
+    assert!(matches!(component_field_id(16, 2), Some(UI_BUTTON_PULSE)));
+    assert!(matches!(
+        component_field_id(17, 0),
+        Some(RIGID_BODY_MOTION_TYPE)
+    ));
+    assert!(matches!(component_field_id(17, 1), Some(RIGID_BODY_MASS)));
+    assert!(matches!(
+        component_field_id(17, 2),
+        Some(RIGID_BODY_GRAVITY_SCALE)
+    ));
+    assert!(matches!(
+        component_field_id(17, 3),
+        Some(RIGID_BODY_LINEAR_DAMPING)
+    ));
+    assert!(matches!(component_field_id(18, 0), Some(QUAD_MESH_WIDTH)));
+    assert!(matches!(component_field_id(18, 1), Some(QUAD_MESH_DEPTH)));
+    assert!(matches!(
+        component_field_id(19, 0),
+        Some(STATIC_MESH_ASSET_URI)
+    ));
+    assert!(matches!(
+        component_field_id(20, 0),
+        Some(HORIZONTAL_LAYOUT_SPACING)
+    ));
+    assert!(matches!(
+        component_field_id(20, 1),
+        Some(HORIZONTAL_LAYOUT_PADDING)
+    ));
+    assert!(matches!(
+        component_field_id(20, 2),
+        Some(HORIZONTAL_LAYOUT_ALIGN)
+    ));
+    assert!(matches!(
+        component_field_id(21, 0),
+        Some(LAYOUT_ELEMENT_MIN_WIDTH)
+    ));
+    assert!(matches!(
+        component_field_id(21, 1),
+        Some(LAYOUT_ELEMENT_MIN_HEIGHT)
+    ));
+    assert!(matches!(
+        component_field_id(21, 2),
+        Some(LAYOUT_ELEMENT_PREFERRED_WIDTH)
+    ));
+    assert!(matches!(
+        component_field_id(21, 3),
+        Some(LAYOUT_ELEMENT_PREFERRED_HEIGHT)
+    ));
+    assert!(matches!(
+        component_field_id(21, 4),
+        Some(LAYOUT_ELEMENT_FLEXIBLE_WIDTH)
+    ));
+    assert!(matches!(
+        component_field_id(21, 5),
+        Some(LAYOUT_ELEMENT_FLEXIBLE_HEIGHT)
+    ));
+    assert!(matches!(
+        component_field_id(21, 6),
+        Some(LAYOUT_ELEMENT_IGNORE_LAYOUT)
+    ));
+    assert!(matches!(
+        component_field_id(22, 0),
+        Some(MASK_SHOW_MASK_GRAPHIC)
+    ));
+    assert!(matches!(component_field_id(23, 0), Some(CHECKBOX_CHECKED)));
+    assert!(matches!(
+        component_field_id(23, 1),
+        Some(CHECKBOX_CHECK_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(23, 2),
+        Some(CHECKBOX_HOVER_COLOR)
+    ));
+    assert!(matches!(component_field_id(24, 0), Some(SLIDER_VALUE)));
+    assert!(matches!(component_field_id(24, 1), Some(SLIDER_MIN)));
+    assert!(matches!(component_field_id(24, 2), Some(SLIDER_MAX)));
+    assert!(matches!(
+        component_field_id(24, 3),
+        Some(SLIDER_WHOLE_NUMBERS)
+    ));
+    assert!(matches!(component_field_id(24, 4), Some(SLIDER_DIRECTION)));
+    assert!(matches!(component_field_id(24, 5), Some(SLIDER_FILL_COLOR)));
+    assert!(matches!(
+        component_field_id(24, 6),
+        Some(SLIDER_HANDLE_COLOR)
+    ));
+    assert!(matches!(
+        component_field_id(25, 0),
+        Some(SCROLL_RECT_HORIZONTAL)
+    ));
+    assert!(matches!(
+        component_field_id(25, 1),
+        Some(SCROLL_RECT_VERTICAL)
+    ));
+    assert!(matches!(
+        component_field_id(25, 2),
+        Some(SCROLL_RECT_CONTENT_WIDTH)
+    ));
+    assert!(matches!(
+        component_field_id(25, 3),
+        Some(SCROLL_RECT_CONTENT_HEIGHT)
+    ));
+    assert!(matches!(
+        component_field_id(25, 4),
+        Some(SCROLL_RECT_SENSITIVITY)
+    ));
+    assert!(matches!(
+        component_field_id(26, 0),
+        Some(INTERACTION_BLOCK_BLOCKS_RAYS)
+    ));
+    assert!(matches!(
+        component_field_id(26, 1),
+        Some(INTERACTION_BLOCK_CURSOR_KIND)
+    ));
+};

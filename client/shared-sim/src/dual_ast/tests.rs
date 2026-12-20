@@ -1297,3 +1297,176 @@ fn s789_set_component_field_f32_rigid_body_band_and_fail_closed() {
         value: PropValue::F32x4([1.0, 1.0, 1.0, 1000.0]),
     }));
 }
+
+#[test]
+fn s868_checkbox_and_slider_values_propagate_to_dual_ast_logic() {
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 10,
+        parent: None,
+    });
+    // Checkbox (cid=100), Slider (cid=101), Target Light (cid=200),
+    // Branch driving ToggleLight from Checkbox (cid=300),
+    // Driver driving SetLightIntensity from Slider (cid=301).
+    for (cid, kind) in [
+        (100, ComponentKind::Checkbox),
+        (101, ComponentKind::Slider),
+        (200, ComponentKind::Light),
+        (300, ComponentKind::Logic),
+        (301, ComponentKind::Logic),
+    ] {
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(2, 1),
+            owner: 10,
+            component_id: cid,
+            kind,
+        });
+    }
+
+    // Configure Branch (300): source=Checkbox(100), op=Truthy -> target=Light(200) ToggleLight.
+    for (fid, val) in [
+        (
+            edit_field_id::LOGIC_KIND,
+            PropValue::U32(LogicNodeKind::Branch as u32),
+        ),
+        (
+            edit_field_id::LOGIC_SOURCE_COMPONENT,
+            PropValue::ComponentRef(100),
+        ),
+        (
+            edit_field_id::LOGIC_COMPARE_OP,
+            PropValue::U32(LogicCompareOp::Truthy as u32),
+        ),
+        (
+            edit_field_id::LOGIC_TARGET_COMPONENT,
+            PropValue::ComponentRef(200),
+        ),
+        (
+            edit_field_id::LOGIC_TARGET_OP,
+            PropValue::U32(LogicTargetOp::ToggleLight as u32),
+        ),
+    ] {
+        let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(3, 1),
+            component_id: 300,
+            prop_key: fid,
+            value: val,
+        });
+    }
+
+    // Configure Slider (101): min=0.0, max=10.0, value=2.5.
+    for (fid, val) in [
+        (edit_field_id::SLIDER_MIN, PropValue::F32(0.0)),
+        (edit_field_id::SLIDER_MAX, PropValue::F32(10.0)),
+        (edit_field_id::SLIDER_VALUE, PropValue::F32(2.5)),
+    ] {
+        let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(3, 1),
+            component_id: 101,
+            prop_key: fid,
+            value: val,
+        });
+    }
+
+    // Configure Driver (301): source=Slider(101) -> target=Light(200) SetComponentFieldF32(LIGHT_RANGE).
+    for (fid, val) in [
+        (
+            edit_field_id::LOGIC_KIND,
+            PropValue::U32(LogicNodeKind::Driver as u32),
+        ),
+        (
+            edit_field_id::LOGIC_SOURCE_COMPONENT,
+            PropValue::ComponentRef(101),
+        ),
+        (
+            edit_field_id::LOGIC_TARGET_COMPONENT,
+            PropValue::ComponentRef(200),
+        ),
+        (
+            edit_field_id::LOGIC_TARGET_OP,
+            PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+        ),
+        (
+            edit_field_id::LOGIC_VALUE_B,
+            PropValue::F32(edit_field_id::LIGHT_RANGE as f32),
+        ),
+    ] {
+        let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(3, 1),
+            component_id: 301,
+            prop_key: fid,
+            value: val,
+        });
+    }
+
+    let mut kernel = DualAstKernel::new();
+    let effects = kernel.step(&store, 1.0 / 60.0);
+    assert!(
+        effects.contains(&LogicEffect::SetComponentEnabled {
+            component_id: 200,
+            enabled: false,
+        }),
+        "unchecked Checkbox should emit false: {effects:?}"
+    );
+    assert!(
+        effects.contains(&LogicEffect::SetComponentProp {
+            component_id: 200,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(2.5),
+        }),
+        "Slider value 2.5 should drive Light range: {effects:?}"
+    );
+
+    // Steady tick with no changes emits nothing.
+    assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+    // Toggle Checkbox ON and move Slider to 7.25 -> both propagate on next step.
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(4, 1),
+        component_id: 100,
+        prop_key: edit_field_id::CHECKBOX_CHECKED,
+        value: PropValue::Bool(true),
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(4, 1),
+        component_id: 101,
+        prop_key: edit_field_id::SLIDER_VALUE,
+        value: PropValue::F32(7.25),
+    });
+    let effects2 = kernel.step(&store, 1.0 / 60.0);
+    assert!(
+        effects2.contains(&LogicEffect::SetComponentEnabled {
+            component_id: 200,
+            enabled: true,
+        }),
+        "checked Checkbox should emit true: {effects2:?}"
+    );
+    assert!(
+        effects2.contains(&LogicEffect::SetComponentProp {
+            component_id: 200,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(7.25),
+        }),
+        "Slider value 7.25 should drive Light range: {effects2:?}"
+    );
+
+    // Enabling SLIDER_WHOLE_NUMBERS snaps 7.25 -> 7.0 and advances logic_mutation_rev.
+    let rev_before = store.logic_mutation_rev();
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(5, 1),
+        component_id: 101,
+        prop_key: edit_field_id::SLIDER_WHOLE_NUMBERS,
+        value: PropValue::Bool(true),
+    });
+    assert!(store.logic_mutation_rev() > rev_before);
+    let effects3 = kernel.step(&store, 1.0 / 60.0);
+    assert!(
+        effects3.contains(&LogicEffect::SetComponentProp {
+            component_id: 200,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(7.0),
+        }),
+        "WholeNumbers=true should snap Slider value to 7.0: {effects3:?}"
+    );
+}

@@ -92,10 +92,28 @@ impl App {
                 // look-captured, no Grab, Context Scale ON: Ctrl+wheel self-scales (s-699).
                 // Wins over Spatial Lens scroll while look-captured.
                 self.apply_user_scale_scroll(scroll_steps);
-            } else if self.lens.is_visible() {
+            } else if self.lens.is_visible() && self.lens.hit_t().is_some() {
                 let steps = desktop_lens_scroll_steps(delta);
                 if steps != 0 {
                     self.lens.scroll_at_hover(steps);
+                }
+            } else if let Some(hit) = self.world_ui_hit {
+                if let Some(scroll_cid) = hit.scroll_parent {
+                    if let Some((rect, horiz, vert, cw, ch, sens)) =
+                        crate::world_ui::find_scroll_rect_on_canvas(
+                            self.world_ui.canvases(),
+                            hit.canvas_entity_id,
+                            scroll_cid,
+                        )
+                    {
+                        let (dx, dy) = match delta {
+                            MouseScrollDelta::LineDelta(x, y) => (-x * 48.0, -y * 48.0),
+                            MouseScrollDelta::PixelDelta(p) => (-p.x as f32, -p.y as f32),
+                        };
+                        let _ = self.world_ui_volatile.scroll_by(
+                            scroll_cid, dx, dy, horiz, vert, rect.w, rect.h, cw, ch, sens,
+                        );
+                    }
                 }
             }
         } else if self.lens.is_visible() {
@@ -185,29 +203,64 @@ impl App {
             if let (Some(eid), _) = self.aim_highlight_and_hit() {
                 self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
             }
+        } else if !pressed && self.world_ui_volatile.is_dragging() {
+            // Release of local volatile Slider / ScrollRect drag: emit at most 1 signed EditSetField.
+            if let Some(commit) = self.world_ui_volatile.end_slider_drag() {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    if let Err(err) =
+                        crate::world_ui::publish_world_ui_commit(&self.shared, zenoh, &commit)
+                    {
+                        log::warn!("world_ui slider commit edit failed: {err:#}");
+                    }
+                }
+            }
+            self.world_ui_volatile.end_scroll_drag();
         } else if pressed
             && self.owns_input()
             && self.look_captured
             && self.lens.hit_t().is_none()
             && !self.lens.gizmo.captures_pointer()
         {
-            // World UI button click → signed EditSetField(UI_BUTTON_PULSE), occluded by world geometry.
+            // World UI widget interaction (occluded by world geometry).
             if let Some(ray) = self.context_aim_ray() {
                 let (_, world_hit_t) = self.aim_highlight_and_hit();
                 if let Some(hit) =
-                    crate::world_ui::pick_world_ui_button(ray, self.world_ui.canvases())
+                    crate::world_ui::pick_world_ui_widget(ray, self.world_ui.canvases())
                         .filter(|h| world_hit_t.is_none_or(|wt| h.t <= wt))
                 {
-                    if let Some(zenoh) = self.zenoh.as_ref() {
-                        let scene = self.shared.scene_store.load();
-                        if let Err(err) = crate::world_ui::publish_world_ui_button_click(
-                            &self.shared,
-                            zenoh,
-                            &scene,
-                            hit,
-                        ) {
-                            log::warn!("world_ui button click edit failed: {err:#}");
+                    let scene = self.shared.scene_store.load();
+                    match hit.kind {
+                        crate::world_ui::WorldUiWidgetKind::Button { .. }
+                        | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {
+                            if let Some(commit) =
+                                crate::world_ui::WorldUiVolatileState::build_click_commit(
+                                    &scene, &hit,
+                                )
+                            {
+                                if let Some(zenoh) = self.zenoh.as_ref() {
+                                    if let Err(err) = crate::world_ui::publish_world_ui_commit(
+                                        &self.shared,
+                                        zenoh,
+                                        &commit,
+                                    ) {
+                                        log::warn!("world_ui click edit failed: {err:#}");
+                                    }
+                                }
+                            }
                         }
+                        crate::world_ui::WorldUiWidgetKind::Slider { .. } => {
+                            let _ = self.world_ui_volatile.begin_slider_drag(
+                                &scene,
+                                &hit,
+                                hit.canvas_uv,
+                            );
+                        }
+                        crate::world_ui::WorldUiWidgetKind::ScrollRect { .. } => {
+                            let _ = self
+                                .world_ui_volatile
+                                .begin_scroll_drag(&hit, hit.canvas_uv);
+                        }
+                        crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
                     }
                 }
             }

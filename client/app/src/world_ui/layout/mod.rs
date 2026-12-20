@@ -18,8 +18,13 @@ mod spec;
 mod stack;
 
 pub use soa::{
-    LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
-    MAX_WORLD_UI_CANVASES,
+    LaidOutNodes, LayoutScratch, SliderDirection, UiRectPx, MAX_NODES_PER_CANVAS,
+    MAX_UI_TREE_DEPTH, MAX_WORLD_UI_CANVASES,
 };
+#[cfg(test)]
 pub use solver::compute_canvas_layout;
-pub(crate) use spec::{first_enabled_component, is_node_active};
+pub use solver::compute_canvas_layout_with_scroll;
+pub(crate) use spec::{
+    first_enabled_component, is_node_active, read_interaction_block_spec_by_cid,
+    read_scroll_rect_spec_by_cid, read_slider_spec_by_cid,
+};

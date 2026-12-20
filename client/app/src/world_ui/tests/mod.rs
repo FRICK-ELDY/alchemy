@@ -1,6 +1,7 @@
-//! Unit tests for `world_ui` split by guarantee boundary (`layout` solver vs `engine` dirty/LOD/hit).
+//! Unit tests for `world_ui` split by guarantee boundary (`layout` solver vs `engine` dirty/LOD/hit vs `interactions` Wave 3).
 
 mod engine;
+mod interactions;
 mod layout;
 
 use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};

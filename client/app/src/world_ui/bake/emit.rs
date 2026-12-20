@@ -1,15 +1,16 @@
 //! Primitive emission, text glyph packing, and O(1) hover color patching for `Canvas` baking.
 //!
 //! Guarantees:
-//! - Writes into caller-provided `out_prims` / `out_buttons` buffers (zero per-frame allocation).
+//! - Writes into caller-provided `out_prims` / `out_widgets` buffers (zero per-frame allocation).
 //! - Honors `Mask` `suppress_image` flag (`ShowMaskGraphic = false`) while propagating `clip_rect`.
-//! - Uses a single shared button color resolver for both full visual baking and O(1) hover patches.
+//! - Renders `Button`, `Checkbox`, `Slider` (with local volatile preview value override),
+//!   `ScrollRect`, and `InteractionBlock` using 64B `GpuUiPrim` instances (0 extra DrawCalls).
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
-    UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR, UI_IMAGE_DEFAULT_BORDER_COLOR,
-    UI_IMAGE_DEFAULT_BORDER_WIDTH, UI_IMAGE_DEFAULT_COLOR, UI_IMAGE_DEFAULT_CORNER_RADIUS,
-    UI_TEXT_DEFAULT_COLOR, UI_TEXT_DEFAULT_SIZE,
+    CHECKBOX_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
+    UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH, UI_IMAGE_DEFAULT_COLOR,
+    UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_TEXT_DEFAULT_COLOR, UI_TEXT_DEFAULT_SIZE,
 };
 use alchemy_shared_sim::{ComponentId, PropValue, SceneStore};
 use alchemy_ui_text::Tier2Atlas;
@@ -23,7 +24,8 @@ use crate::spatial_lens::prim::{
 use crate::spatial_lens::Tier2GpuSlot;
 
 use super::super::layout::{LaidOutNodes, UiRectPx};
-use super::canvas::{ButtonHitRect, WorldUiHoverState, MAX_PRIMS_PER_CANVAS};
+use super::canvas::{WidgetHitRect, WorldUiHoverState, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
+use super::widgets::{emit_node_widgets, Wave3NodeCtx, Wave3NodeWidgets};
 
 /// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
 #[inline]
@@ -33,14 +35,14 @@ fn resolve_button_fill_rgba(
     image_cid: Option<ComponentId>,
     hover: WorldUiHoverState,
 ) -> u32 {
-    let color = if hover.pressed_button == Some(button_cid) {
+    let color = if hover.pressed_widget == Some(button_cid) {
         read_rgba(
             scene,
             button_cid,
             edit_field_id::UI_BUTTON_PRESS_COLOR,
             UI_BUTTON_DEFAULT_PRESS_COLOR,
         )
-    } else if hover.hovered_button == Some(button_cid) {
+    } else if hover.hovered_widget == Some(button_cid) {
         read_rgba(
             scene,
             button_cid,
@@ -60,35 +62,77 @@ fn resolve_button_fill_rgba(
     pack_rgba_f32(color)
 }
 
-/// Patch button primitive colors in place when only hover/press state changed.
+/// Resolve the packed RGBA8 fill color for a checkbox's plate given current hover state.
+#[inline]
+fn resolve_checkbox_fill_rgba(
+    scene: &SceneStore,
+    checkbox_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.hovered_widget == Some(checkbox_cid)
+        || hover.pressed_widget == Some(checkbox_cid)
+    {
+        read_rgba(
+            scene,
+            checkbox_cid,
+            edit_field_id::CHECKBOX_HOVER_COLOR,
+            CHECKBOX_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
+
+/// Patch interactive widget primitive colors in place when only hover/press state changed.
 ///
 /// Returns `true` if at least one primitive was inspected/updated.
 pub(crate) fn apply_hover_patch(
     scene: &SceneStore,
-    buttons: &[ButtonHitRect],
+    widgets: &[WidgetHitRect],
     prims: &mut [GpuUiPrim],
     prev_hover: WorldUiHoverState,
     next_hover: WorldUiHoverState,
 ) -> bool {
     let mut updated = false;
-    for btn in buttons {
-        let was_active = prev_hover.references(btn.component_id);
-        let is_active = next_hover.references(btn.component_id);
+    for w in widgets {
+        let was_active = prev_hover.references(w.component_id);
+        let is_active = next_hover.references(w.component_id);
         if !was_active && !is_active {
             continue;
         }
-        if let Some(idx) = btn.prim_index {
-            if let Some(prim) = prims.get_mut(idx) {
+        let Some(idx) = w.prim_index else {
+            continue;
+        };
+        let Some(prim) = prims.get_mut(idx) else {
+            continue;
+        };
+        match w.kind {
+            WorldUiWidgetKind::Button { .. } => {
                 prim.color_rgba =
-                    resolve_button_fill_rgba(scene, btn.component_id, btn.image_cid, next_hover);
+                    resolve_button_fill_rgba(scene, w.component_id, w.image_cid, next_hover);
                 updated = true;
             }
+            WorldUiWidgetKind::Checkbox { .. } => {
+                prim.color_rgba =
+                    resolve_checkbox_fill_rgba(scene, w.component_id, w.image_cid, next_hover);
+                updated = true;
+            }
+            _ => {}
         }
     }
     updated
 }
 
-/// Emit GPU primitives and interactive button hit rects into reusable buffers for one `Canvas`.
+/// Emit GPU primitives and interactive widget hit rects into reusable buffers for one `Canvas`.
 ///
 /// Returns `true` when any Tier-2 CJK glyph was emitted.
 #[allow(clippy::too_many_arguments)]
@@ -99,12 +143,13 @@ pub(crate) fn emit_canvas_prims(
     res_y: f32,
     bg_color: [f32; 4],
     hover: WorldUiHoverState,
+    slider_preview: Option<(ComponentId, f32)>,
     mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
     out_prims: &mut Vec<GpuUiPrim>,
-    out_buttons: &mut Vec<ButtonHitRect>,
+    out_widgets: &mut Vec<WidgetHitRect>,
 ) -> bool {
     out_prims.clear();
-    out_buttons.clear();
+    out_widgets.clear();
     let mut has_tier2_glyphs = false;
     let full_clip = [0.0, 0.0, res_x, res_y];
 
@@ -129,25 +174,33 @@ pub(crate) fn emit_canvas_prims(
         let image_cid = layout.image_cids[i];
         let text_cid = layout.text_cids[i];
         let button_cid = layout.button_cids[i];
+        let checkbox_cid = layout.checkbox_cids[i];
+        let slider_cid = layout.slider_cids[i];
+        let scroll_rect_cid = layout.scroll_rect_cids[i];
+        let interaction_block_cid = layout.interaction_block_cids[i];
+        let scroll_parent = layout.enclosing_scroll_cids[i];
         let suppress_image = layout.suppress_image[i];
 
         let board_rect = canvas_to_board_rect(node_rect, res_y);
         let board_clip = canvas_to_board_clip(node_clip, res_y);
 
-        let mut button_prim_index: Option<usize> = None;
+        let mut interactive_prim_index: Option<usize> = None;
 
-        // Emit Image (unless suppressed by `Mask.ShowMaskGraphic == false`) or fallback button plate.
+        // Emit Image (unless suppressed by `Mask.ShowMaskGraphic == false`) or fallback widget plate.
         if out_prims.len() < MAX_PRIMS_PER_CANVAS {
             if let Some(icid) = image_cid {
                 if !suppress_image {
-                    let fill_rgba = match button_cid {
-                        Some(bcid) => resolve_button_fill_rgba(scene, bcid, Some(icid), hover),
-                        None => pack_rgba_f32(read_rgba(
+                    let fill_rgba = if let Some(bcid) = button_cid {
+                        resolve_button_fill_rgba(scene, bcid, Some(icid), hover)
+                    } else if let Some(ccid) = checkbox_cid {
+                        resolve_checkbox_fill_rgba(scene, ccid, Some(icid), hover)
+                    } else {
+                        pack_rgba_f32(read_rgba(
                             scene,
                             icid,
                             edit_field_id::UI_IMAGE_COLOR,
                             UI_IMAGE_DEFAULT_COLOR,
-                        )),
+                        ))
                     };
                     let border = read_rgba(
                         scene,
@@ -181,8 +234,8 @@ pub(crate) fn emit_canvas_prims(
                         border_rgba: pack_rgba_f32(border),
                         binding_id: 0,
                     });
-                    if button_cid.is_some() {
-                        button_prim_index = Some(prim_idx);
+                    if button_cid.is_some() || checkbox_cid.is_some() {
+                        interactive_prim_index = Some(prim_idx);
                     }
                 }
             } else if let Some(bcid) = button_cid {
@@ -197,26 +250,57 @@ pub(crate) fn emit_canvas_prims(
                     border_rgba: pack_rgba_f32(UI_IMAGE_DEFAULT_BORDER_COLOR),
                     binding_id: 0,
                 });
-                button_prim_index = Some(prim_idx);
+                interactive_prim_index = Some(prim_idx);
+            } else if let Some(ccid) = checkbox_cid {
+                let fill_rgba = resolve_checkbox_fill_rgba(scene, ccid, None, hover);
+                let prim_idx = out_prims.len();
+                out_prims.push(GpuUiPrim {
+                    rect: board_rect,
+                    clip_rect: board_clip,
+                    payload: rounded_box_payload(6.0, 1.5, 0.0),
+                    panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
+                    color_rgba: fill_rgba,
+                    border_rgba: pack_rgba_f32(UI_IMAGE_DEFAULT_BORDER_COLOR),
+                    binding_id: 0,
+                });
+                interactive_prim_index = Some(prim_idx);
+            } else if slider_cid.is_some() {
+                out_prims.push(GpuUiPrim {
+                    rect: board_rect,
+                    clip_rect: board_clip,
+                    payload: rounded_box_payload(6.0, 1.0, 0.0),
+                    panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
+                    color_rgba: pack_rgba8(32, 40, 56, 220),
+                    border_rgba: pack_rgba_f32(UI_IMAGE_DEFAULT_BORDER_COLOR),
+                    binding_id: 0,
+                });
             }
         }
 
-        // Always register interactive buttons even if prim budget is already full.
-        if let Some(bcid) = button_cid {
-            let pulse = match scene.component_property(bcid, edit_field_id::UI_BUTTON_PULSE) {
-                Some(PropValue::U32(p)) => *p,
-                _ => 0,
-            };
-            out_buttons.push(ButtonHitRect {
+        emit_node_widgets(
+            scene,
+            &Wave3NodeCtx {
                 entity_id,
-                component_id: bcid,
-                rect: node_rect,
-                clip: node_clip,
-                current_pulse: pulse,
-                prim_index: button_prim_index,
+                node_rect,
+                node_clip,
+                board_clip,
+                res_y,
                 image_cid,
-            });
-        }
+                interactive_prim_index,
+                scroll_parent,
+            },
+            Wave3NodeWidgets {
+                scroll_rect_cid,
+                scroll_content_size: layout.scroll_content_sizes[i],
+                button_cid,
+                checkbox_cid,
+                slider_cid,
+                interaction_block_cid,
+            },
+            slider_preview,
+            out_prims,
+            out_widgets,
+        );
 
         // Text label.
         if let Some(tcid) = text_cid {
@@ -349,7 +433,7 @@ fn pack_ui_text(
 
 /// Convert canvas-space rect (top-left origin, Y-down) to board-space rect (bottom-left, Y-up).
 #[inline]
-fn canvas_to_board_rect(r: UiRectPx, canvas_h: f32) -> [f32; 4] {
+pub(super) fn canvas_to_board_rect(r: UiRectPx, canvas_h: f32) -> [f32; 4] {
     [r.x, canvas_h - (r.y + r.h), r.w, r.h]
 }
 
@@ -361,7 +445,7 @@ fn canvas_to_board_clip(c: UiRectPx, canvas_h: f32) -> [f32; 4] {
 
 /// Pack `[r, g, b, a]` in `0.0..=1.0` into premultiplied-ready RGBA8 `u32`.
 #[inline]
-fn pack_rgba_f32(c: [f32; 4]) -> u32 {
+pub(super) fn pack_rgba_f32(c: [f32; 4]) -> u32 {
     let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     pack_rgba8(to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3]))
 }

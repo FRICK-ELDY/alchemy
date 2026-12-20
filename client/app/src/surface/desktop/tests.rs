@@ -362,6 +362,7 @@ fn desktop_laser_resolver_gates_and_prioritizes_targets() {
         context_ray: None,
         held_aim: None,
         spatial_lens_hit: None,
+        world_ui_hit: None,
         world_hit_t: None,
         world_hit_peer_locked: false,
         look_ray,

@@ -32,6 +32,10 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::HorizontalLayout,
         ComponentKind::LayoutElement,
         ComponentKind::Mask,
+        ComponentKind::Checkbox,
+        ComponentKind::Slider,
+        ComponentKind::ScrollRect,
+        ComponentKind::InteractionBlock,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -63,7 +67,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(23), None);
+    assert_eq!(ComponentKind::from_u16(27), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -90,6 +94,10 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::HorizontalLayout,
         ComponentKind::LayoutElement,
         ComponentKind::Mask,
+        ComponentKind::Checkbox,
+        ComponentKind::Slider,
+        ComponentKind::ScrollRect,
+        ComponentKind::InteractionBlock,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -503,6 +511,10 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::HorizontalLayout, ComponentRole::Ui),
         (ComponentKind::LayoutElement, ComponentRole::Ui),
         (ComponentKind::Mask, ComponentRole::Ui),
+        (ComponentKind::Checkbox, ComponentRole::Ui),
+        (ComponentKind::Slider, ComponentRole::Ui),
+        (ComponentKind::ScrollRect, ComponentRole::Ui),
+        (ComponentKind::InteractionBlock, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -1179,7 +1191,7 @@ fn s866_uix_naming_categories_f32x4_and_validation() {
     use alchemy_protocol::encode_bool_u8;
 
     // Resonite-aligned titles and hierarchical category paths.
-    let expected_ui: [(ComponentKind, u16, &str, &[&str]); 9] = [
+    let expected_ui: [(ComponentKind, u16, &str, &[&str]); 13] = [
         (ComponentKind::Canvas, 11, "Canvas", &["UI"]),
         (ComponentKind::RectTransform, 12, "RectTransform", &["UI"]),
         (
@@ -1204,6 +1216,25 @@ fn s866_uix_naming_categories_f32x4_and_validation() {
             &["UI", "Layout"],
         ),
         (ComponentKind::Mask, 22, "Mask", &["UI", "Graphics"]),
+        (
+            ComponentKind::Checkbox,
+            23,
+            "Checkbox",
+            &["UI", "Interaction"],
+        ),
+        (ComponentKind::Slider, 24, "Slider", &["UI", "Interaction"]),
+        (
+            ComponentKind::ScrollRect,
+            25,
+            "ScrollRect",
+            &["UI", "Interaction"],
+        ),
+        (
+            ComponentKind::InteractionBlock,
+            26,
+            "InteractionBlock",
+            &["UI", "Interaction"],
+        ),
     ];
     for (kind, disc, title, path) in expected_ui {
         assert_eq!(kind.as_u16(), disc);
@@ -1323,5 +1354,120 @@ fn s866_uix_naming_categories_f32x4_and_validation() {
             Some(PropValue::Bool(!expected_default))
         );
         assert!(spec.decode_and_validate(&[2]).is_none());
+    }
+}
+
+#[test]
+fn uix_wave3_interaction_specs_fail_closed_validation() {
+    // Bool fields on Checkbox / Slider / ScrollRect / InteractionBlock.
+    for (fid, expected_default) in [
+        (edit_field_id::CHECKBOX_CHECKED, false),
+        (edit_field_id::SLIDER_WHOLE_NUMBERS, false),
+        (edit_field_id::SCROLL_RECT_HORIZONTAL, false),
+        (edit_field_id::SCROLL_RECT_VERTICAL, true),
+        (edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS, true),
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing Wave 3 bool field {fid}");
+        };
+        assert_eq!(spec.default_prop(), PropValue::Bool(expected_default));
+        assert_eq!(
+            spec.decode_and_validate(&alchemy_protocol::encode_bool_u8(!expected_default)),
+            Some(PropValue::Bool(!expected_default))
+        );
+        assert!(spec.decode_and_validate(&[2]).is_none());
+    }
+
+    // Slider scalar bounds & NaN rejection.
+    for fid in [
+        edit_field_id::SLIDER_VALUE,
+        edit_field_id::SLIDER_MIN,
+        edit_field_id::SLIDER_MAX,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing Slider scalar field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(0.5)),
+            Some(PropValue::F32(0.5))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(-10_001.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(10_001.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+    }
+
+    // Enum bounds.
+    let Some(dir_spec) = lookup_field_spec(edit_field_id::SLIDER_DIRECTION) else {
+        panic!("missing SLIDER_DIRECTION");
+    };
+    assert_eq!(
+        dir_spec.decode_and_validate(&encode_flags(1)),
+        Some(PropValue::U32(1))
+    );
+    assert!(dir_spec.decode_and_validate(&encode_flags(2)).is_none());
+
+    let Some(cursor_spec) = lookup_field_spec(edit_field_id::INTERACTION_BLOCK_CURSOR_KIND) else {
+        panic!("missing INTERACTION_BLOCK_CURSOR_KIND");
+    };
+    assert_eq!(
+        cursor_spec.decode_and_validate(&encode_flags(2)),
+        Some(PropValue::U32(2))
+    );
+    assert!(cursor_spec.decode_and_validate(&encode_flags(3)).is_none());
+
+    // ScrollRect content size & sensitivity bounds.
+    for fid in [
+        edit_field_id::SCROLL_RECT_CONTENT_WIDTH,
+        edit_field_id::SCROLL_RECT_CONTENT_HEIGHT,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing ScrollRect content field {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_f32(1024.0)),
+            Some(PropValue::F32(1024.0))
+        );
+        assert!(spec.decode_and_validate(&encode_f32(-0.1)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(20_000.0)).is_none());
+        assert!(spec.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::INFINITY))
+            .is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
+            .is_none());
+    }
+    let Some(sens_spec) = lookup_field_spec(edit_field_id::SCROLL_RECT_SENSITIVITY) else {
+        panic!("missing SCROLL_RECT_SENSITIVITY");
+    };
+    assert_eq!(
+        sens_spec.decode_and_validate(&encode_f32(2.0)),
+        Some(PropValue::F32(2.0))
+    );
+    assert!(sens_spec.decode_and_validate(&encode_f32(0.0)).is_none());
+    assert!(sens_spec.decode_and_validate(&encode_f32(101.0)).is_none());
+    assert!(sens_spec
+        .decode_and_validate(&encode_f32(f32::NAN))
+        .is_none());
+    assert!(sens_spec
+        .decode_and_validate(&encode_f32(f32::INFINITY))
+        .is_none());
+    assert!(sens_spec
+        .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
+        .is_none());
+    for fid in [
+        edit_field_id::SLIDER_VALUE,
+        edit_field_id::SLIDER_MIN,
+        edit_field_id::SLIDER_MAX,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing Slider field {fid}");
+        };
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::INFINITY))
+            .is_none());
+        assert!(spec
+            .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
+            .is_none());
     }
 }

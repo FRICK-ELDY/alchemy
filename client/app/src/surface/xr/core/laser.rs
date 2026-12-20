@@ -13,13 +13,14 @@ use crate::spatial_lens::{HandLaserState, InteractionLaserConfig};
 
 use super::{hand_index, LASER_EMPTY_SNAP_FRAMES};
 
-/// Which UI board currently owns a hand's sticky target (#556).
+/// Which UI board currently owns a hand's sticky target (#556 / s-868).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum UiStickySurface {
     #[default]
     None,
     Dash,
     Context,
+    WorldUi(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +128,25 @@ impl XrLaserHands {
     pub(super) fn clear_all_ui_stickiness(&mut self) {
         self.clear_ui_stickiness(HandSide::Left);
         self.clear_ui_stickiness(HandSide::Right);
+    }
+
+    pub(super) fn clear_dash_ui_stickiness(&mut self) {
+        for hand in [HandSide::Left, HandSide::Right] {
+            if self.sticky_surface[hand_index(hand)] == UiStickySurface::Dash {
+                self.clear_ui_stickiness(hand);
+            }
+        }
+    }
+
+    pub(super) fn clear_world_ui_stickiness(&mut self) {
+        for hand in [HandSide::Left, HandSide::Right] {
+            if matches!(
+                self.sticky_surface[hand_index(hand)],
+                UiStickySurface::WorldUi(_)
+            ) {
+                self.clear_ui_stickiness(hand);
+            }
+        }
     }
 
     pub fn note_empty_frame(&mut self) {

@@ -11,6 +11,8 @@
 //! Non-guarantees:
 //! - Cryptographic collision resistance (intended solely for intra-session dirty gating).
 
+use std::collections::BTreeMap;
+
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 
@@ -116,12 +118,15 @@ pub(crate) struct CanvasSignatures {
 }
 
 /// Compute `(layout_sig, visual_sig)` for `canvas_entity` using reusable `scratch`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_canvas_signatures(
     store: &SceneStore,
     canvas_entity: EntityId,
     canvas_cid: ComponentId,
     res_x: f32,
     res_y: f32,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
+    slider_preview: Option<(ComponentId, f32)>,
     scratch: &mut LayoutScratch,
 ) -> CanvasSignatures {
     scratch.clear_for_canvas();
@@ -153,6 +158,8 @@ pub(crate) fn compute_canvas_signatures(
         canvas_entity,
         0,
         true,
+        scroll_offsets,
+        slider_preview,
         scratch,
         &mut emitted_nodes,
         &mut lhash,
@@ -171,6 +178,8 @@ fn visit_signature_node(
     entity_id: EntityId,
     depth: usize,
     is_canvas_root: bool,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
+    slider_preview: Option<(ComponentId, f32)>,
     scratch: &mut LayoutScratch,
     emitted_nodes: &mut usize,
     lhash: &mut Fnv64,
@@ -183,6 +192,11 @@ fn visit_signature_node(
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
     let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
     let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
+    let checkbox_cid = first_enabled_component(store, entity_id, ComponentKind::Checkbox);
+    let slider_cid = first_enabled_component(store, entity_id, ComponentKind::Slider);
+    let scroll_rect_cid = first_enabled_component(store, entity_id, ComponentKind::ScrollRect);
+    let interaction_block_cid =
+        first_enabled_component(store, entity_id, ComponentKind::InteractionBlock);
     let rect_cid = first_enabled_component(store, entity_id, ComponentKind::RectTransform);
     let vlayout_cid = first_enabled_component(store, entity_id, ComponentKind::VerticalLayout);
     let hlayout_cid = first_enabled_component(store, entity_id, ComponentKind::HorizontalLayout);
@@ -190,16 +204,27 @@ fn visit_signature_node(
     let mask_cid = first_enabled_component(store, entity_id, ComponentKind::Mask);
 
     // Match `layout::solver::visit_node` emitted node accounting exactly.
-    if !is_canvas_root || image_cid.is_some() || text_cid.is_some() || button_cid.is_some() {
+    let has_emitted_component = image_cid.is_some()
+        || text_cid.is_some()
+        || button_cid.is_some()
+        || checkbox_cid.is_some()
+        || slider_cid.is_some()
+        || scroll_rect_cid.is_some()
+        || interaction_block_cid.is_some();
+    if !is_canvas_root || has_emitted_component {
         *emitted_nodes += 1;
     }
 
-    // Layout signature: tree structure + layout components + presence of emitted components.
+    // Layout signature: tree structure + layout/scroll components + presence of emitted components.
     lhash.write_u32(entity_id);
     lhash.write_u32(depth as u32);
     lhash.write_opt_cid(image_cid);
     lhash.write_opt_cid(text_cid);
     lhash.write_opt_cid(button_cid);
+    lhash.write_opt_cid(checkbox_cid);
+    lhash.write_opt_cid(slider_cid);
+    lhash.write_opt_cid(scroll_rect_cid);
+    lhash.write_opt_cid(interaction_block_cid);
     lhash.write_opt_cid(rect_cid);
     lhash.write_opt_cid(vlayout_cid);
     lhash.write_opt_cid(hlayout_cid);
@@ -241,8 +266,18 @@ fn visit_signature_node(
     if let Some(cid) = mask_cid {
         lhash.write_prop(store.component_property(cid, edit_field_id::MASK_SHOW_MASK_GRAPHIC));
     }
+    if let Some(cid) = scroll_rect_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::SCROLL_RECT_HORIZONTAL));
+        lhash.write_prop(store.component_property(cid, edit_field_id::SCROLL_RECT_VERTICAL));
+        lhash.write_prop(store.component_property(cid, edit_field_id::SCROLL_RECT_CONTENT_WIDTH));
+        lhash.write_prop(store.component_property(cid, edit_field_id::SCROLL_RECT_CONTENT_HEIGHT));
+        lhash.write_prop(store.component_property(cid, edit_field_id::SCROLL_RECT_SENSITIVITY));
+        let off = scroll_offsets.get(&cid).copied().unwrap_or([0.0, 0.0]);
+        lhash.write_u32(off[0].to_bits());
+        lhash.write_u32(off[1].to_bits());
+    }
 
-    // Visual signature: image, text, button visual/state fields.
+    // Visual signature: image, text, button, checkbox, slider (+ local preview), interaction_block.
     vhash.write_u32(entity_id);
     if let Some(cid) = image_cid {
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_IMAGE_COLOR));
@@ -260,6 +295,34 @@ fn visit_signature_node(
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_PULSE));
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_HOVER_COLOR));
         vhash.write_prop(store.component_property(cid, edit_field_id::UI_BUTTON_PRESS_COLOR));
+    }
+    if let Some(cid) = checkbox_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::CHECKBOX_CHECKED));
+        vhash.write_prop(store.component_property(cid, edit_field_id::CHECKBOX_CHECK_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::CHECKBOX_HOVER_COLOR));
+    }
+    if let Some(cid) = slider_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_VALUE));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_MIN));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_MAX));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_WHOLE_NUMBERS));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_DIRECTION));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_FILL_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::SLIDER_HANDLE_COLOR));
+        if let Some((pcid, pval)) = slider_preview {
+            if pcid == cid {
+                vhash.write_u32(1);
+                vhash.write_u32(pval.to_bits());
+            }
+        }
+    }
+    if let Some(cid) = interaction_block_cid {
+        vhash.write_prop(
+            store.component_property(cid, edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS),
+        );
+        vhash.write_prop(
+            store.component_property(cid, edit_field_id::INTERACTION_BLOCK_CURSOR_KIND),
+        );
     }
 
     if depth >= MAX_UI_TREE_DEPTH || *emitted_nodes >= MAX_NODES_PER_CANVAS {
@@ -292,6 +355,8 @@ fn visit_signature_node(
             child_id,
             depth + 1,
             false,
+            scroll_offsets,
+            slider_preview,
             scratch,
             emitted_nodes,
             lhash,

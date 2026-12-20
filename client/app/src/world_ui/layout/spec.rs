@@ -8,12 +8,15 @@
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
     LAYOUT_ELEMENT_MAX_FLEX, LAYOUT_ELEMENT_MAX_SIZE_PX, LAYOUT_ELEMENT_UNSET,
-    UI_LAYOUT_DEFAULT_PADDING, UI_LAYOUT_DEFAULT_SPACING, UI_RECT_DEFAULT_ANCHORS,
-    UI_RECT_DEFAULT_OFFSETS,
+    SCROLL_RECT_DEFAULT_SENSITIVITY, SCROLL_RECT_MAX_CONTENT_PX, SCROLL_RECT_MAX_SENSITIVITY,
+    SCROLL_RECT_MIN_SENSITIVITY, SLIDER_SCALAR_MAX, SLIDER_SCALAR_MIN, UI_LAYOUT_DEFAULT_PADDING,
+    UI_LAYOUT_DEFAULT_SPACING, UI_RECT_DEFAULT_ANCHORS, UI_RECT_DEFAULT_OFFSETS,
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 
-use super::soa::{LayoutAlign, LayoutDirection};
+use crate::spatial_lens::LaserCursorKind;
+
+use super::soa::{LayoutAlign, LayoutDirection, SliderDirection};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LayoutContainerSpec {
@@ -227,4 +230,130 @@ pub(super) fn read_mask_spec(store: &SceneStore, entity_id: EntityId) -> Option<
         Some(PropValue::Bool(false))
     );
     Some(MaskSpec { show_mask_graphic })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollRectSpec {
+    pub horizontal: bool,
+    pub vertical: bool,
+    pub content_w: f32,
+    pub content_h: f32,
+    pub sensitivity: f32,
+}
+
+pub(crate) fn read_scroll_rect_spec_by_cid(store: &SceneStore, cid: ComponentId) -> ScrollRectSpec {
+    let horizontal = matches!(
+        store.component_property(cid, edit_field_id::SCROLL_RECT_HORIZONTAL),
+        Some(PropValue::Bool(true))
+    );
+    let vertical = !matches!(
+        store.component_property(cid, edit_field_id::SCROLL_RECT_VERTICAL),
+        Some(PropValue::Bool(false))
+    );
+    let content_w = match store.component_property(cid, edit_field_id::SCROLL_RECT_CONTENT_WIDTH) {
+        Some(PropValue::F32(v))
+            if v.is_finite() && (0.0..=SCROLL_RECT_MAX_CONTENT_PX).contains(v) =>
+        {
+            *v
+        }
+        _ => 0.0,
+    };
+    let content_h = match store.component_property(cid, edit_field_id::SCROLL_RECT_CONTENT_HEIGHT) {
+        Some(PropValue::F32(v))
+            if v.is_finite() && (0.0..=SCROLL_RECT_MAX_CONTENT_PX).contains(v) =>
+        {
+            *v
+        }
+        _ => 0.0,
+    };
+    let sensitivity = match store.component_property(cid, edit_field_id::SCROLL_RECT_SENSITIVITY) {
+        Some(PropValue::F32(v))
+            if v.is_finite()
+                && (SCROLL_RECT_MIN_SENSITIVITY..=SCROLL_RECT_MAX_SENSITIVITY).contains(v) =>
+        {
+            *v
+        }
+        _ => SCROLL_RECT_DEFAULT_SENSITIVITY,
+    };
+    ScrollRectSpec {
+        horizontal,
+        vertical,
+        content_w,
+        content_h,
+        sensitivity,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SliderSpec {
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub whole_numbers: bool,
+    pub direction: SliderDirection,
+}
+
+pub(crate) fn read_slider_spec_by_cid(store: &SceneStore, cid: ComponentId) -> SliderSpec {
+    let read_scalar = |fid: u32, default: f32| match store.component_property(cid, fid) {
+        Some(PropValue::F32(v))
+            if v.is_finite() && (SLIDER_SCALAR_MIN..=SLIDER_SCALAR_MAX).contains(v) =>
+        {
+            *v
+        }
+        _ => default,
+    };
+    let raw_min = read_scalar(edit_field_id::SLIDER_MIN, 0.0);
+    let raw_max = read_scalar(edit_field_id::SLIDER_MAX, 1.0);
+    let (min, max) = if raw_min <= raw_max {
+        (raw_min, raw_max)
+    } else {
+        (raw_max, raw_min)
+    };
+    let whole_numbers = matches!(
+        store.component_property(cid, edit_field_id::SLIDER_WHOLE_NUMBERS),
+        Some(PropValue::Bool(true))
+    );
+    let raw_val = read_scalar(edit_field_id::SLIDER_VALUE, 0.0).clamp(min, max);
+    let value = if whole_numbers {
+        raw_val.round().clamp(min, max)
+    } else {
+        raw_val
+    };
+    let direction = match store.component_property(cid, edit_field_id::SLIDER_DIRECTION) {
+        Some(PropValue::U32(1)) => SliderDirection::Vertical,
+        _ => SliderDirection::Horizontal,
+    };
+    SliderSpec {
+        value,
+        min,
+        max,
+        whole_numbers,
+        direction,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InteractionBlockSpec {
+    pub blocks_rays: bool,
+    pub cursor_kind: LaserCursorKind,
+}
+
+pub(crate) fn read_interaction_block_spec_by_cid(
+    store: &SceneStore,
+    cid: ComponentId,
+) -> InteractionBlockSpec {
+    let blocks_rays = !matches!(
+        store.component_property(cid, edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS),
+        Some(PropValue::Bool(false))
+    );
+    let cursor_kind =
+        match store.component_property(cid, edit_field_id::INTERACTION_BLOCK_CURSOR_KIND) {
+            Some(PropValue::U32(1)) => LaserCursorKind::Interaction,
+            Some(PropValue::U32(2)) => LaserCursorKind::Slider,
+            _ => LaserCursorKind::Default,
+        };
+    InteractionBlockSpec {
+        blocks_rays,
+        cursor_kind,
+    }
 }

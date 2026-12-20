@@ -77,26 +77,59 @@ impl LogicGraph {
                 Some(PropValue::U32(p)) => *p,
                 _ => 0,
             };
-            // Allow a live attached `Button` referenced via `LOGIC_SOURCE_COMPONENT`
-            // to trigger this Logic node without conflating detach/disable with a click.
-            let source_button_pulse = if source_component != 0 {
-                store
-                    .component(source_component)
-                    .filter(|src_comp| {
-                        src_comp.attached
-                            && src_comp.enabled
-                            && store.is_live(src_comp.owner)
-                            && src_comp.kind == ComponentKind::Button
-                    })
-                    .map(
-                        |src_comp| match src_comp.property(edit_field_id::UI_BUTTON_PULSE) {
-                            Some(PropValue::U32(p)) => *p,
-                            _ => 0,
-                        },
-                    )
+            // Allow a live attached `Button`, `Checkbox`, or `Slider` referenced via
+            // `LOGIC_SOURCE_COMPONENT` to feed this Logic node (s-866 / s-868).
+            let live_source = if source_component != 0 {
+                store.component(source_component).filter(|src_comp| {
+                    src_comp.attached && src_comp.enabled && store.is_live(src_comp.owner)
+                })
             } else {
                 None
             };
+            let source_button_pulse = live_source
+                .filter(|src_comp| src_comp.kind == ComponentKind::Button)
+                .map(
+                    |src_comp| match src_comp.property(edit_field_id::UI_BUTTON_PULSE) {
+                        Some(PropValue::U32(p)) => *p,
+                        _ => 0,
+                    },
+                );
+            let source_ui_value = live_source.and_then(|src_comp| match src_comp.kind {
+                ComponentKind::Checkbox => {
+                    let checked = matches!(
+                        src_comp.property(edit_field_id::CHECKBOX_CHECKED),
+                        Some(PropValue::Bool(true))
+                    );
+                    Some(if checked { 1.0 } else { 0.0 })
+                }
+                ComponentKind::Slider => {
+                    let raw = match src_comp.property(edit_field_id::SLIDER_VALUE) {
+                        Some(PropValue::F32(v)) if v.is_finite() => *v,
+                        _ => 0.0,
+                    };
+                    let min = match src_comp.property(edit_field_id::SLIDER_MIN) {
+                        Some(PropValue::F32(v)) if v.is_finite() => *v,
+                        _ => 0.0,
+                    };
+                    let max = match src_comp.property(edit_field_id::SLIDER_MAX) {
+                        Some(PropValue::F32(v)) if v.is_finite() => *v,
+                        _ => 1.0,
+                    };
+                    let whole_numbers = matches!(
+                        src_comp.property(edit_field_id::SLIDER_WHOLE_NUMBERS),
+                        Some(PropValue::Bool(true))
+                    );
+                    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+                    let clamped = raw.clamp(lo, hi);
+                    let effective = if whole_numbers {
+                        clamped.round().clamp(lo, hi)
+                    } else {
+                        clamped
+                    };
+                    Some(effective)
+                }
+                _ => None,
+            });
             nodes.push(LogicGraphNode {
                 component_id: comp.id,
                 owner_entity_id: comp.owner,
@@ -112,6 +145,7 @@ impl LogicGraph {
                 value_b,
                 pulse,
                 source_button_pulse,
+                source_ui_value,
             });
         }
         // Sort deterministically by component_id before truncating to budget.

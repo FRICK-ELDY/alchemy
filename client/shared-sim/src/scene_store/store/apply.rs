@@ -61,14 +61,28 @@ impl SceneStore {
                 ..
             } => (
                 self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
-                matches!(kind, ComponentKind::Logic | ComponentKind::Button),
+                matches!(
+                    kind,
+                    ComponentKind::Logic
+                        | ComponentKind::Button
+                        | ComponentKind::Checkbox
+                        | ComponentKind::Slider
+                ),
                 kind.role().is_spatial_authoring(),
             ),
             CrdtOp::DetachComponent { component_id, .. } => {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_detach_component(ts, component_id, enqueue_patches),
-                    matches!(kind, Some(ComponentKind::Logic | ComponentKind::Button)),
+                    matches!(
+                        kind,
+                        Some(
+                            ComponentKind::Logic
+                                | ComponentKind::Button
+                                | ComponentKind::Checkbox
+                                | ComponentKind::Slider
+                        )
+                    ),
                     kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
@@ -80,7 +94,15 @@ impl SceneStore {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
-                    matches!(kind, Some(ComponentKind::Logic | ComponentKind::Button)),
+                    matches!(
+                        kind,
+                        Some(
+                            ComponentKind::Logic
+                                | ComponentKind::Button
+                                | ComponentKind::Checkbox
+                                | ComponentKind::Slider
+                        )
+                    ),
                     kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
@@ -101,7 +123,17 @@ impl SceneStore {
                     ),
                     matches!(kind, Some(ComponentKind::Logic))
                         || (matches!(kind, Some(ComponentKind::Button))
-                            && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE),
+                            && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE)
+                        || (matches!(kind, Some(ComponentKind::Checkbox))
+                            && prop_key == alchemy_protocol::edit_field_id::CHECKBOX_CHECKED)
+                        || (matches!(kind, Some(ComponentKind::Slider))
+                            && matches!(
+                                prop_key,
+                                alchemy_protocol::edit_field_id::SLIDER_VALUE
+                                    | alchemy_protocol::edit_field_id::SLIDER_MIN
+                                    | alchemy_protocol::edit_field_id::SLIDER_MAX
+                                    | alchemy_protocol::edit_field_id::SLIDER_WHOLE_NUMBERS
+                            )),
                     kind.is_some_and(|k| {
                         matches!(
                             k.role(),

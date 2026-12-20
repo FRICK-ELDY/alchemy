@@ -75,6 +75,7 @@ pub struct XrFrameCore {
     nameplate_cache: crate::nameplate::NameplateCache,
     world_ui: crate::world_ui::UixEngine,
     world_ui_hover: crate::world_ui::WorldUiHoverState,
+    world_ui_volatile: crate::world_ui::WorldUiVolatileState,
     pub ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
     pub ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     menu_was_down: bool,

@@ -256,6 +256,7 @@ impl App {
             context_ray,
             held_aim,
             spatial_lens_hit,
+            world_ui_hit: self.world_ui_hit.map(|h| (h.t, h.cursor_kind())),
             world_hit_t,
             world_hit_peer_locked,
             look_ray,

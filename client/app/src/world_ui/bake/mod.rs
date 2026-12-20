@@ -12,6 +12,7 @@
 
 mod canvas;
 mod emit;
+mod widgets;
 
-pub use canvas::{BakedCanvas, WorldUiHoverState};
+pub use canvas::{BakedCanvas, WorldUiHoverState, WorldUiWidgetKind};
 pub(crate) use emit::{apply_hover_patch, emit_canvas_prims, read_f32_range, read_rgba};

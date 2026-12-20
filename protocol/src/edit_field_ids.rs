@@ -280,136 +280,47 @@ pub mod edit_field_id {
     /// Mask show-mask-graphic toggle (`u8` bool; default `true`).
     pub const MASK_SHOW_MASK_GRAPHIC: u32 = 2200;
 
-    // Compile-time band membership guard for all post-s-769 component fields.
-    const _: () = {
-        assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
-        assert!(matches!(
-            component_field_id(9, 1),
-            Some(SPHERE_MESH_SEGMENTS)
-        ));
-        assert!(matches!(
-            component_field_id(10, 0),
-            Some(SPHERE_COLLIDER_RADIUS)
-        ));
-        assert!(matches!(component_field_id(11, 0), Some(UI_CANVAS_WIDTH_M)));
-        assert!(matches!(
-            component_field_id(11, 1),
-            Some(UI_CANVAS_HEIGHT_M)
-        ));
-        assert!(matches!(component_field_id(11, 2), Some(UI_CANVAS_RES_X)));
-        assert!(matches!(component_field_id(11, 3), Some(UI_CANVAS_RES_Y)));
-        assert!(matches!(
-            component_field_id(11, 4),
-            Some(UI_CANVAS_BG_COLOR)
-        ));
-        assert!(matches!(
-            component_field_id(11, 5),
-            Some(UI_CANVAS_INTERACTABLE)
-        ));
-        assert!(matches!(component_field_id(12, 0), Some(UI_RECT_ANCHORS)));
-        assert!(matches!(component_field_id(12, 1), Some(UI_RECT_OFFSETS)));
-        assert!(matches!(
-            component_field_id(13, 1),
-            Some(VERTICAL_LAYOUT_SPACING)
-        ));
-        assert!(matches!(
-            component_field_id(13, 2),
-            Some(VERTICAL_LAYOUT_PADDING)
-        ));
-        assert!(matches!(
-            component_field_id(13, 3),
-            Some(VERTICAL_LAYOUT_ALIGN)
-        ));
-        assert!(matches!(component_field_id(14, 0), Some(UI_IMAGE_COLOR)));
-        assert!(matches!(
-            component_field_id(14, 1),
-            Some(UI_IMAGE_BORDER_COLOR)
-        ));
-        assert!(matches!(
-            component_field_id(14, 2),
-            Some(UI_IMAGE_CORNER_RADIUS)
-        ));
-        assert!(matches!(
-            component_field_id(14, 3),
-            Some(UI_IMAGE_BORDER_WIDTH)
-        ));
-        assert!(matches!(component_field_id(15, 0), Some(UI_TEXT_CONTENT)));
-        assert!(matches!(component_field_id(15, 1), Some(UI_TEXT_COLOR)));
-        assert!(matches!(component_field_id(15, 2), Some(UI_TEXT_SIZE)));
-        assert!(matches!(component_field_id(15, 3), Some(UI_TEXT_ALIGN)));
-        assert!(matches!(
-            component_field_id(16, 0),
-            Some(UI_BUTTON_HOVER_COLOR)
-        ));
-        assert!(matches!(
-            component_field_id(16, 1),
-            Some(UI_BUTTON_PRESS_COLOR)
-        ));
-        assert!(matches!(component_field_id(16, 2), Some(UI_BUTTON_PULSE)));
-        assert!(matches!(
-            component_field_id(17, 0),
-            Some(RIGID_BODY_MOTION_TYPE)
-        ));
-        assert!(matches!(component_field_id(17, 1), Some(RIGID_BODY_MASS)));
-        assert!(matches!(
-            component_field_id(17, 2),
-            Some(RIGID_BODY_GRAVITY_SCALE)
-        ));
-        assert!(matches!(
-            component_field_id(17, 3),
-            Some(RIGID_BODY_LINEAR_DAMPING)
-        ));
-        assert!(matches!(component_field_id(18, 0), Some(QUAD_MESH_WIDTH)));
-        assert!(matches!(component_field_id(18, 1), Some(QUAD_MESH_DEPTH)));
-        assert!(matches!(
-            component_field_id(19, 0),
-            Some(STATIC_MESH_ASSET_URI)
-        ));
-        assert!(matches!(
-            component_field_id(20, 0),
-            Some(HORIZONTAL_LAYOUT_SPACING)
-        ));
-        assert!(matches!(
-            component_field_id(20, 1),
-            Some(HORIZONTAL_LAYOUT_PADDING)
-        ));
-        assert!(matches!(
-            component_field_id(20, 2),
-            Some(HORIZONTAL_LAYOUT_ALIGN)
-        ));
-        assert!(matches!(
-            component_field_id(21, 0),
-            Some(LAYOUT_ELEMENT_MIN_WIDTH)
-        ));
-        assert!(matches!(
-            component_field_id(21, 1),
-            Some(LAYOUT_ELEMENT_MIN_HEIGHT)
-        ));
-        assert!(matches!(
-            component_field_id(21, 2),
-            Some(LAYOUT_ELEMENT_PREFERRED_WIDTH)
-        ));
-        assert!(matches!(
-            component_field_id(21, 3),
-            Some(LAYOUT_ELEMENT_PREFERRED_HEIGHT)
-        ));
-        assert!(matches!(
-            component_field_id(21, 4),
-            Some(LAYOUT_ELEMENT_FLEXIBLE_WIDTH)
-        ));
-        assert!(matches!(
-            component_field_id(21, 5),
-            Some(LAYOUT_ELEMENT_FLEXIBLE_HEIGHT)
-        ));
-        assert!(matches!(
-            component_field_id(21, 6),
-            Some(LAYOUT_ELEMENT_IGNORE_LAYOUT)
-        ));
-        assert!(matches!(
-            component_field_id(22, 0),
-            Some(MASK_SHOW_MASK_GRAPHIC)
-        ));
-    };
+    // --- Checkbox (ComponentKind = 23 → band 2300..=2399; s-868) ---
+    /// Checkbox checked state (`u8` bool; default `false`).
+    pub const CHECKBOX_CHECKED: u32 = 2300;
+    /// Checkbox active check indicator RGBA (`4×f32` LE).
+    pub const CHECKBOX_CHECK_COLOR: u32 = 2301;
+    /// Checkbox hover highlight RGBA (`4×f32` LE).
+    pub const CHECKBOX_HOVER_COLOR: u32 = 2302;
+
+    // --- Slider (ComponentKind = 24 → band 2400..=2499; s-868) ---
+    /// Slider current numeric value (`f32` LE, `-10000.0..=10000.0`; default `0.0`).
+    pub const SLIDER_VALUE: u32 = 2400;
+    /// Slider minimum bound (`f32` LE, `-10000.0..=10000.0`; default `0.0`).
+    pub const SLIDER_MIN: u32 = 2401;
+    /// Slider maximum bound (`f32` LE, `-10000.0..=10000.0`; default `1.0`).
+    pub const SLIDER_MAX: u32 = 2402;
+    /// Slider snap-to-integer toggle (`u8` bool; default `false`).
+    pub const SLIDER_WHOLE_NUMBERS: u32 = 2403;
+    /// Slider orientation (`u32` LE enum: `0 = Horizontal`, `1 = Vertical`; default `0`).
+    pub const SLIDER_DIRECTION: u32 = 2404;
+    /// Slider active fill bar RGBA (`4×f32` LE).
+    pub const SLIDER_FILL_COLOR: u32 = 2405;
+    /// Slider handle knob RGBA (`4×f32` LE).
+    pub const SLIDER_HANDLE_COLOR: u32 = 2406;
+
+    // --- ScrollRect (ComponentKind = 25 → band 2500..=2599; s-868) ---
+    /// ScrollRect horizontal scrolling toggle (`u8` bool; default `false`).
+    pub const SCROLL_RECT_HORIZONTAL: u32 = 2500;
+    /// ScrollRect vertical scrolling toggle (`u8` bool; default `true`).
+    pub const SCROLL_RECT_VERTICAL: u32 = 2501;
+    /// ScrollRect virtual content width in px (`f32` LE, `0.0..=16384.0`; `0.0` = auto).
+    pub const SCROLL_RECT_CONTENT_WIDTH: u32 = 2502;
+    /// ScrollRect virtual content height in px (`f32` LE, `0.0..=16384.0`; `0.0` = auto).
+    pub const SCROLL_RECT_CONTENT_HEIGHT: u32 = 2503;
+    /// ScrollRect wheel/drag sensitivity multiplier (`f32` LE, `0.01..=100.0`; default `1.0`).
+    pub const SCROLL_RECT_SENSITIVITY: u32 = 2504;
+
+    // --- InteractionBlock (ComponentKind = 26 → band 2600..=2699; s-868) ---
+    /// InteractionBlock ray-blocking toggle (`u8` bool; default `true`).
+    pub const INTERACTION_BLOCK_BLOCKS_RAYS: u32 = 2600;
+    /// InteractionBlock laser cursor hint (`u32` LE enum: `0 = Default`, `1 = Interaction`, `2 = Slider`).
+    pub const INTERACTION_BLOCK_CURSOR_KIND: u32 = 2601;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

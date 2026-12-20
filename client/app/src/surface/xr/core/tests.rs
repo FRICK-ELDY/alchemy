@@ -34,6 +34,7 @@ fn core_for_logic_tests() -> XrFrameCore {
         nameplate_cache: crate::nameplate::NameplateCache::default(),
         world_ui: crate::world_ui::UixEngine::new(),
         world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
+        world_ui_volatile: crate::world_ui::WorldUiVolatileState::new(),
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         menu_was_down: false,
@@ -1581,4 +1582,67 @@ fn s14_xr_laser_ray_to_world_drives_gizmo_scrub_and_commit_converging_with_floor
         )
         .is_empty());
     assert!(core.lens.gizmo.is_dragging());
+}
+
+#[test]
+fn s868_xr_world_ui_stickiness_persists_on_margin_and_isolates_from_dash_clear() {
+    let mut laser = XrLaserHands::default();
+    let cfg = InteractionLaserConfig::default();
+    let surface = UiStickySurface::WorldUi(42);
+    let btn_rect = [100.0, 100.0, 120.0, 40.0];
+
+    // Frame 1: aim inside button center -> acquires sticky binding 77.
+    let r1 = laser.apply_ui_stickiness(
+        HandSide::Right,
+        surface,
+        [160.0, 120.0],
+        77,
+        btn_rect,
+        0.0,
+        &cfg,
+        1.0 / 90.0,
+    );
+    assert_eq!(r1.hit_uv, [160.0, 120.0]);
+    assert_eq!(r1.binding, 77);
+
+    // Frame 2: trigger rises inside button -> engages 150ms Press-Lock.
+    let r2 = laser.apply_ui_stickiness(
+        HandSide::Right,
+        surface,
+        [218.0, 120.0],
+        77,
+        btn_rect,
+        1.0,
+        &cfg,
+        1.0 / 90.0,
+    );
+    assert_eq!(r2.binding, 77);
+    assert!(laser.is_ui_press_locked(HandSide::Right));
+
+    // Frame 3: aim drifts outside button onto empty canvas margin (binding = 0) while
+    // Press-Lock is active -> hit_uv stays clamped inside button rect!
+    let r3 = laser.apply_ui_stickiness(
+        HandSide::Right,
+        surface,
+        [235.0, 120.0],
+        0,
+        [0.0; 4],
+        1.0,
+        &cfg,
+        1.0 / 90.0,
+    );
+    assert_eq!(r3.binding, 77);
+    assert!(
+        r3.hit_uv[0] <= 220.0 && r3.hit_uv[0] >= 100.0,
+        "press-lock should hold hit_uv on button when drifting onto margin: {:?}",
+        r3.hit_uv
+    );
+
+    // clear_dash_ui_stickiness must NOT clear WorldUi stickiness.
+    laser.clear_dash_ui_stickiness();
+    assert!(laser.is_ui_press_locked(HandSide::Right));
+
+    // clear_world_ui_stickiness clears WorldUi stickiness.
+    laser.clear_world_ui_stickiness();
+    assert!(!laser.is_ui_press_locked(HandSide::Right));
 }

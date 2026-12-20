@@ -55,6 +55,14 @@ pub enum LayoutAlign {
     Stretch,
 }
 
+/// Orientation for [`alchemy_shared_sim::ComponentKind::Slider`] (s-868).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliderDirection {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
 /// SoA storage of layout-resolved UI nodes for one `Canvas`.
 ///
 /// Retained inside each cached canvas so Visual / Hover dirty updates can re-pack primitives
@@ -67,6 +75,14 @@ pub struct LaidOutNodes {
     pub image_cids: Vec<Option<ComponentId>>,
     pub text_cids: Vec<Option<ComponentId>>,
     pub button_cids: Vec<Option<ComponentId>>,
+    pub checkbox_cids: Vec<Option<ComponentId>>,
+    pub slider_cids: Vec<Option<ComponentId>>,
+    pub scroll_rect_cids: Vec<Option<ComponentId>>,
+    /// Resolved `[content_w, content_h]` for `ScrollRect` nodes (`0.0 = auto` resolved from laid-out descendants).
+    pub scroll_content_sizes: Vec<[f32; 2]>,
+    pub interaction_block_cids: Vec<Option<ComponentId>>,
+    /// Nearest enclosing `ScrollRect` component ID (including self) for wheel routing (s-868).
+    pub enclosing_scroll_cids: Vec<Option<ComponentId>>,
     /// True when the node has an enabled `Mask` with `ShowMaskGraphic = false`.
     pub suppress_image: Vec<bool>,
 }
@@ -81,6 +97,12 @@ impl LaidOutNodes {
             image_cids: Vec::with_capacity(cap),
             text_cids: Vec::with_capacity(cap),
             button_cids: Vec::with_capacity(cap),
+            checkbox_cids: Vec::with_capacity(cap),
+            slider_cids: Vec::with_capacity(cap),
+            scroll_rect_cids: Vec::with_capacity(cap),
+            scroll_content_sizes: Vec::with_capacity(cap),
+            interaction_block_cids: Vec::with_capacity(cap),
+            enclosing_scroll_cids: Vec::with_capacity(cap),
             suppress_image: Vec::with_capacity(cap),
         }
     }
@@ -94,6 +116,12 @@ impl LaidOutNodes {
         self.image_cids.clear();
         self.text_cids.clear();
         self.button_cids.clear();
+        self.checkbox_cids.clear();
+        self.slider_cids.clear();
+        self.scroll_rect_cids.clear();
+        self.scroll_content_sizes.clear();
+        self.interaction_block_cids.clear();
+        self.enclosing_scroll_cids.clear();
         self.suppress_image.clear();
     }
 
@@ -114,6 +142,11 @@ impl LaidOutNodes {
         image_cid: Option<ComponentId>,
         text_cid: Option<ComponentId>,
         button_cid: Option<ComponentId>,
+        checkbox_cid: Option<ComponentId>,
+        slider_cid: Option<ComponentId>,
+        scroll_rect_cid: Option<ComponentId>,
+        interaction_block_cid: Option<ComponentId>,
+        enclosing_scroll_cid: Option<ComponentId>,
         suppress_image: bool,
     ) {
         self.entity_ids.push(entity_id);
@@ -122,6 +155,12 @@ impl LaidOutNodes {
         self.image_cids.push(image_cid);
         self.text_cids.push(text_cid);
         self.button_cids.push(button_cid);
+        self.checkbox_cids.push(checkbox_cid);
+        self.slider_cids.push(slider_cid);
+        self.scroll_rect_cids.push(scroll_rect_cid);
+        self.scroll_content_sizes.push([0.0, 0.0]);
+        self.interaction_block_cids.push(interaction_block_cid);
+        self.enclosing_scroll_cids.push(enclosing_scroll_cid);
         self.suppress_image.push(suppress_image);
     }
 }

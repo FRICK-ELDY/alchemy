@@ -23,6 +23,8 @@ pub(in crate::surface::desktop) struct DesktopLaserInput {
     /// `(smoothed_dir, hit_t, cursor_kind)` for Desktop Personal Lens.
     /// Desktop Lens uses `pick_panel`'s `t` directly (magnetic UV bending is XR-only).
     pub(in crate::surface::desktop) spatial_lens_hit: Option<(glam::Vec3, f32, LaserCursorKind)>,
+    /// `(hit_t, cursor_kind)` when aiming at a world-space UIX `Canvas` widget (s-868).
+    pub(in crate::surface::desktop) world_ui_hit: Option<(f32, LaserCursorKind)>,
     pub(in crate::surface::desktop) world_hit_t: Option<f32>,
     pub(in crate::surface::desktop) world_hit_peer_locked: bool,
     pub(in crate::surface::desktop) look_ray: Ray,
@@ -55,6 +57,13 @@ pub(in crate::surface::desktop) fn resolve_desktop_laser_draw(
         } else if let Some((dir, lens_t, kind)) = input.spatial_lens_hit {
             let tip = input.look_ray.origin + dir * (lens_t - LASER_TIP_GAP).max(0.01);
             (input.look_ray, tip, kind)
+        } else if let Some((ui_t, kind)) = input.world_ui_hit {
+            let len = (ui_t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE);
+            (
+                input.look_ray,
+                input.look_ray.origin + input.look_ray.dir * len,
+                kind,
+            )
         } else if let Some(t) = input.world_hit_t {
             let len = (t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE);
             let kind = if input.world_hit_peer_locked {
