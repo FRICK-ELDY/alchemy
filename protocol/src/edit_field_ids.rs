@@ -1,0 +1,350 @@
+//! Edit-lane reject codes, `EditSetField` field IDs, and primitive kinds.
+
+/// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
+pub mod edit_reject {
+    pub const NONE: u32 = 0;
+    pub const AUTH: u32 = 1;
+    pub const RATE: u32 = 2;
+    pub const SIG: u32 = 3;
+    pub const OP_UNSUPPORTED: u32 = 4;
+    pub const OPS_COUNT: u32 = 5;
+    pub const PAYLOAD: u32 = 6;
+    pub const WORLD: u32 = 7;
+    /// Optimistic lock failed (`expected_parent` / `expected_value_hash`).
+    pub const STALE_PRECONDITION: u32 = 8;
+    pub const NOT_FOUND: u32 = 9;
+    pub const CYCLE: u32 = 10;
+    /// Ready delivery / FrameBridge queue / tick-barrier apply failed
+    /// (mirrors rolled back when applicable; tip unchanged).
+    pub const APPLY: u32 = 11;
+    /// Scene writer forbidden / active-host Save rejected by world (x00b7).
+    pub const SAVE_FORBIDDEN: u32 = 12;
+    /// Save packed CAS exhausted / revision conflict (x00b7).
+    pub const SAVE_CONFLICT: u32 = 13;
+    /// SoftLease held by another actor (x00e2 structural edit lock).
+    pub const SOFT_LEASE: u32 = 14;
+}
+
+/// `EditSetField.field_id` (x00b3 / x00f2 / s-769). Value encodings are little-endian / UTF-8 as noted.
+///
+/// ## Field ID numbering bands (s-769)
+///
+/// - `1..=99` (`LEGACY_FROZEN_MIN..=LEGACY_FROZEN_MAX`): frozen legacy band for existing node fields
+///   and the initial 8 component kinds (`discriminant 1..=8`). Do not allocate new IDs here.
+/// - `k * 100 ..= k * 100 + 99` (`k >= 1`, `local_idx in 0..=99`): component-scoped band for all
+///   new component fields (both new fields on existing kinds `k = 1..=8` and new kinds `k >= 9`).
+///   Use [`component_field_id`] / [`is_in_component_band`] so `k == 0` is rejected fail-closed.
+pub mod edit_field_id {
+    /// Minimum ID in the frozen legacy `edit_field_id` band (`1..=99`, inclusive · s-769).
+    pub const LEGACY_FROZEN_MIN: u32 = 1;
+    /// Maximum ID in the frozen legacy `edit_field_id` band (`1..=99`, inclusive · s-769).
+    pub const LEGACY_FROZEN_MAX: u32 = 99;
+    /// Stride allocated to each `ComponentKind` discriminant `k >= 1` (`k * 100 ..= k * 100 + 99` · s-769).
+    pub const COMPONENT_FIELD_STRIDE: u32 = 100;
+    /// Maximum local field offset within a component band (`0..=99`, inclusive · s-769).
+    pub const COMPONENT_FIELD_LOCAL_MAX: u32 = 99;
+
+    /// True when `field_id` lies in the frozen legacy band (`1..=99`, inclusive · s-769).
+    #[inline]
+    pub const fn is_legacy_frozen(field_id: u32) -> bool {
+        field_id >= LEGACY_FROZEN_MIN && field_id <= LEGACY_FROZEN_MAX
+    }
+
+    /// Compute a component-scoped `edit_field_id` for `kind_discriminant >= 1` and `local_idx <= 99` (s-769).
+    ///
+    /// Returns `None` fail-closed when `kind_discriminant == 0` (would collide with `1..=99`)
+    /// or when `local_idx > COMPONENT_FIELD_LOCAL_MAX`.
+    #[inline]
+    pub const fn component_field_id(kind_discriminant: u16, local_idx: u32) -> Option<u32> {
+        if kind_discriminant == 0 || local_idx > COMPONENT_FIELD_LOCAL_MAX {
+            return None;
+        }
+        Some((kind_discriminant as u32) * COMPONENT_FIELD_STRIDE + local_idx)
+    }
+
+    /// True when `field_id` lies in the closed band `k * 100 ..= k * 100 + 99` for `k >= 1` (s-769).
+    ///
+    /// Always returns `false` for `kind_discriminant == 0`.
+    #[inline]
+    pub const fn is_in_component_band(kind_discriminant: u16, field_id: u32) -> bool {
+        if kind_discriminant == 0 {
+            return false;
+        }
+        let start = (kind_discriminant as u32) * COMPONENT_FIELD_STRIDE;
+        field_id >= start && field_id <= start + COMPONENT_FIELD_LOCAL_MAX
+    }
+
+    /// `u32` LE flags (`SceneEntry.flags` / live mirror).
+    pub const FLAGS: u32 = 1;
+    /// 4×`f32` LE = RGBA.
+    pub const COLOR_RGBA: u32 = 2;
+    /// 64-char lowercase hex blake3 (UTF-8), same as `SceneEntry.blake3`.
+    pub const BLAKE3: u32 = 3;
+    /// World position X (`f64` LE) — Inspector scrub Commit (x00f2).
+    pub const POS_X: u32 = 4;
+    /// World position Y (`f64` LE).
+    pub const POS_Y: u32 = 5;
+    /// World position Z (`f64` LE).
+    pub const POS_Z: u32 = 6;
+    /// Cuboid collider / draw proxy half-extent in meters (`f32` LE, `> 0.0` = box; S12).
+    /// Definition property mirrored in sparse `SceneStore` / `RoomSnapshot` (not live-editable
+    /// via `EditSetField` until dynamic collider resize is implemented).
+    pub const HALF_EXTENT: u32 = 7;
+    /// Node display name (UTF-8, ≤ 64 bytes, no ASCII control characters; S13).
+    pub const NODE_NAME: u32 = 8;
+    /// Node active toggle (`u8`: `0` = inactive, `1` = active; default `true`; S13).
+    pub const NODE_ACTIVE: u32 = 9;
+
+    // --- Material component fields (R1-4; additive on EditSetField.field_id) ---
+    /// Shader kind (`u32` LE: `0 = PBS`, `1 = Toon`).
+    pub const MATERIAL_SHADER: u32 = 10;
+    /// PBS metallic (`f32` LE, `0..=1`).
+    pub const MATERIAL_METALLIC: u32 = 11;
+    /// PBS roughness (`f32` LE, `0.04..=1`).
+    pub const MATERIAL_ROUGHNESS: u32 = 12;
+    /// Emissive radiance (`4×f32` LE, Linear RGB + unused `w`).
+    pub const MATERIAL_EMISSIVE_RGBA: u32 = 13;
+    /// Primitive node shape kind (`u32` LE: `0 = Empty`, `1 = Box`, `2 = Sphere`; S13).
+    pub const PRIMITIVE_KIND: u32 = 14;
+
+    // --- Light component fields (R1-4; additive on EditSetField.field_id) ---
+    /// Light kind (`u32` LE: `0 = None`, `1 = Directional`, `2 = Point`, `3 = Spot`).
+    pub const LIGHT_KIND: u32 = 20;
+    /// Light color + intensity (`4×f32` LE: Linear RGB + intensity).
+    pub const LIGHT_COLOR_RGBA: u32 = 21;
+    /// Point/Spot light range in meters (`f32` LE, `> 0`).
+    pub const LIGHT_RANGE: u32 = 22;
+    /// Spot light cone cosines (`4×f32` LE: `[inner_cos, outer_cos, 0, 0]`).
+    pub const LIGHT_SPOT_ANGLES: u32 = 23;
+
+    // --- Dense Transform Rotation / Scale Commit fields (S4 · §9) ---
+    /// World orientation quaternion (`4×f32` LE: `[qx, qy, qz, qw]`, unit length).
+    pub const ROT_QUAT: u32 = 30;
+    /// Scale X (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_X: u32 = 34;
+    /// Scale Y (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_Y: u32 = 35;
+    /// Scale Z (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_Z: u32 = 36;
+
+    // --- Dual-AST Logic component fields (S15) ---
+    /// Logic node kind (`u32` LE: `0 = Switch`, `1 = Timer`, `2 = Variable`, `3 = Branch`, `4 = Driver`).
+    pub const LOGIC_KIND: u32 = 40;
+    /// Source entity reference (`u32` LE EntityRef; `0` = self / unset).
+    pub const LOGIC_SOURCE_ENTITY: u32 = 41;
+    /// Source component reference (`u64` LE ComponentRef; `0` = unset).
+    pub const LOGIC_SOURCE_COMPONENT: u32 = 42;
+    /// Target entity reference (`u32` LE EntityRef; `0` = unset).
+    pub const LOGIC_TARGET_ENTITY: u32 = 43;
+    /// Target component reference (`u64` LE ComponentRef; `0` = unset).
+    pub const LOGIC_TARGET_COMPONENT: u32 = 44;
+    /// Target drive operation (`u32` LE: `0 = ToggleLight`, `1 = SetLightIntensity`, `2 = SetEmissive`, `3 = MoveDoorY`, `4 = RotateDoorYaw`, `5 = SetNodeActive`, `6 = ToggleVariable`).
+    pub const LOGIC_TARGET_OP: u32 = 45;
+    /// Branch compare operator (`u32` LE: `0 = Truthy`, `1 = Equal`, `2 = Greater`, `3 = Less`, `4 = Not`).
+    pub const LOGIC_COMPARE_OP: u32 = 46;
+    /// Primary parameter / initial state (`f32` LE, `-1000.0..=1000.0`; Switch 0/1, Timer period sec, Variable state).
+    pub const LOGIC_VALUE_A: u32 = 47;
+    /// Secondary parameter (`f32` LE, `-1000.0..=1000.0`; threshold / door offset m / yaw deg / intensity).
+    pub const LOGIC_VALUE_B: u32 = 48;
+    /// Monotonic trigger pulse counter (`u32` LE; incremented on interact / Fire button).
+    pub const LOGIC_PULSE: u32 = 49;
+    /// Optional subtree edit-scope owner subject (`UTF-8` string; empty = inherit parent · S22).
+    pub const EDIT_SCOPE_OWNER_SUB: u32 = 50;
+
+    // --- Procedural box / Resonite-like component fields (s-714 registry; projection = s-715) ---
+    /// Grabbable scalable toggle (`u8` bool; default `true`).
+    pub const GRABBABLE_SCALABLE: u32 = 60;
+    /// BoxMesh local half-extent Size (`3×f32` LE meters, each `> 0`).
+    pub const BOX_MESH_SIZE: u32 = 61;
+    /// BoxMesh UV scale (`3×f32` LE, each `> 0`; default `[1,1,1]`).
+    pub const BOX_MESH_UV_SCALE: u32 = 62;
+    /// MeshRenderer mesh `ComponentRef` (`u64` LE; `0` = same-entity implicit resolve · s-715).
+    pub const MESH_RENDERER_MESH: u32 = 63;
+    /// MeshRenderer material `ComponentRef` (`u64` LE; `0` = same-entity implicit resolve · s-715).
+    pub const MESH_RENDERER_MATERIAL: u32 = 64;
+    /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
+    pub const BOX_COLLIDER_SIZE: u32 = 65;
+
+    // --- SphereMesh (ComponentKind = 9 → band 900..=999; s-772) ---
+    /// SphereMesh radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const SPHERE_MESH_RADIUS: u32 = 900;
+    /// SphereMesh tessellation preset (`u32` LE enum: `0 = Low (12)`, `1 = Medium (24)`, `2 = High (36)`).
+    pub const SPHERE_MESH_SEGMENTS: u32 = 901;
+
+    // --- SphereCollider (ComponentKind = 10 → band 1000..=1099; s-772) ---
+    /// SphereCollider radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const SPHERE_COLLIDER_RADIUS: u32 = 1000;
+
+    // --- World UI components (ComponentKind = 11..=16 → bands 1100..=1699) ---
+    // UiCanvas (ComponentKind = 11 → band 1100..=1199)
+    /// UiCanvas physical width in meters (`f32` LE, `0.05..=20.0`; default `1.0`).
+    pub const UI_CANVAS_WIDTH_M: u32 = 1100;
+    /// UiCanvas physical height in meters (`f32` LE, `0.05..=20.0`; default `0.6`).
+    pub const UI_CANVAS_HEIGHT_M: u32 = 1101;
+    /// UiCanvas virtual pixel width (`f32` LE, `64.0..=4096.0`; default `640.0`).
+    pub const UI_CANVAS_RES_X: u32 = 1102;
+    /// UiCanvas virtual pixel height (`f32` LE, `64.0..=4096.0`; default `384.0`).
+    pub const UI_CANVAS_RES_Y: u32 = 1103;
+    /// UiCanvas background RGBA (`4×f32` LE; default dark smoke).
+    pub const UI_CANVAS_BG_COLOR: u32 = 1104;
+    /// UiCanvas laser interaction toggle (`u8` bool; default `true`).
+    pub const UI_CANVAS_INTERACTABLE: u32 = 1105;
+
+    // UiRect (ComponentKind = 12 → band 1200..=1299)
+    /// UiRect normalized anchors `[min_x, min_y, max_x, max_y]` (`4×f32` LE in `0.0..=1.0`, `min <= max`).
+    pub const UI_RECT_ANCHORS: u32 = 1200;
+    /// UiRect pixel offsets `[min_x, min_y, max_x, max_y]` (`4×f32` LE, `-10000.0..=10000.0`).
+    pub const UI_RECT_OFFSETS: u32 = 1201;
+
+    // UiLayout (ComponentKind = 13 → band 1300..=1399)
+    /// UiLayout stack direction (`u32` LE enum: `0 = Vertical`, `1 = Horizontal`).
+    pub const UI_LAYOUT_DIRECTION: u32 = 1300;
+    /// UiLayout child spacing in virtual px (`f32` LE, `0.0..=512.0`).
+    pub const UI_LAYOUT_SPACING: u32 = 1301;
+    /// UiLayout inner padding `[top, right, bottom, left]` in virtual px (`4×f32` LE, `0.0..=512.0`).
+    pub const UI_LAYOUT_PADDING: u32 = 1302;
+    /// UiLayout cross-axis align (`u32` LE enum: `0 = Start`, `1 = Center`, `2 = End`, `3 = Stretch`).
+    pub const UI_LAYOUT_ALIGN: u32 = 1303;
+
+    // UiImage (ComponentKind = 14 → band 1400..=1499)
+    /// UiImage fill RGBA (`4×f32` LE).
+    pub const UI_IMAGE_COLOR: u32 = 1400;
+    /// UiImage border RGBA (`4×f32` LE).
+    pub const UI_IMAGE_BORDER_COLOR: u32 = 1401;
+    /// UiImage corner radius in virtual px (`f32` LE, `0.0..=256.0`).
+    pub const UI_IMAGE_CORNER_RADIUS: u32 = 1402;
+    /// UiImage border width in virtual px (`f32` LE, `0.0..=64.0`).
+    pub const UI_IMAGE_BORDER_WIDTH: u32 = 1403;
+
+    // UiText (ComponentKind = 15 → band 1500..=1599)
+    /// UiText UTF-8 content (`<= MAX_UI_TEXT_BYTES`, no ASCII control characters).
+    pub const UI_TEXT_CONTENT: u32 = 1500;
+    /// UiText foreground RGBA (`4×f32` LE).
+    pub const UI_TEXT_COLOR: u32 = 1501;
+    /// UiText font size in virtual px (`f32` LE, `8.0..=160.0`).
+    pub const UI_TEXT_SIZE: u32 = 1502;
+    /// UiText horizontal alignment (`u32` LE enum: `0 = Left`, `1 = Center`, `2 = Right`).
+    pub const UI_TEXT_ALIGN: u32 = 1503;
+
+    // UiButton (ComponentKind = 16 → band 1600..=1699)
+    /// UiButton hover highlight RGBA (`4×f32` LE).
+    pub const UI_BUTTON_HOVER_COLOR: u32 = 1600;
+    /// UiButton press highlight RGBA (`4×f32` LE).
+    pub const UI_BUTTON_PRESS_COLOR: u32 = 1601;
+    /// UiButton monotonic trigger pulse counter (`u32` LE; incremented on laser click).
+    pub const UI_BUTTON_PULSE: u32 = 1602;
+
+    // --- RigidBody (ComponentKind = 17 → band 1700..=1799; s-787 / s-789) ---
+    /// RigidBody motion type (`u32` LE enum: `0 = Dynamic`, `1 = Kinematic`, `2 = Static`; default `0`).
+    pub const RIGID_BODY_MOTION_TYPE: u32 = 1700;
+    /// RigidBody mass in kg (`f32` LE, finite `> 0`; default `1.0`).
+    pub const RIGID_BODY_MASS: u32 = 1701;
+    /// RigidBody per-body gravity multiplier (`f32` LE, finite in `[-10.0, 10.0]`; default `1.0`, `0.0` = zero-G, `< 0` = upward · s-789).
+    pub const RIGID_BODY_GRAVITY_SCALE: u32 = 1702;
+    /// RigidBody linear velocity damping (`f32` LE, finite in `[0.0, 1.0]` [1/s]; default `0.0` · s-789).
+    pub const RIGID_BODY_LINEAR_DAMPING: u32 = 1703;
+
+    // --- QuadMesh (ComponentKind = 18 → band 1800..=1899; s-812) ---
+    /// QuadMesh full width along local X in meters (`f32` LE, finite `> 0`; default `1.0` · s-812).
+    pub const QUAD_MESH_WIDTH: u32 = 1800;
+    /// QuadMesh full depth along local Z in meters (`f32` LE, finite `> 0`; default `1.0` · s-812).
+    pub const QUAD_MESH_DEPTH: u32 = 1801;
+
+    // --- StaticMesh (ComponentKind = 19 → band 1900..=1999; s-814) ---
+    /// StaticMesh federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-814).
+    pub const STATIC_MESH_ASSET_URI: u32 = 1900;
+
+    // Compile-time band membership guard for all post-s-769 component fields.
+    const _: () = {
+        assert!(matches!(component_field_id(9, 0), Some(SPHERE_MESH_RADIUS)));
+        assert!(matches!(
+            component_field_id(9, 1),
+            Some(SPHERE_MESH_SEGMENTS)
+        ));
+        assert!(matches!(
+            component_field_id(10, 0),
+            Some(SPHERE_COLLIDER_RADIUS)
+        ));
+        assert!(matches!(component_field_id(11, 0), Some(UI_CANVAS_WIDTH_M)));
+        assert!(matches!(
+            component_field_id(11, 1),
+            Some(UI_CANVAS_HEIGHT_M)
+        ));
+        assert!(matches!(component_field_id(11, 2), Some(UI_CANVAS_RES_X)));
+        assert!(matches!(component_field_id(11, 3), Some(UI_CANVAS_RES_Y)));
+        assert!(matches!(
+            component_field_id(11, 4),
+            Some(UI_CANVAS_BG_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(11, 5),
+            Some(UI_CANVAS_INTERACTABLE)
+        ));
+        assert!(matches!(component_field_id(12, 0), Some(UI_RECT_ANCHORS)));
+        assert!(matches!(component_field_id(12, 1), Some(UI_RECT_OFFSETS)));
+        assert!(matches!(
+            component_field_id(13, 0),
+            Some(UI_LAYOUT_DIRECTION)
+        ));
+        assert!(matches!(component_field_id(13, 1), Some(UI_LAYOUT_SPACING)));
+        assert!(matches!(component_field_id(13, 2), Some(UI_LAYOUT_PADDING)));
+        assert!(matches!(component_field_id(13, 3), Some(UI_LAYOUT_ALIGN)));
+        assert!(matches!(component_field_id(14, 0), Some(UI_IMAGE_COLOR)));
+        assert!(matches!(
+            component_field_id(14, 1),
+            Some(UI_IMAGE_BORDER_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(14, 2),
+            Some(UI_IMAGE_CORNER_RADIUS)
+        ));
+        assert!(matches!(
+            component_field_id(14, 3),
+            Some(UI_IMAGE_BORDER_WIDTH)
+        ));
+        assert!(matches!(component_field_id(15, 0), Some(UI_TEXT_CONTENT)));
+        assert!(matches!(component_field_id(15, 1), Some(UI_TEXT_COLOR)));
+        assert!(matches!(component_field_id(15, 2), Some(UI_TEXT_SIZE)));
+        assert!(matches!(component_field_id(15, 3), Some(UI_TEXT_ALIGN)));
+        assert!(matches!(
+            component_field_id(16, 0),
+            Some(UI_BUTTON_HOVER_COLOR)
+        ));
+        assert!(matches!(
+            component_field_id(16, 1),
+            Some(UI_BUTTON_PRESS_COLOR)
+        ));
+        assert!(matches!(component_field_id(16, 2), Some(UI_BUTTON_PULSE)));
+        assert!(matches!(
+            component_field_id(17, 0),
+            Some(RIGID_BODY_MOTION_TYPE)
+        ));
+        assert!(matches!(component_field_id(17, 1), Some(RIGID_BODY_MASS)));
+        assert!(matches!(
+            component_field_id(17, 2),
+            Some(RIGID_BODY_GRAVITY_SCALE)
+        ));
+        assert!(matches!(
+            component_field_id(17, 3),
+            Some(RIGID_BODY_LINEAR_DAMPING)
+        ));
+        assert!(matches!(component_field_id(18, 0), Some(QUAD_MESH_WIDTH)));
+        assert!(matches!(component_field_id(18, 1), Some(QUAD_MESH_DEPTH)));
+        assert!(matches!(
+            component_field_id(19, 0),
+            Some(STATIC_MESH_ASSET_URI)
+        ));
+    };
+}
+
+/// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
+pub mod primitive_kind {
+    pub const EMPTY: u32 = 0;
+    pub const BOX: u32 = 1;
+    pub const SPHERE: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(kind: u32) -> bool {
+        matches!(kind, EMPTY | BOX | SPHERE)
+    }
+}

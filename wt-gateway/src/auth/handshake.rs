@@ -1,184 +1,17 @@
-//! 1-RTT auth connection state machine (design D4b / D6 / D8).
-
+#[cfg(feature = "vector-harness")]
 use std::collections::BTreeMap;
-use std::time::Instant;
 
-use alchemy_protocol::wt_control::{
-    decode_auth_ticket_frame, negotiate_protocols, NegotiatedProtocols, WtCloseCode,
-    AUTH_DEADLINE_MS,
-};
+use alchemy_protocol::wt_control::{decode_auth_ticket_frame, WtCloseCode};
 #[cfg(feature = "vector-harness")]
 use serde_json::Value;
 
 use crate::allocate::{AllocateClient, AllocateRequest, AllocateResponse};
-use crate::metrics::AuthMetrics;
-use crate::origin::OriginAllowlist;
-use crate::session::{ConnectionId, SessionKey, SessionTable};
-use crate::ticket::{TicketVerifier, TicketVerifyError, VerifiedTicket};
+use crate::session::{ConnectionId, SessionKey};
+use crate::ticket::{TicketVerifier, VerifiedTicket};
 
-#[derive(Debug, Clone)]
-pub struct GatewayConfig {
-    pub wt_endpoint: String,
-    pub origin: OriginAllowlist,
-    pub auth_deadline_ms: u64,
-}
-
-impl GatewayConfig {
-    pub fn new(
-        wt_endpoint: impl Into<String>,
-        origins: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Self {
-            wt_endpoint: wt_endpoint.into(),
-            origin: OriginAllowlist::new(origins),
-            auth_deadline_ms: AUTH_DEADLINE_MS,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    AwaitingTicket,
-    Authenticated,
-    Closed,
-}
-
-#[derive(Debug)]
-struct ConnState {
-    phase: Phase,
-    accepted_at: Instant,
-    control_stream: Option<u64>,
-    control_buf: Vec<u8>,
-    negotiated: NegotiatedProtocols,
-    session_key: Option<SessionKey>,
-    verified: Option<VerifiedTicket>,
-    /// Compact JWT retained for lease renew allocate (x015d).
-    ticket_jwt: Option<String>,
-}
-
-/// Inbound transport events (no live QUIC dependency in this skeleton).
-#[derive(Debug, Clone)]
-pub enum AuthEvent {
-    /// Client opened a bidirectional stream (`stream_id` Gateway-local).
-    BidiStream { stream_id: u64 },
-    /// Bytes on a bidi stream.
-    StreamData { stream_id: u64, data: Vec<u8> },
-    /// Client datagram (ignored until authenticated).
-    Datagram { data: Vec<u8> },
-    /// Uni-directional stream open (ignored until authenticated).
-    UniStream { stream_id: u64 },
-    /// Auth deadline tick.
-    Deadline,
-    /// Authenticated-session liveness miss (design D8 HB sweep).
-    /// Same T1 cleanup as [`AuthGateway::disconnect`] — **no** application close code
-    /// (peer is already dead; do not reuse [`WtCloseCode::AuthTimeout`]).
-    HeartbeatMiss,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PreAuthAction {
-    /// Event ignored (not processed, not buffered for later).
-    Discarded,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthOutcome {
-    /// Still waiting for a complete ticket frame.
-    Pending,
-    /// Authenticated; allocate already invoked successfully.
-    ///
-    /// When [`AllocateResponse::identity`] is `Some`, callers open zenohd via
-    /// [`crate::open_zenoh_room_bus`] / [`crate::bind_zenoh_echo`] (or live-wt
-    /// `zenoh_bus_factory`; 1 WT = 1 mTLS). Recording doubles leave `identity` empty
-    /// and use [`crate::InMemoryRoomBus`] in harnesses.
-    Authenticated {
-        ticket: Box<VerifiedTicket>,
-        allowed_prefix: String,
-        allocate: AllocateResponse,
-    },
-    /// Lease renew succeeded (x015d); WT stays open. Caller **must** swap RoomBus / mTLS
-    /// when `allocate.identity` is present (no-stop rollover). `ack_frame` goes on the
-    /// control Stream.
-    LeaseRenewed {
-        allocate: AllocateResponse,
-        ack_frame: Vec<u8>,
-    },
-    /// Lease renew soft-denied; WT stays open. Deliver `ack_frame` on the control Stream.
-    LeaseDeniedAck {
-        ack_frame: Vec<u8>,
-        reason: &'static str,
-    },
-    /// Connection must close with this code.
-    Close(WtCloseCode),
-}
-
-pub struct AuthGateway<V: TicketVerifier, A: AllocateClient> {
-    pub config: GatewayConfig,
-    pub verifier: V,
-    pub allocate: A,
-    pub sessions: SessionTable,
-    pub metrics: AuthMetrics,
-    conns: BTreeMap<ConnectionId, ConnState>,
-    /// Wall-clock override for tests (unix seconds).
-    pub now_unix: Option<i64>,
-}
+use super::state::{AuthEvent, AuthGateway, AuthOutcome, Phase, PreAuthAction};
 
 impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
-    pub fn new(config: GatewayConfig, verifier: V, allocate: A) -> Self {
-        Self {
-            config,
-            verifier,
-            allocate,
-            sessions: SessionTable::new(),
-            metrics: AuthMetrics::new(),
-            conns: BTreeMap::new(),
-            now_unix: None,
-        }
-    }
-
-    fn now(&self) -> i64 {
-        self.now_unix.unwrap_or_else(crate::ticket::now_unix)
-    }
-
-    /// Accept a WT connection after Origin + `protocols` negotiation.
-    ///
-    /// Re-using a `ConnectionId` first clears any prior session for that id (T1 + conn map).
-    pub fn accept(
-        &mut self,
-        conn: ConnectionId,
-        origin: &str,
-        offered_protocols: &[&str],
-    ) -> Result<(), WtCloseCode> {
-        if !self.config.origin.allows(origin) {
-            self.metrics.incr_close(WtCloseCode::OriginDenied);
-            return Err(WtCloseCode::OriginDenied);
-        }
-        let negotiated = negotiate_protocols(offered_protocols).inspect_err(|c| {
-            self.metrics.incr_close(*c);
-        })?;
-        // Drop prior auth/session for this id before opening a new AwaitingTicket phase.
-        self.disconnect(conn);
-        self.conns.insert(
-            conn,
-            ConnState {
-                phase: Phase::AwaitingTicket,
-                accepted_at: Instant::now(),
-                control_stream: None,
-                control_buf: Vec::new(),
-                negotiated,
-                session_key: None,
-                verified: None,
-                ticket_jwt: None,
-            },
-        );
-        Ok(())
-    }
-
-    /// Negotiated `protocols` for an accepted connection (if still open).
-    pub fn negotiated(&self, conn: ConnectionId) -> Option<NegotiatedProtocols> {
-        self.conns.get(&conn).map(|s| s.negotiated)
-    }
-
     pub fn handle(&mut self, conn: ConnectionId, event: AuthEvent) -> AuthOutcome {
         // HB miss on an already-dropped id is a no-op (same as calling disconnect twice) —
         // never invent AuthFailed / AuthTimeout close codes for liveness sweep.
@@ -417,11 +250,6 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         }
     }
 
-    fn fail_verify(&mut self, conn: ConnectionId, err: TicketVerifyError) -> AuthOutcome {
-        self.metrics.incr(err.metric_label());
-        self.close_conn(conn, WtCloseCode::AuthFailed)
-    }
-
     fn finish_auth(
         &mut self,
         conn: ConnectionId,
@@ -487,25 +315,6 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         }
     }
 
-    fn close_conn(&mut self, conn: ConnectionId, code: WtCloseCode) -> AuthOutcome {
-        if let Some(mut state) = self.conns.remove(&conn) {
-            state.phase = Phase::Closed;
-            if let Some(key) = state.session_key.take() {
-                self.sessions.unregister(&key, conn);
-            }
-        }
-        self.metrics.incr_close(code);
-        AuthOutcome::Close(code)
-    }
-
-    pub fn disconnect(&mut self, conn: ConnectionId) {
-        if let Some(state) = self.conns.remove(&conn) {
-            if let Some(key) = state.session_key.as_ref() {
-                self.sessions.unregister(key, conn);
-            }
-        }
-    }
-
     /// Heartbeat miss on an authenticated connection: free the T1 slot (D8).
     /// Same path as transport drop ([`Self::disconnect`]) — does **not** invent a close
     /// code (AuthTimeout remains pre-auth ticket deadline only). Does not replace /
@@ -521,54 +330,5 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         self.metrics.incr("heartbeat_miss");
         self.disconnect(conn);
         AuthOutcome::Pending
-    }
-
-    /// world kick / deny → immediate close of every WT for `(sub, room_id)` (x015c / D18).
-    ///
-    /// Single disconnect authority is [`SessionTable`]: only connections **registered** under
-    /// that key (post T1 / auth) are closed. Pre-auth WT (ticket not finished) are not in the
-    /// table and are **not** closed here. Other `(sub, room_id)` pairs are untouched.
-    ///
-    /// Returns `(ConnectionId, AuthOutcome::Close(SessionRevoked))` for each closed WT.
-    /// Callers **must** drop the per-conn RoomBus / mTLS Session for those ids (1 WT = 1 mTLS).
-    pub fn revoke(&mut self, room_id: &str, sub: &str) -> Vec<(ConnectionId, AuthOutcome)> {
-        let key = SessionKey::new(sub, room_id);
-        // Take under the key so a concurrent try_register cannot race into this set mid-loop.
-        let conns = self.sessions.take_connections(&key);
-        if conns.is_empty() {
-            self.metrics.incr("revoke_no_match");
-            return Vec::new();
-        }
-        self.metrics.incr("revoke");
-        let mut out = Vec::with_capacity(conns.len());
-        for conn in conns {
-            if !self.conns.contains_key(&conn) {
-                self.metrics.incr("revoke_orphan_slot");
-                continue;
-            }
-            // close_conn also unregister's session_key (already taken → no-op).
-            out.push((conn, self.close_conn(conn, WtCloseCode::SessionRevoked)));
-        }
-        out
-    }
-
-    pub fn is_authenticated(&self, conn: ConnectionId) -> bool {
-        self.conns
-            .get(&conn)
-            .is_some_and(|s| s.phase == Phase::Authenticated)
-    }
-
-    /// Control stream id chosen during 1-RTT auth (for [`crate::bridge::EchoBridge`]).
-    pub fn control_stream(&self, conn: ConnectionId) -> Option<u64> {
-        self.conns.get(&conn).and_then(|s| s.control_stream)
-    }
-
-    /// Verified ticket after auth (prefix / room binding for the bus).
-    pub fn verified_ticket(&self, conn: ConnectionId) -> Option<&VerifiedTicket> {
-        self.conns.get(&conn).and_then(|s| s.verified.as_ref())
-    }
-
-    pub fn pre_auth_discard_count(&self) -> u64 {
-        self.metrics.get("pre_auth_discarded")
     }
 }
