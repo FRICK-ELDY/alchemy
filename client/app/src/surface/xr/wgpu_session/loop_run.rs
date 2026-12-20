@@ -1,14 +1,9 @@
-//! OpenXR session via wgpu: SceneGpu dual-eye + overlays（x0051/x0052 既定経路）.
+//! OpenXR wgpu session lifecycle: initialization, event polling, frame loop, and explicit
+//! Vulkan/OpenXR teardown drop order.
 //!
-//! Guarantees: acquire → SceneGpu×2 + overlays → release → project;
-//! drop 順: `render_models.clear` → aim/view/stage Spaces → overlays →
-//! **spatial_lens_gpu** → scene/depth → swapchain/textures → frame_stream/wait →
-//! session → bridge（wgpu 利用者が bridge/VkDevice より先; EXT/Space は session より先）;
-//! `frame_stream.begin` 後は成功／失敗／panic とも `end` 必須;
-//! frame logic via [`super::core::XrFrameCore`] (x0120); OpenXR I/O stays here;
-//! x0053: `!vr_active` → wait/begin/end_empty（session 維持・Intent 全ゼロ化して移譲）;
-//! Zenoh は受け取らない（Desktop 正本。leave / host shutdown は PresentationGate 経由）.
-//! Non-guarantees: multiview; Bevy; CompositionLayerQuad; VD presence.
+//! Guarantees: wgpu users drop before `XrWgpuBridge` (`VkDevice`); OpenXR spaces and render
+//! models drop before `xr::Session`; `FrameEndGuard` guarantees `frame_stream.end` on all paths.
+//! Non-guarantees: action binding profiles (see [`super::bindings`]) or eye draw passes (see [`super::render`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,32 +12,29 @@ use anyhow::{bail, ensure, Context, Result};
 use glam::Mat4;
 use openxr as xr;
 
-use super::super::hotswitch::{HotswitchConfig, HotswitchController};
-use super::core::XrFrameCore;
-use super::input::{openxr_pose_to_isometry, LASER_RADIUS};
-use super::math::{projection_from_fov_default, view_from_pose};
-use super::render_model::{enable_if_available, RenderModelCache};
-use super::sample::{XrEyeView, XrInputSample};
-use super::wgpu_interop::{self, FrameEndGuard, SwapchainReleaseGuard, XrWgpuBridge, VIEW_COUNT};
-use super::wgpu_overlays::{GpuController, XrOverlays};
+use super::super::super::hotswitch::{HotswitchConfig, HotswitchController};
+use super::super::core::XrFrameCore;
+use super::super::input::openxr_pose_to_isometry;
+use super::super::render_model::{enable_if_available, RenderModelCache};
+use super::super::sample::{XrEyeView, XrInputSample};
+use super::super::wgpu_interop::{
+    self, FrameEndGuard, SwapchainReleaseGuard, XrWgpuBridge, VIEW_COUNT,
+};
+use super::super::wgpu_overlays::{GpuController, XrOverlays};
+use super::bindings::{locate_aim, suggest_bindings};
+use super::render::{render_stereo_frame, update_controller_poses};
 use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
 
 const VIEW_TYPE: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
-const WORLD_CLEAR: wgpu::Color = wgpu::Color {
-    r: 0.05,
-    g: 0.12,
-    b: 0.16,
-    a: 1.0,
-};
 
 pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     let _ = ctrlc_set(Arc::clone(&running));
 
     // Safety: process-global OpenXR loader (SteamVR discovery in loader.rs).
-    let entry = unsafe { super::loader::load_entry() }.context("OpenXR Entry::load")?;
+    let entry = unsafe { super::super::loader::load_entry() }.context("OpenXR Entry::load")?;
     let available = entry.enumerate_extensions()?;
     if !available.khr_vulkan_enable2 {
         bail!("XR_KHR_vulkan_enable2 required (SteamVR OpenXR)");
@@ -348,147 +340,31 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             )
         })?;
 
-        let xr_inst = session.instance();
-        ctrl_roots.clear();
-        for (i, model) in render_models.models_mut().iter_mut().enumerate() {
-            if i >= controller_gpu.len() {
-                break;
-            }
-            if let Err(err) = model.poll_state(xr_inst, xr_frame_state.predicted_display_time) {
-                log::warn!("XR render model state: {err:#}");
-            }
-            let Ok(loc) = model
-                .space
-                .locate(&stage, xr_frame_state.predicted_display_time)
-            else {
-                continue;
-            };
-            if !loc
-                .location_flags
-                .contains(xr::SpaceLocationFlags::POSITION_VALID)
-                || !loc
-                    .location_flags
-                    .contains(xr::SpaceLocationFlags::ORIENTATION_VALID)
-            {
-                continue;
-            }
-            let (pos, ori) = openxr_pose_to_isometry(loc.pose);
-            ctrl_roots.push((i, Mat4::from_rotation_translation(ori, pos)));
-        }
-        for &(gi, _) in &ctrl_roots {
-            if let Some(model) = render_models.models_mut().get_mut(gi) {
-                let _ = model.compose_node_worlds();
-            }
-        }
+        update_controller_poses(
+            session.instance(),
+            &stage,
+            xr_frame_state.predicted_display_time,
+            &mut render_models,
+            controller_gpu.len(),
+            &mut ctrl_roots,
+        );
 
-        if let Some(next) = shared.pending_mesh_if_newer(&mut mesh_epoch) {
-            scene.apply_world_mesh_state(&next);
-        }
-
-        {
-            let mut encoder =
-                bridge
-                    .device()
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("xr-epoch-sync"),
-                    });
-            scene.sync_epoch_gpu(&mut encoder);
-            bridge.queue().submit(Some(encoder.finish()));
-        }
-
-        if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
-            let dash_dirty = frame_core.dash_pack.tier2_dash.take_dirty();
-            let boards_dirty = frame_core.dash_pack.tier2_boards.take_dirty();
-            spatial_lens_gpu.upload_tier2_dirty(
-                bridge.queue(),
-                &dash_dirty,
-                crate::spatial_lens::Tier2GpuSlot::Dash,
-            );
-            spatial_lens_gpu.upload_tier2_dirty(
-                bridge.queue(),
-                &boards_dirty,
-                crate::spatial_lens::Tier2GpuSlot::Boards,
-            );
-            spatial_lens_gpu.upload(
-                bridge.device(),
-                bridge.queue(),
-                &frame_core.ui_upload_headers,
-                &frame_core.ui_upload_prims,
-            );
-        }
-
-        let floor_model = draw.floor_model;
-        let highlight = draw.highlight;
-        let has_gizmo = draw
-            .gizmo_mesh
-            .as_ref()
-            .is_some_and(|m| overlays.prepare_gizmo(m));
-        let prepared_lasers = overlays.prepare_lasers(&draw.laser_beams, LASER_RADIUS);
-
-        for eye in 0..VIEW_COUNT as usize {
-            let view_stage = view_from_pose(views[eye].pose);
-            let proj = projection_from_fov_default(views[eye].fov);
-            let view_world = view_stage * floor_model;
-            let view_proj_stage = proj * view_stage;
-
-            let mut encoder =
-                bridge
-                    .device()
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("xr-wgpu-eye"),
-                    });
-            scene.draw_world(
-                &mut encoder,
-                &eyes[eye],
-                depths[eye],
-                view_world,
-                proj,
-                wgpu::LoadOp::Clear(WORLD_CLEAR),
-                highlight,
-            );
-            if has_gizmo {
-                overlays.draw_gizmo(&mut encoder, &eyes[eye], depths[eye], proj * view_world);
-            }
-
-            overlays.draw_controllers(
-                &mut encoder,
-                &eyes[eye],
-                depths[eye],
-                view_proj_stage,
-                |draw_fn| {
-                    for &(gi, root) in &ctrl_roots {
-                        let Some(gpu) = controller_gpu.get(gi) else {
-                            continue;
-                        };
-                        let Some(model) = render_models.models().get(gi) else {
-                            continue;
-                        };
-                        let (worlds, visible) = model.composed_node_worlds();
-                        draw_fn(gpu, root, worlds, visible);
-                    }
-                },
-            );
-            if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
-                spatial_lens_gpu.draw(
-                    &mut encoder,
-                    bridge.queue(),
-                    &eyes[eye],
-                    depths[eye],
-                    view_stage,
-                    proj,
-                );
-            }
-            for prepared in prepared_lasers.iter().copied().flatten() {
-                overlays.draw_prepared_laser(
-                    &mut encoder,
-                    &eyes[eye],
-                    depths[eye],
-                    view_proj_stage,
-                    prepared,
-                );
-            }
-            bridge.queue().submit(Some(encoder.finish()));
-        }
+        render_stereo_frame(
+            &bridge,
+            &shared,
+            &mut mesh_epoch,
+            &mut scene,
+            &mut overlays,
+            &mut spatial_lens_gpu,
+            &mut frame_core,
+            &draw,
+            &views,
+            eyes,
+            depths,
+            &render_models,
+            &controller_gpu,
+            &ctrl_roots,
+        );
 
         let _ = bridge.device().poll(wgpu::Maintain::Wait);
         release.release()?;
@@ -549,187 +425,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     drop(bridge);
     let _ = entry;
     crate::prefs::laser::flush_blocking();
-    Ok(())
-}
-
-fn locate_aim(
-    aim: &xr::Space,
-    stage: &xr::Space,
-    time: xr::Time,
-) -> Option<(glam::Vec3, glam::Quat)> {
-    let Ok(l) = aim.locate(stage, time) else {
-        return None;
-    };
-    if l.location_flags
-        .contains(xr::SpaceLocationFlags::POSITION_VALID)
-        && l.location_flags
-            .contains(xr::SpaceLocationFlags::ORIENTATION_VALID)
-    {
-        Some(openxr_pose_to_isometry(l.pose))
-    } else {
-        None
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // OpenXR profile bindings need each Action handle.
-fn suggest_bindings(
-    xr_instance: &xr::Instance,
-    menu_action: &xr::Action<bool>,
-    context_action: &xr::Action<bool>,
-    select_action: &xr::Action<bool>,
-    trigger_action: &xr::Action<f32>,
-    grab_action: &xr::Action<f32>,
-    aim_action: &xr::Action<xr::Posef>,
-    thumbstick_action: &xr::Action<xr::Vector2f>,
-) -> Result<()> {
-    // simple_controller: Context and Grip Grab non-guaranteed (no second face button or /input/squeeze; #560).
-    xr_instance.suggest_interaction_profile_bindings(
-        xr_instance.string_to_path("/interaction_profiles/khr/simple_controller")?,
-        &[
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/left/input/menu/click")?,
-            ),
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/right/input/menu/click")?,
-            ),
-            xr::Binding::new(
-                select_action,
-                xr_instance.string_to_path("/user/hand/left/input/select/click")?,
-            ),
-            xr::Binding::new(
-                select_action,
-                xr_instance.string_to_path("/user/hand/right/input/select/click")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/left/input/aim/pose")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/right/input/aim/pose")?,
-            ),
-        ],
-    )?;
-    // Resonite-aligned: A = Dash, B/Y = Context, trigger = Primary (x00ce).
-    let _ = xr_instance.suggest_interaction_profile_bindings(
-        xr_instance.string_to_path("/interaction_profiles/oculus/touch_controller")?,
-        &[
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/left/input/menu/click")?,
-            ),
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/right/input/a/click")?,
-            ),
-            xr::Binding::new(
-                context_action,
-                xr_instance.string_to_path("/user/hand/right/input/b/click")?,
-            ),
-            xr::Binding::new(
-                context_action,
-                xr_instance.string_to_path("/user/hand/left/input/y/click")?,
-            ),
-            xr::Binding::new(
-                trigger_action,
-                xr_instance.string_to_path("/user/hand/left/input/trigger/value")?,
-            ),
-            xr::Binding::new(
-                trigger_action,
-                xr_instance.string_to_path("/user/hand/right/input/trigger/value")?,
-            ),
-            // Oculus Touch: physical analog grip button (0.0 at rest, 1.0 pressed).
-            xr::Binding::new(
-                grab_action,
-                xr_instance.string_to_path("/user/hand/left/input/squeeze/value")?,
-            ),
-            xr::Binding::new(
-                grab_action,
-                xr_instance.string_to_path("/user/hand/right/input/squeeze/value")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/left/input/aim/pose")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/right/input/aim/pose")?,
-            ),
-            xr::Binding::new(
-                thumbstick_action,
-                xr_instance.string_to_path("/user/hand/left/input/thumbstick")?,
-            ),
-            xr::Binding::new(
-                thumbstick_action,
-                xr_instance.string_to_path("/user/hand/right/input/thumbstick")?,
-            ),
-        ],
-    );
-    let _ = xr_instance.suggest_interaction_profile_bindings(
-        xr_instance.string_to_path("/interaction_profiles/valve/index_controller")?,
-        &[
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/left/input/a/click")?,
-            ),
-            xr::Binding::new(
-                menu_action,
-                xr_instance.string_to_path("/user/hand/right/input/a/click")?,
-            ),
-            xr::Binding::new(
-                context_action,
-                xr_instance.string_to_path("/user/hand/left/input/b/click")?,
-            ),
-            xr::Binding::new(
-                context_action,
-                xr_instance.string_to_path("/user/hand/right/input/b/click")?,
-            ),
-            xr::Binding::new(
-                select_action,
-                xr_instance.string_to_path("/user/hand/left/input/trigger/click")?,
-            ),
-            xr::Binding::new(
-                select_action,
-                xr_instance.string_to_path("/user/hand/right/input/trigger/click")?,
-            ),
-            xr::Binding::new(
-                trigger_action,
-                xr_instance.string_to_path("/user/hand/left/input/trigger/value")?,
-            ),
-            xr::Binding::new(
-                trigger_action,
-                xr_instance.string_to_path("/user/hand/right/input/trigger/value")?,
-            ),
-            // Valve Index: /squeeze/value is capacitive finger-touch (often >=0.7 simply
-            // while holding the controller); use /squeeze/force for intentional grip (#560).
-            xr::Binding::new(
-                grab_action,
-                xr_instance.string_to_path("/user/hand/left/input/squeeze/force")?,
-            ),
-            xr::Binding::new(
-                grab_action,
-                xr_instance.string_to_path("/user/hand/right/input/squeeze/force")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/left/input/aim/pose")?,
-            ),
-            xr::Binding::new(
-                aim_action,
-                xr_instance.string_to_path("/user/hand/right/input/aim/pose")?,
-            ),
-            xr::Binding::new(
-                thumbstick_action,
-                xr_instance.string_to_path("/user/hand/left/input/thumbstick")?,
-            ),
-            xr::Binding::new(
-                thumbstick_action,
-                xr_instance.string_to_path("/user/hand/right/input/thumbstick")?,
-            ),
-        ],
-    );
     Ok(())
 }
 
