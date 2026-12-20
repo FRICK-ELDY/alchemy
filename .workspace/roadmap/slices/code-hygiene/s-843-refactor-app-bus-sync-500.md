@@ -1,7 +1,7 @@
 ---
 id: s-843
 slug: refactor-app-bus-sync-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---

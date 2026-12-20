@@ -498,7 +498,7 @@ mod eye_display_tests {
                 "{name} must lower host_rotation_in_flight (x0151)"
             );
         }
-        let manifest = include_str!("../bus/manifest.rs");
+        let manifest = include_str!("../bus/manifest/subscriber.rs");
         assert!(
             manifest.contains("host_rotation_in_flight"),
             "Manifest apply must raise host_rotation_in_flight on a generation change (x0151)"
