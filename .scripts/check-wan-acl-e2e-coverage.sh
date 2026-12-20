@@ -29,10 +29,14 @@ need_acl() {
 }
 
 need_tag() {
-  local file="$1"
+  local target="$1"
   local tag="$2"
   local why="$3"
-  grep -q "${tag}" "${file}" || die "${why}: expected tag/pattern '${tag}' in ${file}"
+  if [[ -d "${target}" ]]; then
+    grep -rq --include='*.rs' "${tag}" "${target}" || die "${why}: expected tag/pattern '${tag}' in ${target}"
+  else
+    grep -q "${tag}" "${target}" || die "${why}: expected tag/pattern '${tag}' in ${target}"
+  fi
 }
 
 # Keys that must appear in WAN E2E ACL (explicit, not frame/**).
@@ -79,27 +83,27 @@ need_tag "${PROBE_TRUST}" 'guest→host' 'trust-probe guest→host audio'
 
 # x0154 Phase 2a+2b: voice bus end to end over the same audio ACL (gate + report + audit +
 # key epoch / Relay disconnect / ToS re-prompt).
-PROBE_VOICE="${ROOT}/client/voice-e2e-probe/src/main.rs"
+PROBE_VOICE_DIR="${ROOT}/client/voice-e2e-probe/src"
 VOICE_SH="${ROOT}/.scripts/smoke-voice-wan-e2e.sh"
-[[ -f "${PROBE_VOICE}" ]] || die "missing ${PROBE_VOICE}"
+[[ -d "${PROBE_VOICE_DIR}" ]] || die "missing ${PROBE_VOICE_DIR}"
 [[ -f "${VOICE_SH}" ]] || die "missing ${VOICE_SH}"
-need_tag "${PROBE_VOICE}" 'spawn_audio_bus_with' 'voice-e2e-probe real voice bus'
-need_tag "${PROBE_VOICE}" 'DropReason::BadSig' 'voice-e2e-probe spoof rejected by signature gate'
-need_tag "${PROBE_VOICE}" 'DropReason::Silenced' 'voice-e2e-probe mute Fast Discard'
-need_tag "${PROBE_VOICE}" 'allow_p2p' 'voice-e2e-probe relay-only voice'
-need_tag "${PROBE_VOICE}" 'attribution_mismatch' 'voice-e2e-probe unissued report key'
-need_tag "${PROBE_VOICE}" 'stopping zenohd' 'voice-e2e-probe Relay disconnect'
-need_tag "${PROBE_VOICE}" 'room_key/rotate' 'voice-e2e-probe room key epoch rotate'
-need_tag "${PROBE_VOICE}" 'tos_reconsent_required' 'voice-e2e-probe ToS re-prompt gate'
+need_tag "${PROBE_VOICE_DIR}" 'spawn_audio_bus_with' 'voice-e2e-probe real voice bus'
+need_tag "${PROBE_VOICE_DIR}" 'DropReason::BadSig' 'voice-e2e-probe spoof rejected by signature gate'
+need_tag "${PROBE_VOICE_DIR}" 'DropReason::Silenced' 'voice-e2e-probe mute Fast Discard'
+need_tag "${PROBE_VOICE_DIR}" 'allow_p2p' 'voice-e2e-probe relay-only voice'
+need_tag "${PROBE_VOICE_DIR}" 'attribution_mismatch' 'voice-e2e-probe unissued report key'
+need_tag "${PROBE_VOICE_DIR}" 'stopping zenohd' 'voice-e2e-probe Relay disconnect'
+need_tag "${PROBE_VOICE_DIR}" 'room_key/rotate' 'voice-e2e-probe room key epoch rotate'
+need_tag "${PROBE_VOICE_DIR}" 'tos_reconsent_required' 'voice-e2e-probe ToS re-prompt gate'
 need_tag "${VOICE_SH}" 'world.audit.issuances' 'voice smoke audit ledger check'
 
 # x0154 Phase 2c: load / latency is recording-only (not a PR gate) but must keep the probe path.
-PROBE_VOICE_LOAD="${ROOT}/client/voice-e2e-probe/src/load.rs"
+PROBE_VOICE_LOAD_DIR="${ROOT}/client/voice-e2e-probe/src/load"
 VOICE_LOAD_SH="${ROOT}/.scripts/smoke-compose-voice-load-e2e.sh"
-[[ -f "${PROBE_VOICE_LOAD}" ]] || die "missing ${PROBE_VOICE_LOAD}"
+[[ -d "${PROBE_VOICE_LOAD_DIR}" ]] || die "missing ${PROBE_VOICE_LOAD_DIR}"
 [[ -f "${VOICE_LOAD_SH}" ]] || die "missing ${VOICE_LOAD_SH}"
-need_tag "${PROBE_VOICE}" 'VOICE_E2E_MODE=load' 'voice-e2e-probe load mode entry'
-need_tag "${PROBE_VOICE_LOAD}" 'PARTICIPANTS' 'voice load 30 peers'
+need_tag "${PROBE_VOICE_DIR}" 'VOICE_E2E_MODE=load' 'voice-e2e-probe load mode entry'
+need_tag "${PROBE_VOICE_LOAD_DIR}" 'PARTICIPANTS' 'voice load 30 peers'
 need_tag "${VOICE_LOAD_SH}" 'netem' 'voice load tc netem conditions'
 
 # SpawnTicket double-claim is hermetic (compose + world claim), not WAN ACL.
