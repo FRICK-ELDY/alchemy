@@ -11,8 +11,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ACL="${ROOT}/relay-server/config.wan.e2e.json5"
-PROBE_E2E="${ROOT}/client/e2e-probe/src/main.rs"
-PROBE_TRUST="${ROOT}/client/trust/src/bin/trust-probe.rs"
+PROBE_E2E="${ROOT}/client/e2e-probe/src"
+PROBE_TRUST="${ROOT}/client/trust/src/bin"
 
 die() {
   echo "check-wan-acl-e2e-coverage: FAILED — $*" >&2
@@ -20,8 +20,8 @@ die() {
 }
 
 [[ -f "${ACL}" ]] || die "missing ${ACL}"
-[[ -f "${PROBE_E2E}" ]] || die "missing ${PROBE_E2E}"
-[[ -f "${PROBE_TRUST}" ]] || die "missing ${PROBE_TRUST}"
+[[ -f "${PROBE_E2E}/main.rs" ]] || die "missing ${PROBE_E2E}/main.rs"
+[[ -f "${PROBE_TRUST}/trust-probe.rs" ]] || die "missing ${PROBE_TRUST}/trust-probe.rs"
 
 need_acl() {
   local needle="$1"
