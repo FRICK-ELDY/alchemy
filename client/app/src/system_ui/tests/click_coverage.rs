@@ -7,7 +7,7 @@
 
 use super::*;
 
-const LAYOUT_SRC: &str = include_str!("../layout.rs");
+const LAYOUT_SRC: &str = include_str!("../layout/widget_id.rs");
 const CLICK_SRC: [&str; 7] = [
     include_str!("../click/mod.rs"),
     include_str!("../click/nav.rs"),
@@ -24,7 +24,7 @@ fn widget_id_variants() -> Vec<&'static str> {
         .split("pub enum WidgetId {")
         .nth(1)
         .and_then(|rest| rest.split("\n}").next())
-        .expect("WidgetId declaration in layout.rs");
+        .expect("WidgetId declaration in layout/widget_id.rs");
     body.lines()
         .filter_map(|line| line.strip_prefix("    "))
         .filter_map(|line| line.strip_suffix(','))

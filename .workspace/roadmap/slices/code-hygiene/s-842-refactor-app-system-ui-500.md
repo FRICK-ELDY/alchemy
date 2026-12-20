@@ -1,7 +1,7 @@
 ---
 id: s-842
 slug: refactor-app-system-ui-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---
@@ -50,9 +50,9 @@ depends_on: [s-832]
 
 ## 完了条件
 
-- [ ] 対象ファイルおよび新設サブモジュール（`tests.rs` を除く）がすべて 500 行以下である
-- [ ] `.scripts/check-pr-hygiene.sh` がエラーなしで通過する
-- [ ] lint が緑である（Rust: `cargo fmt --check` と対象 manifest での `cargo clippy -- -D warnings`）
-- [ ] 公開 API・振る舞い・テストの期待値が変わっていない（構造の移動のみ）
-- [ ] 検証 `cargo test --manifest-path client/Cargo.toml -p client` が緑である
-- [ ] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #842` を記載する
+- [x] 対象ファイルおよび新設サブモジュール（`tests.rs` を除く）がすべて 500 行以下である
+- [x] `.scripts/check-pr-hygiene.sh` がエラーなしで通過する
+- [x] lint が緑である（Rust: `cargo fmt --check` と対象 manifest での `cargo clippy -- -D warnings`）
+- [x] 公開 API・振る舞い・テストの期待値が変わっていない（構造の移動のみ）
+- [x] 検証 `cargo test --manifest-path client/Cargo.toml -p client` が緑である
+- [x] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #842` を記載する
