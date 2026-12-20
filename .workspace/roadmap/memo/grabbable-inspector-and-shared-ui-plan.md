@@ -37,6 +37,7 @@
 | **未接続時 Context Radial** | ローカル専用 `SceneStore`（0-Byte 同期なし） | ローカルユーザーのみ | ログイン前／オフライン時のフォールバックとして現行経路を維持 |
 
 - ホバー・スクラブ中ドラフト・テキスト入力中バッファ等の揮発状態はローカル保持に留め、確定値（`SelectedEntity` やエンティティ編集）のみ既存の署名付き `EditSetField`・SoftLease・CAS 境界を通す。
+- 未接続時のインスペクターは共有 Slot を生成せず、従来のローカル SpatialLens 表示を維持する（[s-886](../slices/world-editing/s-886-scene-inspector-shared-slot.md) で決定済み。変更する場合のみ再承認）。
 
 ---
 
@@ -73,7 +74,7 @@ flowchart TB
 | 順 | スライス | Issue | 目的 | 主変更境界 | 依存 |
 |:---|:---|:---|:---|:---|:---|
 | 1 | [s-883](../slices/world-editing/s-883-box-collider-offset-projection.md) | [#883](https://github.com/FRICK-ELDY/alchemy/issues/883) | `BoxCollider` の `Offset` 追加と OBB 投影・掴み判定対応 | `protocol` / `shared-sim` / `host-server` | — |
-| 2 | [s-884](../slices/world-editing/s-884-canvas-box-collider-ref-and-drive.md) | [#884](https://github.com/FRICK-ELDY/alchemy/issues/884) | `Canvas` → `BoxCollider` 参照と `Offset` / `Size` 固定（Drive） | `protocol` / `shared-sim` / `spatial_lens` | s-883 |
+| 2 | [s-884](../slices/world-editing/s-884-canvas-box-collider-ref-and-drive.md) | [#884](https://github.com/FRICK-ELDY/alchemy/issues/884) | `Canvas` → `BoxCollider` 参照と `Offset` / `Size` 固定（Drive） | `protocol` / `shared-sim` / `host-server` / `spatial_lens` | s-883 |
 | 3 | [s-885](../slices/world-editing/s-885-grabbable-canvas-interaction.md) | [#885](https://github.com/FRICK-ELDY/alchemy/issues/885) | 共有 `Canvas` + `BoxCollider` + `Grabbable` の掴みと UI 操作両立 | `world_ui` / `surface/{desktop,xr}` | s-884 |
 | 4 | [s-886](../slices/world-editing/s-886-scene-inspector-shared-slot.md) | [#886](https://github.com/FRICK-ELDY/alchemy/issues/886) | `SceneInspector` コンポーネント＆共有 Slot 化（ヒエラルキー表示・自由移動） | `protocol` / `shared-sim` / `spatial_lens` / `surface` | s-885 |
 | 5 | [s-887](../slices/world-editing/s-887-shared-inspector-multi-user-and-permission-gate.md) | [#887](https://github.com/FRICK-ELDY/alchemy/issues/887) | 共有インスペクター複数枚・他者操作とルーム権限ゲート接続点 | `spatial_lens` / `host-server` / `protocol` / `architecture` | s-886 |
@@ -92,14 +93,12 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 
 ## 6. 未決事項（着手前に人の承認が必要）
 
-Context Radial を「個人のみ操作可」にするには、現行 `client/host-server/src/edit/acl.rs` の認可ルールを変更する必要がある。認可の緩和はガードレールの対象外として扱わず、以下を承認で決める。
+Context Radial を「個人のみ操作可」にするには、現行 `client/host-server/src/edit/acl.rs` の認可ルールを変更する必要がある。認可ルールの変更は実装者の判断で行わず、以下を承認で決める（[`guardrails.mdc`](../../../.cursor/rules/guardrails.mdc) の「人に回す」に従う）。
 
 | # | 論点 | 現行仕様（根拠） | 承認が必要な理由 |
 |:---|:---|:---|:---|
 | 1 | 非特権ユーザーが自分の Context Radial に `EDIT_SCOPE_OWNER_SUB` を付与できるようにするか | 非特権 Co-Editor の `SetField`（`component_id == 0`）と `SpawnPrefab` 内の当該キーは無条件に拒否（`acl.rs`） | 付与範囲を広げると、サブツリー所有権の設定主体が変わる |
 | 2 | Host / world owner を Context Radial の所有者制限の例外として残すか | `subtree_acl_allows` は `is_host_or_owner = true` で全スコープを上書き | 「個人のみ」を Host にも適用するかは運営方針の判断 |
-| 3 | 未接続時のインスペクターの挙動 | （s-886 で決定）共有 Slot は生成せず、従来のローカル SpatialLens 表示を維持 | 決定済み。変更がある場合のみ再承認 |
-
 承認が得られるまで [s-888](../slices/world-editing/s-888-context-radial-shared-scene-owner-only.md) は `planned` のまま着手しない。s-883〜s-887 は本件に依存しない。
 
 ---
