@@ -1,0 +1,307 @@
+//! Narrow-phase raycast against colliders/LBVH and capsule character extrude.
+
+use super::aabb::Aabb;
+use super::lbvh::FlatLbvh;
+use crate::tape::{ColliderShape, EpochSheet, ReadinessMask, WorldTransformf64};
+
+/// Ray vs AABB (slab method). Returns entry t if hit.
+pub fn ray_aabb(origin: [f32; 3], dir: [f32; 3], aabb: &Aabb) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = f32::MAX;
+    for i in 0..3 {
+        if dir[i].abs() < 1e-8 {
+            if origin[i] < aabb.min[i] || origin[i] > aabb.max[i] {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / dir[i];
+        let mut t0 = (aabb.min[i] - origin[i]) * inv;
+        let mut t1 = (aabb.max[i] - origin[i]) * inv;
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        tmin = tmin.max(t0);
+        tmax = tmax.min(t1);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmax < 0.0 {
+        None
+    } else {
+        Some(tmin.max(0.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    pub row_id: u32,
+    pub t: f32,
+    pub point: [f32; 3],
+}
+
+/// Narrow-phase ray vs collider (Sphere / Capsule / Box). Returns hit t.
+pub fn ray_collider(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    xf: &WorldTransformf64,
+    shape: &ColliderShape,
+) -> Option<f32> {
+    let c = [
+        xf.position[0] as f32,
+        xf.position[1] as f32,
+        xf.position[2] as f32,
+    ];
+    match shape.shape_type {
+        ColliderShape::SPHERE => ray_sphere(origin, dir, c, shape.extents[0]),
+        ColliderShape::CAPSULE => {
+            let hh = shape.extents[1];
+            let r = shape.extents[0];
+            let a = [c[0], c[1] - hh, c[2]];
+            let b = [c[0], c[1] + hh, c[2]];
+            ray_capsule(origin, dir, a, b, r)
+        }
+        ColliderShape::BOX => {
+            let aabb = Aabb::from_center_half(c, shape.extents);
+            ray_aabb(origin, dir, &aabb)
+        }
+        ColliderShape::STATIC_SDF_ATOM => {
+            let aabb = Aabb::from_center_half(c, shape.extents);
+            ray_aabb(origin, dir, &aabb)
+        }
+        _ => None,
+    }
+}
+
+fn ray_sphere(origin: [f32; 3], dir: [f32; 3], center: [f32; 3], radius: f32) -> Option<f32> {
+    let oc = [
+        origin[0] - center[0],
+        origin[1] - center[1],
+        origin[2] - center[2],
+    ];
+    let a = dot(dir, dir);
+    let b = 2.0 * dot(oc, dir);
+    let c = dot(oc, oc) - radius * radius;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 || a == 0.0 {
+        return None;
+    }
+    let s = disc.sqrt();
+    let t0 = (-b - s) / (2.0 * a);
+    let t1 = (-b + s) / (2.0 * a);
+    if t0 >= 0.0 {
+        Some(t0)
+    } else if t1 >= 0.0 {
+        Some(t1)
+    } else {
+        None
+    }
+}
+
+pub(super) fn ray_capsule(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+) -> Option<f32> {
+    // Exact: end-cap spheres + finite cylinder (segment-clamped). No axis sampling.
+    let mut best = min_hit(
+        ray_sphere(origin, dir, a, radius),
+        ray_sphere(origin, dir, b, radius),
+    );
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ab_len2 = dot(ab, ab);
+    if ab_len2 < 1e-12 {
+        return best;
+    }
+    let ao = [origin[0] - a[0], origin[1] - a[1], origin[2] - a[2]];
+    // |(ao + t dir) × ab|^2 = r² |ab|²
+    let aoxab = cross(ao, ab);
+    let dxab = cross(dir, ab);
+    let qa = dot(dxab, dxab);
+    let qb = 2.0 * dot(aoxab, dxab);
+    let qc = dot(aoxab, aoxab) - radius * radius * ab_len2;
+    if qa > 1e-12 {
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            for &t in &[(-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa)] {
+                if t < 0.0 {
+                    continue;
+                }
+                let p = [
+                    origin[0] + dir[0] * t,
+                    origin[1] + dir[1] * t,
+                    origin[2] + dir[2] * t,
+                ];
+                let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+                let u = dot(ap, ab) / ab_len2;
+                if u > 0.0 && u < 1.0 {
+                    best = min_hit(best, Some(t));
+                }
+            }
+        }
+    }
+    best
+}
+
+#[inline]
+fn min_hit(a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+#[inline]
+fn cross(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
+#[inline]
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn raycast(
+    lbvh: &FlatLbvh,
+    sheet: &EpochSheet,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    max_t: f32,
+) -> Option<RayHit> {
+    let root = lbvh.root?;
+    let mut stack = vec![root];
+    let mut best: Option<RayHit> = None;
+    while let Some(ni) = stack.pop() {
+        let node = &lbvh.nodes[ni as usize];
+        let Some(t_box) = ray_aabb(origin, dir, &node.aabb) else {
+            continue;
+        };
+        if t_box > max_t {
+            continue;
+        }
+        if let Some(best_hit) = &best {
+            if t_box > best_hit.t {
+                continue;
+            }
+        }
+        if let Some(row) = node.row_id {
+            let idx = row as usize;
+            if idx >= sheet.readiness.len() {
+                continue;
+            }
+            if !sheet.readiness[idx].is_ready(ReadinessMask::COLLIDER) {
+                continue;
+            }
+            if let Some(t) = ray_collider(
+                origin,
+                dir,
+                &sheet.world_transforms[idx],
+                &sheet.colliders[idx],
+            ) {
+                if t >= 0.0 && t <= max_t && best.as_ref().map(|h| t < h.t).unwrap_or(true) {
+                    best = Some(RayHit {
+                        row_id: row,
+                        t,
+                        point: [
+                            origin[0] + dir[0] * t,
+                            origin[1] + dir[1] * t,
+                            origin[2] + dir[2] * t,
+                        ],
+                    });
+                }
+            }
+        } else {
+            if node.left != u32::MAX {
+                stack.push(node.left);
+            }
+            if node.right != u32::MAX {
+                stack.push(node.right);
+            }
+        }
+    }
+    best
+}
+
+/// Capsule character extrude against static boxes/spheres (position-based).
+pub fn extrude_capsule(sheet: &EpochSheet, capsule_row: u32, iterations: u32) -> Option<[f64; 3]> {
+    let idx = capsule_row as usize;
+    if idx >= sheet.colliders.len() {
+        return None;
+    }
+    if sheet.colliders[idx].shape_type != ColliderShape::CAPSULE {
+        return None;
+    }
+    let r = sheet.colliders[idx].extents[0] as f64;
+    let hh = sheet.colliders[idx].extents[1] as f64;
+    let mut pos = sheet.world_transforms[idx].position;
+    for _ in 0..iterations {
+        for other in sheet.iter_active_rows() {
+            if other == capsule_row {
+                continue;
+            }
+            let oi = other as usize;
+            if !sheet.readiness[oi].is_ready(ReadinessMask::COLLIDER) {
+                continue;
+            }
+            let opos = sheet.world_transforms[oi].position;
+            let shape = &sheet.colliders[oi];
+            match shape.shape_type {
+                ColliderShape::BOX => {
+                    let hx = shape.extents[0] as f64;
+                    let hy = shape.extents[1] as f64;
+                    let hz = shape.extents[2] as f64;
+                    // Expand box by capsule radius; push out of AABB.
+                    let min = [opos[0] - hx - r, opos[1] - hy - r - hh, opos[2] - hz - r];
+                    let max = [opos[0] + hx + r, opos[1] + hy + r + hh, opos[2] + hz + r];
+                    if pos[0] >= min[0]
+                        && pos[0] <= max[0]
+                        && pos[1] >= min[1]
+                        && pos[1] <= max[1]
+                        && pos[2] >= min[2]
+                        && pos[2] <= max[2]
+                    {
+                        let dx = (pos[0] - opos[0]).abs();
+                        let dy = (pos[1] - opos[1]).abs();
+                        let dz = (pos[2] - opos[2]).abs();
+                        let px = (hx + r) - dx;
+                        let py = (hy + r + hh) - dy;
+                        let pz = (hz + r) - dz;
+                        if px <= py && px <= pz {
+                            pos[0] += if pos[0] >= opos[0] { px } else { -px };
+                        } else if py <= px && py <= pz {
+                            pos[1] += if pos[1] >= opos[1] { py } else { -py };
+                        } else {
+                            pos[2] += if pos[2] >= opos[2] { pz } else { -pz };
+                        }
+                    }
+                }
+                ColliderShape::SPHERE => {
+                    let sr = shape.extents[0] as f64 + r;
+                    let d = [pos[0] - opos[0], pos[1] - opos[1], pos[2] - opos[2]];
+                    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    if dist < sr && dist > 1e-8 {
+                        let push = (sr - dist) / dist;
+                        pos[0] += d[0] * push;
+                        pos[1] += d[1] * push;
+                        pos[2] += d[2] * push;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if pos.iter().all(|v| v.is_finite()) {
+        Some(pos)
+    } else {
+        None
+    }
+}
