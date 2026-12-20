@@ -1,7 +1,7 @@
 ---
 id: s-847
 slug: refactor-elixir-servers-500
-status: planned
+status: done
 area: [world, assets, auth]
 depends_on: []
 ---
@@ -48,11 +48,11 @@ depends_on: []
 
 ## 完了条件
 
-- [ ] 対象ファイルおよび新設サブモジュール（`*_test.exs` を除く）がすべて 500 行以下である
-- [ ] `.scripts/check-pr-hygiene.sh` がエラーなしで通過する
-- [ ] lint が緑である（Elixir: `mix format --check-formatted`）
-- [ ] 公開 API・振る舞い・テストの期待値が変わっていない（構造の移動のみ）
-- [ ] 検証 `cd world-server && mix test` が緑である
-- [ ] 検証 `cd assets-server && mix test` が緑である
-- [ ] 検証 `cd auth-server && mix test` が緑である
-- [ ] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #847` を記載する
+- [x] 対象ファイルおよび新設サブモジュール（`*_test.exs` を除く）がすべて 500 行以下である
+- [x] `.scripts/check-pr-hygiene.sh` がエラーなしで通過する
+- [x] lint が緑である（Elixir: `mix format --check-formatted`）
+- [x] 公開 API・振る舞い・テストの期待値が変わっていない（構造の移動のみ）
+- [x] 検証 `cd world-server && mix test` が緑である
+- [x] 検証 `cd assets-server && mix test` が緑である
+- [x] 検証 `cd auth-server && mix test` が緑である
+- [x] 完了 PR で本スライスの `status` を `done` に更新し、PR 本文に `Closes #847` を記載する
