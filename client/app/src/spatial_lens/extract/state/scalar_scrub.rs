@@ -1,0 +1,228 @@
+//! Horizontal scalar scrub draft updates and commit actions for Component Float / Rot / Scale fields.
+//!
+//! Guarantees: finite clamped scalar draft updates without mutating `SceneStore`, and
+//! delta-filtered `InspectorAction` emission on drag release.
+//! Non-guarantees: 2D POS scrub handling (handled in `controller::tick`).
+
+use alchemy_client_core::pending_edits::PendingEditOverlay;
+use alchemy_shared_sim::{ComponentSpec, FieldValueKind, PropValue};
+
+use super::super::super::binding::{
+    decode_inspector_binding, InspectorSection, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+};
+use super::super::super::frame_view::{resolve_component_field, FrameViewPair, InspectorDraft};
+use super::super::layout::row_id_for_entity;
+use super::model::{euler_deg_to_quat, quat_to_euler_deg, InspectorAction, SpatialLensState};
+use crate::sync::epoch_view::EpochViewState;
+
+impl SpatialLensState {
+    /// Read current scalar value for a ComponentField Float or SlotAttr Rot/Scale binding (S7 / S13).
+    pub fn scalar_value_for_binding(
+        &self,
+        binding: u32,
+        frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
+        epoch: &EpochViewState,
+    ) -> Option<f32> {
+        let eid = self.selected_entity_id?;
+        let dec = decode_inspector_binding(binding)?;
+        if dec.section == InspectorSection::SlotAttr {
+            let row_id = row_id_for_entity(epoch, eid)?;
+            let curr = epoch.snapshots.load_curr();
+            let xf = curr.world_transforms.get(row_id as usize)?;
+            return match dec.field_idx {
+                SLOT_ATTR_ROT => {
+                    let deg = quat_to_euler_deg(xf.rotation);
+                    deg.get(dec.sub_slot as usize).map(|&v| v as f32)
+                }
+                SLOT_ATTR_SCALE => xf.scale.get(dec.sub_slot as usize).copied(),
+                _ => None,
+            };
+        }
+        if dec.section != InspectorSection::ComponentField {
+            return None;
+        }
+        let comp = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)?;
+        let spec = ComponentSpec::lookup(comp.kind)
+            .fields
+            .get(dec.field_idx as usize)?;
+        if !matches!(
+            spec.kind,
+            FieldValueKind::F32Range { .. } | FieldValueKind::F32Positive
+        ) {
+            return None;
+        }
+        match resolve_component_field(
+            &frame.scene,
+            pending,
+            self.draft.as_ref(),
+            eid,
+            comp.id,
+            spec,
+        ) {
+            PropValue::F32(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Apply horizontal drag delta (px) to a ComponentField Float or SlotAttr Rot/Scale draft (S7 / S13).
+    pub fn apply_scalar_drag_for_binding(
+        &mut self,
+        binding: u32,
+        frame: &FrameViewPair,
+        base_value: f32,
+        start_u: f32,
+        du_px: f32,
+    ) -> bool {
+        if !base_value.is_finite() || !du_px.is_finite() {
+            return false;
+        }
+        let Some(eid) = self.selected_entity_id else {
+            return false;
+        };
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return false;
+        };
+        if dec.section == InspectorSection::SlotAttr {
+            let (field_id, step, min_v, max_v) = match (dec.field_idx, dec.sub_slot) {
+                (SLOT_ATTR_ROT, 0..=2) => (
+                    alchemy_protocol::edit_field_id::ROT_QUAT,
+                    0.5_f32,
+                    -360.0_f32,
+                    360.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 0) => (
+                    alchemy_protocol::edit_field_id::SCALE_X,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 1) => (
+                    alchemy_protocol::edit_field_id::SCALE_Y,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 2) => (
+                    alchemy_protocol::edit_field_id::SCALE_Z,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                _ => return false,
+            };
+            let clamped = (base_value + du_px * step).clamp(min_v, max_v);
+            self.draft = Some(InspectorDraft::Scalar {
+                entity_id: eid,
+                component_id: None,
+                field_id,
+                sub_slot: dec.sub_slot,
+                binding,
+                start_u,
+                base_value,
+                current_value: clamped,
+            });
+            return true;
+        }
+        if dec.section != InspectorSection::ComponentField {
+            return false;
+        }
+        let Some(comp) = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)
+        else {
+            return false;
+        };
+        let Some(spec) = ComponentSpec::lookup(comp.kind)
+            .fields
+            .get(dec.field_idx as usize)
+        else {
+            return false;
+        };
+        let (step, min_v, max_v) = match spec.kind {
+            FieldValueKind::F32Range { min, max } => (0.005_f32, min, max),
+            FieldValueKind::F32Positive => (0.1_f32, 0.5_f32, 100.0_f32),
+            _ => return false,
+        };
+        let clamped = (base_value + du_px * step).clamp(min_v, max_v);
+        self.draft = Some(InspectorDraft::Scalar {
+            entity_id: eid,
+            component_id: Some(comp.id),
+            field_id: spec.field_id,
+            sub_slot: dec.sub_slot,
+            binding,
+            start_u,
+            base_value,
+            current_value: clamped,
+        });
+        true
+    }
+
+    /// Commit an active component or Transform Rot/Scale scalar draft on mouse release (S7 / S13).
+    pub fn finish_scalar_drag(&mut self, epoch: &EpochViewState) -> Option<InspectorAction> {
+        self.scalar_scrub = None;
+        let draft = self.draft.take()?;
+        match draft {
+            InspectorDraft::Scalar {
+                entity_id,
+                component_id: Some(component_id),
+                field_id,
+                base_value,
+                current_value,
+                ..
+            } if (current_value - base_value).abs() > 1e-6 => {
+                Some(InspectorAction::SetComponentField {
+                    entity_id,
+                    component_id,
+                    field_id,
+                    value: PropValue::F32(current_value),
+                })
+            }
+            InspectorDraft::Scalar {
+                entity_id,
+                component_id: None,
+                field_id,
+                sub_slot,
+                base_value,
+                current_value,
+                ..
+            } if (current_value - base_value).abs() > 1e-6 => {
+                if field_id == alchemy_protocol::edit_field_id::ROT_QUAT {
+                    let row_id = row_id_for_entity(epoch, entity_id)?;
+                    let curr = epoch.snapshots.load_curr();
+                    let xf = curr.world_transforms.get(row_id as usize)?;
+                    let before_quat = [
+                        xf.rotation[0] as f64,
+                        xf.rotation[1] as f64,
+                        xf.rotation[2] as f64,
+                        xf.rotation[3] as f64,
+                    ];
+                    let mut deg = quat_to_euler_deg(xf.rotation);
+                    if let Some(slot) = deg.get_mut(sub_slot as usize) {
+                        *slot = current_value as f64;
+                    }
+                    let after_quat = euler_deg_to_quat(deg);
+                    Some(InspectorAction::SetNodeRotation {
+                        entity_id,
+                        before_quat,
+                        after_quat,
+                    })
+                } else if alchemy_protocol::is_scale_field_id(field_id) {
+                    Some(InspectorAction::SetNodeScaleAxis {
+                        entity_id,
+                        field_id,
+                        before: base_value as f64,
+                        after: current_value as f64,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}

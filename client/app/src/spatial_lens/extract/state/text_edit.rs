@@ -1,0 +1,251 @@
+//! Inline text editing (Name / Component Utf8Text / Hierarchy filter) and Attach browser cache.
+//!
+//! Guarantees: UTF-8 byte-length bounds enforced on draft edits, validation before emitting
+//! `SetNodeField` / `SetComponentField`, and zero steady-state allocations for Attach browser cache.
+//! Non-guarantees: click focus routing (see `click`) or keyboard/IME event capture.
+
+use std::sync::Arc;
+
+use alchemy_shared_sim::{category_path_children, CategoryPathChildren, FieldValueKind, PropValue};
+
+use super::super::super::frame_view::{InspectorDraft, NODE_PROP_NAME};
+use super::super::bindings::attach_browser_breadcrumb_text;
+use super::model::{
+    InspectorAction, SpatialLensState, MAX_ENTITY_NAME_LEN, MAX_HIERARCHY_FILTER_LEN,
+};
+
+impl SpatialLensState {
+    /// True when the Name field is actively capturing desktop keyboard input.
+    #[inline]
+    pub fn is_editing_name(&self) -> bool {
+        self.visible && self.name_editing && self.selected_entity_id.is_some()
+    }
+
+    /// True when the Hierarchy search field is capturing keyboard input (S28 / P2-2).
+    #[inline]
+    pub fn is_editing_hierarchy_filter(&self) -> bool {
+        self.visible && self.hierarchy_filter_editing
+    }
+
+    /// True when either Name or Hierarchy filter is capturing keyboard input.
+    #[inline]
+    pub fn is_editing_text(&self) -> bool {
+        self.is_editing_name() || self.is_editing_hierarchy_filter()
+    }
+
+    /// Finish inline text editing (Node Name or Component `Utf8Text`) and emit the corresponding
+    /// `SetNodeField` / `SetComponentField` action if valid (S13 / World UI).
+    #[inline]
+    pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
+        self.name_editing = false;
+        if let Some(InspectorDraft::Text {
+            entity_id,
+            component_id,
+            field_id,
+            text,
+        }) = self.draft.take()
+        {
+            if entity_id == 0 {
+                return None;
+            }
+            match component_id {
+                None => {
+                    if field_id == NODE_PROP_NAME && alchemy_protocol::is_valid_node_name(&text) {
+                        return Some(InspectorAction::SetNodeField {
+                            entity_id,
+                            field_id: NODE_PROP_NAME,
+                            value: PropValue::Bytes(text.into_bytes()),
+                        });
+                    }
+                }
+                Some(cid) => {
+                    if cid != 0 {
+                        let is_asset_uri = alchemy_shared_sim::lookup_field_spec(field_id)
+                            .is_some_and(|s| matches!(s.kind, FieldValueKind::AssetUri));
+                        if is_asset_uri {
+                            if let Some(canonical) = alchemy_protocol::normalize_asset_uri(&text) {
+                                return Some(InspectorAction::SetComponentField {
+                                    entity_id,
+                                    component_id: cid,
+                                    field_id,
+                                    value: PropValue::Bytes(canonical.into_bytes()),
+                                });
+                            }
+                        } else if alchemy_protocol::is_valid_ui_text(&text) {
+                            return Some(InspectorAction::SetComponentField {
+                                entity_id,
+                                component_id: cid,
+                                field_id,
+                                value: PropValue::Bytes(text.into_bytes()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Cancel inline Name editing without emitting a network edit (Esc).
+    #[inline]
+    pub fn cancel_name_edit(&mut self) {
+        self.name_editing = false;
+        if matches!(self.draft, Some(InspectorDraft::Text { .. })) {
+            self.draft = None;
+        }
+    }
+
+    /// Close attach component browser and reset hierarchical `category_path` drill-down (s-716 / s-771).
+    #[inline]
+    pub fn close_attach_browser(&mut self) {
+        self.attach_menu_open = false;
+        self.attach_browser_path.clear();
+    }
+
+    /// Return cached `(CategoryPathChildren, breadcrumb)` for [`Self::attach_browser_path`],
+    /// recomputing only when the path changed (zero per-frame heap allocations · s-771).
+    pub(in super::super) fn ensure_attach_browser_cache(
+        &mut self,
+    ) -> (&CategoryPathChildren, &Arc<str>) {
+        if !self.attach_browser_cache_valid
+            || self.attach_browser_cache_path != self.attach_browser_path
+        {
+            self.attach_browser_cache_path.clear();
+            self.attach_browser_cache_path
+                .extend_from_slice(&self.attach_browser_path);
+            self.attach_browser_cache = category_path_children(&self.attach_browser_path);
+            self.attach_browser_breadcrumb =
+                attach_browser_breadcrumb_text(&self.attach_browser_path);
+            self.attach_browser_cache_valid = true;
+        }
+        (&self.attach_browser_cache, &self.attach_browser_breadcrumb)
+    }
+
+    /// Begin Hierarchy search field focus (opens Root so filtered rows are visible · S28 / P2-2).
+    pub fn begin_hierarchy_filter_edit(&mut self) {
+        let _ = self.finish_name_edit();
+        self.hierarchy_filter_editing = true;
+        self.hierarchy_root_open = true;
+        self.close_attach_browser();
+    }
+
+    /// Keep the current filter and release keyboard focus (Enter / focus loss · S28 / P2-2).
+    #[inline]
+    pub fn finish_hierarchy_filter_edit(&mut self) {
+        if !self.hierarchy_filter_editing {
+            return;
+        }
+        self.hierarchy_filter_editing = false;
+        self.set_hierarchy_filter(&self.hierarchy_filter.clone());
+    }
+
+    /// Clear the filter and release keyboard focus (Esc · S28 / P2-2).
+    #[inline]
+    pub fn cancel_hierarchy_filter_edit(&mut self) {
+        self.hierarchy_filter_editing = false;
+        self.clear_hierarchy_filter();
+    }
+
+    /// Append printable text to the Hierarchy search filter (S28 / P2-2).
+    pub fn on_hierarchy_filter_text_input(&mut self, text: &str) {
+        if !self.is_editing_hierarchy_filter() {
+            return;
+        }
+        let mut changed = false;
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if self.hierarchy_filter.len() + ch.len_utf8() > MAX_HIERARCHY_FILTER_LEN {
+                continue;
+            }
+            self.hierarchy_filter.push(ch);
+            changed = true;
+        }
+        if changed {
+            self.invalidate_hierarchy_cache();
+        }
+    }
+
+    /// Delete one character from the Hierarchy search filter (S28 / P2-2).
+    pub fn on_hierarchy_filter_backspace(&mut self) {
+        if !self.is_editing_hierarchy_filter() {
+            return;
+        }
+        if self.hierarchy_filter.pop().is_some() {
+            self.invalidate_hierarchy_cache();
+        }
+    }
+
+    /// Append printable UTF-8 text to the active inline text draft (Node Name or Component `Utf8Text`).
+    pub fn on_name_text_input(&mut self, text: &str) {
+        if !self.is_editing_name() {
+            return;
+        }
+        let Some(eid) = self.selected_entity_id else {
+            self.name_editing = false;
+            return;
+        };
+        let (buf, max_bytes) = match &mut self.draft {
+            Some(InspectorDraft::Text {
+                entity_id,
+                component_id,
+                field_id,
+                text: cur,
+            }) if *entity_id == eid => {
+                let cap = if component_id.is_some() {
+                    if alchemy_shared_sim::lookup_field_spec(*field_id)
+                        .is_some_and(|s| matches!(s.kind, FieldValueKind::AssetUri))
+                    {
+                        alchemy_protocol::MAX_ASSET_URI_BYTES
+                    } else {
+                        alchemy_protocol::MAX_UI_TEXT_BYTES
+                    }
+                } else {
+                    MAX_ENTITY_NAME_LEN
+                };
+                (cur, cap)
+            }
+            _ => {
+                self.draft = Some(InspectorDraft::Text {
+                    entity_id: eid,
+                    component_id: None,
+                    field_id: NODE_PROP_NAME,
+                    text: String::new(),
+                });
+                match &mut self.draft {
+                    Some(InspectorDraft::Text { text: cur, .. }) => (cur, MAX_ENTITY_NAME_LEN),
+                    _ => unreachable!(),
+                }
+            }
+        };
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if buf.len() + ch.len_utf8() > max_bytes {
+                break;
+            }
+            buf.push(ch);
+        }
+    }
+
+    /// Delete one character from the active inline text draft (Node Name or Component `Utf8Text`).
+    pub fn on_name_backspace(&mut self) {
+        if !self.is_editing_name() {
+            return;
+        }
+        let Some(eid) = self.selected_entity_id else {
+            self.name_editing = false;
+            return;
+        };
+        if let Some(InspectorDraft::Text {
+            entity_id, text, ..
+        }) = &mut self.draft
+        {
+            if *entity_id == eid {
+                text.pop();
+            }
+        }
+    }
+}
