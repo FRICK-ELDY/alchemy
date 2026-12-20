@@ -1,0 +1,283 @@
+//! Component header & field primary click handling for [`SpatialLensState`].
+//!
+//! Guarantees: fail-closed role validation for `[Pick]` component ref clicks and clean inline
+//! text draft transitions for `Utf8Text` / `AssetUri` component fields.
+//! Non-guarantees: top-level toolbar/Hierarchy click handling (see `click`).
+
+use alchemy_client_core::pending_edits::PendingEditOverlay;
+use alchemy_shared_sim::{ComponentSpec, FieldValueKind, PropValue};
+
+use super::super::super::binding::{
+    decode_inspector_binding, InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
+    COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
+};
+use super::super::super::frame_view::{resolve_component_field, FrameViewPair, InspectorDraft};
+use super::model::{InspectorAction, SpatialLensState};
+use super::ref_bind::{RefBindPending, RefBindTarget};
+
+impl SpatialLensState {
+    pub(super) fn handle_component_section_click(
+        &mut self,
+        binding: u32,
+        eid: u32,
+        frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
+    ) -> (bool, Option<InspectorAction>) {
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return (false, None);
+        };
+
+        match dec.section {
+            InspectorSection::ComponentHeader => {
+                let Some(comp) = frame
+                    .scene
+                    .entity_components(eid)
+                    .nth(dec.comp_slot as usize)
+                else {
+                    return (false, None);
+                };
+                match dec.sub_slot {
+                    COMP_HEADER_COLLAPSE => {
+                        if !self.collapsed_components.remove(&comp.id) {
+                            self.collapsed_components.insert(comp.id);
+                        }
+                        (true, None)
+                    }
+                    COMP_HEADER_ENABLED => (
+                        true,
+                        Some(InspectorAction::SetComponentEnabled {
+                            component_id: comp.id,
+                            enabled: !comp.enabled,
+                        }),
+                    ),
+                    COMP_HEADER_REMOVE => (
+                        true,
+                        Some(InspectorAction::DetachComponent {
+                            component_id: comp.id,
+                        }),
+                    ),
+                    COMP_HEADER_PICK_REF => {
+                        if let Some(pending) = self.ref_bind_pending {
+                            if frame.scene.is_live(eid)
+                                && pending.accepts_component_candidate(
+                                    comp.kind,
+                                    comp.attached,
+                                    comp.enabled,
+                                )
+                            {
+                                self.ref_bind_pending = None;
+                                return (
+                                    true,
+                                    Some(InspectorAction::SetComponentField {
+                                        entity_id: pending.owner_entity_id,
+                                        component_id: pending.component_id,
+                                        field_id: pending.field_id,
+                                        value: PropValue::ComponentRef(comp.id),
+                                    }),
+                                );
+                            }
+                        }
+                        (false, None)
+                    }
+                    _ => (false, None),
+                }
+            }
+            InspectorSection::ComponentField => {
+                let Some(comp) = frame
+                    .scene
+                    .entity_components(eid)
+                    .nth(dec.comp_slot as usize)
+                else {
+                    return (false, None);
+                };
+                let Some(spec) = ComponentSpec::lookup(comp.kind)
+                    .fields
+                    .get(dec.field_idx as usize)
+                else {
+                    return (false, None);
+                };
+                match spec.kind {
+                    FieldValueKind::U32Enum { labels } => {
+                        let count = labels.len() as u32;
+                        if count == 0 {
+                            return (false, None);
+                        }
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::U32(v) => v,
+                            _ => 0,
+                        };
+                        let next = (cur + 1) % count;
+                        return (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                value: PropValue::U32(next),
+                            }),
+                        );
+                    }
+                    FieldValueKind::EntityRef => {
+                        if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
+                            self.ref_bind_pending = None;
+                            return (
+                                true,
+                                Some(InspectorAction::SetComponentField {
+                                    entity_id: eid,
+                                    component_id: comp.id,
+                                    field_id: spec.field_id,
+                                    value: PropValue::EntityRef(0),
+                                }),
+                            );
+                        }
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
+                            let req = RefBindPending {
+                                owner_entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                target: RefBindTarget::Entity,
+                            };
+                            if self.ref_bind_pending == Some(req) {
+                                self.ref_bind_pending = None;
+                            } else {
+                                self.reparent_pending_child = None;
+                                self.ref_bind_pending = Some(req);
+                            }
+                            return (true, None);
+                        }
+                    }
+                    FieldValueKind::ComponentRef { accepts } => {
+                        if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
+                            self.ref_bind_pending = None;
+                            return (
+                                true,
+                                Some(InspectorAction::SetComponentField {
+                                    entity_id: eid,
+                                    component_id: comp.id,
+                                    field_id: spec.field_id,
+                                    value: PropValue::ComponentRef(0),
+                                }),
+                            );
+                        }
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
+                            let req = RefBindPending {
+                                owner_entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                target: RefBindTarget::Component { accepts },
+                            };
+                            if self.ref_bind_pending == Some(req) {
+                                self.ref_bind_pending = None;
+                            } else {
+                                self.reparent_pending_child = None;
+                                self.ref_bind_pending = Some(req);
+                            }
+                            return (true, None);
+                        }
+                    }
+                    FieldValueKind::Utf8Text | FieldValueKind::AssetUri
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY =>
+                    {
+                        self.finish_hierarchy_filter_edit();
+                        let already_editing_this = self.name_editing
+                            && matches!(
+                                self.draft,
+                                Some(InspectorDraft::Text {
+                                    entity_id,
+                                    component_id: Some(d_cid),
+                                    field_id,
+                                    ..
+                                }) if entity_id == eid
+                                    && d_cid == comp.id
+                                    && field_id == spec.field_id
+                            );
+                        let prev_commit = if !already_editing_this && self.name_editing {
+                            self.finish_name_edit()
+                        } else {
+                            None
+                        };
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::Bytes(b) => String::from_utf8(b).unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        self.draft = Some(InspectorDraft::Text {
+                            entity_id: eid,
+                            component_id: Some(comp.id),
+                            field_id: spec.field_id,
+                            text: cur,
+                        });
+                        self.name_editing = true;
+                        self.close_attach_browser();
+                        return (true, prev_commit);
+                    }
+                    FieldValueKind::TriggerPulse if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::U32(v) => v,
+                            _ => 0,
+                        };
+                        return (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                value: PropValue::U32(cur.wrapping_add(1)),
+                            }),
+                        );
+                    }
+                    _ => {}
+                }
+                (false, None)
+            }
+            _ => (false, None),
+        }
+    }
+
+    /// True when `binding` targets a `FieldValueKind::Utf8Text` or `FieldValueKind::AssetUri`
+    /// primary control on the selected entity.
+    pub(super) fn is_utf8_text_field_binding(&self, binding: u32, frame: &FrameViewPair) -> bool {
+        let Some(eid) = self.selected_entity_id else {
+            return false;
+        };
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return false;
+        };
+        if dec.section != InspectorSection::ComponentField || dec.sub_slot != COMP_FIELD_SUB_PRIMARY
+        {
+            return false;
+        }
+        let Some(comp) = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)
+        else {
+            return false;
+        };
+        let cspec = ComponentSpec::lookup(comp.kind);
+        cspec
+            .fields
+            .get(dec.field_idx as usize)
+            .is_some_and(|f| matches!(f.kind, FieldValueKind::Utf8Text | FieldValueKind::AssetUri))
+    }
+}

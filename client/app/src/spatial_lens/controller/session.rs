@@ -1,0 +1,399 @@
+//! Spatial Lens controller state, lifecycle, text editing, and SoftLease chrome refresh.
+//!
+//! Guarantees: device-agnostic session lifecycle (`open_in_front` / `close` / `suspend_interaction`)
+//! and pure command/pointer types without transport or windowing dependencies.
+//! Non-guarantees: per-frame pointer tick / scrub integration (see `tick`) or 3D Gizmo math (see `gizmo`).
+
+use std::time::Instant;
+
+use glam::Vec3;
+
+use crate::scene::SharedState;
+use crate::spatial_lens::extract::{
+    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
+    pack_personal_lens_with_frame, place_in_front_of_ray, scrub_selected_entity, InspectorAction,
+    InspectorScrub, SoftLeaseChrome, SpatialLensState,
+};
+use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft};
+use crate::spatial_lens::hit::pick_panel;
+use crate::spatial_lens::laser::{HandLaserState, LaserCursorKind};
+use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
+use crate::world_hit::Ray;
+
+use super::rebase::append_rebased_panels;
+
+/// Pure commands produced by [`SpatialLensController::tick`] for the transport layer to dispatch.
+#[derive(Clone, Debug)]
+pub enum SpatialLensCommand {
+    /// Discrete Inspector action (attach/detach/enable component, set component/node field).
+    Action(InspectorAction),
+    /// Throttled volatile POS scrub overlay for peers while primary is held (x012a).
+    VolatilePosScrub {
+        scrub: InspectorScrub,
+        preview_xyz: [f64; 3],
+    },
+    /// Final POS scrub commit on primary release (preserves press-time `expected_hash`).
+    CommitPosScrub(InspectorScrub),
+    /// Throttled volatile Transform scrub overlay from 3D Gizmo or VR two-hand manipulation (S14).
+    VolatileTransformScrub {
+        entity_id: u32,
+        pos: [f64; 3],
+        rot: [f64; 4],
+        scale: [f64; 3],
+        dirty_mask: u32,
+    },
+    /// Final atomic Transform commit on 3D Gizmo / VR two-hand release (S14).
+    CommitGizmoEntries(Vec<alchemy_client_core::gizmo::GizmoCommitEntry>),
+    /// World UI `UiButton` laser click (CAS-protected `UI_BUTTON_PULSE` increment, non-undoable).
+    WorldUiButtonPulse(crate::world_ui::WorldUiButtonHit),
+}
+
+/// Device-agnostic pointer snapshot for one Spatial Lens tick.
+#[derive(Clone, Copy, Debug)]
+pub struct SpatialLensPointerInput {
+    /// Viewer eye / HMD origin in the same space as the Lens panel (`world` on Desktop, `stage` on XR).
+    pub eye_pos: Vec3,
+    /// Pointer ray in the same space as the Lens panel (`None` when pointer is unavailable).
+    pub ray: Option<Ray>,
+    /// True when the caller already smoothed `ray.dir` per hand (OpenXR `XrLaserHands`),
+    /// so [`SpatialLensController`] skips a second smoothing pass and avoids hand-switch lag.
+    pub ray_already_smoothed: bool,
+    /// Whether primary trigger / mouse button is currently pressed.
+    pub primary_down: bool,
+    /// Analog trigger value (`0.0..=1.0`) for stickiness / press-lock filtering.
+    pub trigger_analog: f32,
+    /// Currently grabbed entity id, if any (blocks volatile POS scrub put while Grab owns SSoT).
+    pub active_grab_entity: Option<u32>,
+}
+
+/// Device-agnostic Spatial Lens state machine + GPU prim buffer owner (S10).
+#[derive(Debug)]
+pub struct SpatialLensController {
+    pub state: SpatialLensState,
+    pub laser: HandLaserState,
+    /// 3D Gizmo & OpenXR two-hand direct manipulation runtime (S14).
+    pub gizmo: alchemy_client_core::gizmo::GizmoRuntime,
+    pub headers: Vec<GpuPanelHeader>,
+    pub prims: Vec<GpuUiPrim>,
+    pub(super) hit_t: Option<f32>,
+    pub(super) last_tick: Option<Instant>,
+    pub(super) fresh_pack: bool,
+    pub(super) primary_was_down: bool,
+    pub(super) last_scrub_put: Option<Instant>,
+}
+
+impl Default for SpatialLensController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpatialLensController {
+    pub fn new() -> Self {
+        Self {
+            state: SpatialLensState::default(),
+            laser: HandLaserState::default(),
+            gizmo: alchemy_client_core::gizmo::GizmoRuntime::default(),
+            headers: Vec::new(),
+            prims: Vec::new(),
+            hit_t: None,
+            last_tick: None,
+            fresh_pack: false,
+            primary_was_down: false,
+            last_scrub_put: None,
+        }
+    }
+
+    #[inline]
+    pub fn is_visible(&self) -> bool {
+        self.state.visible
+    }
+
+    #[inline]
+    pub fn is_editing_name(&self) -> bool {
+        self.state.is_editing_name()
+    }
+
+    #[inline]
+    pub fn is_editing_hierarchy_filter(&self) -> bool {
+        self.state.is_editing_hierarchy_filter()
+    }
+
+    /// True when Name or Hierarchy filter is capturing keyboard input.
+    #[inline]
+    pub fn is_editing_text(&self) -> bool {
+        self.state.is_editing_text()
+    }
+
+    #[inline]
+    pub fn hit_t(&self) -> Option<f32> {
+        self.hit_t
+    }
+
+    #[inline]
+    pub fn smoothed_dir(&self) -> Vec3 {
+        Vec3::from_array(self.laser.smoothed_dir).normalize_or_zero()
+    }
+
+    /// Cursor affordance for laser rendering based on active scrub / hovered binding / SoftLease.
+    pub fn cursor_kind(&self) -> LaserCursorKind {
+        let peer_locked = self.state.soft_lease.is_some_and(|sl| !sl.is_mine);
+        if self.state.scrub.is_some()
+            || self.state.scalar_scrub.is_some()
+            || decode_inspector_pos_binding(self.state.hovered_binding).is_some()
+            || is_inspector_scalar_binding(self.state.hovered_binding)
+        {
+            if peer_locked {
+                LaserCursorKind::PeerLocked
+            } else {
+                LaserCursorKind::Slider
+            }
+        } else if self.state.hovered_binding != 0 {
+            if peer_locked && decode_hierarchy_binding(self.state.hovered_binding).is_none() {
+                LaserCursorKind::PeerLocked
+            } else {
+                LaserCursorKind::Interaction
+            }
+        } else {
+            LaserCursorKind::Default
+        }
+    }
+
+    /// Toggle visibility. Opening places the panel `distance_m` in front of `(eye, look)`
+    /// and performs an immediate pack + pick against `pick_ray` so grab gates see real panel hits on frame 0.
+    pub fn toggle(
+        &mut self,
+        eye: Vec3,
+        look: Vec3,
+        pick_ray: Option<Ray>,
+        distance_m: f32,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+    ) -> bool {
+        if self.state.visible {
+            self.close(shared);
+        } else {
+            self.open_in_front(eye, look, pick_ray, distance_m, shared, frame);
+        }
+        self.state.visible
+    }
+
+    /// Open the Spatial Lens `distance_m` in front of `(eye, look)` and pick with `pick_ray`.
+    pub fn open_in_front(
+        &mut self,
+        eye: Vec3,
+        look: Vec3,
+        pick_ray: Option<Ray>,
+        distance_m: f32,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+    ) {
+        self.state.visible = true;
+        place_in_front_of_ray(&mut self.state, eye, look, distance_m);
+        let init_dir = pick_ray.map(|r| r.dir).unwrap_or(look).normalize_or_zero();
+        let snap_dir = if init_dir.length_squared() > 1e-6 {
+            init_dir
+        } else {
+            Vec3::NEG_Z
+        };
+        self.laser
+            .snap_direction([snap_dir.x, snap_dir.y, snap_dir.z]);
+        if let Some(eid) = scrub_selected_entity(&mut self.state, frame) {
+            shared.pending_local.clear(eid);
+        }
+        // SoftLease chrome before first pack (avoid 1–2 frame lag · x00f3).
+        // `place_in_front_of_ray` already resets lod_level=0 — no refresh_lod needed.
+        self.refresh_soft_lease_chrome(shared);
+        let pending = shared
+            .pending_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = pack_personal_lens_with_frame(
+            &mut self.state,
+            frame,
+            &pending,
+            &shared.epoch,
+            &mut self.headers,
+            &mut self.prims,
+        );
+        // Grab gate from real pick against the active pointer ray (eye on Desktop, hand on XR).
+        self.hit_t = pick_ray
+            .and_then(|ray| pick_panel(ray, &self.headers, &self.prims))
+            .map(|h| h.t);
+        self.fresh_pack = true;
+        self.last_tick = Some(Instant::now());
+        self.primary_was_down = false;
+        self.last_scrub_put = None;
+    }
+
+    /// Repack the visible Spatial Lens using the Tier-2 CJK dynamic atlas so non-ASCII
+    /// entity names and live IME edits render with real glyphs (S24).
+    pub fn repack_with_tier2(
+        &mut self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        tier2_boards: &mut alchemy_ui_text::Tier2Atlas,
+    ) {
+        if !self.state.visible {
+            return;
+        }
+        let pending = shared
+            .pending_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2(
+            &mut self.state,
+            frame,
+            &pending,
+            &shared.epoch,
+            &mut self.headers,
+            &mut self.prims,
+            Some((tier2_boards, crate::spatial_lens::Tier2GpuSlot::Boards)),
+        );
+    }
+
+    /// Suspend active pointer interaction while keeping the Lens open (e.g. when Dash or Context
+    /// Radial temporarily takes focus in XR), clearing in-flight scrubs and local preview poses.
+    pub fn suspend_interaction(&mut self, shared: &SharedState) {
+        if let Some(prev) = self.state.scrub.take() {
+            shared.pending_local.clear(prev.entity_id);
+        }
+        self.state.scalar_scrub = None;
+        if matches!(self.state.draft, Some(InspectorDraft::Scalar { .. })) {
+            self.state.draft = None;
+        }
+        self.state.hovered_binding = 0;
+        self.state.last_hover_uv = None;
+        self.hit_t = None;
+        self.last_tick = None;
+        self.primary_was_down = false;
+        self.last_scrub_put = None;
+    }
+
+    /// Close the Spatial Lens and release transient interaction state.
+    pub fn close(&mut self, shared: &SharedState) {
+        self.state.visible = false;
+        if let Some(prev) = self.state.scrub.take() {
+            shared.pending_local.clear(prev.entity_id);
+        }
+        self.state.soft_lease = None;
+        self.state.reset_transient_ui();
+        self.primary_was_down = false;
+        self.last_scrub_put = None;
+        self.headers.clear();
+        self.prims.clear();
+        self.state.hovered_binding = 0;
+        self.hit_t = None;
+        self.last_tick = None;
+        self.fresh_pack = false;
+    }
+
+    /// Scroll whichever pane (Hierarchy / Inspector) is currently hovered.
+    pub fn scroll_at_hover(&mut self, steps: isize) {
+        self.state.scroll_at_hover(steps);
+        self.fresh_pack = false;
+    }
+
+    /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
+    pub fn on_text_input(&mut self, text: &str) {
+        if self.state.is_editing_hierarchy_filter() {
+            self.state.on_hierarchy_filter_text_input(text);
+        } else {
+            self.state.on_name_text_input(text);
+        }
+        self.fresh_pack = false;
+    }
+
+    /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
+    pub fn on_backspace(&mut self) {
+        if self.state.is_editing_hierarchy_filter() {
+            self.state.on_hierarchy_filter_backspace();
+        } else {
+            self.state.on_name_backspace();
+        }
+        self.fresh_pack = false;
+    }
+
+    /// Finish inline Name editing (Desktop Enter or XR Virtual Keyboard Enter/Hide) and return
+    /// any pending `SetNodeField(NODE_NAME)` action (S13).
+    pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
+        let act = self.state.finish_name_edit();
+        self.fresh_pack = false;
+        act
+    }
+
+    /// Cancel inline Name editing (Esc) without emitting a network edit.
+    pub fn cancel_name_edit(&mut self) {
+        self.state.cancel_name_edit();
+        self.fresh_pack = false;
+    }
+
+    /// Keep Hierarchy filter text and release keyboard focus (Enter / focus loss · P2-2).
+    pub fn finish_hierarchy_filter_edit(&mut self) {
+        self.state.finish_hierarchy_filter_edit();
+        self.fresh_pack = false;
+    }
+
+    /// Clear Hierarchy filter and release keyboard focus (Esc · P2-2).
+    pub fn cancel_hierarchy_filter_edit(&mut self) {
+        self.state.cancel_hierarchy_filter_edit();
+        self.fresh_pack = false;
+    }
+
+    /// Select the hierarchy row under the current sticky hovered binding (e.g. `F` key on Desktop).
+    pub fn select_hovered_binding(
+        &mut self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+    ) -> Option<u32> {
+        if let Some(eid) = scrub_selected_entity(&mut self.state, frame) {
+            shared.pending_local.clear(eid);
+        }
+        let binding = self.state.hovered_binding;
+        let vis_idx = decode_hierarchy_binding(binding)?;
+        let target = self
+            .state
+            .ensure_hierarchy_cache(frame)
+            .get(vis_idx as usize)
+            .map(|r| r.entity_id)?;
+        if let Some(prev) = self.state.scrub.take() {
+            shared.pending_local.clear(prev.entity_id);
+        }
+        self.state.select_entity(target, &shared.epoch);
+        Some(target)
+    }
+
+    /// Refresh SoftLease chrome (`LK` badge + holder) for the selected entity (x00f3 / S10).
+    pub fn refresh_soft_lease_chrome(&mut self, shared: &SharedState) {
+        let Some(entity_id) = self.state.selected_entity_id else {
+            self.state.soft_lease = None;
+            return;
+        };
+        let now = Instant::now();
+        let holder = shared
+            .soft_lease_hints
+            .lock()
+            .ok()
+            .and_then(|mut t| t.holder_of(entity_id, now));
+        let Some(holder_actor_id) = holder else {
+            self.state.soft_lease = None;
+            return;
+        };
+        let local_actor = shared.local_actor_id();
+        let is_mine = local_actor != 0 && local_actor == holder_actor_id;
+        self.state.soft_lease = Some(SoftLeaseChrome {
+            holder_actor_id,
+            is_mine,
+        });
+    }
+
+    /// Append this controller's packed panels into a shared GPU upload buffer, rebasing
+    /// `prim_start_index` and `GpuUiPrim::panel_and_kind` panel indices cleanly.
+    pub fn append_panels_to(
+        &self,
+        dst_headers: &mut Vec<GpuPanelHeader>,
+        dst_prims: &mut Vec<GpuUiPrim>,
+    ) {
+        append_rebased_panels(&self.headers, &self.prims, dst_headers, dst_prims);
+    }
+}

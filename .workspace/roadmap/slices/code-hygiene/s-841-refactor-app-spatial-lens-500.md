@@ -1,7 +1,7 @@
 ---
 id: s-841
 slug: refactor-app-spatial-lens-500
-status: planned
+status: done
 area: [client]
 depends_on: [s-832]
 ---
