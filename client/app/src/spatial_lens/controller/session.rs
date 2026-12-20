@@ -261,7 +261,11 @@ impl SpatialLensController {
         self.state.scalar_scrub = None;
         if matches!(
             self.state.draft,
-            Some(InspectorDraft::Scalar { .. } | InspectorDraft::F32x4Element { .. })
+            Some(
+                InspectorDraft::Scalar { .. }
+                    | InspectorDraft::F32x3Element { .. }
+                    | InspectorDraft::F32x4Element { .. }
+            )
         ) {
             self.state.draft = None;
         }

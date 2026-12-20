@@ -2162,6 +2162,8 @@ fn s772_sphere_components_work_in_attach_browser_role_picker_and_inspector_witho
     //    on entity 20 with no UI changes.
     state.attach_menu_open = false;
     state.attach_browser_path.clear();
+    // Collapse BoxMesh (201) so its newly rendered F32x3 fields do not push SphereCollider past the visible clip.
+    state.collapsed_components.insert(201);
     let mut insp_layout = AdaptedLayout::default();
     let _ = build_lens_view(&mut insp_layout, &mut state, &frame, &pending, &epoch);
     let labels: Vec<&str> = insp_layout
@@ -2969,4 +2971,203 @@ fn s866_inspector_bool_component_field_toggles_layout_element_and_mask() {
             })
         )
     );
+}
+
+#[test]
+fn s884_inspector_canvas_collider_ref_picker_and_driven_box_collider_lock() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 30,
+        parent: None,
+    });
+    // Attach order: comp_slot 0 = Canvas (401), comp_slot 1 = BoxCollider (402).
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(2, 1),
+        component_id: 401,
+        owner: 30,
+        kind: ComponentKind::Canvas,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(3, 1),
+        component_id: 402,
+        owner: 30,
+        kind: ComponentKind::BoxCollider,
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(4, 1),
+        component_id: 401,
+        prop_key: edit_field_id::UI_CANVAS_WIDTH_M,
+        value: PropValue::F32(2.0),
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(5, 1),
+        component_id: 401,
+        prop_key: edit_field_id::UI_CANVAS_HEIGHT_M,
+        value: PropValue::F32(1.0),
+    });
+
+    let canvas_spec = ComponentSpec::lookup(ComponentKind::Canvas);
+    let Some(collider_fi) = canvas_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::UI_CANVAS_COLLIDER)
+    else {
+        panic!("missing Canvas.Collider field");
+    };
+    let box_spec = ComponentSpec::lookup(ComponentKind::BoxCollider);
+    let Some(size_fi) = box_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::BOX_COLLIDER_SIZE)
+    else {
+        panic!("missing BoxCollider.Size field");
+    };
+    let Some(offset_fi) = box_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::BOX_COLLIDER_OFFSET)
+    else {
+        panic!("missing BoxCollider.Offset field");
+    };
+
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(30),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    // 1) Ref Picker: click Canvas.Collider Bind -> click BoxCollider [Pick] -> emits SetComponentField(402).
+    let frame_undriven = FrameViewPair::new(None, Arc::new(store.clone()));
+    let bind_btn = comp_field_binding(0, collider_fi as u16, COMP_FIELD_SUB_PRIMARY);
+    assert_eq!(
+        state.handle_click_with_frame(bind_btn, &frame_undriven, &pending, &epoch),
+        (true, None)
+    );
+    assert!(state.is_ref_bind_pending());
+
+    let pick_box = comp_pick_ref_binding(1);
+    assert_eq!(
+        state.handle_click_with_frame(pick_box, &frame_undriven, &pending, &epoch),
+        (
+            true,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 30,
+                component_id: 401,
+                field_id: edit_field_id::UI_CANVAS_COLLIDER,
+                value: PropValue::ComponentRef(402),
+            })
+        )
+    );
+    assert!(!state.is_ref_bind_pending());
+
+    // Clear button emits ComponentRef(0).
+    let clr_btn = comp_field_binding(0, collider_fi as u16, COMP_FIELD_SUB_CLEAR);
+    assert_eq!(
+        state.handle_click_with_frame(clr_btn, &frame_undriven, &pending, &epoch),
+        (
+            true,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 30,
+                component_id: 401,
+                field_id: edit_field_id::UI_CANVAS_COLLIDER,
+                value: PropValue::ComponentRef(0),
+            })
+        )
+    );
+
+    // Undriven BoxCollider.Size X is editable via scalar scrub.
+    let size_x_b = comp_field_binding(1, size_fi as u16, 0);
+    let offset_x_b = comp_field_binding(1, offset_fi as u16, 0);
+    assert_eq!(
+        state.scalar_value_for_binding(size_x_b, &frame_undriven, &pending, &epoch),
+        Some(0.5)
+    );
+    assert!(state.apply_scalar_drag_for_binding(
+        size_x_b,
+        &frame_undriven,
+        &pending,
+        0.5,
+        0.0,
+        25.0
+    ));
+    assert_eq!(
+        state.finish_scalar_drag(&epoch),
+        Some(InspectorAction::SetComponentField {
+            entity_id: 30,
+            component_id: 402,
+            field_id: edit_field_id::BOX_COLLIDER_SIZE,
+            value: PropValue::F32x3([0.75, 0.5, 0.5]),
+        })
+    );
+
+    // 2) Driven state: bind Canvas(401).Collider -> BoxCollider(402).
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(6, 1),
+        component_id: 401,
+        prop_key: edit_field_id::UI_CANVAS_COLLIDER,
+        value: PropValue::ComponentRef(402),
+    });
+    let frame_driven = FrameViewPair::new(None, Arc::new(store));
+
+    // Pack Inspector with Canvas collapsed so BoxCollider rows are inside visible clip.
+    state.collapsed_components.insert(401);
+    let mut driven_layout = crate::system_ui::paint::AdaptedLayout::default();
+    let _ = build_lens_view(
+        &mut driven_layout,
+        &mut state,
+        &frame_driven,
+        &pending,
+        &epoch,
+    );
+    let driven_labels: Vec<&str> = driven_layout
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .collect();
+    assert!(
+        driven_labels.iter().filter(|&&t| t == "Driven").count() >= 2,
+        "driven BoxCollider must render Driven badges for Size and Offset; got {driven_labels:?}"
+    );
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame_driven,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+
+    // None of BoxCollider's Size/Offset sub-slots may be emitted with interactive bindings.
+    for fi in [size_fi, offset_fi] {
+        for sub in 0u8..3u8 {
+            let b = comp_field_binding(1, fi as u16, sub);
+            assert!(
+                !prims.iter().any(|p| p.binding_id == b),
+                "driven BoxCollider field (fi={fi}, sub={sub}) must be locked (binding_id=0)"
+            );
+        }
+    }
+
+    // Even if handlers are invoked directly with BoxCollider Size/Offset bindings, no action is emitted.
+    for b in [size_x_b, offset_x_b] {
+        assert_eq!(
+            state.handle_click_with_frame(b, &frame_driven, &pending, &epoch),
+            (false, None)
+        );
+        assert_eq!(
+            state.scalar_value_for_binding(b, &frame_driven, &pending, &epoch),
+            None
+        );
+        assert!(!state.apply_scalar_drag_for_binding(b, &frame_driven, &pending, 0.5, 0.0, 20.0));
+        assert_eq!(state.finish_scalar_drag(&epoch), None);
+    }
 }

@@ -329,6 +329,13 @@ fn apply_set_component_field(
             None,
         ));
     };
+    // s-884: Reject direct edits to Canvas-driven BoxCollider Size/Offset fields fail-closed.
+    if alchemy_shared_sim::is_box_collider_field_driven(led.store(), f.component_id, f.field_id) {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
+            None,
+        ));
+    }
     let (_, prop) = match validate_and_decode_set_field(
         spec,
         led.component_property_of(f.component_id, f.field_id),

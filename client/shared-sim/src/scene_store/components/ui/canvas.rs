@@ -13,9 +13,10 @@ use alchemy_protocol::edit_field_id;
 use crate::scene_store::components::catalog::ComponentKind;
 use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
-    decode_bool_prop, decode_f32_prop, decode_f32x4_prop, encode_bool_prop, encode_f32_prop,
-    encode_f32x4_prop, validate_any_bool, validate_color_rgba, ComponentCategory, ComponentSpec,
-    FieldSpec, FieldValueKind,
+    decode_bool_prop, decode_component_ref_prop, decode_f32_prop, decode_f32x4_prop,
+    encode_bool_prop, encode_component_ref_prop, encode_f32_prop, encode_f32x4_prop,
+    validate_any_bool, validate_color_rgba, validate_component_ref, ComponentCategory,
+    ComponentSpec, FieldSpec, FieldValueKind,
 };
 use crate::scene_store::PropValue;
 
@@ -105,6 +106,17 @@ pub static UI_CANVAS_FIELD_SPECS: &[FieldSpec] = &[
         validate: validate_any_bool,
         wire_encode: encode_bool_prop,
         wire_decode: decode_bool_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::UI_CANVAS_COLLIDER,
+        label: "Collider",
+        kind: FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Collider),
+        },
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
     },
 ];
 

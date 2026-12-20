@@ -1731,3 +1731,304 @@ fn s883_box_collider_offset_projects_to_view_bounds_patch_and_fails_closed() {
         assert!(!entity_component_grabbable(&store, 10));
     }
 }
+
+#[test]
+fn s884_canvas_drives_box_collider_size_and_offset_and_tracks_dimension_changes() {
+    use super::super::registry::UI_CANVAS_DEFAULT_HEIGHT_M;
+    use super::super::registry::UI_CANVAS_DEFAULT_WIDTH_M;
+
+    let mut store = SceneStore::new();
+    spawn(&mut store, 10, 1);
+    attach(&mut store, 2, 1, 10, ComponentKind::ObjectRoot);
+    attach(&mut store, 3, 2, 10, ComponentKind::Grabbable);
+    attach(&mut store, 4, 3, 10, ComponentKind::BoxCollider);
+    attach(&mut store, 5, 4, 10, ComponentKind::Canvas);
+
+    // Author custom BoxCollider Size & Offset in CRDT before driving.
+    let authored_size = [0.2_f32, 0.25, 0.3];
+    let authored_offset = [0.4_f32, -0.2, 0.15];
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(10),
+            component_id: 3,
+            prop_key: edit_field_id::BOX_COLLIDER_SIZE,
+            value: PropValue::F32x3(authored_size),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(11),
+            component_id: 3,
+            prop_key: edit_field_id::BOX_COLLIDER_OFFSET,
+            value: PropValue::F32x3(authored_offset),
+        })
+        .is_success());
+    let _ = store.drain_patches();
+
+    // Unset Canvas.Collider (default 0) -> not driven; BoxCollider uses authored CRDT values.
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 3), None);
+    assert!(!is_box_collider_field_driven(
+        &store,
+        3,
+        edit_field_id::BOX_COLLIDER_SIZE
+    ));
+    assert!(!is_box_collider_field_driven(
+        &store,
+        3,
+        edit_field_id::BOX_COLLIDER_OFFSET
+    ));
+    assert_eq!(
+        collider_asset_view(&store, 3),
+        Some(ColliderAssetView::Box {
+            half_extents: authored_size,
+            offset: authored_offset,
+        })
+    );
+
+    // Bind Canvas(4).Collider -> BoxCollider(3).
+    let rev_before = store.component_projection_rev();
+    set_component_ref(&mut store, 12, 4, edit_field_id::UI_CANVAS_COLLIDER, 3);
+    assert!(
+        store.component_projection_rev() > rev_before,
+        "setting UI_CANVAS_COLLIDER must advance component_projection_rev"
+    );
+
+    let default_driven_he = [
+        UI_CANVAS_DEFAULT_WIDTH_M * 0.5,
+        UI_CANVAS_DEFAULT_HEIGHT_M * 0.5,
+        UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
+    ];
+    assert_eq!(
+        resolve_canvas_driven_box_collider(&store, 3),
+        Some(DrivenBoxCollider {
+            driver_canvas_id: 4,
+            half_extents: default_driven_he,
+            offset: [0.0, 0.0, 0.0],
+        })
+    );
+    assert!(is_box_collider_field_driven(
+        &store,
+        3,
+        edit_field_id::BOX_COLLIDER_SIZE
+    ));
+    assert!(is_box_collider_field_driven(
+        &store,
+        3,
+        edit_field_id::BOX_COLLIDER_OFFSET
+    ));
+    assert_eq!(
+        collider_asset_view(&store, 3),
+        Some(ColliderAssetView::Box {
+            half_extents: default_driven_he,
+            offset: [0.0, 0.0, 0.0],
+        })
+    );
+    assert_eq!(
+        entity_grab_hit_collider_view(&store, 10),
+        Some(ColliderAssetView::Box {
+            half_extents: default_driven_he,
+            offset: [0.0, 0.0, 0.0],
+        })
+    );
+    let bind_patches = store.drain_patches();
+    assert!(
+        bind_patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds {
+                slot: 10,
+                half_extents,
+                offset,
+                ..
+            } if *half_extents == default_driven_he && *offset == [0.0, 0.0, 0.0]
+        )),
+        "binding Canvas.Collider must emit SetProceduralBounds with driven bounds"
+    );
+
+    // Resize Canvas width_m / height_m -> effective Size updates immediately, CRDT stays untouched.
+    let rev_before_resize = store.component_projection_rev();
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(20),
+            component_id: 4,
+            prop_key: edit_field_id::UI_CANVAS_WIDTH_M,
+            value: PropValue::F32(2.4),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(21),
+            component_id: 4,
+            prop_key: edit_field_id::UI_CANVAS_HEIGHT_M,
+            value: PropValue::F32(1.2),
+        })
+        .is_success());
+    assert!(store.component_projection_rev() > rev_before_resize);
+    let resized_he = [1.2, 0.6, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z];
+    assert_eq!(
+        collider_asset_view(&store, 3),
+        Some(ColliderAssetView::Box {
+            half_extents: resized_he,
+            offset: [0.0, 0.0, 0.0],
+        })
+    );
+    assert_eq!(
+        store.component_property(3, edit_field_id::BOX_COLLIDER_SIZE),
+        Some(&PropValue::F32x3(authored_size)),
+        "projection drive must never overwrite BoxCollider CRDT Size"
+    );
+    assert_eq!(
+        store.component_property(3, edit_field_id::BOX_COLLIDER_OFFSET),
+        Some(&PropValue::F32x3(authored_offset)),
+        "projection drive must never overwrite BoxCollider CRDT Offset"
+    );
+    let resize_patches = store.drain_patches();
+    assert!(resize_patches.iter().any(|p| matches!(
+        p,
+        SimPatch::SetProceduralBounds {
+            slot: 10,
+            half_extents,
+            offset,
+            ..
+        } if *half_extents == resized_he && *offset == [0.0, 0.0, 0.0]
+    )));
+
+    // Disable Canvas -> drive releases and BoxCollider cleanly restores authored Size & Offset.
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(30),
+            component_id: 4,
+            enabled: false,
+        })
+        .is_success());
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 3), None);
+    assert_eq!(
+        collider_asset_view(&store, 3),
+        Some(ColliderAssetView::Box {
+            half_extents: authored_size,
+            offset: authored_offset,
+        })
+    );
+
+    // Re-enable Canvas, then clear Canvas.Collider = 0 -> releases cleanly again.
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(31),
+            component_id: 4,
+            enabled: true,
+        })
+        .is_success());
+    assert!(resolve_canvas_driven_box_collider(&store, 3).is_some());
+    set_component_ref(&mut store, 32, 4, edit_field_id::UI_CANVAS_COLLIDER, 0);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 3), None);
+    assert_eq!(
+        collider_asset_view(&store, 3),
+        Some(ColliderAssetView::Box {
+            half_extents: authored_size,
+            offset: authored_offset,
+        })
+    );
+}
+
+#[test]
+fn s884_canvas_drive_fails_closed_on_invalid_targets_and_cross_object_root() {
+    let mut store = SceneStore::new();
+
+    // ObjectRoot A (100) with child Canvas (101) and child BoxCollider (102) + SphereCollider (103).
+    spawn(&mut store, 100, 1);
+    spawn_under(&mut store, 101, 100, 2);
+    spawn_under(&mut store, 102, 100, 3);
+    spawn_under(&mut store, 103, 100, 4);
+    attach(&mut store, 5, 1, 100, ComponentKind::ObjectRoot);
+    attach(&mut store, 6, 10, 101, ComponentKind::Canvas);
+    attach(&mut store, 7, 11, 102, ComponentKind::BoxCollider);
+    attach(&mut store, 8, 12, 103, ComponentKind::SphereCollider);
+
+    // ObjectRoot B (200) with child BoxCollider (201) — different ObjectRoot scope.
+    spawn(&mut store, 200, 9);
+    spawn_under(&mut store, 201, 200, 10);
+    attach(&mut store, 11, 20, 200, ComponentKind::ObjectRoot);
+    attach(&mut store, 12, 21, 201, ComponentKind::BoxCollider);
+
+    // Standalone entities without ObjectRoot: Canvas on 300, BoxCollider on 301.
+    spawn(&mut store, 300, 13);
+    spawn(&mut store, 301, 14);
+    attach(&mut store, 15, 30, 300, ComponentKind::Canvas);
+    attach(&mut store, 16, 31, 301, ComponentKind::BoxCollider);
+
+    // 1) Same ObjectRoot scope across sibling child slots -> driven OK.
+    set_component_ref(&mut store, 20, 10, edit_field_id::UI_CANVAS_COLLIDER, 11);
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), Some(11));
+    assert!(resolve_canvas_driven_box_collider(&store, 11).is_some());
+
+    // 2) Non-BoxCollider target (SphereCollider 12) -> fail-closed (not driven).
+    set_component_ref(&mut store, 21, 10, edit_field_id::UI_CANVAS_COLLIDER, 12);
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), None);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 12), None);
+    assert!(!is_box_collider_field_driven(
+        &store,
+        12,
+        edit_field_id::BOX_COLLIDER_SIZE
+    ));
+
+    // 3) Missing component ID (99999) -> fail-closed.
+    set_component_ref(&mut store, 22, 10, edit_field_id::UI_CANVAS_COLLIDER, 99999);
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), None);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 99999), None);
+
+    // 4) Cross-ObjectRoot target (Canvas 10 under Root 100 -> BoxCollider 21 under Root 200) -> fail-closed.
+    set_component_ref(&mut store, 23, 10, edit_field_id::UI_CANVAS_COLLIDER, 21);
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), None);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 21), None);
+
+    // 5) Separate entities with no enclosing ObjectRoot -> fail-closed.
+    set_component_ref(&mut store, 24, 30, edit_field_id::UI_CANVAS_COLLIDER, 31);
+    assert_eq!(canvas_driven_target_collider_id(&store, 30), None);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 31), None);
+
+    // 6) Disabled BoxCollider -> fail-closed.
+    set_component_ref(&mut store, 25, 10, edit_field_id::UI_CANVAS_COLLIDER, 11);
+    assert!(resolve_canvas_driven_box_collider(&store, 11).is_some());
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(26),
+            component_id: 11,
+            enabled: false,
+        })
+        .is_success());
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), None);
+    assert_eq!(resolve_canvas_driven_box_collider(&store, 11), None);
+
+    // 7) Multiple valid Canvas components targeting the same BoxCollider -> smallest ComponentId wins deterministically.
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(27),
+            component_id: 11,
+            enabled: true,
+        })
+        .is_success());
+    attach(&mut store, 28, 15, 101, ComponentKind::Canvas);
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(29),
+            component_id: 10,
+            prop_key: edit_field_id::UI_CANVAS_WIDTH_M,
+            value: PropValue::F32(1.6),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(30),
+            component_id: 15,
+            prop_key: edit_field_id::UI_CANVAS_WIDTH_M,
+            value: PropValue::F32(3.0),
+        })
+        .is_success());
+    set_component_ref(&mut store, 31, 15, edit_field_id::UI_CANVAS_COLLIDER, 11);
+    assert_eq!(
+        resolve_canvas_driven_box_collider(&store, 11)
+            .map(|d| (d.driver_canvas_id, d.half_extents[0])),
+        Some((10, 0.8))
+    );
+    assert_eq!(canvas_driven_target_collider_id(&store, 10), Some(11));
+    assert_eq!(canvas_driven_target_collider_id(&store, 15), None);
+}
