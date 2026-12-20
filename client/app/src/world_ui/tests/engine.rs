@@ -54,8 +54,8 @@ fn hover_only_updates_visual_without_rerunning_layout_and_isolates_canvases() {
         UixPoseSource::Fixed(Mat4::IDENTITY),
         None,
         WorldUiHoverState {
-            hovered_button: Some(101),
-            pressed_button: None,
+            hovered_widget: Some(101),
+            pressed_widget: None,
         },
         false,
         None,
@@ -77,8 +77,8 @@ fn hover_only_updates_visual_without_rerunning_layout_and_isolates_canvases() {
         UixPoseSource::Fixed(Mat4::IDENTITY),
         None,
         WorldUiHoverState {
-            hovered_button: Some(101),
-            pressed_button: None,
+            hovered_widget: Some(101),
+            pressed_widget: None,
         },
         false,
         None,
@@ -232,14 +232,14 @@ fn ray_hits_world_ui_button_and_respects_interactable_flag() {
         origin: Vec3::new(0.0, 0.0, 2.0),
         dir: Vec3::new(0.0, 0.0, -1.0),
     };
-    let hit = match pick_world_ui_button(ray, engine.canvases()) {
+    let hit = match pick_world_ui_widget(ray, engine.canvases()) {
         Some(h) => h,
         None => panic!("center ray should hit button"),
     };
     assert_eq!(hit.canvas_entity_id, 10);
-    assert_eq!(hit.button_entity_id, 11);
-    assert_eq!(hit.button_component_id, 101);
-    assert_eq!(hit.current_pulse, 7);
+    assert_eq!(hit.entity_id, 11);
+    assert_eq!(hit.component_id, 101);
+    assert_eq!(hit.kind, WorldUiWidgetKind::Button { current_pulse: 7 });
 
     set_prop(
         &mut store,
@@ -256,7 +256,7 @@ fn ray_hits_world_ui_button_and_respects_interactable_flag() {
         false,
         None,
     );
-    assert!(pick_world_ui_button(ray, engine.canvases()).is_none());
+    assert!(pick_world_ui_widget(ray, engine.canvases()).is_none());
 }
 
 #[test]

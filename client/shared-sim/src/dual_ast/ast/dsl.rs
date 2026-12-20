@@ -84,6 +84,7 @@ pub fn parse_dsl_text(text: &str) -> Result<Vec<LogicGraphNode>, DslParseError> 
             value_b: 1.0,
             pulse: 0,
             source_button_pulse: None,
+            source_ui_value: None,
         };
         for tok in parts {
             let (k, v) = tok

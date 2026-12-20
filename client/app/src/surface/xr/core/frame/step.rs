@@ -255,6 +255,22 @@ impl XrFrameCore {
             shared,
         );
 
+        let ui_out = self.pack_ui_and_world_panels(
+            head_pos,
+            head_orient,
+            smooth_aim_pose,
+            laser_hand,
+            input.trigger,
+            select_bool,
+            dash_click_target,
+            world_hit_raw,
+            select_down_for_ui,
+            &spatial_laser_cfg,
+            dt,
+            floor_model,
+            shared,
+        );
+
         let laser_beams = self.build_laser_beams(
             aim_left_pose,
             aim_right_pose,
@@ -272,17 +288,7 @@ impl XrFrameCore {
             dash_cursor_kind,
             ctx_out.sticky_tip,
             lens_out.kb_tip_stage,
-            floor_model,
-            shared,
-        );
-
-        let ui_out = self.pack_ui_and_world_panels(
-            head_pos,
-            head_orient,
-            smooth_aim_pose,
-            dash_click_target,
-            world_hit_raw,
-            select_down_for_ui,
+            ui_out.xr_world_ui_tip_stage,
             floor_model,
             shared,
         );

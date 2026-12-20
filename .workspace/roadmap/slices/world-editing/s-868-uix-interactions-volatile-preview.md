@@ -1,7 +1,7 @@
 ---
 id: s-868
 slug: uix-interactions-volatile-preview
-status: planned
+status: done
 area: [protocol, shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-867]
@@ -28,13 +28,13 @@ depends_on: [s-867]
 
 ## 完了条件
 
-- [ ] `Checkbox` / `Slider` / `ScrollRect` / `InteractionBlock` のフィールド定義・バリデーション・`is_ui_field_id`・コンパイル時バンド検証が揃っている
-- [ ] `Slider` ドラッグ中はローカル視覚値のみ更新されネットワーク送信 0 回、リリース時のみ署名付き `EditSetField` が 1 回発行されるテスト
-- [ ] `ScrollRect` が `Mask` と組み合わせて 2D スクロールし、クリップ外要素のヒットが拒否されるテスト
-- [ ] `InteractionBlock` が背面要素へのレイ貫通を遮断するテスト
-- [ ] `Checkbox` / `Slider` の値変化が Dual-AST `Logic` へ伝播する単体テスト
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=23..=26` の帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` / `dual_ast` 購読対象）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` のヒット・揮発プレビュー）
-- [ ] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `Checkbox` / `Slider` / `ScrollRect` / `InteractionBlock` のフィールド定義・バリデーション・`is_ui_field_id`・コンパイル時バンド検証が揃っている
+- [x] `Slider` ドラッグ中はローカル視覚値のみ更新されネットワーク送信 0 回、リリース時のみ署名付き `EditSetField` が 1 回発行されるテスト
+- [x] `ScrollRect` が `Mask` と組み合わせて 2D スクロールし、クリップ外要素のヒットが拒否されるテスト
+- [x] `InteractionBlock` が背面要素へのレイ貫通を遮断するテスト
+- [x] `Checkbox` / `Slider` の値変化が Dual-AST `Logic` へ伝播する単体テスト
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`k=23..=26` の帯域）、[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)（`ComponentKind` / `dual_ast` 購読対象）、[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（`world_ui/` のヒット・揮発プレビュー）
+- [x] `cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

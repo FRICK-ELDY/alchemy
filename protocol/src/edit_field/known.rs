@@ -1,0 +1,177 @@
+//! Known `EditSetField.field_id` classification predicates (fail-closed wire gate).
+
+use crate::edit_field_id;
+
+/// True when `field_id` is a Material or Light sparse property (R1-4).
+#[inline]
+pub fn is_material_or_light_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::MATERIAL_SHADER
+            | edit_field_id::MATERIAL_METALLIC
+            | edit_field_id::MATERIAL_ROUGHNESS
+            | edit_field_id::MATERIAL_EMISSIVE_RGBA
+            | edit_field_id::LIGHT_KIND
+            | edit_field_id::LIGHT_COLOR_RGBA
+            | edit_field_id::LIGHT_RANGE
+            | edit_field_id::LIGHT_SPOT_ANGLES
+    )
+}
+
+/// True when `field_id` is a Dual-AST Logic sparse property (S15).
+#[inline]
+pub fn is_logic_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::LOGIC_KIND
+            | edit_field_id::LOGIC_SOURCE_ENTITY
+            | edit_field_id::LOGIC_SOURCE_COMPONENT
+            | edit_field_id::LOGIC_TARGET_ENTITY
+            | edit_field_id::LOGIC_TARGET_COMPONENT
+            | edit_field_id::LOGIC_TARGET_OP
+            | edit_field_id::LOGIC_COMPARE_OP
+            | edit_field_id::LOGIC_VALUE_A
+            | edit_field_id::LOGIC_VALUE_B
+            | edit_field_id::LOGIC_PULSE
+    )
+}
+
+/// True when `field_id` is a procedural-box / Resonite-like sparse property (s-714).
+#[inline]
+pub fn is_procedural_box_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::GRABBABLE_SCALABLE
+            | edit_field_id::BOX_MESH_SIZE
+            | edit_field_id::BOX_MESH_UV_SCALE
+            | edit_field_id::MESH_RENDERER_MESH
+            | edit_field_id::MESH_RENDERER_MATERIAL
+            | edit_field_id::BOX_COLLIDER_SIZE
+    )
+}
+
+/// True when `field_id` is a procedural-sphere component property (`SphereMesh` / `SphereCollider` · s-772).
+#[inline]
+pub fn is_procedural_sphere_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::SPHERE_MESH_RADIUS
+            | edit_field_id::SPHERE_MESH_SEGMENTS
+            | edit_field_id::SPHERE_COLLIDER_RADIUS
+    )
+}
+
+/// True when `field_id` is a UIX component property (`Canvas`..`Button` `1100..=1699`,
+/// `HorizontalLayout`/`LayoutElement`/`Mask` `2000..=2299`,
+/// `Checkbox`/`Slider`/`ScrollRect`/`InteractionBlock` `2300..=2699` · s-866 / s-868).
+#[inline]
+pub fn is_ui_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::UI_CANVAS_WIDTH_M
+            | edit_field_id::UI_CANVAS_HEIGHT_M
+            | edit_field_id::UI_CANVAS_RES_X
+            | edit_field_id::UI_CANVAS_RES_Y
+            | edit_field_id::UI_CANVAS_BG_COLOR
+            | edit_field_id::UI_CANVAS_INTERACTABLE
+            | edit_field_id::UI_RECT_ANCHORS
+            | edit_field_id::UI_RECT_OFFSETS
+            | edit_field_id::VERTICAL_LAYOUT_SPACING
+            | edit_field_id::VERTICAL_LAYOUT_PADDING
+            | edit_field_id::VERTICAL_LAYOUT_ALIGN
+            | edit_field_id::UI_IMAGE_COLOR
+            | edit_field_id::UI_IMAGE_BORDER_COLOR
+            | edit_field_id::UI_IMAGE_CORNER_RADIUS
+            | edit_field_id::UI_IMAGE_BORDER_WIDTH
+            | edit_field_id::UI_TEXT_CONTENT
+            | edit_field_id::UI_TEXT_COLOR
+            | edit_field_id::UI_TEXT_SIZE
+            | edit_field_id::UI_TEXT_ALIGN
+            | edit_field_id::UI_BUTTON_HOVER_COLOR
+            | edit_field_id::UI_BUTTON_PRESS_COLOR
+            | edit_field_id::UI_BUTTON_PULSE
+            | edit_field_id::HORIZONTAL_LAYOUT_SPACING
+            | edit_field_id::HORIZONTAL_LAYOUT_PADDING
+            | edit_field_id::HORIZONTAL_LAYOUT_ALIGN
+            | edit_field_id::LAYOUT_ELEMENT_MIN_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_MIN_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_PREFERRED_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_PREFERRED_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_WIDTH
+            | edit_field_id::LAYOUT_ELEMENT_FLEXIBLE_HEIGHT
+            | edit_field_id::LAYOUT_ELEMENT_IGNORE_LAYOUT
+            | edit_field_id::MASK_SHOW_MASK_GRAPHIC
+            | edit_field_id::CHECKBOX_CHECKED
+            | edit_field_id::CHECKBOX_CHECK_COLOR
+            | edit_field_id::CHECKBOX_HOVER_COLOR
+            | edit_field_id::SLIDER_VALUE
+            | edit_field_id::SLIDER_MIN
+            | edit_field_id::SLIDER_MAX
+            | edit_field_id::SLIDER_WHOLE_NUMBERS
+            | edit_field_id::SLIDER_DIRECTION
+            | edit_field_id::SLIDER_FILL_COLOR
+            | edit_field_id::SLIDER_HANDLE_COLOR
+            | edit_field_id::SCROLL_RECT_HORIZONTAL
+            | edit_field_id::SCROLL_RECT_VERTICAL
+            | edit_field_id::SCROLL_RECT_CONTENT_WIDTH
+            | edit_field_id::SCROLL_RECT_CONTENT_HEIGHT
+            | edit_field_id::SCROLL_RECT_SENSITIVITY
+            | edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS
+            | edit_field_id::INTERACTION_BLOCK_CURSOR_KIND
+    )
+}
+
+/// True when `field_id` is a `RigidBody` component property (band `1700..=1799` · s-787 / s-789).
+#[inline]
+pub fn is_rigid_body_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::RIGID_BODY_MOTION_TYPE
+            | edit_field_id::RIGID_BODY_MASS
+            | edit_field_id::RIGID_BODY_GRAVITY_SCALE
+            | edit_field_id::RIGID_BODY_LINEAR_DAMPING
+    )
+}
+
+/// True when `field_id` is a `QuadMesh` component property (band `1800..=1899` · s-812).
+#[inline]
+pub fn is_procedural_quad_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::QUAD_MESH_WIDTH | edit_field_id::QUAD_MESH_DEPTH
+    )
+}
+
+/// True when `field_id` is a `StaticMesh` component property (band `1900..=1999` · s-814).
+#[inline]
+pub fn is_static_mesh_field_id(field_id: u32) -> bool {
+    matches!(field_id, edit_field_id::STATIC_MESH_ASSET_URI)
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
+/// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
+/// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh).
+pub fn known_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::FLAGS
+            | edit_field_id::COLOR_RGBA
+            | edit_field_id::BLAKE3
+            | edit_field_id::POS_X
+            | edit_field_id::POS_Y
+            | edit_field_id::POS_Z
+            | edit_field_id::NODE_NAME
+            | edit_field_id::NODE_ACTIVE
+            | edit_field_id::ROT_QUAT
+            | edit_field_id::SCALE_X
+            | edit_field_id::SCALE_Y
+            | edit_field_id::SCALE_Z
+    ) || is_material_or_light_field_id(field_id)
+        || is_logic_field_id(field_id)
+        || is_procedural_box_field_id(field_id)
+        || is_procedural_sphere_field_id(field_id)
+        || is_ui_field_id(field_id)
+        || is_rigid_body_field_id(field_id)
+        || is_procedural_quad_field_id(field_id)
+        || is_static_mesh_field_id(field_id)
+}

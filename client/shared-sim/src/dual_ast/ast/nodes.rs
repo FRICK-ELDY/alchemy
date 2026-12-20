@@ -213,6 +213,9 @@ pub struct LogicGraphNode {
     /// referenced by `source_component`. Kept separate from `pulse` so disabling,
     /// detaching, or re-attaching the button never causes spurious Switch toggles.
     pub source_button_pulse: Option<u32>,
+    /// Optional scalar value observed from a live attached `Checkbox` (`Checked` -> `0.0`/`1.0`)
+    /// or `Slider` (`Value` clamped to `[min, max]`) referenced by `source_component` (s-868).
+    pub source_ui_value: Option<f32>,
 }
 
 /// Error returned when parsing canonical Dual-AST text DSL.

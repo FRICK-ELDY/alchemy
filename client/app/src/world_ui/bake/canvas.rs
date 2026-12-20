@@ -1,45 +1,88 @@
 //! Per-canvas cached state (`BakedCanvas`) and interactive hit / hover structures.
 //!
 //! Guarantees:
-//! - Retains laid-out SoA columns, emitted GPU primitives, button hit rects, dirty signatures,
+//! - Retains laid-out SoA columns, emitted GPU primitives, widget hit rects, dirty signatures,
 //!   and distance LOD hysteresis state per `Canvas` entity for zero-allocation reuse.
 
 use alchemy_shared_sim::{ComponentId, EntityId};
 
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
+use crate::spatial_lens::LaserCursorKind;
 
-use super::super::layout::{LaidOutNodes, UiRectPx};
+use super::super::layout::{LaidOutNodes, SliderDirection, UiRectPx};
 
 /// Hard ceiling on emitted [`GpuUiPrim`] items per `Canvas`.
 pub const MAX_PRIMS_PER_CANVAS: usize = 1024;
 
-/// Currently hovered / pressed UI button state (for button color feedback).
+/// Currently hovered / pressed UI widget state (for hover/press color feedback).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldUiHoverState {
-    pub hovered_button: Option<ComponentId>,
-    pub pressed_button: Option<ComponentId>,
+    pub hovered_widget: Option<ComponentId>,
+    pub pressed_widget: Option<ComponentId>,
 }
 
 impl WorldUiHoverState {
-    /// True if either `hovered_button` or `pressed_button` matches `cid`.
+    /// True if either `hovered_widget` or `pressed_widget` matches `cid`.
     #[inline]
     pub fn references(self, cid: ComponentId) -> bool {
-        self.hovered_button == Some(cid) || self.pressed_button == Some(cid)
+        self.hovered_widget == Some(cid) || self.pressed_widget == Some(cid)
     }
 }
 
-/// Interactive `Button` hit rectangle in canvas virtual pixels (top-left origin, Y-down).
+/// Interactive UIX widget kind stored in [`WidgetHitRect`] (s-868).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ButtonHitRect {
+pub enum WorldUiWidgetKind {
+    Button {
+        current_pulse: u32,
+    },
+    Checkbox {
+        checked: bool,
+    },
+    Slider {
+        value: f32,
+        min: f32,
+        max: f32,
+        whole_numbers: bool,
+        direction: SliderDirection,
+    },
+    ScrollRect {
+        horizontal: bool,
+        vertical: bool,
+        content_w: f32,
+        content_h: f32,
+        sensitivity: f32,
+    },
+    InteractionBlock {
+        cursor_kind: LaserCursorKind,
+    },
+}
+
+impl WorldUiWidgetKind {
+    /// Context-sensitive 3D laser tip cursor affordance for this widget (s-868).
+    #[inline]
+    pub const fn cursor_kind(self) -> LaserCursorKind {
+        match self {
+            Self::Button { .. } | Self::Checkbox { .. } => LaserCursorKind::Interaction,
+            Self::Slider { .. } | Self::ScrollRect { .. } => LaserCursorKind::Slider,
+            Self::InteractionBlock { cursor_kind } => cursor_kind,
+        }
+    }
+}
+
+/// Interactive widget hit rectangle in canvas virtual pixels (top-left origin, Y-down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetHitRect {
     pub entity_id: EntityId,
     pub component_id: ComponentId,
     pub rect: UiRectPx,
     pub clip: UiRectPx,
-    pub current_pulse: u32,
+    pub kind: WorldUiWidgetKind,
     /// Optional index into [`BakedCanvas::prims`] for O(1) hover/press color patching.
     pub prim_index: Option<usize>,
     /// Optional sibling `Image` component on the same entity (for restoring normal color).
     pub image_cid: Option<ComponentId>,
+    /// Nearest enclosing `ScrollRect` component ID (for wheel scroll routing).
+    pub scroll_parent: Option<ComponentId>,
 }
 
 /// Cached baked output and dirty/LOD state for one `Canvas` entity.
@@ -60,7 +103,7 @@ pub struct BakedCanvas {
     pub header: GpuPanelHeader,
     pub layout: LaidOutNodes,
     pub prims: Vec<GpuUiPrim>,
-    pub buttons: Vec<ButtonHitRect>,
+    pub widgets: Vec<WidgetHitRect>,
 }
 
 impl Default for BakedCanvas {
@@ -80,7 +123,7 @@ impl Default for BakedCanvas {
             header: GpuPanelHeader::default(),
             layout: LaidOutNodes::with_capacity(32),
             prims: Vec::with_capacity(64),
-            buttons: Vec::with_capacity(8),
+            widgets: Vec::with_capacity(16),
         }
     }
 }
@@ -102,18 +145,24 @@ impl BakedCanvas {
         self.header = GpuPanelHeader::default();
         self.layout.clear();
         self.prims.clear();
-        self.buttons.clear();
+        self.widgets.clear();
     }
 
-    /// True if any button in this canvas is referenced by either `prev` or `next` hover state.
+    /// True if any widget in this canvas is referenced by either `prev` or `next` hover state.
     #[inline]
     pub(crate) fn hover_affects_canvas(
         &self,
         prev: WorldUiHoverState,
         next: WorldUiHoverState,
     ) -> bool {
-        self.buttons
+        self.widgets
             .iter()
-            .any(|b| prev.references(b.component_id) || next.references(b.component_id))
+            .any(|w| prev.references(w.component_id) || next.references(w.component_id))
+    }
+
+    /// True if this canvas contains a `Slider` or `ScrollRect` matching `cid`.
+    #[inline]
+    pub(crate) fn contains_widget(&self, cid: ComponentId) -> bool {
+        self.widgets.iter().any(|w| w.component_id == cid)
     }
 }

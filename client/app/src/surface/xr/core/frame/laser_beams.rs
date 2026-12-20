@@ -43,6 +43,7 @@ impl XrFrameCore {
         dash_cursor_kind: LaserCursorKind,
         context_sticky_tip: Option<([f32; 2], bool)>,
         lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)>,
+        world_ui_tip_stage: Option<(Vec3, LaserCursorKind)>,
         floor_model: Mat4,
         shared: &SharedState,
     ) -> [Option<LaserBeamDraw>; LASER_BEAM_SLOTS] {
@@ -141,6 +142,8 @@ impl XrFrameCore {
                         stage_ray.origin + stage_ray.dir * len,
                         self.lens.cursor_kind(),
                     )
+                } else if let Some((ui_tip, ui_kind)) = world_ui_tip_stage {
+                    (ui_tip, ui_kind)
                 } else {
                     let len = laser_length_from_world_hit(hand_hit_raw.or(world_hit_raw));
                     let eid = hand_hit_id.or(world_hit_id);

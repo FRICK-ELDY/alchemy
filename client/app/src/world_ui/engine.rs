@@ -1,4 +1,5 @@
-//! Shared SoA zero-allocation `UixEngine` with per-canvas Layout/Visual dirty split and distance LOD.
+//! Shared SoA zero-allocation `UixEngine` with per-canvas Layout/Visual dirty split,
+//! local volatile preview integration (`Slider` / `ScrollRect`), and distance LOD.
 //!
 //! Guarantees:
 //! - Drives both room-synced `SceneStore` (`UixPoseSource::DisplayFrame`) and independent local
@@ -6,8 +7,7 @@
 //! - Reuses pre-allocated `LayoutScratch`, `canvas_candidates`, and `BakedCanvas` pools so steady-state
 //!   frames perform zero inter-frame heap allocations.
 //! - Separates per-canvas Layout Dirty (`layout_rebuild_count`) from Visual/Hover Dirty
-//!   (`visual_rebuild_count`); hover-only changes patch affected button primitives in place with
-//!   zero layout recomputation.
+//!   (`visual_rebuild_count`); hover-only and `Slider` drag preview updates leave layout untouched.
 //! - Applies `SpatialLensGpu` 3-tier distance LOD (`LOD0` / `LOD1` / `LOD2`) with per-canvas
 //!   hysteresis via `spatial_lens::lod::update_panel_lod`, omitting primitive uploads on `LOD2`.
 //! - Fail-closed on missing poses (`DisplayFrame(None)` or missing entity pose) and resource ceilings
@@ -23,9 +23,8 @@ use alchemy_shared_sim::scene_store::{
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 use alchemy_ui_text::Tier2Atlas;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
-use crate::spatial_lens::lod::update_panel_lod;
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::spatial_lens::Tier2GpuSlot;
 use crate::sync::epoch_view::DisplayFrame;
@@ -34,7 +33,13 @@ use super::bake::{
     apply_hover_patch, emit_canvas_prims, read_f32_range, read_rgba, BakedCanvas, WorldUiHoverState,
 };
 use super::dirty::compute_canvas_signatures;
-use super::layout::{compute_canvas_layout, is_node_active, LayoutScratch, MAX_WORLD_UI_CANVASES};
+use super::interaction::WorldUiVolatileState;
+use super::layout::{
+    compute_canvas_layout_with_scroll, is_node_active, LayoutScratch, MAX_WORLD_UI_CANVASES,
+};
+use super::pose::{
+    compute_scene_sig, read_canvas_bg_for_entity, take_or_reuse_canvas, update_canvas_pose_and_lod,
+};
 
 /// Pose resolver for `Canvas` entities during [`UixEngine::sync`].
 #[derive(Clone, Copy)]
@@ -50,12 +55,13 @@ pub enum UixPoseSource<'a> {
 
 /// Room-level scene signature for fast clean-frame short-circuiting.
 /// Includes `max_lamport` and first canvas owner to prevent cross-store collisions.
-type SceneSig = (u64, usize, u64, EntityId);
+pub(super) type SceneSig = (u64, usize, u64, EntityId);
 
 /// Shared zero-allocation UIX engine for both room-synced and local `SceneStore` instances.
 pub struct UixEngine {
     last_scene_sig: Option<SceneSig>,
     last_hover: WorldUiHoverState,
+    last_volatile_rev: (u64, u64),
     has_tier2_glyphs: bool,
     canvases: Vec<BakedCanvas>,
     prev_canvases: Vec<BakedCanvas>,
@@ -78,6 +84,7 @@ impl UixEngine {
         Self {
             last_scene_sig: None,
             last_hover: WorldUiHoverState::default(),
+            last_volatile_rev: (0, 0),
             has_tier2_glyphs: false,
             canvases: Vec::with_capacity(MAX_WORLD_UI_CANVASES),
             prev_canvases: Vec::with_capacity(MAX_WORLD_UI_CANVASES),
@@ -109,17 +116,16 @@ impl UixEngine {
         &self.canvases
     }
 
-    /// True when `scene` has mutated since the last sync, so callers that have not yet begun
-    /// the Boards `Tier2Atlas` frame should call `begin_boards_tier2_frame()` before [`Self::sync`].
-    ///
-    /// Hover-only transitions patch button fill colors in place and do not require Tier-2 re-pinning.
-    pub fn needs_tier2_rebake(&self, scene: &SceneStore) -> bool {
+    /// True when `scene` or local volatile scroll/slider state has mutated since the last sync,
+    /// so callers that have not yet begun the Boards `Tier2Atlas` frame should call
+    /// `begin_boards_tier2_frame()` before [`Self::sync_with_volatile`].
+    pub fn needs_tier2_rebake(&self, scene: &SceneStore, volatile: &WorldUiVolatileState) -> bool {
         let sig = compute_scene_sig(scene);
-        self.last_scene_sig != Some(sig)
+        self.last_scene_sig != Some(sig) || self.last_volatile_rev != volatile.revision_pair()
     }
 
-    /// Synchronize canvases from `scene`, resolving poses via `pose_source` and distance LODs
-    /// against `camera_eye` (`None` forces `LOD0`, e.g. for local head-locked or overlay UI).
+    /// Convenience wrapper over [`Self::sync_with_volatile`] using empty volatile state.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync(
         &mut self,
         scene: &SceneStore,
@@ -127,15 +133,44 @@ impl UixEngine {
         camera_eye: Option<Vec3>,
         hover: WorldUiHoverState,
         boards_tier2_begun: bool,
+        tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
+    ) {
+        let empty = WorldUiVolatileState::new();
+        self.sync_with_volatile(
+            scene,
+            pose_source,
+            camera_eye,
+            hover,
+            &empty,
+            boards_tier2_begun,
+            tier2,
+        );
+    }
+
+    /// Synchronize canvases from `scene` and local `volatile` interaction state (`ScrollRect`
+    /// offsets + `Slider` drag preview), resolving poses via `pose_source` and distance LODs
+    /// against `camera_eye` (`None` forces `LOD0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_with_volatile(
+        &mut self,
+        scene: &SceneStore,
+        pose_source: UixPoseSource<'_>,
+        camera_eye: Option<Vec3>,
+        hover: WorldUiHoverState,
+        volatile: &WorldUiVolatileState,
+        boards_tier2_begun: bool,
         mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
     ) {
         let sig = compute_scene_sig(scene);
+        let volatile_rev = volatile.revision_pair();
         let scene_changed = self.last_scene_sig != Some(sig);
+        let volatile_changed = self.last_volatile_rev != volatile_rev;
 
-        if !scene_changed {
+        if !scene_changed && !volatile_changed {
             let prev_hover = self.last_hover;
             let hover_changed = prev_hover != hover;
             let tier2_repin = boards_tier2_begun && self.has_tier2_glyphs;
+            let slider_preview = volatile.slider_preview();
 
             if tier2_repin {
                 self.has_tier2_glyphs = false;
@@ -153,9 +188,10 @@ impl UixEngine {
                             res_y,
                             bg_color,
                             hover,
+                            slider_preview,
                             tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
                             &mut canvas.prims,
-                            &mut canvas.buttons,
+                            &mut canvas.widgets,
                         );
                         canvas.header.prim_count = canvas.prims.len() as u32;
                         self.visual_rebuild_count = self.visual_rebuild_count.wrapping_add(1);
@@ -163,13 +199,13 @@ impl UixEngine {
                     self.has_tier2_glyphs |= canvas.has_tier2_glyphs;
                 }
             } else if hover_changed {
-                // Fast visual-only path: O(1) in-place color patch for affected button prims.
+                // Fast visual-only path: O(1) in-place color patch for affected button/checkbox prims.
                 // Layout is untouched (`layout_rebuild_count` unchanged).
                 for canvas in &mut self.canvases {
                     if canvas.hover_affects_canvas(prev_hover, hover)
                         && apply_hover_patch(
                             scene,
-                            &canvas.buttons,
+                            &canvas.widgets,
                             &mut canvas.prims,
                             prev_hover,
                             hover,
@@ -187,12 +223,15 @@ impl UixEngine {
             return;
         }
 
-        // Scene changed: evaluate Layout Dirty and Visual Dirty independently per Canvas.
+        // Scene or volatile state changed: evaluate Layout Dirty and Visual Dirty independently per Canvas.
         let prev_hover = self.last_hover;
         let hover_changed = prev_hover != hover;
         self.last_scene_sig = Some(sig);
         self.last_hover = hover;
+        self.last_volatile_rev = volatile_rev;
         self.has_tier2_glyphs = false;
+        let scroll_offsets = volatile.scroll_offsets();
+        let slider_preview = volatile.slider_preview();
 
         self.canvas_candidates.clear();
         for &cid in scene.component_ids_of_kind(ComponentKind::Canvas) {
@@ -265,16 +304,19 @@ impl UixEngine {
                 canvas_cid,
                 res_x,
                 res_y,
+                scroll_offsets,
+                slider_preview,
                 &mut self.layout_scratch,
             );
 
             let layout_dirty = !canvas.has_layout_cache || canvas.layout_sig != sigs.layout_sig;
             if layout_dirty {
-                compute_canvas_layout(
+                compute_canvas_layout_with_scroll(
                     scene,
                     entity_id,
                     res_x,
                     res_y,
+                    scroll_offsets,
                     &mut self.layout_scratch,
                     &mut canvas.layout,
                 );
@@ -285,11 +327,13 @@ impl UixEngine {
 
             let hover_dirty = hover_changed && canvas.hover_affects_canvas(prev_hover, hover);
             let tier2_dirty = boards_tier2_begun && canvas.has_tier2_glyphs;
+            let slider_dirty = slider_preview.is_some_and(|(cid, _)| canvas.contains_widget(cid));
             let visual_dirty = layout_dirty
                 || !canvas.has_visual_cache
                 || canvas.visual_sig != sigs.visual_sig
                 || hover_dirty
-                || tier2_dirty;
+                || tier2_dirty
+                || slider_dirty;
 
             if visual_dirty {
                 canvas.has_tier2_glyphs = emit_canvas_prims(
@@ -299,9 +343,10 @@ impl UixEngine {
                     res_y,
                     bg_color,
                     hover,
+                    slider_preview,
                     tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
                     &mut canvas.prims,
-                    &mut canvas.buttons,
+                    &mut canvas.widgets,
                 );
                 canvas.visual_sig = sigs.visual_sig;
                 canvas.has_visual_cache = true;
@@ -379,107 +424,6 @@ impl UixEngine {
                     (patched.panel_and_kind & 0xffff_0000) | u32::from(panel_index);
                 out_prims.push(patched);
             }
-        }
-    }
-}
-
-fn take_or_reuse_canvas(
-    prev_canvases: &mut Vec<BakedCanvas>,
-    free_pool: &mut Vec<BakedCanvas>,
-    entity_id: EntityId,
-) -> BakedCanvas {
-    if let Some(pos) = prev_canvases.iter().position(|c| c.entity_id == entity_id) {
-        return prev_canvases.swap_remove(pos);
-    }
-    let mut canvas = free_pool.pop().unwrap_or_default();
-    canvas.reset_for_reuse(entity_id);
-    canvas
-}
-
-fn read_canvas_bg_for_entity(scene: &SceneStore, entity_id: EntityId) -> [f32; 4] {
-    super::layout::first_enabled_component(scene, entity_id, ComponentKind::Canvas)
-        .map(|cid| {
-            read_rgba(
-                scene,
-                cid,
-                edit_field_id::UI_CANVAS_BG_COLOR,
-                UI_CANVAS_DEFAULT_BG_COLOR,
-            )
-        })
-        .unwrap_or(UI_CANVAS_DEFAULT_BG_COLOR)
-}
-
-fn update_canvas_pose_and_lod(
-    canvas: &mut BakedCanvas,
-    pose_source: UixPoseSource<'_>,
-    camera_eye: Option<Vec3>,
-) {
-    match resolve_canvas_pose(pose_source, canvas.entity_id) {
-        Some((mat, sx, sy)) => {
-            canvas.has_valid_pose = true;
-            canvas.header.world_matrix = mat.to_cols_array_2d();
-            canvas.header.dimensions[2] = canvas.base_width_m * sx;
-            canvas.header.dimensions[3] = canvas.base_height_m * sy;
-            let next_lod = match camera_eye {
-                Some(eye) if eye.is_finite() => update_panel_lod(mat, eye, canvas.lod_level),
-                _ => 0,
-            };
-            canvas.lod_level = next_lod;
-            canvas.header.lod_level = next_lod;
-        }
-        None => {
-            canvas.has_valid_pose = false;
-        }
-    }
-}
-
-fn compute_scene_sig(scene: &SceneStore) -> SceneSig {
-    let first_canvas_id = scene
-        .component_ids_of_kind(ComponentKind::Canvas)
-        .first()
-        .and_then(|&cid| scene.component(cid))
-        .map(|c| c.owner)
-        .unwrap_or(0);
-    (
-        scene.mutation_rev(),
-        scene.len(),
-        scene.max_lamport(),
-        first_canvas_id,
-    )
-}
-
-/// Resolve world transform (rotation + translation) and `(scale_x, scale_y)` for a `Canvas`
-/// entity from `pose_source`. Returns `None` fail-closed when no valid pose is available.
-fn resolve_canvas_pose(
-    pose_source: UixPoseSource<'_>,
-    entity_id: EntityId,
-) -> Option<(Mat4, f32, f32)> {
-    match pose_source {
-        UixPoseSource::Fixed(mat) => Some((mat, 1.0, 1.0)),
-        UixPoseSource::DisplayFrame(display) => {
-            let d = display?;
-            let row = d.pose_for_entity(entity_id)?;
-            let pos = Vec3::from(row.pos);
-            if !pos.is_finite() {
-                return None;
-            }
-            let rot = Quat::from_xyzw(row.rot[0], row.rot[1], row.rot[2], row.rot[3]);
-            let rot = if rot.length_squared() > 1e-8 && rot.is_finite() {
-                rot.normalize()
-            } else {
-                Quat::IDENTITY
-            };
-            let sx = if row.scale[0].is_finite() {
-                row.scale[0].abs().clamp(1e-3, 100.0)
-            } else {
-                1.0
-            };
-            let sy = if row.scale[1].is_finite() {
-                row.scale[1].abs().clamp(1e-3, 100.0)
-            } else {
-                1.0
-            };
-            Some((Mat4::from_rotation_translation(rot, pos), sx, sy))
         }
     }
 }

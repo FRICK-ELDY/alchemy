@@ -169,6 +169,8 @@ pub fn run(
         dash_pack: DashPanelPack::default(),
         world_ui: crate::world_ui::UixEngine::new(),
         world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
+        world_ui_volatile: crate::world_ui::WorldUiVolatileState::new(),
+        world_ui_hit: None,
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,

@@ -46,9 +46,7 @@ impl XrFrameCore {
         .max(if select_bool { 1.0 } else { 0.0 });
         if !self.ui.state.open {
             if !self.context_radial.open {
-                self.laser.clear_all_ui_stickiness();
-                self.laser.sync_ui_trigger(HandSide::Left, trigger[0]);
-                self.laser.sync_ui_trigger(HandSide::Right, trigger[1]);
+                self.laser.clear_dash_ui_stickiness();
             }
             self.ui.clear_pointer();
             self.ui.clear_candidates_pointer();
@@ -193,10 +191,10 @@ impl XrFrameCore {
         select_down_for_ui: bool,
         dash_click_target: Option<DashClickTarget>,
         laser_hand: Option<HandSide>,
-        xr_world_ui_hit: Option<crate::world_ui::WorldUiButtonHit>,
+        xr_world_ui_hit: Option<crate::world_ui::WorldUiHit>,
         shared: &SharedState,
     ) {
-        // Select click (CPU UI) — reuses the stickiness / press-lock resolved UV (#556).
+        // Select click (CPU UI) — reuses the stickiness / press-lock resolved UV (#556 / s-868).
         if select_down_for_ui && !self.select_was_down {
             if let Some(target) = dash_click_target {
                 let action = match target {
@@ -225,10 +223,45 @@ impl XrFrameCore {
                     self.laser.clear_ui_stickiness(hand);
                 }
             } else if let Some(hit) = xr_world_ui_hit {
-                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
-                    q.push(SpatialLensCommand::WorldUiButtonPulse(hit));
+                let scene = shared.scene_store.load();
+                match hit.kind {
+                    crate::world_ui::WorldUiWidgetKind::Button { .. }
+                    | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {
+                        if let Some(commit) =
+                            crate::world_ui::WorldUiVolatileState::build_click_commit(&scene, &hit)
+                        {
+                            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                                q.push(SpatialLensCommand::WorldUiCommit(commit));
+                            }
+                        }
+                        if let Some(hand) = laser_hand {
+                            self.laser.clear_ui_stickiness(hand);
+                        }
+                    }
+                    crate::world_ui::WorldUiWidgetKind::Slider { .. } => {
+                        let _ =
+                            self.world_ui_volatile
+                                .begin_slider_drag(&scene, &hit, hit.canvas_uv);
+                    }
+                    crate::world_ui::WorldUiWidgetKind::ScrollRect { .. } => {
+                        let _ = self
+                            .world_ui_volatile
+                            .begin_scroll_drag(&hit, hit.canvas_uv);
+                    }
+                    crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
                 }
             }
+        } else if !select_down_for_ui
+            && self.select_was_down
+            && self.world_ui_volatile.is_dragging()
+        {
+            // Release of XR World UI Slider / ScrollRect drag: emit at most 1 signed EditSetField.
+            if let Some(commit) = self.world_ui_volatile.end_slider_drag() {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.push(SpatialLensCommand::WorldUiCommit(commit));
+                }
+            }
+            self.world_ui_volatile.end_scroll_drag();
         }
         self.select_was_down = select_down_for_ui;
     }

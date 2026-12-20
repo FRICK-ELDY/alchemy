@@ -8,14 +8,16 @@
 //! - `Mask` intersects `clip_rect` for all descendants (0 extra DrawCalls) and suppresses the
 //!   mask node's own `Image` when `ShowMaskGraphic = false`.
 
-use alchemy_shared_sim::{ComponentKind, EntityId, SceneStore};
+use std::collections::BTreeMap;
+
+use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, SceneStore};
 
 use super::soa::{
     LaidOutNodes, LayoutDirection, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
 };
 use super::spec::{
     first_enabled_component, is_node_active, read_layout_element_spec, read_layout_spec,
-    read_mask_spec, read_rect_spec, LayoutContainerSpec,
+    read_mask_spec, read_rect_spec, read_scroll_rect_spec_by_cid, LayoutContainerSpec,
 };
 use super::stack::{
     distribute_main_axis, measure_child, resolve_anchored_rect, resolve_stack_child_rect,
@@ -39,11 +41,26 @@ fn intersect_rect(a: UiRectPx, b: UiRectPx) -> UiRectPx {
 /// Compute laid-out 2D rectangles for all active UI nodes under `canvas_entity` into SoA `out`.
 ///
 /// Nested descendant `Canvas` subtrees are skipped so they bake as independent canvases.
+#[cfg(test)]
 pub fn compute_canvas_layout(
     store: &SceneStore,
     canvas_entity: EntityId,
     res_x: f32,
     res_y: f32,
+    scratch: &mut LayoutScratch,
+    out: &mut LaidOutNodes,
+) {
+    let empty = BTreeMap::new();
+    compute_canvas_layout_with_scroll(store, canvas_entity, res_x, res_y, &empty, scratch, out);
+}
+
+/// Compute laid-out 2D rectangles applying local volatile `ScrollRect` offsets (s-868).
+pub fn compute_canvas_layout_with_scroll(
+    store: &SceneStore,
+    canvas_entity: EntityId,
+    res_x: f32,
+    res_y: f32,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     scratch: &mut LayoutScratch,
     out: &mut LaidOutNodes,
 ) {
@@ -68,6 +85,8 @@ pub fn compute_canvas_layout(
         root_rect,
         0,
         true,
+        None,
+        scroll_offsets,
         scratch,
         out,
     );
@@ -81,6 +100,8 @@ fn visit_node(
     clip: UiRectPx,
     depth: usize,
     is_canvas_root: bool,
+    enclosing_scroll_cid: Option<ComponentId>,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     scratch: &mut LayoutScratch,
     out: &mut LaidOutNodes,
 ) {
@@ -91,10 +112,24 @@ fn visit_node(
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
     let text_cid = first_enabled_component(store, entity_id, ComponentKind::Text);
     let button_cid = first_enabled_component(store, entity_id, ComponentKind::Button);
+    let checkbox_cid = first_enabled_component(store, entity_id, ComponentKind::Checkbox);
+    let slider_cid = first_enabled_component(store, entity_id, ComponentKind::Slider);
+    let scroll_rect_cid = first_enabled_component(store, entity_id, ComponentKind::ScrollRect);
+    let interaction_block_cid =
+        first_enabled_component(store, entity_id, ComponentKind::InteractionBlock);
     let mask_spec = read_mask_spec(store, entity_id);
     let suppress_image = mask_spec.is_some_and(|m| !m.show_mask_graphic);
+    let next_enclosing_scroll = scroll_rect_cid.or(enclosing_scroll_cid);
 
-    if !is_canvas_root || image_cid.is_some() || text_cid.is_some() || button_cid.is_some() {
+    let has_emitted_component = image_cid.is_some()
+        || text_cid.is_some()
+        || button_cid.is_some()
+        || checkbox_cid.is_some()
+        || slider_cid.is_some()
+        || scroll_rect_cid.is_some()
+        || interaction_block_cid.is_some();
+
+    if !is_canvas_root || has_emitted_component {
         out.push(
             entity_id,
             rect,
@@ -102,6 +137,11 @@ fn visit_node(
             image_cid,
             text_cid,
             button_cid,
+            checkbox_cid,
+            slider_cid,
+            scroll_rect_cid,
+            interaction_block_cid,
+            next_enclosing_scroll,
             suppress_image,
         );
     }
@@ -124,15 +164,82 @@ fn visit_node(
         return;
     }
 
+    let self_idx = if !is_canvas_root || has_emitted_component {
+        Some(out.len().saturating_sub(1))
+    } else {
+        None
+    };
+
     let child_clip = if mask_spec.is_some() {
         intersect_rect(clip, rect)
     } else {
         clip
     };
 
+    const MAX_AUTO_SCROLL_PX: f32 = 16_384.0;
+    let scroll_state = scroll_rect_cid.map(|scid| {
+        let sspec = read_scroll_rect_spec_by_cid(store, scid);
+        let raw = scroll_offsets.get(&scid).copied().unwrap_or([0.0, 0.0]);
+        let max_x = if sspec.horizontal {
+            if sspec.content_w > 0.0 {
+                (sspec.content_w - rect.w).max(0.0)
+            } else {
+                MAX_AUTO_SCROLL_PX
+            }
+        } else {
+            0.0
+        };
+        let max_y = if sspec.vertical {
+            if sspec.content_h > 0.0 {
+                (sspec.content_h - rect.h).max(0.0)
+            } else {
+                MAX_AUTO_SCROLL_PX
+            }
+        } else {
+            0.0
+        };
+        let ox = if raw[0].is_finite() {
+            raw[0].clamp(0.0, max_x)
+        } else {
+            0.0
+        };
+        let oy = if raw[1].is_finite() {
+            raw[1].clamp(0.0, max_y)
+        } else {
+            0.0
+        };
+        let content_rect = UiRectPx {
+            x: rect.x - ox,
+            y: rect.y - oy,
+            w: if sspec.horizontal && sspec.content_w > 0.0 {
+                sspec.content_w.max(rect.w)
+            } else {
+                rect.w
+            },
+            h: if sspec.vertical && sspec.content_h > 0.0 {
+                sspec.content_h.max(rect.h)
+            } else {
+                rect.h
+            },
+        };
+        (sspec, ox, oy, content_rect)
+    });
+    let content_rect = scroll_state.map(|(_, _, _, cr)| cr).unwrap_or(rect);
+    let desc_start = out.len();
+
     if let Some(layout) = read_layout_spec(store, entity_id) {
         layout_stack_children(
-            store, rect, child_clip, depth, layout, child_base, child_end, scratch, out,
+            store,
+            content_rect,
+            child_clip,
+            depth,
+            next_enclosing_scroll,
+            scroll_offsets,
+            layout,
+            child_base,
+            child_end,
+            scratch,
+            out,
         );
     } else {
         for idx in child_base..child_end {
@@ -143,7 +250,7 @@ fn visit_node(
             if !scratch.mark_visited(child_id) {
                 continue;
             }
-            let child_rect = resolve_anchored_rect(rect, read_rect_spec(store, child_id));
+            let child_rect = resolve_anchored_rect(content_rect, read_rect_spec(store, child_id));
             visit_node(
                 store,
                 child_id,
@@ -151,9 +258,57 @@ fn visit_node(
                 child_clip,
                 depth + 1,
                 false,
+                next_enclosing_scroll,
+                scroll_offsets,
                 scratch,
                 out,
             );
+        }
+    }
+
+    if let Some((sspec, ox, oy, _)) = scroll_state {
+        let mut auto_w = 0.0_f32;
+        let mut auto_h = 0.0_f32;
+        for r in &out.rects[desc_start..] {
+            let right = (r.x + ox) + r.w - rect.x;
+            let bottom = (r.y + oy) + r.h - rect.y;
+            if right.is_finite() {
+                auto_w = auto_w.max(right);
+            }
+            if bottom.is_finite() {
+                auto_h = auto_h.max(bottom);
+            }
+        }
+        let resolved_w = if sspec.content_w > 0.0 {
+            sspec.content_w
+        } else {
+            auto_w.clamp(0.0, MAX_AUTO_SCROLL_PX)
+        };
+        let resolved_h = if sspec.content_h > 0.0 {
+            sspec.content_h
+        } else {
+            auto_h.clamp(0.0, MAX_AUTO_SCROLL_PX)
+        };
+        if let Some(sidx) = self_idx {
+            out.scroll_content_sizes[sidx] = [resolved_w, resolved_h];
+        }
+        let clamped_ox = if sspec.horizontal {
+            ox.clamp(0.0, (resolved_w - rect.w).max(0.0))
+        } else {
+            0.0
+        };
+        let clamped_oy = if sspec.vertical {
+            oy.clamp(0.0, (resolved_h - rect.h).max(0.0))
+        } else {
+            0.0
+        };
+        let dx = ox - clamped_ox;
+        let dy = oy - clamped_oy;
+        if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+            for r in &mut out.rects[desc_start..] {
+                r.x += dx;
+                r.y += dy;
+            }
         }
     }
 
@@ -166,6 +321,8 @@ fn layout_stack_children(
     parent_rect: UiRectPx,
     child_clip: UiRectPx,
     depth: usize,
+    enclosing_scroll_cid: Option<ComponentId>,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     layout: LayoutContainerSpec,
     child_base: usize,
     child_end: usize,
@@ -252,6 +409,8 @@ fn layout_stack_children(
                 child_clip,
                 depth + 1,
                 false,
+                enclosing_scroll_cid,
+                scroll_offsets,
                 scratch,
                 out,
             );
@@ -274,6 +433,8 @@ fn layout_stack_children(
             child_clip,
             depth + 1,
             false,
+            enclosing_scroll_cid,
+            scroll_offsets,
             scratch,
             out,
         );

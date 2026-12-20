@@ -72,16 +72,12 @@ impl App {
     ) {
         match cmd {
             SpatialLensCommand::Action(action) => self.dispatch_inspector_action(action),
-            SpatialLensCommand::WorldUiButtonPulse(hit) => {
+            SpatialLensCommand::WorldUiCommit(commit) => {
                 if let Some(zenoh) = self.zenoh.as_ref() {
-                    let scene = self.shared.scene_store.load();
-                    if let Err(err) = crate::world_ui::publish_world_ui_button_click(
-                        &self.shared,
-                        zenoh,
-                        &scene,
-                        hit,
-                    ) {
-                        log::warn!("world_ui xr button click edit failed: {err:#}");
+                    if let Err(err) =
+                        crate::world_ui::publish_world_ui_commit(&self.shared, zenoh, &commit)
+                    {
+                        log::warn!("world_ui xr commit edit failed: {err:#}");
                     }
                 }
             }

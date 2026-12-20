@@ -144,6 +144,7 @@ impl DesktopGpu {
         dash_pack: &mut DashPanelPack,
         world_ui: &mut crate::world_ui::UixEngine,
         world_ui_hover: crate::world_ui::WorldUiHoverState,
+        world_ui_volatile: &crate::world_ui::WorldUiVolatileState,
         context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
         hud_toast: Option<&AdaptedLayout>,
@@ -321,17 +322,20 @@ impl DesktopGpu {
             );
         }
 
-        // World-space component-driven UIX (`Canvas` / `LayoutElement` / `Mask` / `Button` / `Text`).
+        // World-space component-driven UIX (`Canvas` / `LayoutElement` / `Mask` / `Button` / `Checkbox` / `Slider` / `ScrollRect` / `Text`).
         {
-            if !boards_tier2_begun && world_ui.needs_tier2_rebake(&frame_pair.scene) {
+            if !boards_tier2_begun
+                && world_ui.needs_tier2_rebake(&frame_pair.scene, world_ui_volatile)
+            {
                 dash_pack.begin_boards_tier2_frame();
                 boards_tier2_begun = true;
             }
-            world_ui.sync(
+            world_ui.sync_with_volatile(
                 &frame_pair.scene,
                 crate::world_ui::UixPoseSource::DisplayFrame(frame_pair.display.as_deref()),
                 Some(eye_pos),
                 world_ui_hover,
+                world_ui_volatile,
                 boards_tier2_begun,
                 Some((
                     &mut dash_pack.tier2_boards,

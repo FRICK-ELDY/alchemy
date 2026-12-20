@@ -24,9 +24,11 @@ use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
 use super::ui::{
-    HORIZONTAL_LAYOUT_COMPONENT_SPEC, LAYOUT_ELEMENT_COMPONENT_SPEC, MASK_COMPONENT_SPEC,
-    UI_BUTTON_COMPONENT_SPEC, UI_CANVAS_COMPONENT_SPEC, UI_IMAGE_COMPONENT_SPEC,
-    UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC, VERTICAL_LAYOUT_COMPONENT_SPEC,
+    CHECKBOX_COMPONENT_SPEC, HORIZONTAL_LAYOUT_COMPONENT_SPEC, INTERACTION_BLOCK_COMPONENT_SPEC,
+    LAYOUT_ELEMENT_COMPONENT_SPEC, MASK_COMPONENT_SPEC, SCROLL_RECT_COMPONENT_SPEC,
+    SLIDER_COMPONENT_SPEC, UI_BUTTON_COMPONENT_SPEC, UI_CANVAS_COMPONENT_SPEC,
+    UI_IMAGE_COMPONENT_SPEC, UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC,
+    VERTICAL_LAYOUT_COMPONENT_SPEC,
 };
 use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
 
@@ -166,6 +168,14 @@ define_component_registry! {
     LayoutElement = 21 => LAYOUT_ELEMENT_COMPONENT_SPEC,
     /// 0-DrawCall rectangular `clip_rect` mask under a `Canvas` (s-866).
     Mask = 22 => MASK_COMPONENT_SPEC,
+    /// Interactive boolean toggle checkbox (`Checked` · Dual-AST source · s-868).
+    Checkbox = 23 => CHECKBOX_COMPONENT_SPEC,
+    /// Interactive `f32` slider (`Value` · local volatile drag + release Commit · Dual-AST source · s-868).
+    Slider = 24 => SLIDER_COMPONENT_SPEC,
+    /// 2D scrollable viewport container (local volatile scroll offset · s-868).
+    ScrollRect = 25 => SCROLL_RECT_COMPONENT_SPEC,
+    /// Ray-blocking interaction sink and laser cursor affordance hint under a `Canvas` (s-868).
+    InteractionBlock = 26 => INTERACTION_BLOCK_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

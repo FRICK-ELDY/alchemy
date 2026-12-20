@@ -221,13 +221,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     }
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (900..=2299).
+    // component band (900..=2699).
     assert!(!known_field_id(0));
-    for id in 1..=2400 {
+    for id in 1..=2800 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (9u16..=22u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (9u16..=26u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -290,4 +290,58 @@ fn ui_text_codec_enforces_utf8_max_len_and_no_control_chars() {
     assert!(encode_ui_text("bad\x00null").is_none());
     assert!(encode_ui_text("bad\x7fdel").is_none());
     assert!(decode_ui_text(&[0xFF, 0xFE]).is_none());
+}
+
+#[test]
+fn uix_wave3_interaction_field_ids_stay_in_bands_and_known() {
+    let cases: &[(u16, &[u32])] = &[
+        (
+            23,
+            &[
+                edit_field_id::CHECKBOX_CHECKED,
+                edit_field_id::CHECKBOX_CHECK_COLOR,
+                edit_field_id::CHECKBOX_HOVER_COLOR,
+            ],
+        ),
+        (
+            24,
+            &[
+                edit_field_id::SLIDER_VALUE,
+                edit_field_id::SLIDER_MIN,
+                edit_field_id::SLIDER_MAX,
+                edit_field_id::SLIDER_WHOLE_NUMBERS,
+                edit_field_id::SLIDER_DIRECTION,
+                edit_field_id::SLIDER_FILL_COLOR,
+                edit_field_id::SLIDER_HANDLE_COLOR,
+            ],
+        ),
+        (
+            25,
+            &[
+                edit_field_id::SCROLL_RECT_HORIZONTAL,
+                edit_field_id::SCROLL_RECT_VERTICAL,
+                edit_field_id::SCROLL_RECT_CONTENT_WIDTH,
+                edit_field_id::SCROLL_RECT_CONTENT_HEIGHT,
+                edit_field_id::SCROLL_RECT_SENSITIVITY,
+            ],
+        ),
+        (
+            26,
+            &[
+                edit_field_id::INTERACTION_BLOCK_BLOCKS_RAYS,
+                edit_field_id::INTERACTION_BLOCK_CURSOR_KIND,
+            ],
+        ),
+    ];
+    for &(disc, ids) in cases {
+        for &id in ids {
+            assert!(
+                edit_field_id::is_in_component_band(disc, id),
+                "field_id {id} must lie in band {disc}*100..={}*100+99",
+                disc
+            );
+            assert!(is_ui_field_id(id), "expected is_ui_field_id({id})");
+            assert!(known_field_id(id), "expected known_field_id({id})");
+        }
+    }
 }
