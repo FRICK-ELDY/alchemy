@@ -310,19 +310,26 @@ fn s810_default_room_light_entity_matches_default_sun_and_tracks_rotation() {
     let mut packer = FrameLightsPacker::new_default();
     packer.pack_from_frame(&make_frame(init_rot));
     let default_world = WorldLightsUniform::default();
-    for i in 0..3 {
+    for (i, (got, expected)) in packer
+        .world()
+        .dir_direction
+        .iter()
+        .zip(default_world.dir_direction.iter())
+        .take(3)
+        .enumerate()
+    {
         assert!(
-            (packer.world().dir_direction[i] - default_world.dir_direction[i]).abs() < 1e-5,
-            "initial light dir[{i}] mismatch: got={} expected={}",
-            packer.world().dir_direction[i],
-            default_world.dir_direction[i]
+            (got - expected).abs() < 1e-5,
+            "initial light dir[{i}] mismatch: got={got} expected={expected}",
         );
     }
-    for i in 0..4 {
-        assert!(
-            (packer.world().dir_color_intensity[i] - default_world.dir_color_intensity[i]).abs()
-                < 1e-5
-        );
+    for (got, expected) in packer
+        .world()
+        .dir_color_intensity
+        .iter()
+        .zip(default_world.dir_color_intensity.iter())
+    {
+        assert!((got - expected).abs() < 1e-5);
     }
 
     // 2) Rotating entity 20 by 90° around Z rotates +Y to -X.
