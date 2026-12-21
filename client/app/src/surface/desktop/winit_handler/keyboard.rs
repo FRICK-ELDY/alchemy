@@ -215,7 +215,10 @@ impl App {
                 return;
             }
             if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
-                if self.dev_tool.is_equipped() {
+                if self
+                    .tools
+                    .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
+                {
                     self.open_inspector_for_dev_tool();
                 } else {
                     self.toggle_spatial_lens();
@@ -241,7 +244,9 @@ impl App {
                 && !shortcut_chord
                 && !self.ui.state.open
                 && !self.lens.is_editing_text()
-                && self.dev_tool.is_equipped()
+                && self
+                    .tools
+                    .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
             {
                 self.open_inspector_for_dev_tool();
             }

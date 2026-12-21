@@ -1,10 +1,12 @@
-//! Atomic `EditSpawnPrefab` builder and Zenoh publisher for the yellow-cone Dev Tool (s-701).
+//! Atomic `EditSpawnPrefab` builder and Zenoh publisher for the yellow-cone Dev Tool (s-701 / s-933).
 //!
 //! Guarantees:
 //! - Constructs a single-node `DevTool` Slot using s-926 `ConeMesh` + `ConeCollider` + yellow
 //!   `Material` + explicit `MeshRenderer` `ComponentRef`s + `ObjectRoot` + `Grabbable`.
 //! - Orients cone local `+Y` (apex / tip) toward the caller's forward direction.
 //! - Rejects non-finite or degenerate poses fail-closed (`None`).
+//! - Provides a single source of truth (`is_live_dev_tool_entity`) shared by entity
+//!   identification and lowest-ID live `DevTool` lookup.
 //!
 //! Non-guarantees:
 //! - Persistence across room saves or multi-slot child hierarchies.
@@ -196,6 +198,36 @@ pub fn build_dev_tool_prefab(pos: Vec3, rot: Quat) -> Option<EditSpawnPrefab> {
     })
 }
 
+/// Return `true` when `entity_id` is a live `DevTool` Slot carrying attached & enabled
+/// `ConeMesh` + `ConeCollider` + `MeshRenderer`.
+pub fn is_live_dev_tool_entity(scene: &SceneStore, entity_id: u32) -> bool {
+    if !scene.is_live(entity_id) {
+        return false;
+    }
+    let is_named = matches!(
+        scene.property(entity_id, fid::NODE_NAME),
+        Some(PropValue::Bytes(bytes)) if bytes.as_slice() == DEV_TOOL_SLOT_NAME.as_bytes()
+    );
+    if !is_named {
+        return false;
+    }
+    let mut has_cone_mesh = false;
+    let mut has_cone_collider = false;
+    let mut has_renderer = false;
+    for c in scene.entity_components(entity_id) {
+        if !c.attached || !c.enabled {
+            continue;
+        }
+        match c.kind {
+            ComponentKind::ConeMesh => has_cone_mesh = true,
+            ComponentKind::ConeCollider => has_cone_collider = true,
+            ComponentKind::MeshRenderer => has_renderer = true,
+            _ => {}
+        }
+    }
+    has_cone_mesh && has_cone_collider && has_renderer
+}
+
 /// Find the lowest-ID live `DevTool` entity in `scene` that carries `ConeMesh` + `ConeCollider`
 /// + `MeshRenderer` (deterministic bind after `EditSpawnPrefab` commit).
 pub fn find_live_dev_tool_entity(scene: &SceneStore) -> Option<u32> {
@@ -208,30 +240,11 @@ pub fn find_live_dev_tool_entity(scene: &SceneStore) -> Option<u32> {
             continue;
         }
         let eid = comp.owner;
-        if !scene.is_live(eid) {
+        if best.is_some_and(|prev| eid >= prev) {
             continue;
         }
-        let is_named = matches!(
-            scene.property(eid, fid::NODE_NAME),
-            Some(PropValue::Bytes(bytes)) if bytes.as_slice() == DEV_TOOL_SLOT_NAME.as_bytes()
-        );
-        if !is_named {
-            continue;
-        }
-        let mut has_cone_collider = false;
-        let mut has_renderer = false;
-        for c in scene.entity_components(eid) {
-            if !c.attached || !c.enabled {
-                continue;
-            }
-            match c.kind {
-                ComponentKind::ConeCollider => has_cone_collider = true,
-                ComponentKind::MeshRenderer => has_renderer = true,
-                _ => {}
-            }
-        }
-        if has_cone_collider && has_renderer {
-            best = Some(best.map_or(eid, |prev| prev.min(eid)));
+        if is_live_dev_tool_entity(scene, eid) {
+            best = Some(eid);
         }
     }
     best
