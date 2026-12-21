@@ -6,10 +6,11 @@ pub mod ast;
 pub mod kernel;
 
 pub use ast::{
-    parse_dsl_text, DslParseError, FormulaFeedbackEdge, FormulaFieldChannel, FormulaGraph,
+    format_formula_dsl, parse_dsl_text, parse_formula_dsl, DslParseError, FormulaDslError,
+    FormulaDslErrorKind, FormulaDslSpan, FormulaFeedbackEdge, FormulaFieldChannel, FormulaGraph,
     FormulaGraphNode, FormulaGraphRoot, FormulaOp, FormulaValue, FormulaValueType, LogicCompareOp,
     LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1,
-    MAX_DSL_TEXT_BYTES, MAX_LOGIC_NODES_PER_TICK,
+    MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH, MAX_LOGIC_NODES_PER_TICK,
 };
 pub use kernel::{
     DualAstKernel, DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect,

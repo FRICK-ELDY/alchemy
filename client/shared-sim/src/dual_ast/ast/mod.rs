@@ -14,12 +14,17 @@
 #![forbid(unsafe_code)]
 
 mod dsl;
+mod formula_dsl;
 mod formula_graph;
 mod formula_types;
 mod graph;
 mod nodes;
 
 pub use dsl::parse_dsl_text;
+pub use formula_dsl::{
+    format_formula_dsl, parse_formula_dsl, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan,
+    MAX_FORMULA_DSL_EXPR_DEPTH,
+};
 pub use formula_graph::{FormulaFeedbackEdge, FormulaGraph, FormulaGraphNode, FormulaGraphRoot};
 pub use formula_types::{
     FormulaFieldChannel, FormulaOp, FormulaValue, FormulaValueType, FORMULA_ROOT_SCHEMA_VERSION_V1,
