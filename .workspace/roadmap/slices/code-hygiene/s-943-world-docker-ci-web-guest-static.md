@@ -1,7 +1,7 @@
 ---
 id: s-943
 slug: world-docker-ci-web-guest-static
-status: planned
+status: done
 area: [world, ci]
 ---
 
@@ -24,11 +24,13 @@ area: [world, ci]
 
 - `world-server/docker-compose.yml`
 - `.scripts/ci.sh`
+- `world-server/test/support/web_guest_static_dir.ex`
 - `world-server/test/world_web/plugs/web_guest_static_test.exs`
+- `world-server/test/world_web/plugs/web_guest_static_dir_test.exs`
 
 ## 完了条件
 
-- [ ] `world-server/docker-compose.yml` に `client/web-guest/static/public` の ro マウントと環境変数が設定されている
-- [ ] ローカルで `./.scripts/ci.sh world` が 0 failures で通過する
+- [x] `world-server/docker-compose.yml` に `client/web-guest/static/public` の ro マウントと環境変数が設定されている
+- [x] ローカルで `./.scripts/ci.sh world` が 0 failures で通過する
 - [ ] GitHub Actions の `world` CI も引き続き緑である
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #943` を記載する
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #943` を記載する
