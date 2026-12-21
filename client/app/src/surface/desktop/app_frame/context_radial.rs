@@ -6,7 +6,6 @@
 
 use crate::context_radial::{self, ContextEvent, ContextItemId};
 use crate::scene::SceneGpu;
-use crate::spatial_lens::InspectorAction;
 use crate::surface::xr::input::{
     classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
 };
@@ -39,7 +38,9 @@ impl App {
             .shared
             .scale_mode
             .load(std::sync::atomic::Ordering::Relaxed);
-        let create_entity_enabled = self.ui.state.room_save_live();
+        let create_entity_enabled = self.ui.state.room_save_live()
+            && self.zenoh.is_some()
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
         self.context_radial
             .set_items(context_radial::build_items_with_history(
                 grab_save,
@@ -202,7 +203,7 @@ impl App {
                 .held_grab
                 .map(|g| UiAction::GrabRadialDuplicate(g.entity_id)),
             ContextEvent::Fired(ContextItemId::CreateEntity) => {
-                self.handle_context_create_entity();
+                self.create_entity_from_dev_tool();
                 None
             }
             ContextEvent::Fired(ContextItemId::Undo) => {
@@ -244,25 +245,6 @@ impl App {
         }
         self.sync_shared_context_radial();
         action
-    }
-
-    /// Create a root Empty entity from Context Radial (s-717 · Live only).
-    pub(in crate::surface::desktop) fn handle_context_create_entity(&mut self) {
-        if !self.ui.state.room_save_live() || self.zenoh.is_none() {
-            self.context_radial
-                .set_status("New Entity needs Live session");
-            return;
-        }
-        self.dispatch_inspector_action(InspectorAction::CreateNode {
-            parent_entity_id: 0,
-            name: "Empty".to_string(),
-            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
-            attach_light: false,
-            attach_procedural_box: false,
-            reparent_child_after_create: None,
-        });
-        self.context_radial.set_status("New Entity sent");
-        self.sync_context_radial_items();
     }
 
     /// Execute collaborative Undo / Redo from the Context Radial menu (S9 · 32B CAS).

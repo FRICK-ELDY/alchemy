@@ -1,7 +1,7 @@
 ---
 id: s-720
 slug: dev-tool-create-entity
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: [s-717, s-701]
@@ -26,8 +26,8 @@ depends_on: [s-717, s-701]
 
 ## 完了条件
 
-- [ ] Dev Tool からルート Empty 作成ができる
-- [ ] Context に「新規エンティティ」が残っていない
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] Dev Tool からルート Empty 作成ができる
+- [x] Context に「新規エンティティ」が残っていない
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ← [分割計画](../../memo/resonite-like-procedural-box-plan.md) · [s-717](s-717-entity-create-context-inspector.md) · [s-701](s-701-dev-tool-tip-open-inspector.md)

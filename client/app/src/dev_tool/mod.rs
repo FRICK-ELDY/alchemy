@@ -11,8 +11,8 @@
 //!   Open Inspector.
 //!
 //! Non-guarantees:
-//! - Full Resonite Dev Tool command set (Create New handoff is s-720; Destroy Selected / Gizmo
-//!   Options / Origin Sniping / ProtoFlux are out of scope).
+//! - Full Resonite Dev Tool command set (Create New wizard / Destroy Selected / Gizmo
+//!   Options / Origin Sniping / ProtoFlux are out of scope; root Empty create handoff is s-720).
 //! - Full Desktop/XR parity in the same slice (Desktop path is wired end-to-end; shared state
 //!   machine and prefab builder are device-agnostic for future XR wiring).
 

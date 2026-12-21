@@ -37,7 +37,7 @@ pub enum ContextItemId {
     Inspector,
     /// User-scale mode toggle (Resonite-style · s-698). Not object Scale.
     Scale,
-    /// Root Empty create (`CreateNode` parent=0 · s-717). Future Dev Tool handoff keeps this id.
+    /// Root Empty create (`CreateNode` parent=0 · s-717, handed off to Dev Tool · s-720).
     CreateEntity,
     /// Equip / unequip yellow-cone Dev Tool tooltip (s-701).
     DevTool,
@@ -230,7 +230,9 @@ impl ContextRadialState {
                         ContextItemId::Redo => "Nothing to Redo",
                         ContextItemId::Inspector => "Inspector unavailable",
                         ContextItemId::Scale => "Scale mode unavailable",
-                        ContextItemId::CreateEntity => "New Entity needs Live session",
+                        ContextItemId::CreateEntity => {
+                            "New Entity needs Live session with edit permission"
+                        }
                         ContextItemId::DevTool => "Dev Tool equip is Desktop MVP (s-701)",
                     };
                     self.set_status(msg);
@@ -270,12 +272,13 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11 / s-717).
+/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11 / s-717 / s-720).
 ///
 /// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
 /// - `Inspector` toggles the device-agnostic Spatial Lens (`close_on_press: true` so the user
 ///   immediately interacts with the floating Inspector board without an extra close click).
-/// - `CreateEntity` is always present; `enabled` follows Live (`create_entity_enabled` · s-717).
+/// - `CreateEntity` is shown only while Dev Tool is equipped (`dev_tool == Some(true)` · s-720);
+///   `enabled` follows Live + edit permission (`create_entity_enabled`).
 /// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
 /// - `Duplicate` is included only while grabbing (`Some(dup_enabled)` · S11), hidden when not grabbing.
 pub fn build_items_with_history(
@@ -305,13 +308,15 @@ pub fn build_items_with_history(
             close_on_press: true,
         });
     }
-    items.push(ContextItem {
-        id: ContextItemId::CreateEntity,
-        // ASCII radial Tier-1; Japanese copy lives on Inspector Shared labels (s-717).
-        label: "New Entity",
-        enabled: create_entity_enabled,
-        close_on_press: true,
-    });
+    if dev_tool_equipped {
+        items.push(ContextItem {
+            id: ContextItemId::CreateEntity,
+            // ASCII radial Tier-1; Japanese copy lives on Inspector Shared labels (s-717 / s-720).
+            label: "New Entity",
+            enabled: create_entity_enabled,
+            close_on_press: true,
+        });
+    }
     items.push(ContextItem {
         id: ContextItemId::Undo,
         label: "Undo",
