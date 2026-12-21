@@ -147,17 +147,17 @@ impl SharedState {
     }
 
     /// Update cached Room-frame `acked_intent_seq[local_slot]` on every Applied Frame (#565).
-    pub fn note_room_acked_intent_seq(&self, acked_intent_seq: &[u64]) {
-        if acked_intent_seq.is_empty() {
-            return;
-        }
+    pub fn note_room_acked_intent_seq<I>(&self, acked_intent_seq: I)
+    where
+        I: IntoIterator<Item = u64>,
+    {
         let Some(slot) = self
             .local_entity_holder()
             .and_then(alchemy_protocol::entity_holder_slot)
         else {
             return;
         };
-        if let Some(&seq) = acked_intent_seq.get(usize::from(slot)) {
+        if let Some(seq) = acked_intent_seq.into_iter().nth(usize::from(slot)) {
             self.last_acked_intent_seq.store(seq, Ordering::Release);
         }
     }
@@ -182,13 +182,15 @@ impl SharedState {
     /// `acked_intent_seq` carries `RenderFrame.acked_intent_seq` so pre-regrab frames cannot
     /// confirm or prematurely Snap a freshly started hold (#565).
     /// x00f1: keeps [`Self::pending_local`] in sync (Snap/reject clears; Keep/Blend updates).
-    pub fn reconcile_held_on_authority(
+    pub fn reconcile_held_on_authority<I>(
         &self,
         authority: &std::collections::HashMap<u32, crate::sync::epoch_mirror::KinematicPose>,
         entity_holders: &std::collections::HashMap<u32, u32>,
         frame_tick: Option<u64>,
-        acked_intent_seq: &[u64],
-    ) {
+        acked_intent_seq: I,
+    ) where
+        I: IntoIterator<Item = u64>,
+    {
         let local_holder = self.local_entity_holder();
         let local_acked_seq = resolve_local_acked_intent_seq(
             acked_intent_seq,

@@ -10,7 +10,7 @@
 
 use super::{
     lru_evicts_before_insert, pick_lru_victim, plan_cell_roster_diff, put_soft, CellPublisherEntry,
-    CellSoftPut, SoftPutCtx,
+    CellSoftPut, FrameWireScratch, SoftPutCtx,
 };
 use crate::network_worker::{to_entity, Pose, PublishStats, WorkerState};
 use alchemy_protocol::frame_cell_key;
@@ -354,6 +354,7 @@ pub(in crate::network_worker) fn bucket_upserts_by_cell(
 fn soft_put_cell_frame(
     cell_pubs: &mut CellPublisherCache,
     ctx: &SoftPutCtx<'_>,
+    scratch: &mut FrameWireScratch,
     cell: [i32; 3],
     cell_upserts: Vec<Entity>,
     cell_removes: Vec<u32>,
@@ -364,7 +365,7 @@ fn soft_put_cell_frame(
     let Some(cell_pub) = cell_pubs.publisher_for(cell, ctx.stats) else {
         return false;
     };
-    let Some(cell_env) = ctx.seal_frame(cell_upserts, cell_removes) else {
+    let Some(cell_env) = ctx.seal_frame_into(cell_upserts, cell_removes, scratch) else {
         ctx.stats
             .cell_publish_failures
             .fetch_add(1, Ordering::Relaxed);
@@ -397,6 +398,7 @@ impl WorkerState {
             if soft_put_cell_frame(
                 cell_pubs,
                 ctx,
+                &mut self.frame_scratch,
                 cell,
                 cell_upserts.clone(),
                 cell_removes.clone(),
@@ -454,7 +456,14 @@ impl WorkerState {
                 continue;
             }
             let upsert_ids: Vec<u32> = cell_upserts.iter().map(|e| e.id).collect();
-            if soft_put_cell_frame(cell_pubs, ctx, cell, cell_upserts, cell_removes) {
+            if soft_put_cell_frame(
+                cell_pubs,
+                ctx,
+                &mut self.frame_scratch,
+                cell,
+                cell_upserts,
+                cell_removes,
+            ) {
                 apply_last_keyframe_ids(&mut self.last_keyframe_ids, cell, &upsert_ids);
                 any_ok = true;
             }

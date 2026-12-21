@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::coalesce::OutboundHub;
-use super::publish::{CellPublisherCache, LodPublisherCache};
+use super::publish::{CellPublisherCache, FrameWireScratch, LodPublisherCache};
 use super::types::{NetworkWorkerConfig, NetworkWorkerHandles, Pose, PublishStats};
 use crate::pose_delta;
 pub(crate) fn to_entity(id: u32, pose: Pose) -> Entity {
@@ -65,6 +65,9 @@ pub(crate) struct WorkerState {
     /// Last published Dual-AST Ring 2 volatile visual overrides (S24): preserved on
     /// `removes_only` flushes and compared on empty-delta ticks to deliver clear transitions.
     pub(crate) last_visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
+    /// Reusable plaintext/ciphertext scratch for 60Hz `AeadKind::Frame` publishing (s-898).
+    /// Separate from `snapshot_cache` (Protobuf `RenderFrame`).
+    pub(in crate::network_worker) frame_scratch: FrameWireScratch,
 }
 
 /// Spawn `zenoh-publish`. Returns hub/stats for the physics loop.
@@ -105,6 +108,7 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
                 deferred_removes: Vec::new(),
                 deferred_catchup: false,
                 last_visual_overrides: Vec::new(),
+                frame_scratch: FrameWireScratch::default(),
             };
             log::info!(
                 "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7; cell keyframe ≤1Hz attempt-gated x0107)"
