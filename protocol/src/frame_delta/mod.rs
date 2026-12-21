@@ -15,7 +15,7 @@
 //! - After warm-up, reused `FlatBufferBuilder` and byte buffers perform zero heap allocations.
 //!
 //! # Non-guarantees
-//! - Does not replace Protobuf `RenderFrame` (`…/snapshot`) or bump `PROTOCOL_PIN` (s-899).
+//! - Does not replace Protobuf `RenderFrame` on `…/snapshot` (`AeadKind::Snapshot`).
 //! - Does not cover `SceneSnapshot`, `SceneManifest`, `InputEvent`, or `AudioFrame`.
 //! - Does not eliminate allocations inside Zenoh `ZBytes` or client `WorldView`.
 
@@ -37,10 +37,11 @@ pub use decode::{
     visual_override_is_finite,
 };
 pub use encode::{
-    build_frame_delta_payload, encode_signed_frame_delta_into, sign_frame_delta_into,
-    FrameDeltaInput,
+    build_frame_delta_payload, encode_signed_frame_delta_into, entity_to_pose,
+    sign_frame_delta_into, visual_override_from_proto, FrameDeltaInput,
 };
 pub use envelope::{
     frame_delta_verifier_options, FrameDeltaError, FRAME_DELTA_DOMAIN, FRAME_DELTA_DOMAIN_LEN,
     FRAME_DELTA_HEADER_LEN, FRAME_DELTA_SIG_LEN,
 };
+pub use flatbuffers::FlatBufferBuilder;

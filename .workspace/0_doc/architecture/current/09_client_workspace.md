@@ -97,7 +97,7 @@ flowchart LR
 | `app/` | 窓/XR・Dash・バス購読・HostSupervisor・assets/auth HTTP |
 | `host-server/` | Room Token 検証・sim tick・Zenoh 配信・制御プレーン |
 | `client-core/` | 編集・マテリアル・Gizmo・Clock / `SpaceTransport` trait。**x0159** `wt_space`: protocol D11 carriage 実行・`protocols`・Datagram 黙殺検出（実 WT ソケットは非保証） |
-| `web-guest/` | S0 入室シェル（login→`/tokens`→RAM `session_sk`→WT lease、refresh 永続化なし）、二重タブ lock、公開入口診断、opaque デモ。**s-692**: `wasm` は AES-GCM / ワイヤ / Manifest gate / Host 署名済みポーズの検証、`static/public/room-guest.mjs` は WebCrypto（World JWT 検証・Intent 署名）・WT・見下ろし描画。Windows ローカルで `wasm-bindgen` の JS/Wasm を生成し、実 Host の Room Frame を読める。Wasm の公開配布・デモ bin lease ACK・ネイティブ同等描画は非保証 |
+| `web-guest/` | S0 入室シェル（login→`/tokens`→RAM `session_sk`→WT lease、refresh 永続化なし）、二重タブ lock、公開入口診断、opaque デモ。**s-692**: `wasm` は AES-GCM / ワイヤ / Manifest gate / Host 署名済みポーズの検証、`static/public/room-guest.mjs` は WebCrypto（World JWT 検証・Intent 署名）・WT・見下ろし描画。**s-899**: `open_frame_json` / `verified_frame_tick`（`AeadKind::Frame`）が FlatBuffers `FrameDelta` 外側署名＋Verifier を検証・適用し、`open_snapshot_json`（`AeadKind::Snapshot`）は Protobuf `RenderFrame` を維持。Windows ローカルで `wasm-bindgen` の JS/Wasm を生成し、実 Host の Room Frame を読める。Wasm の公開配布・デモ bin lease ACK・ネイティブ同等描画は非保証 |
 | `shared-sim/` | Scene Store / Arena / XPBD 周辺の純ロジック |
 | `zenoh-connect/` | connect 文字列・TLS/mTLS・allocate ヘルパ |
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |

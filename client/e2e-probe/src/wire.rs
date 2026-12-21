@@ -2,12 +2,17 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use alchemy_protocol::decode_limits::MAX_FRAME_BYTES;
+use alchemy_protocol::frame_delta::{
+    decode_frame_delta_payload_checked, FrameDelta, FRAME_DELTA_DOMAIN, FRAME_DELTA_HEADER_LEN,
+    FRAME_DELTA_SIG_LEN,
+};
 use alchemy_protocol::wire_aead::{self, AeadKind};
 use alchemy_protocol::wire_crypto::{public_key_bytes, sign_input, SigningKey};
 use alchemy_protocol::{
-    user_root_entity_last, InputEvent, Message, RenderFrame, SceneManifest, USER_ROOT_ENTITY_FIRST,
+    user_root_entity_last, InputEvent, Message, SceneManifest, USER_ROOT_ENTITY_FIRST,
 };
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;
 
@@ -118,10 +123,66 @@ pub(crate) fn move_input(key: &SigningKey, room_token: Option<&str>, seq: u64) -
     event
 }
 
-pub(crate) fn frame_has_user_root(frame: &RenderFrame) -> bool {
+/// Structural + size + domain + Verifier check for a 60Hz FlatBuffers `FrameDelta` envelope
+/// (signature verification against `host_pub` is covered by `trust-probe` and `protocol` tests).
+pub(crate) fn decode_frame_delta_envelope(payload: &[u8]) -> Result<FrameDelta<'_>> {
+    if payload.len() < FRAME_DELTA_HEADER_LEN {
+        bail!(
+            "FrameDelta envelope too short: {} < {FRAME_DELTA_HEADER_LEN}",
+            payload.len()
+        );
+    }
+    if payload.len() > MAX_FRAME_BYTES {
+        bail!(
+            "FrameDelta envelope too large: {} > {MAX_FRAME_BYTES}",
+            payload.len()
+        );
+    }
+    if &payload[FRAME_DELTA_SIG_LEN..FRAME_DELTA_HEADER_LEN] != FRAME_DELTA_DOMAIN.as_slice() {
+        bail!("FrameDelta invalid domain header");
+    }
+    decode_frame_delta_payload_checked(&payload[FRAME_DELTA_HEADER_LEN..])
+        .map_err(|e| anyhow!("FrameDelta decode failed: {e}"))
+}
+
+pub(crate) fn frame_delta_has_user_root(delta: &FrameDelta<'_>) -> bool {
     let last = user_root_entity_last();
-    frame
-        .upserts
-        .iter()
-        .any(|e| (USER_ROOT_ENTITY_FIRST..=last).contains(&e.id))
+    delta.upserts().is_some_and(|u| {
+        u.iter()
+            .any(|e| (USER_ROOT_ENTITY_FIRST..=last).contains(&e.id()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alchemy_protocol::frame_delta::test_vector;
+
+    #[test]
+    fn decode_frame_delta_envelope_accepts_valid_and_rejects_malformed() {
+        let valid = test_vector::encode_full_envelope().unwrap_or_else(|e| panic!("encode: {e}"));
+        let delta =
+            decode_frame_delta_envelope(&valid).unwrap_or_else(|e| panic!("decode valid: {e}"));
+        assert_eq!(delta.tick(), 42);
+
+        assert!(decode_frame_delta_envelope(&valid[..FRAME_DELTA_HEADER_LEN - 1]).is_err());
+
+        let mut bad_domain = valid.clone();
+        bad_domain[FRAME_DELTA_SIG_LEN] ^= 0xFF;
+        assert!(decode_frame_delta_envelope(&bad_domain).is_err());
+
+        let mut bad_fb = vec![0u8; FRAME_DELTA_HEADER_LEN + 16];
+        bad_fb[FRAME_DELTA_SIG_LEN..FRAME_DELTA_HEADER_LEN].copy_from_slice(&FRAME_DELTA_DOMAIN);
+        assert!(decode_frame_delta_envelope(&bad_fb).is_err());
+
+        let too_large = vec![0u8; MAX_FRAME_BYTES + 1];
+        assert!(decode_frame_delta_envelope(&too_large).is_err());
+
+        let legacy_pb = alchemy_protocol::RenderFrame {
+            tick: 1,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        assert!(decode_frame_delta_envelope(&legacy_pb).is_err());
+    }
 }

@@ -8,11 +8,11 @@ use alchemy_client_trust::{
     open_manifest_aead, process_manifest_bytes, DiscardReason, HostAttestationVerifier,
     ManifestSealVerifier, TrustOutcome, TrustWatermarks, WorldJwks,
 };
+use alchemy_protocol::frame_delta::verify_and_decode_frame_delta;
 use alchemy_protocol::wire_aead::{self, AeadKind};
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes};
 use alchemy_protocol::{
-    frame_key, input_key, manifest_key, validate_room_id, InputEvent, Message, RenderFrame,
-    PROTOCOL_PIN,
+    frame_key, input_key, manifest_key, validate_room_id, InputEvent, Message, PROTOCOL_PIN,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use zenoh::bytes::ZBytes;
@@ -253,7 +253,11 @@ pub(crate) fn run_hermetic() -> Result<()> {
     }
     log::info!("trust-probe: fake-seal Discard + scratch watermark stable ok");
 
-    // Host still alive (optional Frame sample).
+    // Host still alive (optional FrameDelta sample + negative domain/signature checks).
+    let host_pub = snapshot
+        .host_pub
+        .as_deref()
+        .ok_or_else(|| anyhow!("snapshot missing host_pub"))?;
     let frame_deadline = Instant::now() + Duration::from_secs(5);
     let mut saw_frame = false;
     while Instant::now() < frame_deadline {
@@ -266,7 +270,18 @@ pub(crate) fn run_hermetic() -> Result<()> {
                 AeadKind::Frame,
                 bytes.to_bytes().as_ref(),
             ) {
-                if RenderFrame::decode(pt.as_ref()).is_ok() {
+                if verify_and_decode_frame_delta(host_pub, pt.as_ref()).is_ok() {
+                    // Negative checks on the live host envelope: signature bit-flip & bad domain.
+                    let mut bad_sig = pt.clone();
+                    bad_sig[0] ^= 0x01;
+                    if verify_and_decode_frame_delta(host_pub, &bad_sig).is_ok() {
+                        bail!("FrameDelta verifier accepted flipped signature bit");
+                    }
+                    let mut bad_dom = pt.clone();
+                    bad_dom[64] ^= 0xFF;
+                    if verify_and_decode_frame_delta(host_pub, &bad_dom).is_ok() {
+                        bail!("FrameDelta verifier accepted tampered domain header");
+                    }
                     saw_frame = true;
                     break;
                 }

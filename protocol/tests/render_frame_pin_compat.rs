@@ -11,6 +11,9 @@
 //! golden bytes frozen from a historical git commit (regen rebuilds from
 //! [`alchemy_protocol::render_frame_compat`]).
 
+use alchemy_protocol::frame_delta::{
+    test_vector as fd_tv, verify_and_decode_frame_delta, FrameDeltaError, FRAME_DELTA_DOMAIN,
+};
 use alchemy_protocol::render_frame_compat::{self as tv};
 use alchemy_protocol::wire_crypto::{
     frame_signing_bytes, public_key_bytes, sign_frame, verify_frame,
@@ -28,10 +31,20 @@ fn read_hex(name: &str) -> Vec<u8> {
     hex::decode(text.trim()).unwrap_or_else(|e| panic!("hex {path}: {e}"))
 }
 
+fn read_frame_delta_hex(name: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/testdata/frame_delta/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    hex::decode(text.trim()).unwrap_or_else(|e| panic!("hex {path}: {e}"))
+}
+
 #[test]
 fn pin_bumped_and_previous_rejected_by_entry_predicate() {
-    assert_eq!(PROTOCOL_PIN, "alchemy-protocol/0.29.0-s24");
-    assert_eq!(PREVIOUS_PROTOCOL_PIN, "alchemy-protocol/0.28.0-s562");
+    assert_eq!(PROTOCOL_PIN, "alchemy-protocol/0.30.0-s899");
+    assert_eq!(PREVIOUS_PROTOCOL_PIN, "alchemy-protocol/0.29.0-s24");
     assert_ne!(PROTOCOL_PIN, PREVIOUS_PROTOCOL_PIN);
     assert!(protocol_pin_matches(PROTOCOL_PIN));
     // Same predicate as alchemy_client_trust::gate_manifest_identity / gate_presence_pin.
@@ -103,5 +116,47 @@ fn golden_vectors_match_deterministic_regen() {
     assert_eq!(
         read_hex("s24_frame_with_overrides.pb.hex"),
         with.encode_to_vec()
+    );
+}
+
+#[test]
+fn frame_delta_golden_vectors_verify_and_match_regen() {
+    let host_pub = read_frame_delta_hex("host_pub.hex");
+    assert_eq!(public_key_bytes(&fd_tv::key()), host_pub);
+
+    let minimal = read_frame_delta_hex("frame_delta_minimal.bin.hex");
+    let regen_min = fd_tv::encode_minimal_envelope().unwrap_or_else(|e| panic!("regen min: {e}"));
+    assert_eq!(minimal, regen_min);
+    let min_delta = verify_and_decode_frame_delta(&host_pub, &minimal)
+        .unwrap_or_else(|e| panic!("verify minimal golden: {e}"));
+    assert_eq!(min_delta.tick(), 1);
+    assert_eq!(min_delta.scene_rev(), 1);
+    assert_eq!(&minimal[64..72], &FRAME_DELTA_DOMAIN);
+
+    let full = read_frame_delta_hex("frame_delta_full.bin.hex");
+    let regen_full = fd_tv::encode_full_envelope().unwrap_or_else(|e| panic!("regen full: {e}"));
+    assert_eq!(full, regen_full);
+    let full_delta = verify_and_decode_frame_delta(&host_pub, &full)
+        .unwrap_or_else(|e| panic!("verify full golden: {e}"));
+    assert_eq!(full_delta.tick(), 42);
+    assert_eq!(full_delta.upserts().map(|v| v.len()), Some(2));
+    assert_eq!(full_delta.removes().map(|v| v.len()), Some(2));
+    assert_eq!(full_delta.visual_overrides().map(|v| v.len()), Some(2));
+}
+
+#[test]
+fn legacy_protobuf_render_frame_rejected_fail_closed_by_frame_delta_verifier() {
+    let host_pub = read_hex("host_pub.hex");
+    let legacy_pb = read_hex("s24_frame_with_overrides.pb.hex");
+    let err = match verify_and_decode_frame_delta(&host_pub, &legacy_pb) {
+        Ok(_) => panic!("legacy protobuf frame must not pass FrameDelta verifier"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            err,
+            FrameDeltaError::EnvelopeTooShort { .. } | FrameDeltaError::InvalidDomainHeader(_)
+        ),
+        "expected envelope/domain rejection, got {err}"
     );
 }

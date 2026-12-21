@@ -1091,3 +1091,204 @@ fn lod_plaintext_pool_reuses_slots_across_drains_and_failures() {
     assert!(b0_next.capacity() >= 64);
     assert_eq!(pool.slot_count(), 2);
 }
+
+#[test]
+fn flatbuffers_frame_delta_applies_via_lod_delta_view_zero_copy() {
+    use alchemy_protocol::frame_delta::{
+        encode_signed_frame_delta_into, entity_to_pose, verify_and_decode_frame_delta,
+        FlatBufferBuilder, FrameDeltaInput,
+    };
+    use alchemy_protocol::wire_crypto::{public_key_bytes, SigningKey};
+    use alchemy_protocol::USER_ROOT_ENTITY_FIRST;
+
+    let key = SigningKey::from_bytes(&[0x55; 32]);
+    let host_pub = public_key_bytes(&key);
+    let near = moore_cell_set(CellId([0, 0, 0]));
+    let mid_id = USER_ROOT_ENTITY_FIRST + 2;
+    let far_entity = sample_entity(mid_id, 200.0);
+    let upserts = [entity_to_pose(&far_entity)];
+
+    let mut builder = FlatBufferBuilder::with_capacity(512);
+    let mut plain = Vec::with_capacity(512);
+    let input = FrameDeltaInput {
+        tick: 12,
+        host_time_ms: 1000,
+        sim_tick: 24,
+        scene_rev: 1,
+        redundancy: 0,
+        upserts: &upserts,
+        removes: &[],
+        acked_intent_seq: &[],
+        visual_overrides: &[],
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &input, &mut plain)
+        .unwrap_or_else(|e| panic!("encode: {e}"));
+    let delta = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("verify/decode: {e}"));
+
+    let mut world = WorldView::default();
+    let mut frames = vec![delta];
+    let (changed, epoch_tick) =
+        apply_lod_drain_frames(&mut world, &mut frames, &near, LOCAL_USER_ROOT_UNSET);
+    assert_eq!(changed, 1);
+    assert_eq!(epoch_tick, 12);
+    assert!(world.entities.contains_key(&mid_id));
+}
+
+#[test]
+fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
+    use super::apply::{apply_frame_delta, ApplyFrameOutcome};
+    use crate::scene::SharedState;
+    use alchemy_protocol::frame_delta::{
+        encode_signed_frame_delta_into, entity_to_pose, verify_and_decode_frame_delta,
+        visual_override_from_proto, FlatBufferBuilder, FrameDeltaInput,
+    };
+    use alchemy_protocol::wire_crypto::{public_key_bytes, SigningKey};
+    use alchemy_protocol::VolatileVisualOverride;
+
+    let key = SigningKey::from_bytes(&[0x66; 32]);
+    let host_pub = public_key_bytes(&key);
+    let shared = SharedState::new_for_test();
+    let mut builder = FlatBufferBuilder::with_capacity(512);
+    let mut plain = Vec::with_capacity(512);
+
+    // Tick 10 (cell): upserts + acked_intent_seq + visual_overrides + scene_rev
+    let e1 = sample_entity(101, 1.0);
+    let e2 = sample_entity(102, 2.0);
+    let upserts_t10 = [entity_to_pose(&e1), entity_to_pose(&e2)];
+    let ov_t10 = [visual_override_from_proto(&VolatileVisualOverride {
+        component_id: 101,
+        kind: 1,
+        v0: 0.5,
+        v1: 0.25,
+        v2: 1.0,
+    })];
+    let in_t10 = FrameDeltaInput {
+        tick: 10,
+        host_time_ms: 1000,
+        sim_tick: 20,
+        scene_rev: 9,
+        redundancy: 0,
+        upserts: &upserts_t10,
+        removes: &[],
+        acked_intent_seq: &[77],
+        visual_overrides: &ov_t10,
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &in_t10, &mut plain)
+        .unwrap_or_else(|e| panic!("encode t10: {e}"));
+    let d10 = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode t10: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d10, false),
+        ApplyFrameOutcome::Applied
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .lock()
+            .unwrap_or_else(|e| panic!("overrides lock: {e}"))
+            .light_intensity
+            .get(&101)
+            .copied(),
+        Some(0.5)
+    );
+
+    // Tick 10 (cell same-tick merge): remove 102 (guarded by same-tick upsert) + upsert 103
+    let e3 = sample_entity(103, 3.0);
+    let upserts_t10b = [entity_to_pose(&e3)];
+    let in_t10b = FrameDeltaInput {
+        tick: 10,
+        host_time_ms: 1000,
+        sim_tick: 20,
+        scene_rev: 9,
+        redundancy: 0,
+        upserts: &upserts_t10b,
+        removes: &[102],
+        acked_intent_seq: &[],
+        visual_overrides: &[],
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &in_t10b, &mut plain)
+        .unwrap_or_else(|e| panic!("encode t10b: {e}"));
+    let d10b = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode t10b: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d10b, false),
+        ApplyFrameOutcome::Applied
+    );
+
+    {
+        let w = shared
+            .world
+            .lock()
+            .unwrap_or_else(|e| panic!("world lock: {e}"));
+        assert_eq!(w.last_frame_tick, Some(10));
+        assert!(w.entities.contains_key(&101));
+        assert!(w.entities.contains_key(&102));
+        assert!(w.entities.contains_key(&103));
+    }
+
+    // Tick 11 (cell): remove 102 succeeds on next tick.
+    let in_t11 = FrameDeltaInput {
+        tick: 11,
+        host_time_ms: 1016,
+        sim_tick: 22,
+        scene_rev: 9,
+        redundancy: 0,
+        upserts: &[],
+        removes: &[102],
+        acked_intent_seq: &[],
+        visual_overrides: &[],
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &in_t11, &mut plain)
+        .unwrap_or_else(|e| panic!("encode t11: {e}"));
+    let d11 = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode t11: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d11, false),
+        ApplyFrameOutcome::Applied
+    );
+    {
+        let w = shared
+            .world
+            .lock()
+            .unwrap_or_else(|e| panic!("world lock: {e}"));
+        assert_eq!(w.last_frame_tick, Some(11));
+        assert!(!w.entities.contains_key(&102));
+    }
+
+    // Stale tick 9 (Room) must be dropped.
+    let in_stale = FrameDeltaInput {
+        tick: 9,
+        ..Default::default()
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &in_stale, &mut plain)
+        .unwrap_or_else(|e| panic!("encode stale: {e}"));
+    let d_stale = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode stale: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d_stale, true),
+        ApplyFrameOutcome::Dropped
+    );
+
+    // Tick gap 10 -> 15 (Room) must request resync without mutating entities.
+    let e4 = sample_entity(104, 4.0);
+    let upserts_gap = [entity_to_pose(&e4)];
+    let in_gap = FrameDeltaInput {
+        tick: 15,
+        upserts: &upserts_gap,
+        ..Default::default()
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &in_gap, &mut plain)
+        .unwrap_or_else(|e| panic!("encode gap: {e}"));
+    let d_gap = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode gap: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d_gap, true),
+        ApplyFrameOutcome::NeedResync
+    );
+    let w = shared
+        .world
+        .lock()
+        .unwrap_or_else(|e| panic!("world lock: {e}"));
+    assert!(!w.entities.contains_key(&104));
+}

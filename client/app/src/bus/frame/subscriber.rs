@@ -15,7 +15,7 @@ use zenoh::Wait;
 
 use super::lod::{drain_lod_samples, enter_snapshot_action, EnterSnapAction, LodPlaintextPool};
 use super::sample_gate::{
-    handle_frame_sample, maybe_log_frame_gate, FrameGateCounters, FrameSampleOpts,
+    handle_frame_sample, maybe_log_frame_gate, FrameGateCounters, FrameSampleOpts, HostKeyCache,
 };
 use super::snapshot::{
     fetch_snapshot_interest, try_interest_enter_edit_catchup, SNAPSHOT_GAP_RESYNC_COOLDOWN,
@@ -58,6 +58,7 @@ pub(crate) fn spawn_frame_subscriber(
             };
             let mut last_gate_log = Instant::now();
             let mut plaintext_buf = Vec::new();
+            let mut host_key_cache: HostKeyCache = None;
             while let Ok(sample) = subscriber.recv() {
                 let bytes: ZBytes = sample.payload().clone();
                 handle_frame_sample(
@@ -72,6 +73,7 @@ pub(crate) fn spawn_frame_subscriber(
                         enter_snapshot_pending: None,
                     },
                     &mut plaintext_buf,
+                    &mut host_key_cache,
                     &mut resync_cooldown_until,
                     &mut gates,
                 );
@@ -153,6 +155,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
             };
             let mut last_gate_log = Instant::now();
             let mut plaintext_buf = Vec::new();
+            let mut host_key_cache: HostKeyCache = None;
             let mut lod_plaintext_pool = LodPlaintextPool::default();
             // Deadline so busy cell traffic cannot starve interest follow (x00c1 / x00c6).
             let mut next_eval_at = Instant::now() + CELL_INTEREST_POLL;
@@ -184,6 +187,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                 enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                             },
                             &mut plaintext_buf,
+                            &mut host_key_cache,
                             &mut resync_cooldown_until,
                             &mut gates,
                         );
@@ -200,6 +204,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                     enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                                 },
                                 &mut plaintext_buf,
+                                &mut host_key_cache,
                                 &mut resync_cooldown_until,
                                 &mut gates,
                             );
@@ -281,6 +286,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                     enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                                 },
                                 &mut plaintext_buf,
+                                &mut host_key_cache,
                                 &mut resync_cooldown_until,
                                 &mut gates,
                             );

@@ -365,7 +365,7 @@
     "mode": "noclip",
     "move_speed": 4.0
   },
-  "protocol_pin": "alchemy-protocol/0.29.0-s24",
+  "protocol_pin": "alchemy-protocol/0.30.0-s899",
   "revision": 1,
   "room_id": "demo-scene-vector"
 }

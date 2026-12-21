@@ -1,4 +1,7 @@
 use alchemy_protocol::decode_limits::{decode_input_checked, MAX_JWT_STRING_BYTES};
+use alchemy_protocol::frame_delta::{
+    encode_signed_frame_delta_into, entity_to_pose, FlatBufferBuilder, FrameDeltaInput,
+};
 use alchemy_protocol::wire_aead::{self, AeadKind, ROOM_KEY_LEN};
 use alchemy_protocol::wire_crypto::{
     manifest_seal_blake3_hex, public_key_bytes, sign_frame, sign_input, verify_input, SigningKey,
@@ -133,22 +136,58 @@ fn manifest(guest: &mut GuestWireSession, fixture: &ManifestFixture) -> Value {
     accept(guest, fixture).expect("verified Manifest can be accepted")
 }
 
+fn host_seal_bytes(kind: AeadKind, plaintext: &[u8]) -> Vec<u8> {
+    wire_aead::seal(&ROOM_KEY, ROOM, EPOCH, kind, plaintext)
+        .unwrap_or_else(|e| panic!("Host can seal a fixture: {e}"))
+}
+
+fn frame_delta_sealed(host: &SigningKey, input: &FrameDeltaInput<'_>) -> Vec<u8> {
+    let mut builder = FlatBufferBuilder::with_capacity(512);
+    let mut plain = Vec::with_capacity(512);
+    encode_signed_frame_delta_into(host, &mut builder, input, &mut plain)
+        .unwrap_or_else(|e| panic!("encode signed frame delta: {e}"));
+    host_seal_bytes(AeadKind::Frame, &plain)
+}
+
 fn frame(host: &SigningKey, kind: AeadKind, tick: u64) -> Vec<u8> {
-    let mut poses = RenderFrame {
-        tick,
-        acked_intent_seq: vec![u64::MAX],
-        upserts: vec![Entity {
-            id: USER_ROOT_ENTITY_FIRST,
-            x: 1.25,
-            z: -6.5,
-            qw: 1.0,
-            ..Default::default()
-        }],
-        removes: vec![17],
+    let entity = Entity {
+        id: USER_ROOT_ENTITY_FIRST,
+        x: 1.25,
+        z: -6.5,
+        qw: 1.0,
         ..Default::default()
     };
-    sign_frame(host, &mut poses);
-    host_seal(kind, poses)
+    match kind {
+        AeadKind::Frame => {
+            let upserts = [entity_to_pose(&entity)];
+            let removes = [17u32];
+            let acked = [u64::MAX];
+            let input = FrameDeltaInput {
+                tick,
+                host_time_ms: 0,
+                sim_tick: tick,
+                scene_rev: 1,
+                redundancy: 0,
+                upserts: &upserts,
+                removes: &removes,
+                acked_intent_seq: &acked,
+                visual_overrides: &[],
+            };
+            frame_delta_sealed(host, &input)
+        }
+        AeadKind::Snapshot => {
+            let mut poses = RenderFrame {
+                tick,
+                acked_intent_seq: vec![u64::MAX],
+                upserts: vec![entity],
+                removes: vec![17],
+                ..Default::default()
+            };
+            sign_frame(host, &mut poses);
+            host_seal(AeadKind::Snapshot, poses)
+        }
+        other => panic!("unexpected frame kind {other:?}"),
+    }
 }
 
 #[test]
@@ -270,35 +309,40 @@ fn malformed_or_untrusted_poses_do_not_advance_the_tick() {
             .to_string(),
         "frame_signature"
     );
-    let mut bad = RenderFrame {
+    let bad_pose = [entity_to_pose(&Entity {
+        x: f64::NAN,
+        qw: 1.0,
+        ..Default::default()
+    })];
+    let bad_input = FrameDeltaInput {
         tick: 6,
-        upserts: vec![Entity {
-            x: f64::NAN,
-            qw: 1.0,
-            ..Default::default()
-        }],
+        upserts: &bad_pose,
         ..Default::default()
     };
-    sign_frame(&host, &mut bad);
-    assert_eq!(
-        guest
-            .open_frame_json(&host_seal(AeadKind::Frame, bad))
-            .unwrap_err()
-            .to_string(),
-        "frame_pose"
-    );
-    let malformed = RenderFrame {
+    match guest.open_frame_json(&frame_delta_sealed(&host, &bad_input)) {
+        Ok(_) => panic!("non-finite pose must be rejected"),
+        Err(err) => assert_eq!(err.to_string(), "frame_pose"),
+    }
+    let too_many_acked = vec![0u64; USER_ROOT_SLOTS_MAX + 1];
+    let malformed_input = FrameDeltaInput {
         tick: 6,
-        acked_intent_seq: vec![0; USER_ROOT_SLOTS_MAX + 1],
+        acked_intent_seq: &too_many_acked,
         ..Default::default()
     };
-    assert_eq!(
-        guest
-            .open_frame_json(&host_seal(AeadKind::Frame, malformed))
-            .unwrap_err()
-            .to_string(),
-        "frame_decode"
-    );
+    match guest.open_frame_json(&frame_delta_sealed(&host, &malformed_input)) {
+        Ok(_) => panic!("oversized acked_intent_seq must be rejected"),
+        Err(err) => assert_eq!(err.to_string(), "frame_decode"),
+    }
+    // Legacy Protobuf RenderFrame wrapped in AeadKind::Frame must fail closed at domain header.
+    let mut legacy_pb = RenderFrame {
+        tick: 6,
+        ..Default::default()
+    };
+    sign_frame(&host, &mut legacy_pb);
+    match guest.open_frame_json(&host_seal(AeadKind::Frame, legacy_pb)) {
+        Ok(_) => panic!("legacy Protobuf RenderFrame on AeadKind::Frame must fail closed"),
+        Err(err) => assert_eq!(err.to_string(), "frame_decode"),
+    }
     let mut empty = RenderFrame {
         tick: 0,
         ..Default::default()

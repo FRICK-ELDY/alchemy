@@ -1,5 +1,6 @@
 //! Browser/JWKS boundary for adopting the attested Host key.
 
+use alchemy_protocol::frame_delta::parse_host_pub;
 use alchemy_protocol::generation_gate::{decide_gen_rev, GenRev, GenRevDecision};
 use alchemy_protocol::wire_crypto::{manifest_seal_blake3_hex, VerifyingKey, PUBLIC_KEY_LENGTH};
 use alchemy_protocol::{protocol_pin_matches, SceneManifest};
@@ -20,6 +21,7 @@ pub(super) struct ManifestCandidate {
 #[derive(Clone, Copy)]
 pub(super) struct AcceptedHost {
     pub(super) pubkey: [u8; PUBLIC_KEY_LENGTH],
+    pub(super) verifying_key: VerifyingKey,
     pub(super) gen_rev: GenRev,
 }
 
@@ -31,20 +33,20 @@ impl ManifestCandidate {
         if !protocol_pin_matches(&manifest.protocol_pin) || manifest.room_id != expected_room {
             return Err(GuestWireError("manifest_identity"));
         }
-        let pubkey = manifest
+        let pubkey: [u8; PUBLIC_KEY_LENGTH] = manifest
             .host_pub
             .as_slice()
             .try_into()
             .map_err(|_| GuestWireError("manifest_host_pub"))?;
-        if VerifyingKey::from_bytes(&pubkey).is_err() {
-            return Err(GuestWireError("manifest_host_pub"));
-        }
+        let verifying_key =
+            parse_host_pub(&pubkey).map_err(|_| GuestWireError("manifest_host_pub"))?;
         if manifest.world_seal.is_empty() || manifest.host_attestation.is_empty() {
             return Err(GuestWireError("manifest_missing_jwt"));
         }
         Ok(Self {
             host: AcceptedHost {
                 pubkey,
+                verifying_key,
                 gen_rev: GenRev {
                     host_generation: manifest.host_generation,
                     revision: manifest.revision,
