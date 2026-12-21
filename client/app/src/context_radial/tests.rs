@@ -263,13 +263,13 @@ fn uix_arc_layout_sectors_align_with_hit_zone_for_multi_item_rings() {
         assert_eq!(canvas.widgets.len(), expected_n);
 
         let step_deg = 360.0 / (expected_n as f32);
-        for i in 0..expected_n {
+        for (i, widget) in canvas.widgets.iter().enumerate().take(expected_n) {
             // Center of sector i in screen Y-down coords (matches hit_zone).
             let angle = (-90.0_f32 + (i as f32 + 0.5) * step_deg).to_radians();
             let px = 480.0 + 120.0 * angle.cos();
             let py = 270.0 + 120.0 * angle.sin();
             assert_eq!(hit_zone(px, py, 960.0, 540.0, expected_n), Zone::Arc(i));
-            let Some(arc) = canvas.widgets[i].polar_arc else {
+            let Some(arc) = widget.polar_arc else {
                 panic!("expected polar_arc on sector widget {i}");
             };
             assert!(

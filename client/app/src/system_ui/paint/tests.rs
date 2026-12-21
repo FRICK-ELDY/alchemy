@@ -99,8 +99,10 @@ fn pack_flips_y_and_emits_msdf_for_ascii_and_close() {
 
 #[test]
 fn label_and_icon_clip_reach_gpu() {
-    let mut tree = LayoutTree::default();
-    tree.clip = Some(Rect::new(0.0, 50.0, 200.0, 100.0));
+    let mut tree = LayoutTree {
+        clip: Some(Rect::new(0.0, 50.0, 200.0, 100.0)),
+        ..Default::default()
+    };
     tree.push_label(
         Rect::new(10.0, 60.0, 40.0, 16.0),
         "A",

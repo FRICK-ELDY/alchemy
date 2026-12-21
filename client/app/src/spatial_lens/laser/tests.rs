@@ -192,8 +192,10 @@ fn defaults_match_alchemy_laser_baseline() {
 
 #[test]
 fn smooth_speed_zero_passthrough_raw() {
-    let mut h = HandLaserState::default();
-    h.smoothed_dir = [1.0, 0.0, 0.0];
+    let mut h = HandLaserState {
+        smoothed_dir: [1.0, 0.0, 0.0],
+        ..Default::default()
+    };
     let cfg = InteractionLaserConfig::default();
     assert!(cfg.laser_smooth_speed <= 0.0);
     let d = h.update_smoothed_direction([0.0, 1.0, 0.0], &cfg, 1.0 / 90.0);

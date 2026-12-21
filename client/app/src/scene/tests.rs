@@ -1,12 +1,3 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use glam::{Mat4, Vec3};
-
-use crate::mesh::CpuMesh;
-
 use super::mesh_gpu::*;
 use super::pose_uniforms::*;
 use super::shared_state::*;
@@ -181,8 +172,10 @@ mod draw_safe_pose_tests {
 
     #[test]
     fn rejects_non_finite_translation() {
-        let mut p = EntityPose::default();
-        p.y = f32::NAN;
+        let mut p = EntityPose {
+            y: f32::NAN,
+            ..Default::default()
+        };
         assert!(!p.is_draw_safe());
         p.y = f32::INFINITY;
         assert!(!p.is_draw_safe());
@@ -190,30 +183,40 @@ mod draw_safe_pose_tests {
 
     #[test]
     fn rejects_non_finite_rotation_or_scale() {
-        let mut p = EntityPose::default();
-        p.qw = f32::NAN;
+        let p = EntityPose {
+            qw: f32::NAN,
+            ..Default::default()
+        };
         assert!(!p.is_draw_safe());
-        p = EntityPose::default();
-        p.sx = f32::NAN;
+        let p = EntityPose {
+            sx: f32::NAN,
+            ..Default::default()
+        };
         assert!(!p.is_draw_safe());
     }
 
     #[test]
     fn rejects_runaway_translation_and_scale() {
-        let mut p = EntityPose::default();
-        p.x = 1.0e5;
+        let p = EntityPose {
+            x: 1.0e5,
+            ..Default::default()
+        };
         assert!(!p.is_draw_safe());
-        p = EntityPose::default();
-        p.sx = 1.0e4;
+        let p = EntityPose {
+            sx: 1.0e4,
+            ..Default::default()
+        };
         assert!(!p.is_draw_safe());
     }
 
     #[test]
     fn zero_wire_scale_is_treated_as_identity_and_safe() {
-        let mut p = EntityPose::default();
-        p.sx = 0.0;
-        p.sy = 0.0;
-        p.sz = 0.0;
+        let p = EntityPose {
+            sx: 0.0,
+            sy: 0.0,
+            sz: 0.0,
+            ..Default::default()
+        };
         assert!(p.is_draw_safe());
     }
 
@@ -1828,7 +1831,7 @@ mod refresh_aead_tests {
             }
 
             let mut non_degenerate = 0usize;
-            for tri in indices.chunks_exact(3) {
+            for tri in indices.as_chunks::<3>().0 {
                 let p0 = Vec3::from_array(verts[tri[0] as usize].position);
                 let p1 = Vec3::from_array(verts[tri[1] as usize].position);
                 let p2 = Vec3::from_array(verts[tri[2] as usize].position);

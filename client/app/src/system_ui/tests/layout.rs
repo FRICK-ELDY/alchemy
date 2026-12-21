@@ -360,27 +360,15 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
         );
 
         let bottom_y = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
-        if shell.locks_nav_tabs() {
-            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
-            assert!(
-                exit.x >= CHROME_EDGE - 0.5,
-                "{shell:?}: Exit must clear left inset"
-            );
-            assert!(
-                (exit.y - (bottom_y + 4.0)).abs() < 0.5,
-                "{shell:?}: floating bottom bar y"
-            );
-        } else {
-            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
-            assert!(
-                exit.x >= CHROME_EDGE - 0.5,
-                "{shell:?}: Exit must clear left inset"
-            );
-            assert!(
-                (exit.y - (bottom_y + 4.0)).abs() < 0.5,
-                "{shell:?}: floating bottom bar y"
-            );
-        }
+        let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+        assert!(
+            exit.x >= CHROME_EDGE - 0.5,
+            "{shell:?}: Exit must clear left inset"
+        );
+        assert!(
+            (exit.y - (bottom_y + 4.0)).abs() < 0.5,
+            "{shell:?}: floating bottom bar y"
+        );
 
         let overlay = ui.page_overlay().expect("page");
         // Home / MainHub / Step2 may paint a left rail + main board; union must still

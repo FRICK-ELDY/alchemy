@@ -1,21 +1,18 @@
 use super::grab_scale::*;
 use super::laser::*;
-use super::ui_sync::*;
 use super::*;
 
-use super::super::input::{
-    dash_hit_header, pose_to_ray, Ray, LASER_TIP_GAP, OPEN_AIR_LASER_LENGTH, QUAD_DISTANCE,
-};
+use super::super::input::{dash_hit_header, pose_to_ray, Ray, LASER_TIP_GAP, QUAD_DISTANCE};
 use super::super::loco::{intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::super::sample::XrInputSample;
 use crate::context_radial::{self, ContextEvent, ContextItemId};
 use crate::scene::{EntityPose, MoveIntent, SharedState};
 use crate::spatial_lens::{
-    canvas_uv_to_world_pos, FrameViewPair, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
-    LaserCursorKind, SpatialLensCommand,
+    canvas_uv_to_world_pos, GpuPanelHeader, InteractionLaserConfig, LaserCursorKind,
+    SpatialLensCommand,
 };
 use crate::system_ui::dash_panel::{context_board_world_matrix, QUAD_HEIGHT, QUAD_WIDTH};
-use crate::system_ui::{InventoryPeerRequest, UiAction, WidgetId, WorldsPeerRequest};
+use crate::system_ui::WidgetId;
 use crate::virtual_keyboard::KeyboardEvent;
 use crate::world_hit::{BoxHit, MAX_HIT_DISTANCE};
 use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
@@ -775,8 +772,10 @@ fn grab_begin_and_locomotion_same_frame_masks_grabbing_hand() {
 
 #[test]
 fn sample_default_is_copy_reusable() {
-    let mut a = XrInputSample::default();
-    a.menu = true;
+    let a = XrInputSample {
+        menu: true,
+        ..Default::default()
+    };
     let b = a;
     assert!(b.menu);
     assert!(a.vr_active);

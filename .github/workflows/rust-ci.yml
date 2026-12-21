@@ -45,9 +45,9 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       # x0121: xr-emulator feature path (default OFF) must also stay clean.
-      - run: cargo clippy -p client --features xr-emulator -- -D warnings
+      - run: cargo clippy -p client --all-targets --features xr-emulator -- -D warnings
       - run: cargo check -p client --features xr-emulator
 
   rust-deny:

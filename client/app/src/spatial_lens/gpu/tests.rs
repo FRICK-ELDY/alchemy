@@ -25,9 +25,11 @@ fn lod1_and_mip_wgsl_naga_validate() {
 #[test]
 fn bake_view_proj_maps_panel_center_to_ndc_origin() {
     // Panel at z=-5 facing +Z; board-local origin must land at NDC (0,0).
-    let mut h = GpuPanelHeader::default();
-    h.world_matrix = Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)).to_cols_array_2d();
-    h.dimensions = [420.0, 520.0, 0.84, 1.04];
+    let h = GpuPanelHeader {
+        world_matrix: Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)).to_cols_array_2d(),
+        dimensions: [420.0, 520.0, 0.84, 1.04],
+        ..Default::default()
+    };
     let vp = bake_view_proj(&h).expect("finite pose");
     let world = Mat4::from_cols_array_2d(&h.world_matrix);
     let clip = vp * world * Vec3::ZERO.extend(1.0);
@@ -42,10 +44,12 @@ fn bake_view_proj_maps_panel_center_to_ndc_origin() {
 
 #[test]
 fn bake_view_proj_rejects_singular_world() {
-    let mut h = GpuPanelHeader::default();
     // Zero scale → singular.
-    h.world_matrix = Mat4::from_scale(Vec3::ZERO).to_cols_array_2d();
-    h.dimensions = [100.0, 100.0, 1.0, 1.0];
+    let mut h = GpuPanelHeader {
+        world_matrix: Mat4::from_scale(Vec3::ZERO).to_cols_array_2d(),
+        dimensions: [100.0, 100.0, 1.0, 1.0],
+        ..Default::default()
+    };
     assert!(bake_view_proj(&h).is_none());
     // NaN pose.
     h.world_matrix[0][0] = f32::NAN;
@@ -55,9 +59,11 @@ fn bake_view_proj_rejects_singular_world() {
 #[test]
 fn bake_view_proj_ignores_camera_translation() {
     // Same panel geometry → same bake VP regardless of where a camera would be.
-    let mut h = GpuPanelHeader::default();
-    h.world_matrix = Mat4::from_translation(Vec3::new(1.0, 2.0, -3.0)).to_cols_array_2d();
-    h.dimensions = [100.0, 100.0, 1.0, 1.0];
+    let h = GpuPanelHeader {
+        world_matrix: Mat4::from_translation(Vec3::new(1.0, 2.0, -3.0)).to_cols_array_2d(),
+        dimensions: [100.0, 100.0, 1.0, 1.0],
+        ..Default::default()
+    };
     let a = bake_view_proj(&h).expect("finite");
     let b = bake_view_proj(&h).expect("finite");
     assert_eq!(a, b);

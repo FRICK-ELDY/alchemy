@@ -3094,7 +3094,7 @@ fn s814_static_mesh_quarantine_and_ownership_laundering_guard() {
     // 1) Attach StaticMesh (kind = 19) + Material (kind = 1) for cross-kind check.
     let p_sm = mk_attach(1, 701, ComponentKind::StaticMesh.as_u16() as u32);
     let ac = match &p_sm.ops[0].op {
-        Some(Op::AttachComponent(a)) => a.clone(),
+        Some(Op::AttachComponent(a)) => *a,
         _ => unreachable!(),
     };
     let (commit, _) = apply_attach_component(&p_sm, ac, &live, 1).unwrap();
@@ -3102,7 +3102,7 @@ fn s814_static_mesh_quarantine_and_ownership_laundering_guard() {
 
     let p_mat = mk_attach(2, 702, ComponentKind::Material.as_u16() as u32);
     let ac_mat = match &p_mat.ops[0].op {
-        Some(Op::AttachComponent(a)) => a.clone(),
+        Some(Op::AttachComponent(a)) => *a,
         _ => unreachable!(),
     };
     let (commit, _) = apply_attach_component(&p_mat, ac_mat, &live, 1).unwrap();
