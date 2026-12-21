@@ -13,14 +13,14 @@ use super::super::super::msdf::{push_ascii_glyphs, AsciiGlyphBlit, MSDF_ADVANCE_
 use super::super::super::prim::{
     pack_direct_number, pack_panel_kind, pack_rgba8, GpuPanelHeader, GpuUiPrim, UiPrimKind,
 };
-use super::super::layout::build_lens_view;
-use super::super::state::SpatialLensState;
+use super::super::layout::build_lens_view_with_held_ref;
+use super::super::state::{HeldRefGrab, SpatialLensState};
 use crate::sync::epoch_view::EpochViewState;
 use crate::system_ui::paint::pack_paint_to_gpu;
 
 /// Pack Hierarchy window + optional Inspector into prims (panel 0) using a frozen [`FrameViewPair`] (S7).
 ///
-/// Thin wrapper: [`build_lens_view`] → [`pack_paint_to_gpu`] (x0103).
+/// Thin wrapper: [`build_lens_view_with_held_ref`] → [`pack_paint_to_gpu`] (x0103).
 /// Returns how many hierarchy rows were emitted (for scroll UX).
 pub fn pack_personal_lens_with_frame(
     state: &mut SpatialLensState,
@@ -30,11 +30,21 @@ pub fn pack_personal_lens_with_frame(
     out_headers: &mut Vec<GpuPanelHeader>,
     out_prims: &mut Vec<GpuUiPrim>,
 ) -> usize {
-    pack_personal_lens_with_frame_tier2(state, frame, pending, epoch, out_headers, out_prims, None)
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        state,
+        frame,
+        pending,
+        epoch,
+        out_headers,
+        out_prims,
+        None,
+        None,
+    )
 }
 
 /// Same as [`pack_personal_lens_with_frame`], additionally routing non-ASCII labels (e.g. CJK
 /// entity names) through the Tier-2 dynamic atlas when provided (S24).
+#[cfg(test)]
 pub fn pack_personal_lens_with_frame_tier2(
     state: &mut SpatialLensState,
     frame: &FrameViewPair,
@@ -47,6 +57,34 @@ pub fn pack_personal_lens_with_frame_tier2(
         crate::spatial_lens::Tier2GpuSlot,
     )>,
 ) -> usize {
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        state,
+        frame,
+        pending,
+        epoch,
+        out_headers,
+        out_prims,
+        tier2,
+        None,
+    )
+}
+
+/// Same as [`pack_personal_lens_with_frame_tier2`], additionally supplying the controller-scoped
+/// [`HeldRefGrab`] for local held-ID chip and compatible-field highlighting (s-905).
+#[allow(clippy::too_many_arguments)]
+pub fn pack_personal_lens_with_frame_tier2_with_held_ref(
+    state: &mut SpatialLensState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
+    epoch: &EpochViewState,
+    out_headers: &mut Vec<GpuPanelHeader>,
+    out_prims: &mut Vec<GpuUiPrim>,
+    tier2: Option<(
+        &mut alchemy_ui_text::Tier2Atlas,
+        crate::spatial_lens::Tier2GpuSlot,
+    )>,
+    held_ref: Option<HeldRefGrab>,
+) -> usize {
     out_headers.clear();
     out_prims.clear();
     if !state.visible {
@@ -56,7 +94,8 @@ pub fn pack_personal_lens_with_frame_tier2(
     // Take view only while building (overlaps `&mut state`). Restore before pack so a
     // pack panic does not drop the reused scratch buffers.
     let mut view = std::mem::take(&mut state.pack_view);
-    let row_count = build_lens_view(&mut view, state, frame, pending, epoch);
+    let row_count =
+        build_lens_view_with_held_ref(&mut view, state, frame, pending, epoch, held_ref);
     state.pack_view = view;
     pack_paint_to_gpu(
         &state.pack_view,

@@ -1,0 +1,128 @@
+//! Controller-scoped Resonite-style reference grab lifecycle (`HeldRefGrab` · s-905).
+//!
+//! Guarantees:
+//! - Holds a single client-local volatile [`HeldRefGrab`] across all live shared `SceneInspector`
+//!   panels so a reference grabbed on panel A can be applied on panel B via Primary interact.
+//! - Ray-based grab start (`try_begin_ref_grab_for_ray`) inspects both the active panel and any
+//!   extra shared panels; returns `None` on panel margins / non-grabbable controls so normal
+//!   shared-panel Grab proceeds unhindered.
+//! - Releasing the grab (`release_held_ref`) never emits a reference bind action.
+//!
+//! Non-guarantees:
+//! - Network replication of held reference tokens.
+//! - Drop-on-release Reparent (see s-906).
+
+use crate::spatial_lens::extract::HeldRefGrab;
+#[cfg(test)]
+use crate::spatial_lens::extract::InspectorAction;
+use crate::spatial_lens::frame_view::FrameViewPair;
+use crate::spatial_lens::hit::pick_panel;
+use crate::world_hit::Ray;
+
+use super::session::SpatialLensController;
+
+impl SpatialLensController {
+    /// Currently held local reference grab token, if any (s-905).
+    #[cfg(test)]
+    #[inline]
+    pub fn held_ref(&self) -> Option<HeldRefGrab> {
+        self.held_ref
+    }
+
+    /// True while a local `EntityRef` / `ComponentRef` grab is active (s-905).
+    #[inline]
+    pub fn is_holding_ref(&self) -> bool {
+        self.held_ref.is_some()
+    }
+
+    /// Release any held reference grab token without emitting a bind action (s-905).
+    /// Returns `true` if a token was held.
+    #[inline]
+    pub fn release_held_ref(&mut self) -> bool {
+        let had = self.held_ref.take().is_some();
+        if had {
+            self.fresh_pack = false;
+        }
+        had
+    }
+
+    /// Attempt to start a reference grab from `binding` on the currently focused panel (s-905).
+    #[cfg(test)]
+    pub fn try_begin_ref_grab_at_binding(
+        &mut self,
+        binding: u32,
+        frame: &FrameViewPair,
+    ) -> Option<HeldRefGrab> {
+        if !self.state.visible
+            || self.state.read_only
+            || self.state.scrub.is_some()
+            || self.state.scalar_scrub.is_some()
+        {
+            return None;
+        }
+        let payload = self.state.resolve_grabbable_ref(binding, frame)?;
+        let held = HeldRefGrab {
+            payload,
+            source_slot_entity_id: self.state.shared_slot_entity_id,
+        };
+        self.held_ref = Some(held);
+        self.fresh_pack = false;
+        Some(held)
+    }
+
+    /// Attempt to start a reference grab by ray-picking across all visible panels (s-905).
+    ///
+    /// Returns `Some(held)` and stores it in `self.held_ref` only when `ray` hits a Hierarchy
+    /// entity row or Component header bar on an interactive panel; returns `None` on panel
+    /// margins / empty space / read-only panels so world/panel Grab can fall through.
+    pub fn try_begin_ref_grab_for_ray(
+        &mut self,
+        ray: Ray,
+        frame: &FrameViewPair,
+    ) -> Option<HeldRefGrab> {
+        if !self.state.visible
+            || self.state.scrub.is_some()
+            || self.state.scalar_scrub.is_some()
+            || self.headers.is_empty()
+        {
+            return None;
+        }
+        let hit = pick_panel(ray, &self.headers, &self.prims)?;
+        if hit.binding_id == 0 {
+            return None;
+        }
+        let (payload, source_slot_entity_id) = if hit.panel_index == 0 {
+            let payload = self.state.resolve_grabbable_ref(hit.binding_id, frame)?;
+            (payload, self.state.shared_slot_entity_id)
+        } else {
+            let visible_extra_idx = (hit.panel_index - 1) as usize;
+            let extra = self
+                .extra_slots
+                .iter_mut()
+                .filter(|e| e.visible)
+                .nth(visible_extra_idx)?;
+            let payload = extra.resolve_grabbable_ref(hit.binding_id, frame)?;
+            (payload, extra.shared_slot_entity_id)
+        };
+        let held = HeldRefGrab {
+            payload,
+            source_slot_entity_id,
+        };
+        self.held_ref = Some(held);
+        self.fresh_pack = false;
+        Some(held)
+    }
+
+    /// Apply the currently held reference to a compatible reference field at `binding` on the
+    /// currently focused panel without releasing `self.held_ref` (s-905).
+    #[cfg(test)]
+    pub fn try_apply_held_ref_at_binding(
+        &self,
+        binding: u32,
+        frame: &FrameViewPair,
+    ) -> Option<InspectorAction> {
+        let held = self.held_ref?;
+        self.state
+            .try_apply_held_ref_at_binding(binding, held, frame)
+    }
+}

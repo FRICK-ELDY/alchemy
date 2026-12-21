@@ -25,6 +25,4 @@ pub use model::{
 pub(crate) use model::{
     DEFAULT_PANEL_HEIGHT_M, DEFAULT_PANEL_HEIGHT_PX, DEFAULT_PANEL_WIDTH_M, DEFAULT_PANEL_WIDTH_PX,
 };
-pub use ref_bind::RefBindPending;
-#[cfg(test)]
-pub use ref_bind::RefBindTarget;
+pub use ref_bind::{GrabbedRefPayload, HeldRefGrab};

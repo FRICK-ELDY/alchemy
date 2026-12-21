@@ -20,7 +20,7 @@ use super::super::super::property_schema::{
     emit_schema_rows, PropertyRow, SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
 use super::super::layout::{label_scale, layout_color, ROW_H};
-use super::super::state::RefBindPending;
+use super::super::state::HeldRefGrab;
 use super::driven_field::push_driven_f32x3_row;
 use super::schema_row::field_spec_to_property_row;
 use crate::system_ui::paint::{AdaptedViewBuilder, LabelText};
@@ -43,7 +43,7 @@ pub(super) struct ComponentFieldRowCtx<'a> {
     pub border: u32,
     pub hovered_binding: u32,
     pub name_editing: bool,
-    pub ref_bind_pending: Option<RefBindPending>,
+    pub held_ref: Option<HeldRefGrab>,
 }
 
 pub(super) fn push_component_field_row(
@@ -112,11 +112,10 @@ fn push_ref_field_row(
 ) {
     let ry = m.start_y;
     let is_comp_ref = matches!(ctx.field.kind, FieldValueKind::ComponentRef { .. });
-    let is_pending_this = ctx.ref_bind_pending.is_some_and(|p| {
-        p.owner_entity_id == ctx.entity_id
-            && p.component_id == ctx.component_id
-            && p.field_id == ctx.field.field_id
-    });
+    let is_compatible = ctx
+        .held_ref
+        .is_some_and(|h| h.payload.accepts_field(&ctx.frame.scene, ctx.field.kind));
+    let is_incompatible = ctx.held_ref.is_some() && !is_compatible;
     if ry + ROW_H > ctx.clip_top && ry < ctx.clip_bottom {
         let clear_b = comp_field_binding(
             ctx.comp_index as u16,
@@ -127,21 +126,27 @@ fn push_ref_field_row(
             0,
             LayoutRect::new(ctx.label_x, ry + 5.0, DEFAULT_LABEL_W, ROW_H - 10.0),
             LabelText::Static(ctx.field.label),
-            layout_color(TEXT),
+            layout_color(if is_incompatible { MUTED } else { TEXT }),
             label_scale(14.0),
             Some(MSDF_ADVANCE_SCALE),
         );
         let clr_w = 34.0;
         let gap = 4.0;
         let bind_w = (ctx.field_w - clr_w - gap).max(40.0);
-        let bind_fill = if is_pending_this {
-            ROW_SELECT
+        let bind_fill = if is_compatible {
+            if ctx.hovered_binding == binding {
+                CONTROL_HOT
+            } else {
+                ROW_SELECT
+            }
+        } else if is_incompatible {
+            FIELD_IDLE
         } else if ctx.hovered_binding == binding {
             CONTROL_HOT
         } else {
             FIELD_IDLE
         };
-        let bind_border = if is_pending_this {
+        let bind_border = if is_compatible {
             ACCENT.packed()
         } else {
             ctx.border
@@ -153,18 +158,15 @@ fn push_ref_field_row(
             Some(control_payload()),
             Some(bind_border),
         );
-        let val_color = layout_color(if is_pending_this { ACCENT } else { TEXT });
+        let val_color = layout_color(if is_compatible {
+            ACCENT
+        } else if is_incompatible {
+            MUTED
+        } else {
+            TEXT
+        });
         let val_rect = LayoutRect::new(ctx.field_x + 6.0, ry + 5.0, (bind_w - 10.0).max(8.0), 14.0);
-        if is_pending_this {
-            view.push_label_bound(
-                0,
-                val_rect,
-                LabelText::Static("Pick..."),
-                val_color,
-                label_scale(13.0),
-                Some(MSDF_ADVANCE_SCALE),
-            );
-        } else if is_comp_ref {
+        if is_comp_ref {
             match *resolved {
                 PropValue::ComponentRef(cid) if cid != 0 => {
                     view.push_label_bound(
@@ -194,7 +196,7 @@ fn push_ref_field_row(
                     view.push_label_bound(
                         0,
                         val_rect,
-                        LabelText::Static("None (Bind)"),
+                        LabelText::Static("None"),
                         val_color,
                         label_scale(13.0),
                         Some(MSDF_ADVANCE_SCALE),
@@ -229,7 +231,7 @@ fn push_ref_field_row(
                     view.push_label_bound(
                         0,
                         val_rect,
-                        LabelText::Static("None (Bind)"),
+                        LabelText::Static("None"),
                         val_color,
                         label_scale(13.0),
                         Some(MSDF_ADVANCE_SCALE),

@@ -1,7 +1,7 @@
 //! Component header & field primary click handling for [`SpatialLensState`].
 //!
-//! Guarantees: fail-closed role validation for `[Pick]` component ref clicks and clean inline
-//! text draft transitions for `Utf8Text` / `AssetUri` component fields.
+//! Guarantees: fail-closed validation when applying a [`HeldRefGrab`] to `EntityRef` / `ComponentRef`
+//! fields on Primary interact, and clean inline text draft transitions for `Utf8Text` / `AssetUri`.
 //! Non-guarantees: top-level toolbar/Hierarchy click handling (see `click`).
 
 use alchemy_client_core::pending_edits::PendingEditOverlay;
@@ -10,12 +10,12 @@ use alchemy_shared_sim::{ComponentKind, ComponentSpec, FieldValueKind, PropValue
 use super::super::super::binding::{
     decode_attach_category_slot, decode_attach_kind_disc, decode_inspector_binding,
     InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE,
-    COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
+    COMP_HEADER_ENABLED, COMP_HEADER_REMOVE,
 };
 use super::super::super::frame_view::{resolve_component_field, FrameViewPair, InspectorDraft};
 use super::super::bindings::attach_browser_subcategories_capped;
 use super::model::{InspectorAction, SpatialLensState};
-use super::ref_bind::{RefBindPending, RefBindTarget};
+use super::ref_bind::HeldRefGrab;
 
 impl SpatialLensState {
     /// Handle hierarchical category drill-down / kind Attach clicks from the Attach browser
@@ -70,6 +70,7 @@ impl SpatialLensState {
         eid: u32,
         frame: &FrameViewPair,
         pending: &PendingEditOverlay,
+        held_ref: Option<HeldRefGrab>,
     ) -> (bool, Option<InspectorAction>) {
         let Some(dec) = decode_inspector_binding(binding) else {
             return (false, None);
@@ -104,29 +105,6 @@ impl SpatialLensState {
                             component_id: comp.id,
                         }),
                     ),
-                    COMP_HEADER_PICK_REF => {
-                        if let Some(pending) = self.ref_bind_pending {
-                            if frame.scene.is_live(eid)
-                                && pending.accepts_component_candidate(
-                                    comp.kind,
-                                    comp.attached,
-                                    comp.enabled,
-                                )
-                            {
-                                self.ref_bind_pending = None;
-                                return (
-                                    true,
-                                    Some(InspectorAction::SetComponentField {
-                                        entity_id: pending.owner_entity_id,
-                                        component_id: pending.component_id,
-                                        field_id: pending.field_id,
-                                        value: PropValue::ComponentRef(comp.id),
-                                    }),
-                                );
-                            }
-                        }
-                        (false, None)
-                    }
                     _ => (false, None),
                 }
             }
@@ -203,7 +181,6 @@ impl SpatialLensState {
                     }
                     FieldValueKind::EntityRef => {
                         if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
-                            self.ref_bind_pending = None;
                             return (
                                 true,
                                 Some(InspectorAction::SetComponentField {
@@ -215,24 +192,17 @@ impl SpatialLensState {
                             );
                         }
                         if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
-                            let req = RefBindPending {
-                                owner_entity_id: eid,
-                                component_id: comp.id,
-                                field_id: spec.field_id,
-                                target: RefBindTarget::Entity,
-                            };
-                            if self.ref_bind_pending == Some(req) {
-                                self.ref_bind_pending = None;
-                            } else {
-                                self.reparent_pending_child = None;
-                                self.ref_bind_pending = Some(req);
+                            if let Some(held) = held_ref {
+                                return (
+                                    true,
+                                    self.try_apply_held_ref_at_binding(binding, held, frame),
+                                );
                             }
                             return (true, None);
                         }
                     }
-                    FieldValueKind::ComponentRef { accepts } => {
+                    FieldValueKind::ComponentRef { .. } => {
                         if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
-                            self.ref_bind_pending = None;
                             return (
                                 true,
                                 Some(InspectorAction::SetComponentField {
@@ -244,17 +214,11 @@ impl SpatialLensState {
                             );
                         }
                         if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
-                            let req = RefBindPending {
-                                owner_entity_id: eid,
-                                component_id: comp.id,
-                                field_id: spec.field_id,
-                                target: RefBindTarget::Component { accepts },
-                            };
-                            if self.ref_bind_pending == Some(req) {
-                                self.ref_bind_pending = None;
-                            } else {
-                                self.reparent_pending_child = None;
-                                self.ref_bind_pending = Some(req);
+                            if let Some(held) = held_ref {
+                                return (
+                                    true,
+                                    self.try_apply_held_ref_at_binding(binding, held, frame),
+                                );
                             }
                             return (true, None);
                         }

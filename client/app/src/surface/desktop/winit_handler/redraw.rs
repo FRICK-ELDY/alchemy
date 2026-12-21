@@ -118,7 +118,7 @@ impl App {
                 pointer_available: self.look_captured,
                 higher_priority_ui_active: self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
-                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                    || self.lens.is_holding_ref(),
                 held_grab_active: self.held_grab.is_some(),
             });
         // Refresh cached canvas poses against current-frame Grab prediction before hit-testing (s-885).

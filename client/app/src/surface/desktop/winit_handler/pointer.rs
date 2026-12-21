@@ -177,26 +177,9 @@ impl App {
         } else if pressed
             && self.look_captured
             && self.lens.is_visible()
-            && self.lens.state.is_ref_bind_pending()
-            && self.lens.hit_t().is_none()
-            && !self.lens.gizmo.captures_pointer()
-        {
-            // S15: LMB on a 3D world entity while reference-bind mode is active binds
-            // the targeted EntityRef / ComponentRef (world Grab is RMB-only · s-695).
-            if let (Some(eid), _) = self.aim_highlight_and_hit() {
-                let frame = crate::spatial_lens::FrameViewPair::new(
-                    self.shared.epoch.display_frame_snapshot(),
-                    self.shared.scene_store.load(),
-                );
-                if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame) {
-                    self.dispatch_inspector_action(act);
-                }
-            }
-        } else if pressed
-            && self.look_captured
-            && self.lens.is_visible()
             && self.modifiers.shift_key()
             && self.lens.hit_t().is_none()
+            && !self.lens.is_holding_ref()
             && !self.lens.gizmo.captures_pointer()
         {
             // S14: Shift+LMB toggles multi-selection (world Grab is RMB-only · s-695).
@@ -223,7 +206,7 @@ impl App {
                 pointer_available: self.look_captured,
                 higher_priority_ui_active: self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
-                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                    || self.lens.is_holding_ref(),
                 held_grab_active: self.held_grab.is_some(),
             })
         {

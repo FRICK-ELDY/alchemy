@@ -36,7 +36,7 @@ pub struct WorldUiGateInput {
     /// True when the surface pointer can aim at world space (Desktop `look_captured` / XR `true`).
     pub pointer_available: bool,
     /// True when a higher-priority personal UI surface (Dash target / Spatial Lens / Keyboard /
-    /// Gizmo / Spatial Lens `[Pick]` reference-bind mode) currently owns the ray or pointer.
+    /// Gizmo / Spatial Lens reference grab) currently owns the ray or pointer.
     pub higher_priority_ui_active: bool,
     /// True while a world Grab is held on this surface (or releasing this frame before world hits
     /// are refreshed).

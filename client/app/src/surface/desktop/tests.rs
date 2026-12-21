@@ -361,6 +361,7 @@ fn desktop_laser_resolver_gates_and_prioritizes_targets() {
         context_board: None,
         context_ray: None,
         held_aim: None,
+        holding_ref_grab: false,
         spatial_lens_hit: None,
         world_ui_hit: None,
         world_hit_t: None,
@@ -480,4 +481,127 @@ fn s885_desktop_grab_suppressed_by_world_ui_drag_requires_rmb_release_before_sta
     // Releasing RMB clears the latch; the next RMB press may start Grab normally.
     assert!(!desktop_grab_may_start(&mut needs_release, false, false));
     assert!(desktop_grab_may_start(&mut needs_release, true, false));
+}
+
+#[test]
+fn s905_desktop_laser_ref_grab_cursor_and_panel_margin_arbitration() {
+    use crate::spatial_lens::binding::{comp_header_binding, COMP_HEADER_COLLAPSE};
+    use crate::spatial_lens::{
+        FrameViewPair, GrabbedRefPayload, LaserCursorKind, SpatialLensController,
+    };
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+    let look_ray = crate::world_hit::Ray {
+        origin: glam::Vec3::new(0.0, 1.6, 0.0),
+        dir: glam::Vec3::NEG_Z,
+    };
+    // While holding a reference grab, off-panel Desktop laser uses RefGrab cursor.
+    let draw = match resolve_desktop_laser_draw(DesktopLaserInput {
+        show_in_desktop: true,
+        owns_input: true,
+        dash_open: false,
+        look_captured: true,
+        spatial_lens_visible: true,
+        context_open: false,
+        context_hover: false,
+        context_board: None,
+        context_ray: None,
+        held_aim: None,
+        holding_ref_grab: true,
+        spatial_lens_hit: None,
+        world_ui_hit: None,
+        world_hit_t: Some(2.0),
+        world_hit_peer_locked: false,
+        look_ray,
+    }) {
+        Some(d) => d,
+        None => panic!("expected desktop laser draw while holding ref grab"),
+    };
+    assert_eq!(draw.cursor, LaserCursorKind::RefGrab);
+
+    // Arbitration: RMB on component header starts HeldRefGrab (suppressing panel Grab);
+    // RMB on panel margin returns None so shared panel Grab remains allowed.
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp {
+            lamport: 1,
+            actor_id: 1,
+        },
+        node: 10,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp {
+            lamport: 2,
+            actor_id: 1,
+        },
+        owner: 10,
+        component_id: 100,
+        kind: ComponentKind::BoxMesh,
+    });
+    let frame = FrameViewPair::new(None, std::sync::Arc::new(store));
+    let shared = crate::scene::SharedState::new_for_test();
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.shared_slot_entity_id = Some(900);
+    ctrl.state.hierarchy_root_open = true;
+    ctrl.state.selected_entity_id = Some(10);
+    ctrl.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+    let _ = ctrl.tick_without_slot_sync(
+        crate::spatial_lens::SpatialLensPointerInput {
+            eye_pos: glam::Vec3::new(0.0, 1.4, 0.0),
+            ray: None,
+            ray_already_smoothed: true,
+            primary_down: false,
+            trigger_analog: 0.0,
+            active_grab_entity: None,
+        },
+        &shared,
+        &frame,
+        &crate::spatial_lens::InteractionLaserConfig::default(),
+    );
+
+    let hdr = ctrl.headers[0];
+    let header_binding = comp_header_binding(0, COMP_HEADER_COLLAPSE);
+    let comp_prim = match ctrl.prims.iter().find(|p| p.binding_id == header_binding) {
+        Some(p) => *p,
+        None => panic!("BoxMesh component header prim missing"),
+    };
+    let u = comp_prim.rect[0] + comp_prim.rect[2] * 0.5;
+    let v = hdr.dimensions[1] - (comp_prim.rect[1] + comp_prim.rect[3] * 0.5);
+    let target = crate::spatial_lens::canvas_uv_to_world_pos(&hdr, u, v, 0.0);
+    let ray_comp = crate::world_hit::Ray {
+        origin: target + glam::Vec3::Z,
+        dir: glam::Vec3::NEG_Z,
+    };
+    let grabbed = match ctrl.try_begin_ref_grab_for_ray(ray_comp, &frame) {
+        Some(h) => h,
+        None => panic!("expected ref grab on component header"),
+    };
+    assert_eq!(
+        grabbed.payload,
+        GrabbedRefPayload::Component {
+            owner_entity_id: 10,
+            component_id: 100,
+            kind: ComponentKind::BoxMesh,
+        }
+    );
+    assert!(ctrl.release_held_ref());
+
+    // Margin ray returns None -> inspector_allows_grab_hit_multi still permits grabbing panel Slot 900.
+    let margin_target = crate::spatial_lens::canvas_uv_to_world_pos(&hdr, 4.0, 4.0, 0.0);
+    let ray_margin = crate::world_hit::Ray {
+        origin: margin_target + glam::Vec3::Z,
+        dir: glam::Vec3::NEG_Z,
+    };
+    assert_eq!(ctrl.try_begin_ref_grab_for_ray(ray_margin, &frame), None);
+    let (slot_ids, slot_len) = ctrl.shared_slot_entity_ids();
+    assert!(
+        crate::spatial_lens::shared_slot::inspector_allows_grab_hit_multi(
+            &slot_ids[..slot_len],
+            Some(1.0),
+            900,
+            1.0,
+        )
+    );
 }

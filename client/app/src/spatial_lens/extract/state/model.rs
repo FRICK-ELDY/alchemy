@@ -17,7 +17,6 @@ use super::super::super::frame_view::{FrameViewPair, HierarchyTreeRow, Inspector
 use super::super::super::lod::update_panel_lod;
 use super::super::bindings::attach_browser_breadcrumb_text;
 use super::super::layout::content_pad;
-use super::ref_bind::RefBindPending;
 use crate::system_ui::paint::{AdaptedLayout, GpuPrimSpan};
 
 /// Active Inspector POS scrub (drag → volatile `…/scrub` + release Commit · x00f2 / x00f4 / x012a).
@@ -282,9 +281,6 @@ pub struct SpatialLensState {
     pub(in super::super) attach_browser_breadcrumb: Arc<str>,
     /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
     pub reparent_pending_child: Option<u32>,
-    /// When `Some(pending)`, the next 3D laser click, Hierarchy click, or Component `[Pick]`
-    /// binds the selected `EntityRef` / `ComponentRef` field (S15).
-    pub ref_bind_pending: Option<RefBindPending>,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
     /// In-flight component scalar scrub (None when idle).
@@ -363,7 +359,6 @@ impl Default for SpatialLensState {
             attach_browser_cache: CategoryPathChildren::default(),
             attach_browser_breadcrumb: attach_browser_breadcrumb_text(&[]),
             reparent_pending_child: None,
-            ref_bind_pending: None,
             scrub: None,
             scalar_scrub: None,
             soft_lease: None,

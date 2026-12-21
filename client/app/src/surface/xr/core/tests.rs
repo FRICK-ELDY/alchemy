@@ -53,6 +53,7 @@ fn core_for_logic_tests() -> XrFrameCore {
         context_save_owner: None,
         context_save_started_at: None,
         held_grab: None,
+        ref_grab_hand: None,
         grip_held: [false; 2],
         view_yaw: 0.0,
         snap_armed: true,
@@ -1646,4 +1647,229 @@ fn s868_xr_world_ui_stickiness_persists_on_margin_and_isolates_from_dash_clear()
     // clear_world_ui_stickiness clears WorldUi stickiness.
     laser.clear_world_ui_stickiness();
     assert!(!laser.is_ui_press_locked(HandSide::Right));
+}
+
+#[test]
+fn s905_xr_ref_grab_left_right_grip_trigger_apply_release_and_margin_panel_grab() {
+    use crate::spatial_lens::binding::{
+        comp_field_binding, comp_header_binding, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE,
+    };
+    use crate::spatial_lens::{GrabbedRefPayload, InspectorAction};
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue, SceneStore,
+    };
+
+    let shared = SharedState::new_for_test();
+    let mut store = SceneStore::new();
+    let mut lamport = 0u64;
+    let mut next_ts = || {
+        lamport += 1;
+        OpTimestamp {
+            lamport,
+            actor_id: 1,
+        }
+    };
+    // Entity 10: MeshRenderer (cid=100) + BoxMesh (cid=101) — compact enough to fit without scrolling.
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: next_ts(),
+        node: 10,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: next_ts(),
+        owner: 10,
+        component_id: 100,
+        kind: ComponentKind::MeshRenderer,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: next_ts(),
+        owner: 10,
+        component_id: 101,
+        kind: ComponentKind::BoxMesh,
+    });
+    // Shared SceneInspector Slot 900 with Canvas + BoxCollider + Grabbable + SceneInspector
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: next_ts(),
+        node: 900,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: next_ts(),
+        owner: 900,
+        component_id: 901,
+        kind: ComponentKind::SceneInspector,
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: next_ts(),
+        component_id: 901,
+        prop_key: edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+        value: PropValue::EntityRef(10),
+    });
+    shared.scene_store.publish(store);
+
+    // Publish a grabbable pose for panel Slot 900 at (0, 1.4, -1.5) facing +Z.
+    if let Ok(mut world) = shared.world.lock() {
+        world.entities.insert(
+            900,
+            EntityPose {
+                x: 0.0,
+                y: 1.4,
+                z: -1.5,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                ..EntityPose::default()
+            },
+        );
+    }
+    if let Ok(mut defs) = shared.box_defs.lock() {
+        let defs_mut = std::sync::Arc::make_mut(&mut *defs);
+        defs_mut.grabbable.insert(900);
+        defs_mut.half_extents.insert(900, 0.76);
+    }
+
+    let mut core = core_for_logic_tests();
+    core.lens.state.visible = true;
+    core.lens.state.shared_slot_entity_id = Some(900);
+    core.lens.state.hierarchy_root_open = true;
+    core.lens.state.selected_entity_id = Some(10);
+    core.lens.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+
+    let aim_at_board_uv = |hdr: &GpuPanelHeader, u: f32, v: f32| -> (glam::Vec3, glam::Quat) {
+        let target = canvas_uv_to_world_pos(hdr, u, hdr.dimensions[1] - v, 0.0);
+        let origin = target + glam::Vec3::Z;
+        (origin, glam::Quat::IDENTITY)
+    };
+
+    let mut sample = XrInputSample {
+        vr_active: true,
+        should_render: true,
+        head: (glam::Vec3::new(0.0, 1.6, 0.0), glam::Quat::IDENTITY),
+        aim: [
+            Some((glam::Vec3::new(-0.2, 1.4, -0.5), glam::Quat::IDENTITY)),
+            Some((glam::Vec3::new(0.2, 1.4, -0.5), glam::Quat::IDENTITY)),
+        ],
+        ..Default::default()
+    };
+
+    // Frame 1: pack panel headers/prims cleanly.
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    let hdr = core.lens.headers[0];
+    let box_hdr_b = comp_header_binding(1, COMP_HEADER_COLLAPSE);
+    let box_hdr_prim = match core.lens.prims.iter().find(|p| p.binding_id == box_hdr_b) {
+        Some(p) => *p,
+        None => panic!("BoxMesh header prim missing in XR panel"),
+    };
+    let mr_spec = ComponentSpec::lookup(ComponentKind::MeshRenderer);
+    let mesh_fi = match mr_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MESH)
+    {
+        Some(i) => i as u16,
+        None => panic!("MeshRenderer.Mesh field missing"),
+    };
+    let dst_b = comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY);
+    let dst_prim = match core.lens.prims.iter().find(|p| p.binding_id == dst_b) {
+        Some(p) => *p,
+        None => panic!("MeshRenderer.Mesh prim missing in XR panel"),
+    };
+
+    // Frame 2: Left hand aims at BoxMesh(101) header and presses Left Grip -> starts HeldRefGrab, suppresses panel Grab.
+    let left_hdr_pose = aim_at_board_uv(
+        &hdr,
+        box_hdr_prim.rect[0] + box_hdr_prim.rect[2] * 0.5,
+        box_hdr_prim.rect[1] + box_hdr_prim.rect[3] * 0.5,
+    );
+    sample.aim[0] = Some(left_hdr_pose);
+    sample.grab = [1.0, 0.0];
+    let draw_grab = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert!(
+        core.held_grab.is_none(),
+        "ref grab must suppress panel Grab"
+    );
+    assert_eq!(core.ref_grab_hand, Some(HandSide::Left));
+    assert_eq!(
+        core.lens.held_ref().map(|h| h.payload),
+        Some(GrabbedRefPayload::Component {
+            owner_entity_id: 10,
+            component_id: 101,
+            kind: ComponentKind::BoxMesh,
+        })
+    );
+    assert!(
+        draw_grab
+            .laser_beams
+            .iter()
+            .flatten()
+            .any(|b| b.cursor == LaserCursorKind::RefGrab),
+        "holding ref grab must render RefGrab laser cursor"
+    );
+
+    // Frame 3: Left hand moves to MeshRenderer.Mesh while holding Grip and pulls Left Trigger -> emits SetComponentField(101).
+    let left_dst_pose = aim_at_board_uv(
+        &hdr,
+        dst_prim.rect[0] + dst_prim.rect[2] * 0.5,
+        dst_prim.rect[1] + dst_prim.rect[3] * 0.5,
+    );
+    sample.aim[0] = Some(left_dst_pose);
+    sample.grab = [1.0, 0.0];
+    sample.trigger = [1.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    let queued: Vec<SpatialLensCommand> = match shared.spatial_lens_commands.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => panic!("spatial_lens_commands lock poisoned"),
+    };
+    assert!(
+        queued.iter().any(|c| matches!(
+            c,
+            SpatialLensCommand::Action(InspectorAction::SetComponentField {
+                entity_id: 10,
+                component_id: 100,
+                field_id,
+                value: PropValue::ComponentRef(101),
+            }) if *field_id == edit_field_id::MESH_RENDERER_MESH
+        )),
+        "expected SetComponentField(101) on Trigger interact, got {queued:?}"
+    );
+    assert!(
+        core.lens.is_holding_ref(),
+        "Trigger apply must keep Grip ref grab active"
+    );
+
+    // Frame 4: Release Left Grip while still pointing at MeshRenderer.Mesh -> clears ref grab without emitting another SetComponentField.
+    sample.grab = [0.0, 0.0];
+    sample.trigger = [0.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, None);
+    assert!(!core.lens.is_holding_ref());
+    let queued_on_release: Vec<SpatialLensCommand> = match shared.spatial_lens_commands.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => panic!("spatial_lens_commands lock poisoned"),
+    };
+    assert!(
+        !queued_on_release.iter().any(|c| matches!(
+            c,
+            SpatialLensCommand::Action(InspectorAction::SetComponentField { .. })
+        )),
+        "Grip release over reference field must NOT apply reference"
+    );
+
+    // Frame 5: Right hand Grip on panel margin falls through to normal shared panel Grab (entity 900).
+    let right_margin_pose = aim_at_board_uv(&hdr, 4.0, 4.0);
+    sample.aim[1] = Some(right_margin_pose);
+    sample.grab = [0.0, 1.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, None);
+    assert!(!core.lens.is_holding_ref());
+    assert_eq!(
+        core.held_grab.map(|g| (g.hand, g.entity_id)),
+        Some((HandSide::Right, 900)),
+        "panel margin Grip must still grab the shared inspector panel"
+    );
 }

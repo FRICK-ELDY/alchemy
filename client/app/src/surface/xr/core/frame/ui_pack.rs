@@ -38,7 +38,6 @@ impl XrFrameCore {
         world_hit_raw: Option<BoxHit>,
         world_hit_id: Option<u32>,
         grab_released_this_frame: bool,
-        lens_ref_bind_consumed: bool,
         select_down_for_ui: bool,
         spatial_laser_cfg: &InteractionLaserConfig,
         dt: f32,
@@ -249,8 +248,7 @@ impl XrFrameCore {
                     || self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
                     || self.lens_kb_hit_active
-                    || lens_ref_bind_consumed
-                    || (self.lens.is_visible() && self.lens.state.is_ref_bind_pending()),
+                    || self.lens.is_holding_ref(),
                 held_grab_active: self.held_grab.is_some() || grab_released_this_frame,
             });
         let mut volatile_updated = false;

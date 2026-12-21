@@ -12,7 +12,8 @@ use crate::scene::SharedState;
 use crate::spatial_lens::extract::{
     decode_hierarchy_binding, decode_hierarchy_collapse_binding, decode_inspector_pos_binding,
     is_inspector_scalar_binding, pack_personal_lens_with_frame, place_in_front_of_ray,
-    scrub_selected_entity, InspectorAction, InspectorScrub, SoftLeaseChrome, SpatialLensState,
+    scrub_selected_entity, HeldRefGrab, InspectorAction, InspectorScrub, SoftLeaseChrome,
+    SpatialLensState,
 };
 use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft};
 use crate::spatial_lens::hit::pick_panel;
@@ -84,6 +85,8 @@ pub struct SpatialLensController {
     pub(super) extra_slots: Vec<SpatialLensState>,
     /// Shared `SceneInspector` Slot entity IDs currently pending Despawn RTT (s-887).
     pub(super) closing_slot_entity_ids: Vec<u32>,
+    /// Controller-scoped local volatile reference grab token spanning all panels (s-905).
+    pub(super) held_ref: Option<HeldRefGrab>,
     pub laser: HandLaserState,
     /// 3D Gizmo & OpenXR two-hand direct manipulation runtime (S14).
     pub gizmo: alchemy_client_core::gizmo::GizmoRuntime,
@@ -111,6 +114,7 @@ impl SpatialLensController {
             state: SpatialLensState::default(),
             extra_slots: Vec::new(),
             closing_slot_entity_ids: Vec::new(),
+            held_ref: None,
             laser: HandLaserState::default(),
             gizmo: alchemy_client_core::gizmo::GizmoRuntime::default(),
             headers: Vec::new(),
@@ -156,10 +160,20 @@ impl SpatialLensController {
         Vec3::from_array(self.laser.smoothed_dir).normalize_or_zero()
     }
 
-    /// Cursor affordance for laser rendering based on active scrub / hovered binding / SoftLease.
+    /// Cursor affordance for laser rendering based on active ref-grab / scrub / hovered binding / SoftLease.
     pub fn cursor_kind(&self) -> LaserCursorKind {
         let peer_locked = self.state.soft_lease.is_some_and(|sl| !sl.is_mine);
-        if self.state.scrub.is_some()
+        if self.held_ref.is_some() {
+            if peer_locked
+                && self.state.hovered_binding != 0
+                && decode_hierarchy_binding(self.state.hovered_binding).is_none()
+                && decode_hierarchy_collapse_binding(self.state.hovered_binding).is_none()
+            {
+                LaserCursorKind::PeerLocked
+            } else {
+                LaserCursorKind::RefGrab
+            }
+        } else if self.state.scrub.is_some()
             || self.state.scalar_scrub.is_some()
             || decode_inspector_pos_binding(self.state.hovered_binding).is_some()
             || is_inspector_scalar_binding(self.state.hovered_binding)
@@ -255,6 +269,7 @@ impl SpatialLensController {
             extra.hovered_binding = 0;
             extra.last_hover_uv = None;
         }
+        self.held_ref = None;
         self.hit_t = None;
         self.last_tick = None;
         self.primary_was_down = false;
@@ -277,6 +292,7 @@ impl SpatialLensController {
         }
         self.primary_was_down = false;
         self.last_scrub_put = None;
+        self.held_ref = None;
         self.headers.clear();
         self.prims.clear();
         self.state.hovered_binding = 0;

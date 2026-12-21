@@ -68,17 +68,25 @@ impl App {
             if self.ui.state.open {
                 self.hud_toast.clear();
             }
+            self.lens.release_held_ref();
             if self.held_grab.is_some() {
                 log::info!("desktop grab released (dash/look)");
                 self.clear_grab_attach(true);
             }
             return;
         }
-        // Context radial owns Primary (LMB) — freeze Grab begin/release while open (x00ce).
+        // Context radial owns Primary (LMB) — freeze world Grab while open (x00ce) and release
+        // any volatile reference grab to match XR (`step_xr_ref_grab` · s-905).
         if self.context_radial.open {
+            if self.lens.release_held_ref() {
+                self.grab_needs_release = true;
+            }
             return;
         }
         if button {
+            if self.lens.is_holding_ref() {
+                return;
+            }
             // Dragging a World UI Slider/ScrollRect or scrubbing Spatial Lens fields:
             // do not start world Grab or steal an active UI drag (s-885 / s-886).
             let suppressed_by_world_ui =
@@ -94,6 +102,23 @@ impl App {
             if self.held_grab.is_none() && may_start && !suppressed_by_world_ui {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
+                // s-905: Grabbing a Hierarchy row or Component header starts a local reference grab
+                // instead of moving the shared inspector panel; panel margins fall through to panel Grab.
+                if self.lens.is_visible() {
+                    let frame = crate::spatial_lens::FrameViewPair::new(
+                        self.shared.epoch.display_frame_snapshot(),
+                        self.shared.scene_store.load(),
+                    );
+                    if self.lens.try_begin_ref_grab_for_ray(ray, &frame).is_some() {
+                        // Latch `grab_needs_release` so cancelling via Esc or read-only while RMB
+                        // remains held cannot immediately re-grab or fall through to world Grab.
+                        self.grab_needs_release = true;
+                        self.world_ui_volatile.cancel_drags();
+                        self.world_ui_hit = None;
+                        self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
+                        return;
+                    }
+                }
                 let (boxes, defs) = self.grabbable_boxes();
                 let (inspector_slot_ids, inspector_slot_len) = self.lens.shared_slot_entity_ids();
                 if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs).filter(|h| {
@@ -204,9 +229,13 @@ impl App {
                     }
                 }
             }
-        } else if self.held_grab.is_some() {
-            log::info!("desktop grab released");
-            self.clear_grab_attach(true);
+        } else {
+            // s-905: releasing RMB cancels any held reference grab without applying it.
+            let _ = self.lens.release_held_ref();
+            if self.held_grab.is_some() {
+                log::info!("desktop grab released");
+                self.clear_grab_attach(true);
+            }
         }
     }
 

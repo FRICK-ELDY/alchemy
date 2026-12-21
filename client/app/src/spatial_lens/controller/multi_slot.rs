@@ -105,7 +105,8 @@ impl SpatialLensController {
             .pending_edits
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2(
+        let held_ref = self.held_ref;
+        let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2_with_held_ref(
             &mut self.state,
             frame,
             &pending,
@@ -113,12 +114,13 @@ impl SpatialLensController {
             &mut self.headers,
             &mut self.prims,
             tier2.as_mut().map(|(atlas, slot)| (&mut **atlas, *slot)),
+            held_ref,
         );
         for extra in &mut self.extra_slots {
             if !extra.visible {
                 continue;
             }
-            let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2(
+            let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2_with_held_ref(
                 extra,
                 frame,
                 &pending,
@@ -126,6 +128,7 @@ impl SpatialLensController {
                 &mut self.scratch_headers,
                 &mut self.scratch_prims,
                 tier2.as_mut().map(|(atlas, slot)| (&mut **atlas, *slot)),
+                held_ref,
             );
             append_rebased_panels(
                 &self.scratch_headers,

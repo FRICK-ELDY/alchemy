@@ -671,25 +671,43 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
         .position(|f| f.field_id == edit_field_id::LOGIC_PULSE)
         .expect("pulse field") as u16;
 
-    // 2) Click [Bind] on Target Entity -> 3D laser click Lamp(12) -> binds EntityRef(12).
+    // 2) Grab Lamp(12) from Hierarchy row -> Primary interact on Target Entity -> binds EntityRef(12) (s-905).
     let frame1 = FrameViewPair::new(None, Arc::new(store.clone()));
     let bind_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_PRIMARY);
-    let (consumed, act) = state.handle_click_with_frame(bind_e_btn, &frame1, &pending, &epoch);
-    assert!(consumed && act.is_none());
-    assert!(state.is_ref_bind_pending());
+    // Clicking without a held reference no longer enters a legacy [Pick] pending mode.
+    let (consumed_no_hold, act_no_hold) =
+        state.handle_click_with_frame(bind_e_btn, &frame1, &pending, &epoch);
+    assert!(consumed_no_hold && act_no_hold.is_none());
 
-    let act_bind_e = state
-        .try_complete_world_ref_bind(12, &frame1)
-        .expect("laser EntityRef bind");
-    assert!(!state.is_ref_bind_pending());
+    let lamp_vis_idx = match state
+        .ensure_hierarchy_cache(&frame1)
+        .iter()
+        .position(|r| r.entity_id == 12)
+    {
+        Some(idx) => idx as u32,
+        None => panic!("Lamp(12) row in hierarchy"),
+    };
+    let grabbed_lamp =
+        match state.resolve_grabbable_ref(encode_hierarchy_binding(lamp_vis_idx), &frame1) {
+            Some(payload) => payload,
+            None => panic!("grab Lamp(12) from hierarchy row"),
+        };
+    assert_eq!(grabbed_lamp, GrabbedRefPayload::Entity { entity_id: 12 });
+    let held_lamp = HeldRefGrab {
+        payload: grabbed_lamp,
+        source_slot_entity_id: None,
+    };
+    let (consumed_bind_e, act_bind_e) =
+        state.handle_click_with_held_ref(bind_e_btn, &frame1, &pending, &epoch, Some(held_lamp));
+    assert!(consumed_bind_e);
     assert_eq!(
         act_bind_e,
-        InspectorAction::SetComponentField {
+        Some(InspectorAction::SetComponentField {
             entity_id: 11,
             component_id: switch_cid,
             field_id: edit_field_id::LOGIC_TARGET_ENTITY,
             value: PropValue::EntityRef(12),
-        }
+        })
     );
     assert!(store
         .apply_sparse(CrdtOp::SetComponentProperty {
@@ -700,7 +718,7 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
         })
         .is_success());
 
-    // 3) Test [Clr] clears reference back to 0, then re-bind via Hierarchy row click.
+    // 3) Test [Clr] clears reference back to 0.
     let clr_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_CLEAR);
     let (_, act_clr) = state.handle_click_with_frame(clr_e_btn, &frame1, &pending, &epoch);
     assert_eq!(
@@ -713,17 +731,8 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
         })
     );
 
-    // 4) Click [Bind] on Target Comp -> click Lamp(12) in Hierarchy (keeps bind mode!) -> click Component Header [Pick] -> ComponentRef(200).
+    // 4) Select Lamp(12) -> Grab Light(200) component header -> Primary click Switch(11) in Hierarchy -> Primary interact Target Comp -> ComponentRef(200) (s-905).
     let frame2 = FrameViewPair::new(None, Arc::new(store.clone()));
-    let bind_c_btn = comp_field_binding(0, target_c_fi, COMP_FIELD_SUB_PRIMARY);
-    let (consumed, _) = state.handle_click_with_frame(bind_c_btn, &frame2, &pending, &epoch);
-    assert!(consumed && state.is_ref_bind_pending());
-    // Click Lamp(12) row in Hierarchy via real UI binding; switches Inspector to 12 while keeping ComponentRef bind mode active!
-    let lamp_vis_idx = state
-        .ensure_hierarchy_cache(&frame2)
-        .iter()
-        .position(|r| r.entity_id == 12)
-        .expect("Lamp(12) row in hierarchy") as u32;
     let (consumed_row, act_row) = state.handle_click_with_frame(
         encode_hierarchy_binding(lamp_vis_idx),
         &frame2,
@@ -732,29 +741,45 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
     );
     assert!(consumed_row && act_row.is_none());
     assert_eq!(state.selected_entity_id, Some(12));
-    assert!(
-            state.is_ref_bind_pending(),
-            "selecting another entity via Hierarchy during ComponentRef bind must preserve pending mode for [Pick]"
-        );
-    // Verify packing emits the [Pick] button on Lamp(12)'s Light component header.
-    let mut headers = Vec::new();
-    let mut prims = Vec::new();
-    pack_personal_lens_with_frame(
-        &mut state,
+    let grabbed_light = match state.resolve_grabbable_ref(comp_toggle_binding(0), &frame2) {
+        Some(payload) => payload,
+        None => panic!("grab Light(200) from component header"),
+    };
+    assert_eq!(
+        grabbed_light,
+        GrabbedRefPayload::Component {
+            owner_entity_id: 12,
+            component_id: 200,
+            kind: ComponentKind::Light,
+        }
+    );
+    let held_light = HeldRefGrab {
+        payload: grabbed_light,
+        source_slot_entity_id: None,
+    };
+    // Switch back to Switch(11) via Hierarchy while holding the reference grab, then apply via Primary interact.
+    let switch_vis_idx = match state
+        .ensure_hierarchy_cache(&frame2)
+        .iter()
+        .position(|r| r.entity_id == 11)
+    {
+        Some(idx) => idx as u32,
+        None => panic!("Switch(11) row in hierarchy"),
+    };
+    let (consumed_sw, _) = state.handle_click_with_held_ref(
+        encode_hierarchy_binding(switch_vis_idx),
         &frame2,
         &pending,
         &epoch,
-        &mut headers,
-        &mut prims,
+        Some(held_light),
     );
-    assert!(
-        prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
-        "ComponentRef pending mode must expose [Pick] button on component header"
-    );
-    let (_, act_pick_c) =
-        state.handle_click_with_frame(comp_pick_ref_binding(0), &frame2, &pending, &epoch);
+    assert!(consumed_sw);
+    assert_eq!(state.selected_entity_id, Some(11));
+
+    let bind_c_btn = comp_field_binding(0, target_c_fi, COMP_FIELD_SUB_PRIMARY);
+    let (consumed_pick_c, act_pick_c) =
+        state.handle_click_with_held_ref(bind_c_btn, &frame2, &pending, &epoch, Some(held_light));
+    assert!(consumed_pick_c);
     assert_eq!(
         act_pick_c,
         Some(InspectorAction::SetComponentField {
@@ -764,7 +789,6 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
             value: PropValue::ComponentRef(200),
         })
     );
-    assert!(!state.is_ref_bind_pending());
     assert!(store
         .apply_sparse(CrdtOp::SetComponentProperty {
             ts: next_ts(&mut lamport),
@@ -1337,70 +1361,45 @@ fn s770_component_ref_picker_filters_by_role_and_blocks_wrong_role_assignment() 
         .expect("MeshRenderer.Material field") as u16;
 
     // 1) Start bind on MeshRenderer.Mesh (`accepts: Some(ComponentRole::Mesh)`).
-    let (consumed, act) = state.handle_click_with_frame(
-        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
-        &frame,
-        &pending,
-        &epoch,
-    );
-    assert!(consumed && act.is_none());
-    assert!(state.is_ref_bind_pending());
-
-    // 3D laser click on Material-only Entity 30 must NOT bind wrong role and keeps bind pending.
-    assert_eq!(state.try_complete_world_ref_bind(30, &frame), None);
-    assert!(
-        state.is_ref_bind_pending(),
-        "wrong-role world pick must keep bind pending"
-    );
-
-    // Switch Inspector to mixed Entity 20 via select_entity (keeps ComponentRef bind pending).
-    // Collapse all 4 component cards so every header sits inside the visible clip rect (no false
-    // negative from vertical scroll clipping when asserting [Pick] absence on slots 1..=3).
+    // 1) Grab each component from mixed Entity 20 and apply to MeshRenderer.Mesh on Entity 10 (s-905).
     state.select_entity(20, &epoch);
-    state.collapsed_components.extend([101u64, 102, 103, 104]);
-    assert!(state.is_ref_bind_pending());
+    let grab_comp = |state: &mut SpatialLensState, comp_idx: usize, label: &str| -> HeldRefGrab {
+        let payload = match state.resolve_grabbable_ref(comp_toggle_binding(comp_idx), &frame) {
+            Some(p) => p,
+            None => panic!("failed to grab {label}"),
+        };
+        HeldRefGrab {
+            payload,
+            source_slot_entity_id: None,
+        }
+    };
+    let grabbed_mesh = grab_comp(&mut state, 0, "BoxMesh(101)");
+    let grabbed_mat = grab_comp(&mut state, 1, "Material(102)");
+    let grabbed_light = grab_comp(&mut state, 2, "Light(103)");
+    let grabbed_box_col = grab_comp(&mut state, 3, "BoxCollider(104)");
 
-    // Pack Inspector UI: only ci=0 (BoxMesh) should expose [Pick]; ci=1..=3 must NOT.
-    let mut headers = Vec::new();
-    let mut prims = Vec::new();
-    pack_personal_lens_with_frame(
-        &mut state,
-        &frame,
-        &pending,
-        &epoch,
-        &mut headers,
-        &mut prims,
-    );
-    assert!(
-        prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
-        "BoxMesh (ComponentRole::Mesh) must expose [Pick] for MeshRenderer.Mesh"
-    );
-    for disallowed_ci in [1usize, 2, 3] {
+    state.select_entity(10, &epoch);
+    let mesh_binding = comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY);
+    let mat_binding = comp_field_binding(0, mat_fi, COMP_FIELD_SUB_PRIMARY);
+
+    // Wrong-role components fail closed on MeshRenderer.Mesh.
+    for wrong in [grabbed_mat, grabbed_light, grabbed_box_col] {
+        let (c, a) =
+            state.handle_click_with_held_ref(mesh_binding, &frame, &pending, &epoch, Some(wrong));
         assert!(
-            !prims
-                .iter()
-                .any(|p| p.binding_id == comp_pick_ref_binding(disallowed_ci)),
-            "disallowed component slot {disallowed_ci} must not expose [Pick] for MeshRenderer.Mesh"
+            c && a.is_none(),
+            "wrong-role ComponentRef must be rejected for MeshRenderer.Mesh"
         );
-        // Even a direct click on a disallowed pick binding must fail closed and keep bind pending.
-        let (c, a) = state.handle_click_with_frame(
-            comp_pick_ref_binding(disallowed_ci),
-            &frame,
-            &pending,
-            &epoch,
-        );
-        assert!(
-            !c && a.is_none(),
-            "direct click on wrong-role slot {disallowed_ci} must be rejected"
-        );
-        assert!(state.is_ref_bind_pending());
     }
 
-    // Valid pick on ci=0 (BoxMesh id=101) completes the bind.
-    let (consumed, act) =
-        state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
+    // Valid BoxMesh(101) applies to MeshRenderer.Mesh.
+    let (consumed, act) = state.handle_click_with_held_ref(
+        mesh_binding,
+        &frame,
+        &pending,
+        &epoch,
+        Some(grabbed_mesh),
+    );
     assert!(consumed);
     assert_eq!(
         act,
@@ -1411,19 +1410,14 @@ fn s770_component_ref_picker_filters_by_role_and_blocks_wrong_role_assignment() 
             value: PropValue::ComponentRef(101),
         })
     );
-    assert!(!state.is_ref_bind_pending());
 
-    // 2) Start bind on MeshRenderer.Material (`accepts: Some(ComponentRole::Material)`).
-    state.select_entity(10, &epoch);
-    let (consumed, _) = state.handle_click_with_frame(
-        comp_field_binding(0, mat_fi, COMP_FIELD_SUB_PRIMARY),
-        &frame,
-        &pending,
-        &epoch,
-    );
-    assert!(consumed && state.is_ref_bind_pending());
-    // 3D laser click on mixed Entity 20 picks Material(102), NOT BoxMesh(101).
-    let act_mat = state.try_complete_world_ref_bind(20, &frame);
+    // 2) MeshRenderer.Material (`accepts: Some(ComponentRole::Material)`) accepts Material(102), rejects BoxMesh(101).
+    let (c_bad, a_bad) =
+        state.handle_click_with_held_ref(mat_binding, &frame, &pending, &epoch, Some(grabbed_mesh));
+    assert!(c_bad && a_bad.is_none());
+    let (c_mat, act_mat) =
+        state.handle_click_with_held_ref(mat_binding, &frame, &pending, &epoch, Some(grabbed_mat));
+    assert!(c_mat);
     assert_eq!(
         act_mat,
         Some(InspectorAction::SetComponentField {
@@ -1433,9 +1427,8 @@ fn s770_component_ref_picker_filters_by_role_and_blocks_wrong_role_assignment() 
             value: PropValue::ComponentRef(102),
         })
     );
-    assert!(!state.is_ref_bind_pending());
 
-    // 3) Logic Dst Comp (`accepts: None`) continues to expose [Pick] on all component roles.
+    // 3) Logic Dst Comp (`accepts: None`) accepts all component roles.
     let logic_spec = ComponentSpec::lookup(ComponentKind::Logic);
     let dst_fi = logic_spec
         .fields
@@ -1443,42 +1436,35 @@ fn s770_component_ref_picker_filters_by_role_and_blocks_wrong_role_assignment() 
         .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
         .expect("Logic.Dst Comp field") as u16;
     state.select_entity(40, &epoch);
-    let (consumed, _) = state.handle_click_with_frame(
-        comp_field_binding(0, dst_fi, COMP_FIELD_SUB_PRIMARY),
-        &frame,
-        &pending,
-        &epoch,
-    );
-    assert!(consumed && state.is_ref_bind_pending());
-    state.select_entity(20, &epoch);
-    state.collapsed_components.extend([101u64, 102, 103, 104]);
-    headers.clear();
-    prims.clear();
-    pack_personal_lens_with_frame(
-        &mut state,
-        &frame,
-        &pending,
-        &epoch,
-        &mut headers,
-        &mut prims,
-    );
-    for ci in 0..4 {
-        assert!(
-            prims
-                .iter()
-                .any(|p| p.binding_id == comp_pick_ref_binding(ci)),
-            "unconstrained Logic ComponentRef must expose [Pick] on component slot {ci}"
+    let dst_binding = comp_field_binding(0, dst_fi, COMP_FIELD_SUB_PRIMARY);
+    for (held, expected_cid) in [
+        (grabbed_mesh, 101u64),
+        (grabbed_mat, 102),
+        (grabbed_light, 103),
+        (grabbed_box_col, 104),
+    ] {
+        let (c, a) =
+            state.handle_click_with_held_ref(dst_binding, &frame, &pending, &epoch, Some(held));
+        assert!(c);
+        assert_eq!(
+            a,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 40,
+                component_id: 301,
+                field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
+                value: PropValue::ComponentRef(expected_cid),
+            })
         );
     }
 }
 
-/// s-770 (review hardening): ComponentRef picker rejects disabled components (3D pick, `[Pick]`
-/// hidden, direct click), trashed owners on `COMP_HEADER_PICK_REF`, and mismatched
-/// `RefBindPending { field_id, target }`.
+/// s-770 / s-905 (review hardening): ComponentRef grab apply rejects disabled components
+/// (when role-constrained), trashed owners, and type mismatches; unconstrained Logic still
+/// allows binding initially-disabled Light targets.
 #[test]
 fn s770_component_ref_picker_rejects_disabled_trashed_and_mismatched_target() {
     use alchemy_protocol::edit_field_id;
-    use alchemy_shared_sim::{ComponentKind, ComponentRole, ComponentSpec, CrdtOp, OpTimestamp};
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp};
 
     let epoch = epoch_with_one_row();
     let pending = PendingEditOverlay::default();
@@ -1546,61 +1532,75 @@ fn s770_component_ref_picker_rejects_disabled_trashed_and_mismatched_target() {
         .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
         .expect("Logic.Dst") as u16;
 
-    // 1) Constrained Mesh bind: disabled BoxMesh(200) must be rejected on 3D pick, hidden in UI,
-    // and rejected on direct COMP_HEADER_PICK_REF click.
-    let (consumed, _) = state.handle_click_with_frame(
+    // 1) Constrained Mesh bind: disabled BoxMesh(200) must be rejected fail-closed.
+    let disabled_box_mesh = HeldRefGrab {
+        payload: GrabbedRefPayload::Component {
+            owner_entity_id: 20,
+            component_id: 200,
+            kind: ComponentKind::BoxMesh,
+        },
+        source_slot_entity_id: None,
+    };
+    let (c, a) = state.handle_click_with_held_ref(
         comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
         &frame,
         &pending,
         &epoch,
+        Some(disabled_box_mesh),
     );
-    assert!(consumed && state.is_ref_bind_pending());
-    assert_eq!(state.try_complete_world_ref_bind(20, &frame), None);
-    assert!(state.is_ref_bind_pending());
+    assert!(
+        c && a.is_none(),
+        "disabled BoxMesh must be rejected for role-constrained MeshRenderer.Mesh"
+    );
 
-    state.select_entity(20, &epoch);
-    let mut headers = Vec::new();
-    let mut prims = Vec::new();
-    pack_personal_lens_with_frame(
-        &mut state,
+    // 2) Trashed entity 30: grabbing or applying from trashed owner must fail closed.
+    state.selected_entity_id = Some(30);
+    assert_eq!(
+        state.resolve_grabbable_ref(comp_toggle_binding(0), &frame),
+        None,
+        "trashed owner must reject reference grab"
+    );
+    let trashed_mesh = HeldRefGrab {
+        payload: GrabbedRefPayload::Component {
+            owner_entity_id: 30,
+            component_id: 300,
+            kind: ComponentKind::BoxMesh,
+        },
+        source_slot_entity_id: None,
+    };
+    state.select_entity(10, &epoch);
+    let (c, a) = state.handle_click_with_held_ref(
+        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
         &frame,
         &pending,
         &epoch,
-        &mut headers,
-        &mut prims,
+        Some(trashed_mesh),
     );
     assert!(
-        !prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
-        "disabled BoxMesh must not expose [Pick]"
+        c && a.is_none(),
+        "trashed owner component must fail closed on apply"
     );
-    let (c, a) = state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
-    assert!(!c && a.is_none());
-    assert!(state.is_ref_bind_pending());
-
-    // 2) Trashed entity 30: direct COMP_HEADER_PICK_REF click must fail closed.
-    state.selected_entity_id = Some(30);
-    let (c, a) = state.handle_click_with_frame(comp_pick_ref_binding(0), &frame, &pending, &epoch);
-    assert!(
-        !c && a.is_none(),
-        "trashed owner must reject COMP_HEADER_PICK_REF"
-    );
-    assert!(state.is_ref_bind_pending());
 
     // 3) Unconstrained Logic ComponentRef intentionally allows binding an initially-OFF Light(201)
     //    so S15 gimmicks can toggle it on via pulse.
-    state.ref_bind_pending = None;
-    state.select_entity(10, &epoch);
-    let (consumed, _) = state.handle_click_with_frame(
+    let disabled_light = HeldRefGrab {
+        payload: GrabbedRefPayload::Component {
+            owner_entity_id: 20,
+            component_id: 201,
+            kind: ComponentKind::Light,
+        },
+        source_slot_entity_id: None,
+    };
+    let (consumed, act) = state.handle_click_with_held_ref(
         comp_field_binding(1, dst_fi, COMP_FIELD_SUB_PRIMARY),
         &frame,
         &pending,
         &epoch,
+        Some(disabled_light),
     );
-    assert!(consumed && state.is_ref_bind_pending());
+    assert!(consumed);
     assert_eq!(
-        state.try_complete_world_ref_bind(20, &frame),
+        act,
         Some(InspectorAction::SetComponentField {
             entity_id: 10,
             component_id: 101,
@@ -1609,29 +1609,18 @@ fn s770_component_ref_picker_rejects_disabled_trashed_and_mismatched_target() {
         })
     );
 
-    // 4) Mismatched RefBindPending (field_id=MESH_RENDERER_MESH vs target=accepts:None) fails closed.
-    let mismatched = RefBindPending {
-        owner_entity_id: 10,
-        component_id: 100,
-        field_id: edit_field_id::MESH_RENDERER_MESH,
-        target: RefBindTarget::Component { accepts: None },
-    };
-    assert_eq!(mismatched.validated_component_accepts(), None);
-    assert!(!mismatched.accepts_component_candidate(ComponentKind::BoxMesh, true, true));
-    assert!(!mismatched.accepts_component_candidate(ComponentKind::Material, true, true));
-
-    // Also mismatched against wrong role.
-    let wrong_role = RefBindPending {
-        owner_entity_id: 10,
-        component_id: 100,
-        field_id: edit_field_id::MESH_RENDERER_MESH,
-        target: RefBindTarget::Component {
-            accepts: Some(ComponentRole::Material),
-        },
-    };
-    assert_eq!(wrong_role.validated_component_accepts(), None);
-    assert!(!wrong_role.accepts_component_candidate(ComponentKind::Material, true, true));
-    assert!(!wrong_role.accepts_component_candidate(ComponentKind::BoxMesh, true, true));
+    // 4) Strict type mismatch: Entity -> ComponentRef and Component -> EntityRef fail closed.
+    let entity_ref = GrabbedRefPayload::Entity { entity_id: 20 };
+    assert_eq!(
+        entity_ref.validate_for_field_id(&frame.scene, edit_field_id::MESH_RENDERER_MESH),
+        None
+    );
+    assert_eq!(
+        disabled_light
+            .payload
+            .validate_for_field_id(&frame.scene, edit_field_id::LOGIC_TARGET_ENTITY),
+        None
+    );
 }
 
 /// s-771: hierarchical `category_path` Attach browser navigation (root -> Assets ->
@@ -2197,59 +2186,60 @@ fn s772_sphere_components_work_in_attach_browser_role_picker_and_inspector_witho
         .iter()
         .position(|f| f.field_id == edit_field_id::MESH_RENDERER_MESH)
         .expect("MeshRenderer.Mesh") as u16;
-    let (consumed, act) = state.handle_click_with_frame(
-        comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY),
-        &frame,
-        &pending,
-        &epoch,
-    );
-    assert!(consumed && act.is_none());
-    assert!(state.is_ref_bind_pending());
-
     // Switch Inspector to entity 20 (sorted by ComponentId: 0=BoxMesh, 1=SphereMesh, 2=SphereCollider).
     state.select_entity(20, &epoch);
-    state.collapsed_components.extend([201u64, 202, 203]);
-    let mut headers = Vec::new();
-    let mut prims = Vec::new();
-    pack_personal_lens_with_frame(
-        &mut state,
+    let grab_comp = |state: &mut SpatialLensState, comp_idx: usize, label: &str| -> HeldRefGrab {
+        let payload = match state.resolve_grabbable_ref(comp_toggle_binding(comp_idx), &frame) {
+            Some(p) => p,
+            None => panic!("failed to grab {label}"),
+        };
+        HeldRefGrab {
+            payload,
+            source_slot_entity_id: None,
+        }
+    };
+    let grabbed_box = grab_comp(&mut state, 0, "BoxMesh(201)");
+    let grabbed_sphere = grab_comp(&mut state, 1, "SphereMesh(202)");
+    let grabbed_collider = grab_comp(&mut state, 2, "SphereCollider(203)");
+
+    state.select_entity(10, &epoch);
+    let mesh_binding = comp_field_binding(0, mesh_fi, COMP_FIELD_SUB_PRIMARY);
+
+    // SphereCollider (ComponentRole::Collider) fails closed for MeshRenderer.Mesh.
+    let (c_bad, a_bad) = state.handle_click_with_held_ref(
+        mesh_binding,
         &frame,
         &pending,
         &epoch,
-        &mut headers,
-        &mut prims,
+        Some(grabbed_collider),
     );
     assert!(
-        prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
-        "BoxMesh (ComponentRole::Mesh) must expose [Pick]"
-    );
-    assert!(
-        prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(1)),
-        "SphereMesh (ComponentRole::Mesh) must expose [Pick]"
-    );
-    assert!(
-        !prims
-            .iter()
-            .any(|p| p.binding_id == comp_pick_ref_binding(2)),
-        "SphereCollider (ComponentRole::Collider) must NOT expose [Pick] for MeshRenderer.Mesh"
+        c_bad && a_bad.is_none(),
+        "SphereCollider must be rejected for MeshRenderer.Mesh"
     );
 
-    // Direct click on SphereCollider (ci=2) fails closed and keeps bind pending.
-    let (c_bad, a_bad) =
-        state.handle_click_with_frame(comp_pick_ref_binding(2), &frame, &pending, &epoch);
-    assert!(
-        !c_bad && a_bad.is_none(),
-        "direct click on SphereCollider must be rejected for MeshRenderer.Mesh"
-    );
-    assert!(state.is_ref_bind_pending());
+    // BoxMesh (ComponentRole::Mesh) and SphereMesh (ComponentRole::Mesh) both apply cleanly.
+    let (c_box, a_box) =
+        state.handle_click_with_held_ref(mesh_binding, &frame, &pending, &epoch, Some(grabbed_box));
+    assert!(c_box);
+    assert!(matches!(
+        a_box,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 100,
+            field_id: edit_field_id::MESH_RENDERER_MESH,
+            value: alchemy_shared_sim::PropValue::ComponentRef(201),
+            ..
+        })
+    ));
 
-    // Clicking [Pick] on SphereMesh (ci=1) completes bind with cid=202.
-    let (consumed_pick, action) =
-        state.handle_click_with_frame(comp_pick_ref_binding(1), &frame, &pending, &epoch);
+    let (consumed_pick, action) = state.handle_click_with_held_ref(
+        mesh_binding,
+        &frame,
+        &pending,
+        &epoch,
+        Some(grabbed_sphere),
+    );
     assert!(consumed_pick);
     assert!(
         matches!(
@@ -2262,7 +2252,7 @@ fn s772_sphere_components_work_in_attach_browser_role_picker_and_inspector_witho
                 ..
             })
         ),
-        "MeshRenderer.Mesh picker must bind SphereMesh (cid=202), got {action:?}"
+        "MeshRenderer.Mesh must bind SphereMesh (cid=202), got {action:?}"
     );
 }
 
@@ -3043,18 +3033,24 @@ fn s884_inspector_canvas_collider_ref_picker_and_driven_box_collider_lock() {
         ..Default::default()
     };
 
-    // 1) Ref Picker: click Canvas.Collider Bind -> click BoxCollider [Pick] -> emits SetComponentField(402).
+    // 1) Ref Grab: grab BoxCollider(402) from header -> Primary interact Canvas.Collider -> emits SetComponentField(402) (s-905).
     let frame_undriven = FrameViewPair::new(None, Arc::new(store.clone()));
     let bind_btn = comp_field_binding(0, collider_fi as u16, COMP_FIELD_SUB_PRIMARY);
+    let grabbed_box_col = HeldRefGrab {
+        payload: match state.resolve_grabbable_ref(comp_toggle_binding(1), &frame_undriven) {
+            Some(p) => p,
+            None => panic!("grab BoxCollider(402)"),
+        },
+        source_slot_entity_id: None,
+    };
     assert_eq!(
-        state.handle_click_with_frame(bind_btn, &frame_undriven, &pending, &epoch),
-        (true, None)
-    );
-    assert!(state.is_ref_bind_pending());
-
-    let pick_box = comp_pick_ref_binding(1);
-    assert_eq!(
-        state.handle_click_with_frame(pick_box, &frame_undriven, &pending, &epoch),
+        state.handle_click_with_held_ref(
+            bind_btn,
+            &frame_undriven,
+            &pending,
+            &epoch,
+            Some(grabbed_box_col),
+        ),
         (
             true,
             Some(InspectorAction::SetComponentField {
@@ -3065,7 +3061,6 @@ fn s884_inspector_canvas_collider_ref_picker_and_driven_box_collider_lock() {
             })
         )
     );
-    assert!(!state.is_ref_bind_pending());
 
     // Clear button emits ComponentRef(0).
     let clr_btn = comp_field_binding(0, collider_fi as u16, COMP_FIELD_SUB_CLEAR);

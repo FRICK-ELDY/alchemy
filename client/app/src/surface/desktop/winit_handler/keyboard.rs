@@ -259,8 +259,9 @@ impl App {
                 }
             }
             if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
-                if self.lens.state.cancel_ref_bind() {
-                    log::info!("spatial lens ref-bind cancelled (Esc)");
+                if self.lens.release_held_ref() {
+                    self.grab_needs_release = true;
+                    log::info!("spatial lens ref-grab cancelled (Esc)");
                 } else if self.context_radial.open {
                     self.close_context_radial();
                     log::info!("context radial closed (Esc)");

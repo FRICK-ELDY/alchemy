@@ -25,6 +25,7 @@ use super::super::bindings::{
     INSPECT_ACTION_TOGGLE_ATTACH_MENU, INSPECT_FIELD_ACTIVE, INSPECT_FIELD_NAME,
 };
 use super::model::{InspectorAction, SpatialLensState};
+use super::ref_bind::HeldRefGrab;
 use crate::sync::epoch_view::EpochViewState;
 
 impl SpatialLensState {
@@ -33,12 +34,29 @@ impl SpatialLensState {
     /// Returns `(consumed, optional_network_action)`.
     /// When `self.read_only` is true (permission gate denied), all interactive mutations are
     /// fail-closed disabled (view-only).
+    #[cfg(test)]
     pub fn handle_click_with_frame(
         &mut self,
         binding: u32,
         frame: &FrameViewPair,
         pending: &PendingEditOverlay,
         epoch: &EpochViewState,
+    ) -> (bool, Option<InspectorAction>) {
+        self.handle_click_with_held_ref(binding, frame, pending, epoch, None)
+    }
+
+    /// Handle a primary click on a Lens binding with an optional controller-scoped [`HeldRefGrab`] (s-905).
+    ///
+    /// When `held_ref` is `Some`, clicking a compatible `EntityRef` / `ComponentRef` field emits
+    /// `InspectorAction::SetComponentField` without releasing the caller's `HeldRefGrab` so the
+    /// user can apply the same reference to multiple fields.
+    pub fn handle_click_with_held_ref(
+        &mut self,
+        binding: u32,
+        frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
+        epoch: &EpochViewState,
+        held_ref: Option<HeldRefGrab>,
     ) -> (bool, Option<InspectorAction>) {
         if self.read_only {
             self.reset_transient_ui();
@@ -81,24 +99,6 @@ impl SpatialLensState {
         if let Some(vis_idx) = decode_hierarchy_binding(binding) {
             self.ensure_hierarchy_cache(frame);
             if let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() {
-                if let Some(pending) = self.ref_bind_pending {
-                    if !pending.is_component_ref() {
-                        if let Some(act) = self.try_complete_world_ref_bind(row.entity_id, frame) {
-                            return (true, Some(act));
-                        }
-                    } else {
-                        // ComponentRef pending: switch Inspector to the clicked entity while
-                        // preserving `ref_bind_pending` so any of its component `[Pick]` buttons
-                        // (including 2nd+ components of the same kind) can be chosen explicitly.
-                        self.select_entity(row.entity_id, epoch);
-                        let sync_act = self.shared_inspector_ref_action(
-                            frame,
-                            alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
-                            self.selected_entity_id,
-                        );
-                        return (true, sync_act);
-                    }
-                }
                 if let Some(child) = self.reparent_pending_child.take() {
                     if child != row.entity_id {
                         return (
@@ -228,7 +228,6 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_EMPTY => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -245,7 +244,6 @@ impl SpatialLensState {
                 // s-736: Empty `box` + assets/view hierarchy macro (host-ID chain). Not BOX primitive.
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -261,7 +259,6 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_SPHERE => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -277,7 +274,6 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_LIGHT => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -296,7 +292,6 @@ impl SpatialLensState {
                 };
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 self.close_attach_browser();
                 return (
                     true,
@@ -317,7 +312,6 @@ impl SpatialLensState {
                 let old_parent = frame.scene.parent(child).unwrap_or(0);
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
-                self.ref_bind_pending = None;
                 self.close_attach_browser();
                 return (
                     true,
@@ -343,7 +337,6 @@ impl SpatialLensState {
                     if self.reparent_pending_child == Some(eid) {
                         self.reparent_pending_child = None;
                     } else {
-                        self.ref_bind_pending = None;
                         self.reparent_pending_child = Some(eid);
                         self.hierarchy_root_open = true;
                     }
@@ -366,7 +359,6 @@ impl SpatialLensState {
             INSPECT_ACTION_SAVE_PREFAB => {
                 if let Some(eid) = selected_entity {
                     self.reparent_pending_child = None;
-                    self.ref_bind_pending = None;
                     return (
                         true,
                         Some(InspectorAction::SaveSubtreePrefab {
@@ -495,6 +487,6 @@ impl SpatialLensState {
         let Some(eid) = selected_entity else {
             return (false, None);
         };
-        self.handle_component_section_click(binding, eid, frame, pending)
+        self.handle_component_section_click(binding, eid, frame, pending, held_ref)
     }
 }

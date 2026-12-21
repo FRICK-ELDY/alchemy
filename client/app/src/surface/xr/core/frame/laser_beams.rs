@@ -53,7 +53,7 @@ impl XrFrameCore {
             xr_laser_draw_hands(XrLaserDrawHandsInput {
                 context_open: self.context_radial.open,
                 context_owner: self.context_radial.owner,
-                held_hand: self.held_grab.map(|g| g.hand),
+                held_hand: self.held_grab.map(|g| g.hand).or(self.ref_grab_hand),
                 lens_active,
                 primary_hand: laser_hand,
                 smooth_left: smooth_left.is_some(),
@@ -147,7 +147,9 @@ impl XrFrameCore {
                 } else {
                     let len = laser_length_from_world_hit(hand_hit_raw.or(world_hit_raw));
                     let eid = hand_hit_id.or(world_hit_id);
-                    let kind = if let Some(eid) = eid {
+                    let kind = if self.ref_grab_hand == Some(hand) && self.lens.is_holding_ref() {
+                        LaserCursorKind::RefGrab
+                    } else if let Some(eid) = eid {
                         if shared.is_peer_soft_leased(eid) {
                             LaserCursorKind::PeerLocked
                         } else {
@@ -160,7 +162,9 @@ impl XrFrameCore {
                 }
             } else {
                 let len = laser_length_from_world_hit(hand_hit_raw);
-                let kind = if let Some(eid) = hand_hit_id {
+                let kind = if self.ref_grab_hand == Some(hand) && self.lens.is_holding_ref() {
+                    LaserCursorKind::RefGrab
+                } else if let Some(eid) = hand_hit_id {
                     if shared.is_peer_soft_leased(eid) {
                         LaserCursorKind::PeerLocked
                     } else {

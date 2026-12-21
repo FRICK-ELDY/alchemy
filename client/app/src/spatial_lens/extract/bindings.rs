@@ -18,9 +18,9 @@ use super::super::binding::{
     ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE,
     ACTION_GIZMO_TRANSLATE, ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE,
     ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT,
-    ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE, COMP_HEADER_PICK_REF,
-    COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY,
-    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE, COMP_HEADER_REMOVE,
+    SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY, SLOT_ATTR_ROT,
+    SLOT_ATTR_SCALE,
 };
 use super::super::property_schema::{decode_schema_edit_field, PropertyDescriptor, PropertyKind};
 use crate::sync::epoch_view::EpochViewState;
@@ -174,14 +174,6 @@ pub fn comp_remove_binding(idx: usize) -> u32 {
     comp_header_binding(
         (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
         COMP_HEADER_REMOVE,
-    )
-}
-
-#[inline]
-pub fn comp_pick_ref_binding(idx: usize) -> u32 {
-    comp_header_binding(
-        (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
-        COMP_HEADER_PICK_REF,
     )
 }
 

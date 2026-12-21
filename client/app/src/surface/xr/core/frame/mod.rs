@@ -12,5 +12,6 @@ mod grab_step;
 mod laser_beams;
 mod lens_step;
 mod lifecycle;
+mod ref_grab_step;
 mod step;
 mod ui_pack;

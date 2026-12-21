@@ -21,7 +21,7 @@ use super::super::bindings::{
     INSPECT_ACTION_TOGGLE_ATTACH_MENU,
 };
 use super::super::inspector_fields::push_inspector_fields;
-use super::super::state::{inspector_max_scroll, SpatialLensState};
+use super::super::state::{inspector_max_scroll, HeldRefGrab, SpatialLensState};
 use super::attach_popup::push_attach_browser_popup;
 use super::placement::{label_scale, layout_color, push_entity_label, BAR_H, FOOTER_H, TOOL_H};
 use crate::sync::epoch_view::EpochViewState;
@@ -40,6 +40,7 @@ pub(super) fn push_inspector_pane(
     right_w: f32,
     pane_h: f32,
     border: u32,
+    held_ref: Option<HeldRefGrab>,
 ) {
     let selected_entity = state
         .selected_entity_id
@@ -312,7 +313,7 @@ pub(super) fn push_inspector_pane(
                 pos_draft,
                 state.draft.as_ref(),
                 &state.collapsed_components,
-                state.ref_bind_pending,
+                held_ref,
                 &state.formula_text,
                 state.read_only,
             );
