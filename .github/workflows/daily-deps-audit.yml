@@ -1,4 +1,5 @@
 # P1-3 / W6: path-filter で main の赤が見逃されないよう、日次で hex.audit / cargo deny を回す。
+# P1-4 / W11: UPDATE_BRANCH_TOKEN 未設定の検知も本ワークフローで 1 日 1 回だけ警告する。
 name: Daily dependency audit
 
 on:
@@ -96,3 +97,27 @@ jobs:
         with:
           manifest-path: wt-gateway/Cargo.toml
           command: check
+
+  check-update-branch-token:
+    name: "token hygiene — UPDATE_BRANCH_TOKEN"
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check UPDATE_BRANCH_TOKEN secret
+        shell: bash
+        env:
+          # トークン値そのものはログやサマリーに決して出さない
+          UPDATE_BRANCH_TOKEN: ${{ secrets.UPDATE_BRANCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_BRANCH_TOKEN:-}" ]; then
+            echo "::warning::secrets.UPDATE_BRANCH_TOKEN が未設定です。Auto update PR branches は現在 skip（neutral）されています。auto-merge PR の自動更新を有効にするにはリポジトリ Secrets に UPDATE_BRANCH_TOKEN を登録してください。"
+            {
+              echo "### UPDATE_BRANCH_TOKEN 未設定（警告）"
+              echo ""
+              echo "- \`secrets.UPDATE_BRANCH_TOKEN\` が未設定のため、\`Auto update PR branches\` は現在 skip（neutral）されています。"
+              echo "- auto-merge 予約済み PR の自動更新を有効にするには、リポジトリ Secrets に \`UPDATE_BRANCH_TOKEN\` を登録してください。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "secrets.UPDATE_BRANCH_TOKEN is configured."
+          fi
