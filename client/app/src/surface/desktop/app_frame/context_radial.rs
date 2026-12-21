@@ -6,7 +6,6 @@
 //! Non-guarantees: Dash UI layout or wgpu rendering.
 
 use alchemy_client_core::gizmo::GizmoMode;
-use alchemy_shared_sim::SceneStore;
 
 use crate::context_radial::{
     self, cycle_gizmo_mode, gizmo_mode_radial_label, ContextEvent, ContextItemId,
@@ -18,19 +17,10 @@ use crate::surface::xr::input::{
     classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
 };
 use crate::system_ui::UiAction;
-use crate::tools::{identify_common_tool_entity, CommonToolKind};
+use crate::tools::{resolve_grabbed_common_tool, CommonToolKind};
 use crate::world_hit::{desktop_look_orient, desktop_look_ray, screen_cursor_ray, Ray};
 
 use crate::surface::desktop::{inventory_flow, App, UI_CANVAS_H, UI_CANVAS_W};
-
-/// Resolve the [`CommonToolKind`] of the currently grabbed entity, if any (s-935).
-pub(in crate::surface::desktop) fn resolve_grabbed_common_tool(
-    scene: &SceneStore,
-    held_entity_id: Option<u32>,
-) -> Option<CommonToolKind> {
-    let eid = held_entity_id?;
-    identify_common_tool_entity(scene, eid)
-}
 
 /// Cycle `lens_state.gizmo_mode` (`Translate -> Rotate -> Scale -> Translate`) and update the
 /// Context Radial status line (s-935).
@@ -263,12 +253,12 @@ impl App {
             }
             ContextEvent::Fired(ContextItemId::ToolEquip) => {
                 let scene = self.shared.scene_store.load();
-                if let Some(kind) =
-                    resolve_grabbed_common_tool(&scene, self.held_grab.map(|g| g.entity_id))
-                {
-                    self.equip_common_tool(kind);
-                    self.clear_grab_attach(true);
-                    self.sync_context_radial_items();
+                if let Some(held) = self.held_grab {
+                    if let Some(kind) = resolve_grabbed_common_tool(&scene, Some(held.entity_id)) {
+                        self.equip_grabbed_common_tool(kind, held.entity_id);
+                        self.clear_grab_attach(true);
+                        self.sync_context_radial_items();
+                    }
                 }
                 None
             }

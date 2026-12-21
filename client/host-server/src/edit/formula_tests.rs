@@ -8,7 +8,7 @@ use alchemy_protocol::{
 };
 use alchemy_shared_sim::{
     ComponentKind, FormulaFieldChannel, FormulaGraph, FormulaOp, FormulaValueType, PropValue,
-    FORMULA_NODE_CONST_MAX, FORMULA_NODE_FIELD_ID_MAX,
+    ALL_COMPONENT_SPECS, FORMULA_NODE_CONST_MAX, FORMULA_NODE_FIELD_ID_MAX,
 };
 
 use super::{apply_attach_component, apply_set_field};
@@ -60,11 +60,17 @@ fn formula_attach_set_field_fail_closed_and_room_snapshot_roundtrip() -> anyhow:
         assert_eq!(commit.map(|c| c.reject_reason), Some(edit_reject::NONE));
     }
 
-    // Unknown ComponentKind 35 fails closed with PAYLOAD.
+    // Unknown ComponentKind (one past the highest registered kind) fails closed with PAYLOAD.
+    let unknown_kind = ALL_COMPONENT_SPECS
+        .iter()
+        .map(|s| u32::from(s.kind.as_u16()))
+        .max()
+        .unwrap_or(0)
+        + 1;
     let bad_attach = EditAttachComponent {
         entity_id: 10,
         component_id: 102,
-        component_kind: 35,
+        component_kind: unknown_kind,
     };
     let (rej, _) = apply_attach_component(
         &make_proposal(3, vec![Op::AttachComponent(bad_attach)]),

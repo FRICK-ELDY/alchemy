@@ -44,6 +44,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::FormulaNode,
         ComponentKind::ConeMesh,
         ComponentKind::ConeCollider,
+        ComponentKind::DevTool,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -96,7 +97,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(34),
         Some(ComponentKind::ConeCollider)
     );
-    assert_eq!(ComponentKind::from_u16(35), None);
+    assert_eq!(ComponentKind::from_u16(35), Some(ComponentKind::DevTool));
+    assert_eq!(ComponentKind::from_u16(36), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -133,6 +135,9 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::ContextRadialRoot,
         ComponentKind::FormulaRoot,
         ComponentKind::FormulaNode,
+        ComponentKind::ConeMesh,
+        ComponentKind::ConeCollider,
+        ComponentKind::DevTool,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -306,6 +311,10 @@ fn category_paths_are_non_empty_and_aligned_with_legacy_category() {
         &["Physics", "Dynamics"]
     );
     assert_eq!(GRABBABLE_COMPONENT_SPEC.category_path, &["Interaction"]);
+    assert_eq!(
+        DEV_TOOL_COMPONENT_SPEC.category_path,
+        &["Interaction", "Tools"]
+    );
     assert_eq!(OBJECT_ROOT_COMPONENT_SPEC.category_path, &["Data"]);
     assert_eq!(LIGHT_COMPONENT_SPEC.category_path, &["World"]);
     assert_eq!(LOGIC_COMPONENT_SPEC.category_path, &["Uncategorized"]);
@@ -562,6 +571,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::FormulaNode, ComponentRole::Logic),
         (ComponentKind::ConeMesh, ComponentRole::Mesh),
         (ComponentKind::ConeCollider, ComponentRole::Collider),
+        (ComponentKind::DevTool, ComponentRole::Marker),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {

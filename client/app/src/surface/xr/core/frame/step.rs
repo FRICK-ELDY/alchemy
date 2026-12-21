@@ -130,6 +130,7 @@ impl XrFrameCore {
 
         let box_defs = shared.box_defs_snapshot();
         shared.begin_display_frame();
+        self.tools.sync_from_scene(&shared.scene_store.load());
         let user_root = shared.user_root_pose();
         let user_root_xyz = Vec3::new(user_root.x, user_root.y, user_root.z);
         let pick_floor_model = xr_floor_model_from_user_root(
@@ -346,6 +347,19 @@ impl XrFrameCore {
             dt,
             floor_model,
             shared,
+        );
+
+        self.step_xr_tool_tip_select(
+            input.trigger,
+            select_bool,
+            laser_hand,
+            &world_hit_pairs,
+            context_closed_this_frame,
+            grab_out.grab_released_this_frame,
+            resuming_from_yield,
+            dual_editor_trigger_consumed,
+            ui_out.xr_world_ui_hit,
+            lens_out.lens_active,
         );
 
         let laser_beams = self.build_laser_beams(
