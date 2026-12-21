@@ -43,11 +43,11 @@
 | トップレベルフォルダの役割・主要なビルド依存 | [01_repo_map.md](01_repo_map.md) |
 | `client/` 内のクレートや依存、`shared/` 内のパッケージや取り込み先 | [09_client_workspace.md](09_client_workspace.md)、[03_shared.md](03_shared.md) のうち対象の文書。トップレベルの依存が変わらなければ `01` は更新しない |
 | サーバの `lib` 直下モジュール群・Application の子プロセス・HTTP ルート | 対象サービス: [auth](04_auth_server.md)・[assets](05_assets_server.md)・[world](06_world_server.md)・[relay-agent](08_relay.md) |
-| Relay の zenohd 設定（ACL・リスナーなど） | [08_relay.md](08_relay.md) |
+| Relay の zenohd 設定（ACL・リスナーなど）や WebTransport Gateway | [08_relay.md](08_relay.md)・[relay-server.md](../relay-server.md)・[wt-gateway.md](../wt-gateway.md) |
 | `.proto`・`protocol/src` の公開モジュール・Port 用バイナリ | [07_protocol.md](07_protocol.md)。`PROTOCOL_PIN` 文字列の正本は `protocol/src/lib.rs`（他文書は参照） |
 | プロセス間の接続先・方向・通信手段 | [02_runtime_flows.md](02_runtime_flows.md)。既存接続上のルートやメッセージだけが変わる場合は、該当のサービス文書・ワイヤ契約・経路詳細を更新する |
 | 機能横断の具体的な処理順序・データの流れ | 経路別の詳細文書（例: [音声通話・当事者通報](flows/voice-safety.md)） |
 | 脅威・防御責任・非保証 | [信頼境界](../trust-boundary.md)。特に Zenoh キー族・HTTP 門番・IPC の新設や変更は、該当行の更新をスライスの完了条件に含める |
-| コンポーネントの保証・非保証 | 対応する保証表（例: [client.md](../client.md)）。実装済みの範囲と、なお未保証の UX・運用水準を分け、変更した経路の非保証を同じ PR で直す |
+| コンポーネントの保証・非保証 | 対応する保証表（例: [client.md](../client.md)・[wt-gateway.md](../wt-gateway.md)）。実装済みの範囲と、なお未保証の UX・運用水準を分け、変更した経路の非保証を同じ PR で直す |
 
 `current/` の地図は「何がどこに繋がっているか」を持つ。信頼境界と保証表は `architecture/` 側の正本を参照。

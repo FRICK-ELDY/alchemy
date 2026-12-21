@@ -1,7 +1,7 @@
 ---
 id: s-946
 slug: architecture-tables-and-wt-gateway-doc
-status: planned
+status: done
 area: [docs]
 ---
 
@@ -31,8 +31,8 @@ area: [docs]
 
 ## 完了条件
 
-- [ ] `trust-boundary.md`・`client.md` の保証表セルが現行の保証 / 非保証に簡潔化され、スライス経緯が末尾参照表へ分離されている
-- [ ] `client.md` の XPBD / protobuf 記述および `overview.md` のワイヤー可視化・Web Guest 経路が現行実装と一致している
-- [ ] `.workspace/0_doc/architecture/wt-gateway.md` が新設され、リンク切れがない
-- [ ] `.scripts/check-pr-hygiene.sh` が緑である
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #946` を記載する
+- [x] `trust-boundary.md`・`client.md` の保証表セルが現行の保証 / 非保証に簡潔化され、スライス経緯が末尾参照表へ分離されている
+- [x] `client.md` の XPBD / protobuf 記述および `overview.md` のワイヤー可視化・Web Guest 経路が現行実装と一致している
+- [x] `.workspace/0_doc/architecture/wt-gateway.md` が新設され、リンク切れがない
+- [x] `.scripts/check-pr-hygiene.sh` が緑である
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #946` を記載する
