@@ -15,6 +15,7 @@
 
 mod context_radial;
 mod inspector;
+mod logic_ring1;
 mod subtree_lock;
 
 pub(super) use context_radial::{
@@ -23,6 +24,12 @@ pub(super) use context_radial::{
 pub(super) use inspector::edit_caps_allow_op_locked;
 #[cfg(test)]
 pub(super) use inspector::op_requires_inspector_capability_locked;
+pub(crate) use logic_ring1::{despawn_logic_author_root, logic_ring1_target_allowed};
+pub(super) use logic_ring1::{
+    logic_author_target_for_component, record_logic_author_for_component_target,
+    record_logic_author_for_create_node, record_logic_author_for_remap,
+    record_logic_author_for_reparent, record_logic_author_for_restore,
+};
 pub use subtree_lock::subtree_acl_allows;
 #[cfg(test)]
 pub(super) use subtree_lock::{op_blocked_by_protection_lock, op_blocked_by_subtree_acl};
@@ -30,5 +37,9 @@ pub(super) use subtree_lock::{
     op_blocked_by_protection_lock_locked, op_blocked_by_subtree_acl_locked,
 };
 
+#[cfg(test)]
+mod formula_ring1_lifecycle_tests;
+#[cfg(test)]
+mod formula_ring1_tests;
 #[cfg(test)]
 mod tests;

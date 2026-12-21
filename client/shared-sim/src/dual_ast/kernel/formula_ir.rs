@@ -31,6 +31,7 @@ pub(super) const UNRESOLVED_NODE: u32 = u32::MAX - 1;
 pub(super) struct CompiledFormulaProgram {
     // --- Immutable-per-compile SoA node metadata ---
     pub component_ids: Vec<ComponentId>,
+    pub root_entities: Vec<EntityId>,
     pub enabled: Vec<bool>,
     pub ops: Vec<FormulaOp>,
     pub value_types: Vec<FormulaValueType>,
@@ -75,6 +76,7 @@ impl CompiledFormulaProgram {
 
     pub fn clear(&mut self) {
         self.component_ids.clear();
+        self.root_entities.clear();
         self.enabled.clear();
         self.ops.clear();
         self.value_types.clear();
@@ -119,9 +121,9 @@ impl CompiledFormulaProgram {
 
         // `graph.nodes` is sorted by `component_id` ascending, so binary search gives dense index.
         // Distinguish `cid == 0` (`NO_NODE`: unconnected) from `cid != 0` missing in `graph.nodes`
-        // (`UNRESOLVED_NODE`: wired to a quarantined / detached / deleted / disabled-root node)
-        // so optional-port ops (`OnTimer`, `DriveTransformDelta`, `MakeQuat`) fail closed.
-        let resolve_idx = |cid: ComponentId| -> u32 {
+        // or belonging to a different `FormulaRoot` (`UNRESOLVED_NODE`) so cross-root wiring
+        // cannot inject state/impulses into another root's privilege domain (s-940).
+        let resolve_idx = |cid: ComponentId, owner_root: EntityId| -> u32 {
             if cid == 0 {
                 return NO_NODE;
             }
@@ -129,11 +131,13 @@ impl CompiledFormulaProgram {
                 .nodes
                 .binary_search_by_key(&cid, |node| node.component_id)
                 .ok()
+                .filter(|&idx| graph.nodes[idx].root_entity_id == owner_root)
                 .and_then(|idx| u32::try_from(idx).ok())
                 .unwrap_or(UNRESOLVED_NODE)
         };
 
         self.component_ids.reserve(n);
+        self.root_entities.reserve(n);
         self.enabled.reserve(n);
         self.ops.reserve(n);
         self.value_types.reserve(n);
@@ -165,12 +169,14 @@ impl CompiledFormulaProgram {
 
         for (idx, node) in graph.nodes.iter().enumerate() {
             self.component_ids.push(node.component_id);
+            self.root_entities.push(node.root_entity_id);
             self.enabled.push(node.enabled);
             self.ops.push(node.op);
             self.value_types.push(node.value_type);
-            self.in_a_idx.push(resolve_idx(node.in_a));
-            self.in_b_idx.push(resolve_idx(node.in_b));
-            self.in_c_idx.push(resolve_idx(node.in_c));
+            let root = node.root_entity_id;
+            self.in_a_idx.push(resolve_idx(node.in_a, root));
+            self.in_b_idx.push(resolve_idx(node.in_b, root));
+            self.in_c_idx.push(resolve_idx(node.in_c, root));
             self.in_a_comp.push(node.in_a);
             self.source_entities.push(node.source_entity);
             self.source_field_ids.push(node.source_field_id);
@@ -180,7 +186,7 @@ impl CompiledFormulaProgram {
             self.field_channels.push(node.field_channel);
             self.const_values.push(node.const_value);
 
-            let imp_src = resolve_idx(node.impulse_in);
+            let imp_src = resolve_idx(node.impulse_in, root);
             impulse_sources.push(imp_src);
             if (imp_src as usize) < n {
                 let s = imp_src as usize;

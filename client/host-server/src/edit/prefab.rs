@@ -20,6 +20,7 @@ use alchemy_shared_sim::PropValue;
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, RwLock};
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_spawn_prefab(
     proposal: &EditProposal,
@@ -32,6 +33,35 @@ pub(super) fn apply_spawn_prefab(
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_spawn_prefab_with_author(
+        proposal,
+        p,
+        room_id,
+        world_url,
+        token,
+        pop_key,
+        http_auth,
+        shared_scene,
+        live_edit,
+        actor_id,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_spawn_prefab_with_author(
+    proposal: &EditProposal,
+    p: EditSpawnPrefab,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &SigningKey,
+    http_auth: &SharedHostHttpAuth,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let offset = [p.offset_x, p.offset_y, p.offset_z];
     let bad_envelope = p.new_root_entity_id != 0
@@ -364,6 +394,7 @@ pub(super) fn apply_spawn_prefab(
         .collect();
 
     let mut commit_proposal = proposal.clone();
+    let parent_entity_id = p.parent_entity_id;
     let mut committed = p;
     committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
                                     // s-814: align broadcast EditSpawnPrefab StaticMesh URI bytes with canonical SceneStore form.
@@ -407,6 +438,13 @@ pub(super) fn apply_spawn_prefab(
         op: Some(Op::SpawnPrefab(committed)),
     }];
 
+    let logic_author_undo = super::acl::record_logic_author_for_remap(
+        &mut led,
+        parent_entity_id,
+        &plan.remap.entity_map,
+        author,
+        true,
+    );
     let _ = led.try_acquire_soft_lease(plan.remap.root_entity_id, actor_id);
     Ok((
         None,
@@ -418,6 +456,7 @@ pub(super) fn apply_spawn_prefab(
             metas,
             registered_world_ids,
             lease_holder_actor_id: actor_id,
+            logic_author_undo,
         })),
     ))
 }

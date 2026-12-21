@@ -11,14 +11,25 @@ use alchemy_protocol::{
 use alchemy_shared_sim::{lookup_field_spec, PropValue};
 use anyhow::{anyhow, Result};
 
+#[cfg(test)]
 pub(in crate::edit) fn apply_set_field(
     proposal: &EditProposal,
     f: EditSetField,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_set_field_with_author(proposal, f, live_edit, actor_id, None)
+}
+
+pub(in crate::edit) fn apply_set_field_with_author(
+    proposal: &EditProposal,
+    f: EditSetField,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     if f.component_id > 0 {
-        return apply_set_component_field(proposal, f, live_edit, actor_id);
+        return apply_set_component_field(proposal, f, live_edit, actor_id, author);
     }
     let mut led = live_edit
         .lock()
@@ -297,6 +308,7 @@ fn apply_set_component_field(
     f: EditSetField,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let mut led = live_edit
         .lock()
@@ -368,6 +380,8 @@ fn apply_set_component_field(
             None,
         ));
     }
+    let author_target = super::super::acl::logic_author_target_for_component(&led, f.component_id);
+    super::super::acl::record_logic_author_for_component_target(&mut led, author_target, author);
     let _ = led.try_acquire_soft_lease(owner, actor_id);
     let mut commit = accept_commit(proposal, 0);
     if let Some(bytes) = canonical_asset_uri_bytes {

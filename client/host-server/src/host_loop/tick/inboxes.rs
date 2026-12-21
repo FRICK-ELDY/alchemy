@@ -127,12 +127,30 @@ impl HostLoop {
         };
         let entity_id = ready.entity_id;
         let edit_proposal = ready.edit_proposal.clone();
+        let despawn_author = ready.despawn_author.clone();
         match &ready.prepare {
             // x0110: sparse-first (Reparent 同型). Failed → tip reject、XPBD 未着手で
             // SceneStore ↔ EpochSheet 存在集合が一致したまま。
             inventory_despawn::DespawnPrepare::CanonicalHide => {
                 let despawn_out = match self.live_edit.lock() {
-                    Ok(mut led) => led.note_live_despawn(entity_id),
+                    Ok(mut led) => {
+                        let author_root = despawn_author
+                            .as_ref()
+                            .and_then(|_| crate::edit::despawn_logic_author_root(&led, entity_id));
+                        let out = led.note_live_despawn(entity_id);
+                        if !matches!(out, crate::live_edit::NoteLiveDespawn::Failed) {
+                            if let (Some(root), Some(author)) =
+                                (author_root, despawn_author.as_ref())
+                            {
+                                led.set_logic_author(
+                                    root,
+                                    author.editor_sub.clone(),
+                                    author.is_privileged,
+                                );
+                            }
+                        }
+                        out
+                    }
                     Err(_) => {
                         log::error!("LiveEditLedger poisoned on canonical despawn; aborting host");
                         std::process::exit(78);
@@ -184,6 +202,7 @@ impl HostLoop {
                             out.overlay_removed,
                             edit_proposal.as_ref(),
                             compensate_entry.as_ref(),
+                            despawn_author.as_ref(),
                         );
                     }
                     Ok(out) if out.overlay_removed => {
@@ -211,6 +230,7 @@ impl HostLoop {
                                 true,
                                 edit_proposal.as_ref(),
                                 compensate_entry.as_ref(),
+                                despawn_author.as_ref(),
                             );
                             log::info!(
                                 "despawn entity_id={} (stale install; shared already without row; xpbd+SessionRecycle)",

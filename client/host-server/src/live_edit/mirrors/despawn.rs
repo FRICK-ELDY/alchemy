@@ -162,6 +162,7 @@ impl LiveEditLedger {
             let _ = self.store.remove_node_sparse(entity_id);
             self.trash.forget(entity_id);
             self.soft_leases.clear(entity_id);
+            self.logic_authors.remove(&entity_id);
             self.prune_undo_for_entity(entity_id);
             return NoteLiveDespawn::SessionRecycled;
         }
@@ -186,6 +187,7 @@ impl LiveEditLedger {
             let _ = self.store.remove_node_sparse(entity_id);
             self.trash.forget(entity_id);
             self.soft_leases.clear(entity_id);
+            self.logic_authors.remove(&entity_id);
             self.prune_undo_for_entity(entity_id);
             NoteLiveDespawn::SessionRecycled
         } else if self.session_created_nodes.contains(&entity_id) {
@@ -249,6 +251,7 @@ impl LiveEditLedger {
         let _ = self.store.remove_node_sparse(entity_id);
         self.trash.forget(entity_id);
         self.soft_leases.clear(entity_id);
+        self.logic_authors.remove(&entity_id);
         self.prune_undo_for_entity(entity_id);
     }
 

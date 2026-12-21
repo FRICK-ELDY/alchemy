@@ -37,6 +37,7 @@ fn rollback_mirrors_does_not_touch_tip() {
         },
         prev_parent: 1,
         lease_holder_actor_id: 1,
+        logic_author_undo: Vec::new(),
     };
     assert!(led.note_spawn_with_parent(2, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
     assert!(led.apply_reparent(10, 2).is_success());
@@ -93,6 +94,7 @@ fn queue_fail_policy_lifo_rolls_failed_and_drain_tail() {
         },
         prev_parent: 1,
         lease_holder_actor_id: 1,
+        logic_author_undo: Vec::new(),
     };
     assert!(led.apply_reparent(10, 3).is_success());
     let r2 = ReadyLiveEdit::Reparent {
@@ -104,6 +106,7 @@ fn queue_fail_policy_lifo_rolls_failed_and_drain_tail() {
         },
         prev_parent: 2,
         lease_holder_actor_id: 1,
+        logic_author_undo: Vec::new(),
     };
     // Simulate: r1 queued OK; r2 queue fails → rollback tail [r2] only.
     let batch = [r1, r2];
@@ -138,6 +141,7 @@ fn rollback_mirrors_lifo_restores_final_parent() {
         },
         prev_parent: 1,
         lease_holder_actor_id: 1,
+        logic_author_undo: Vec::new(),
     };
     assert!(led.apply_reparent(10, 3).is_success());
     let r2 = ReadyLiveEdit::Reparent {
@@ -149,6 +153,7 @@ fn rollback_mirrors_lifo_restores_final_parent() {
         },
         prev_parent: 2,
         lease_holder_actor_id: 1,
+        logic_author_undo: Vec::new(),
     };
     assert_eq!(led.parent_of(10), 3);
     // FIFO would leave parent=2; LIFO restores 1.
@@ -915,7 +920,7 @@ fn apply_logic_ring1_effect_encodes_f32x3_and_generic_props_s910() {
         field_id: edit_field_id::BOX_MESH_SIZE,
         value: PropValue::F32x3([2.0, 3.5, 4.25]),
     };
-    let Some(op) = led.apply_logic_ring1_effect(&eff) else {
+    let Some(op) = led.apply_logic_ring1_effect(&eff, 0) else {
         panic!("PropValue::F32x3 must encode and apply via apply_logic_ring1_effect");
     };
     match op.op {

@@ -330,6 +330,7 @@ impl HostLoop {
         overlay_removed: bool,
         edit_proposal: Option<&alchemy_protocol::EditProposal>,
         compensate_entry: Option<&alchemy_protocol::SceneEntry>,
+        despawn_author: Option<&crate::live_edit::LogicAuthor>,
     ) {
         let mut led = match self.live_edit.lock() {
             Ok(g) => g,
@@ -338,6 +339,8 @@ impl HostLoop {
                 std::process::exit(78);
             }
         };
+        let author_root =
+            despawn_author.and_then(|_| crate::edit::despawn_logic_author_root(&led, entity_id));
         let despawn_out = if overlay_removed {
             led.note_live_despawn_overlay_deleted(entity_id)
         } else {
@@ -346,6 +349,9 @@ impl HostLoop {
         match despawn_out {
             crate::live_edit::NoteLiveDespawn::Trashed { .. }
             | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
+                if let (Some(root), Some(author)) = (author_root, despawn_author) {
+                    led.set_logic_author(root, author.editor_sub.clone(), author.is_privileged);
+                }
                 let signed_despawn_commit = edit_proposal.map(|proposal| {
                     let unsigned =
                         crate::live_edit::LiveCommitPublisher::make_accept_commit(proposal, 0);

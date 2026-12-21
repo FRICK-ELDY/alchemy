@@ -117,6 +117,19 @@ pub enum NoteLiveDespawn {
 /// Bounded ring buffer capacity for incremental `EditCommit` catchup (`…/edit_log` · S16).
 pub const MAX_COMMIT_LOG_LEN: usize = 256;
 
+/// Authoritative last-writer identity for a `FormulaRoot` / `Logic` owner entity (s-940).
+///
+/// Used by [`LiveEditLedger::apply_logic_ring1_effect`] to evaluate Dual-AST
+/// Ring 1 writes against the same ACLs as human `EditProposal`s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogicAuthor {
+    pub editor_sub: String,
+    pub is_privileged: bool,
+}
+
+/// Per-op LIFO undo log for optimistic `logic_authors` updates carried by [`ReadyLiveEdit`] (s-940).
+pub type LogicAuthorUndo = Vec<(u32, Option<LogicAuthor>)>;
+
 /// Shared live working-tree tip + scene_store facade (edit lane + physics).
 #[derive(Debug, Default)]
 pub struct LiveEditLedger {
@@ -181,6 +194,8 @@ pub struct LiveEditLedger {
     lease_tick: u64,
     /// Monotonic floor for host-allocated ComponentIds (S11 Duplicate).
     next_component_id: u64,
+    /// Last-writer actor identity per `FormulaRoot` / `Logic` owner entity for Ring 1 ACL (s-940).
+    logic_authors: HashMap<u32, LogicAuthor>,
 }
 
 pub type SharedLiveEdit = Arc<Mutex<LiveEditLedger>>;
@@ -235,6 +250,25 @@ impl LiveEditLedger {
         self.tip_watch.store(self.tip, Ordering::Release);
     }
 
+    /// Record or overwrite the last-writer actor identity for a `FormulaRoot` / `Logic` owner entity (s-940).
+    pub fn set_logic_author(&mut self, entity_id: u32, editor_sub: String, is_privileged: bool) {
+        if entity_id != 0 {
+            self.logic_authors.insert(
+                entity_id,
+                LogicAuthor {
+                    editor_sub,
+                    is_privileged,
+                },
+            );
+        }
+    }
+
+    /// Look up the recorded last-writer actor identity for a `FormulaRoot` / `Logic` owner entity (s-940).
+    #[inline]
+    pub fn logic_author(&self, entity_id: u32) -> Option<&LogicAuthor> {
+        self.logic_authors.get(&entity_id)
+    }
+
     #[inline]
     pub(self) fn next_ts(&self) -> OpTimestamp {
         OpTimestamp::new(self.store.max_lamport().saturating_add(1), HOST_ACTOR_ID)
@@ -283,6 +317,7 @@ pub struct BatchRollbackSnapshot {
     pub trash: TrashStore,
     pub next_component_id: u64,
     pub grab_leases: HashMap<u32, u64>,
+    pub logic_authors: HashMap<u32, LogicAuthor>,
 }
 
 /// One physics-facing sub-operation inside [`ReadyLiveEdit::Batch`] (S13).
@@ -325,6 +360,7 @@ pub enum ReadyLiveEdit {
         prev_parent: u32,
         /// Acquiring actor fixed on Ready (x00f3 accept Commit; not table re-lookup).
         lease_holder_actor_id: u64,
+        logic_author_undo: LogicAuthorUndo,
     },
     SetField {
         proposal: EditProposal,
@@ -341,6 +377,7 @@ pub enum ReadyLiveEdit {
         offset: [f64; 3],
         plan: DuplicatePlan,
         lease_holder_actor_id: u64,
+        logic_author_undo: LogicAuthorUndo,
     },
     /// Live empty/primitive node creation awaiting physics spawn + barrier (S13).
     CreateNode {
@@ -352,6 +389,7 @@ pub enum ReadyLiveEdit {
         half_extent: f32,
         primitive_kind: u32,
         lease_holder_actor_id: u64,
+        logic_author_undo: LogicAuthorUndo,
     },
     /// Despawn Undo (Trash restore) awaiting physics restore + barrier (S13).
     RestoreFromTrash {
@@ -360,6 +398,7 @@ pub enum ReadyLiveEdit {
         restore_parent: u32,
         was_canonical: bool,
         lease_holder_actor_id: u64,
+        logic_author_undo: LogicAuthorUndo,
     },
     /// Subtree Prefab Take Out awaiting physics materialize + barrier (S13).
     SpawnPrefab {
@@ -371,6 +410,7 @@ pub enum ReadyLiveEdit {
         /// World-server overlay entity IDs registered for mesh nodes; compensated on queue/barrier fail.
         registered_world_ids: Vec<u32>,
         lease_holder_actor_id: u64,
+        logic_author_undo: LogicAuthorUndo,
     },
     /// Atomic multi-op transaction applied in one `scene_rev` (S13).
     Batch {
@@ -391,6 +431,29 @@ impl ReadyLiveEdit {
             | Self::RestoreFromTrash { proposal, .. }
             | Self::SpawnPrefab { proposal, .. }
             | Self::Batch { proposal, .. } => proposal,
+        }
+    }
+
+    /// Per-op `logic_authors` undo entries isolated to this staged op (s-940).
+    #[inline]
+    pub fn logic_author_undo(&self) -> &[(u32, Option<LogicAuthor>)] {
+        match self {
+            Self::Reparent {
+                logic_author_undo, ..
+            }
+            | Self::Duplicate {
+                logic_author_undo, ..
+            }
+            | Self::CreateNode {
+                logic_author_undo, ..
+            }
+            | Self::RestoreFromTrash {
+                logic_author_undo, ..
+            }
+            | Self::SpawnPrefab {
+                logic_author_undo, ..
+            } => logic_author_undo.as_slice(),
+            Self::SetField { .. } | Self::Batch { .. } => &[],
         }
     }
 

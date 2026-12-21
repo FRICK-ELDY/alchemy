@@ -19,17 +19,30 @@ mod field;
 mod lifecycle;
 mod node;
 
+#[cfg(test)]
 pub(super) use component::{
     apply_attach_component, apply_detach_component, apply_set_component_enabled,
 };
+pub(super) use component::{
+    apply_attach_component_with_author, apply_detach_component_with_author,
+    apply_set_component_enabled_with_author,
+};
+#[cfg(test)]
+pub(super) use field::apply_set_field;
 pub(super) use field::{
-    apply_set_field, apply_set_fields_pos, check_legacy_blake3_provenance,
+    apply_set_field_with_author, apply_set_fields_pos, check_legacy_blake3_provenance,
     check_static_mesh_uri_provenance, validate_and_decode_set_field,
 };
+#[cfg(test)]
+pub(super) use lifecycle::{apply_despawn, apply_reparent};
 pub(super) use lifecycle::{
-    apply_despawn, apply_reparent, apply_spawn, spawn_payload_ok, spawn_world_reject_reason,
+    apply_despawn_with_author, apply_reparent_with_author, apply_spawn, spawn_payload_ok,
+    spawn_world_reject_reason,
 };
+#[cfg(test)]
+pub(super) use node::{apply_create_node, apply_duplicate, apply_restore_from_trash};
 pub(super) use node::{
-    apply_create_node, apply_duplicate, apply_restore_from_trash, max_scene_entity_id,
-    validate_create_node_payload, MAX_DUPLICATE_OFFSET_M,
+    apply_create_node_with_author, apply_duplicate_with_author,
+    apply_restore_from_trash_with_author, max_scene_entity_id, validate_create_node_payload,
+    MAX_DUPLICATE_OFFSET_M,
 };

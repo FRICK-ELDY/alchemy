@@ -14,12 +14,24 @@ use std::sync::{Arc, RwLock};
 
 pub(in crate::edit) const MAX_DUPLICATE_OFFSET_M: f64 = 100.0;
 
+#[cfg(test)]
 pub(in crate::edit) fn apply_duplicate(
     proposal: &EditProposal,
     d: EditDuplicate,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_duplicate_with_author(proposal, d, shared_scene, live_edit, actor_id, None)
+}
+
+pub(in crate::edit) fn apply_duplicate_with_author(
+    proposal: &EditProposal,
+    d: EditDuplicate,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let offset = [d.offset_x, d.offset_y, d.offset_z];
     let payload_bad = d.source_entity_id == 0
@@ -102,12 +114,20 @@ pub(in crate::edit) fn apply_duplicate(
         })),
     }];
 
+    let logic_author_undo = super::super::acl::record_logic_author_for_remap(
+        &mut led,
+        0,
+        &plan.remap.entity_map,
+        author,
+        true,
+    );
     let _ = led.try_acquire_soft_lease(plan.remap.root_entity_id, actor_id);
     let ready = ReadyLiveEdit::Duplicate {
         proposal: commit_proposal,
         offset,
         plan,
         lease_holder_actor_id: actor_id,
+        logic_author_undo,
     };
     Ok((None, Some(ReadyEdit::Live(ready))))
 }
@@ -172,12 +192,24 @@ pub(in crate::edit) fn max_scene_entity_id(shared_scene: &Arc<RwLock<RoomScene>>
         .unwrap_or(0))
 }
 
+#[cfg(test)]
 pub(in crate::edit) fn apply_create_node(
     proposal: &EditProposal,
     c: EditCreateNode,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_create_node_with_author(proposal, c, shared_scene, live_edit, actor_id, None)
+}
+
+pub(in crate::edit) fn apply_create_node_with_author(
+    proposal: &EditProposal,
+    c: EditCreateNode,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let max_eid = max_scene_entity_id(shared_scene)?;
     let mut led = live_edit
@@ -224,6 +256,12 @@ pub(in crate::edit) fn apply_create_node(
     commit_proposal.ops = vec![EditOp {
         op: Some(Op::CreateNode(committed)),
     }];
+    let logic_author_undo = super::super::acl::record_logic_author_for_create_node(
+        &mut led,
+        c.parent_entity_id,
+        author,
+        true,
+    );
     let _ = led.try_acquire_soft_lease(new_eid, actor_id);
     Ok((
         None,
@@ -236,15 +274,27 @@ pub(in crate::edit) fn apply_create_node(
             half_extent: c.half_extent,
             primitive_kind: c.primitive_kind,
             lease_holder_actor_id: actor_id,
+            logic_author_undo,
         })),
     ))
 }
 
+#[cfg(test)]
 pub(in crate::edit) fn apply_restore_from_trash(
     proposal: &EditProposal,
     r: EditRestoreFromTrash,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_restore_from_trash_with_author(proposal, r, live_edit, actor_id, None)
+}
+
+pub(in crate::edit) fn apply_restore_from_trash_with_author(
+    proposal: &EditProposal,
+    r: EditRestoreFromTrash,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let mut led = live_edit
         .lock()
@@ -288,6 +338,13 @@ pub(in crate::edit) fn apply_restore_from_trash(
     if let Err(reason) = led.prepare_restore_from_trash(r.entity_id, r.restore_parent_entity_id) {
         return Ok((Some(reject_commit(proposal, reason, tip)), None));
     }
+    let logic_author_undo = super::super::acl::record_logic_author_for_restore(
+        &mut led,
+        r.entity_id,
+        r.restore_parent_entity_id,
+        author,
+        true,
+    );
     let _ = led.try_acquire_soft_lease(r.entity_id, actor_id);
     Ok((
         None,
@@ -297,6 +354,7 @@ pub(in crate::edit) fn apply_restore_from_trash(
             restore_parent: r.restore_parent_entity_id,
             was_canonical,
             lease_holder_actor_id: actor_id,
+            logic_author_undo,
         })),
     ))
 }

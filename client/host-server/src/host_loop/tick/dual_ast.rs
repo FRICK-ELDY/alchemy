@@ -77,11 +77,11 @@ impl HostLoop {
                     }
                 }
             }
-            for eff in split.ring1 {
-                self.logic_r1_scratch.push(eff.to_logic_effect());
+            for (eff, &src_eid) in split.ring1.iter().zip(split.ring1_sources.iter()) {
+                self.logic_r1_scratch.push((eff.to_logic_effect(), src_eid));
             }
-            for eff in &self.logic_r1_scratch {
-                if let Some(op) = led.apply_logic_ring1_effect(eff) {
+            for (eff, src_eid) in &self.logic_r1_scratch {
+                if let Some(op) = led.apply_logic_ring1_effect(eff, *src_eid) {
                     self.logic_ops_scratch.push(op);
                 }
             }

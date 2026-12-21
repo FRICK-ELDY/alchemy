@@ -251,6 +251,8 @@ fn eval_impulse_set_field(
     push_ring1_rate_limited(
         ctx.ring1_rate_budget,
         ctx.ring1_out,
+        ctx.ring1_sources_out,
+        prog.root_entities[idx],
         ctx.now_sec,
         Ring1DiscreteEffect::SetComponentProp {
             component_id: write.component_id,
@@ -269,7 +271,11 @@ fn eval_impulse_set_node_active(
         return false;
     }
     let target_e = prog.target_entities[idx];
-    if target_e == 0 || !ctx.store.is_live(target_e) {
+    if target_e == 0
+        || !ctx.store.is_live(target_e)
+        || ctx.store.effective_context_radial_owner(target_e).is_err()
+        || ctx.store.effective_edit_scope_owner(target_e).is_err()
+    {
         return false;
     }
     let Some(FormulaValue::Bool(active)) = read_port(prog, prog.in_a_idx[idx]) else {
@@ -278,6 +284,8 @@ fn eval_impulse_set_node_active(
     push_ring1_rate_limited(
         ctx.ring1_rate_budget,
         ctx.ring1_out,
+        ctx.ring1_sources_out,
+        prog.root_entities[idx],
         ctx.now_sec,
         Ring1DiscreteEffect::SetNodeActive {
             entity_id: target_e,
@@ -286,14 +294,17 @@ fn eval_impulse_set_node_active(
     )
 }
 
-/// Push a Ring 1 discrete effect if the per-target 1-second rate budget allows it.
+/// Push a Ring 1 discrete effect if the per-(source, target) 1-second rate budget allows it.
 pub(super) fn push_ring1_rate_limited(
-    budget: &mut BTreeMap<(u8, u64), (f64, u32)>,
+    budget: &mut BTreeMap<(EntityId, u8, u64), (f64, u32)>,
     out: &mut Vec<Ring1DiscreteEffect>,
+    sources_out: &mut Vec<EntityId>,
+    source_entity_id: EntityId,
     now: f64,
     eff: Ring1DiscreteEffect,
 ) -> bool {
-    let key = eff.rate_limit_key();
+    let (kind_tag, target_id) = eff.rate_limit_key();
+    let key = (source_entity_id, kind_tag, target_id);
     let entry = budget.entry(key).or_insert((now, 0));
     let allowed = if now - entry.0 >= 1.0 {
         *entry = (now, 1);
@@ -306,6 +317,7 @@ pub(super) fn push_ring1_rate_limited(
     };
     if allowed {
         out.push(eff);
+        sources_out.push(source_entity_id);
     }
     allowed
 }
