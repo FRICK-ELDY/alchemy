@@ -221,7 +221,13 @@ impl FormulaGraph {
 
         for (idx, node) in nodes.iter().enumerate() {
             // Pure Dataflow dependency edges: in_a / in_b / in_c -> idx.
-            for src_cid in [node.in_a, node.in_b, node.in_c] {
+            // `ReadComponentField` and `OnButtonPress` store an external scene `ComponentId`
+            // in `in_a` rather than an upstream `FormulaNode` output port.
+            let dataflow_inputs: &[ComponentId] = match node.op {
+                FormulaOp::ReadComponentField | FormulaOp::OnButtonPress => &[],
+                _ => &[node.in_a, node.in_b, node.in_c],
+            };
+            for &src_cid in dataflow_inputs {
                 if src_cid == 0 {
                     continue;
                 }

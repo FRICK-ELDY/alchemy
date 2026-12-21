@@ -1,7 +1,7 @@
 ---
 id: s-911
 slug: formula-dsl-parser-and-formatter
-status: planned
+status: done
 area: [shared-sim, docs]
 depends_on: [s-909]
 ---
@@ -27,12 +27,12 @@ depends_on: [s-909]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/dual_ast/ast/` に Formula DSL 字句解析・再帰下降パーサ（深度上限付き）・型検査器・AST 変換器が実装され、正常系（`bind` / `var` / `drive` / `on` / `.x..w` チャネル指定 / 算術・比較・論理・`lerp`/`clamp`/`vec3`/`quat` / トグル回路 `door_open = !door_open`）の単体テストが緑
-- [ ] 正規化フォーマッタが実装され、`parse(format(ast)) == ast` のラウンドトリップ、および空／重複／非識別子 `NODE_NAME` を含むグラフからの決定論的正規化出力（常に byte-identical）テストが緑
-- [ ] DoS / fail-closed テスト（`MAX_DSL_TEXT_BYTES` 超・ノード数超・深い括弧ネスト・型不一致・未定義変数・重複識別子・Dataflow 循環参照・非有限リテラル・制御文字）がすべてパニックせず構造化エラーを返すテストが緑
-- [ ] 既存 `dsl.rs` の S 式ラウンドトリップテストがすべて緑のまま維持される
-- [ ] `architecture/current/12_shared_sim.md` の `dual_ast/` 保証・非保証表を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/dual_ast/ast/` に Formula DSL 字句解析・再帰下降パーサ（深度上限付き）・型検査器・AST 変換器が実装され、正常系（`bind` / `var` / `drive` / `on` / `.x..w` チャネル指定 / 算術・比較・論理・`lerp`/`clamp`/`vec3`/`quat` / トグル回路 `door_open = !door_open`）の単体テストが緑
+- [x] 正規化フォーマッタが実装され、`parse(format(ast)) == ast` のラウンドトリップ、および空／重複／非識別子 `NODE_NAME` を含むグラフからの決定論的正規化出力（常に byte-identical）テストが緑
+- [x] DoS / fail-closed テスト（`MAX_DSL_TEXT_BYTES` 超・ノード数超・深い括弧ネスト・型不一致・未定義変数・重複識別子・Dataflow 循環参照・非有限リテラル・制御文字）がすべてパニックせず構造化エラーを返すテストが緑
+- [x] 既存 `dsl.rs` の S 式ラウンドトリップテストがすべて緑のまま維持される
+- [x] `architecture/current/12_shared_sim.md` の `dual_ast/` 保証・非保証表を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
