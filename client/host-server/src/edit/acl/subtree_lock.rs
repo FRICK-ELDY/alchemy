@@ -139,9 +139,26 @@ pub(in super::super) fn op_blocked_by_protection_lock_locked(
     op: &OpKind,
     led: &LiveEditLedger,
 ) -> bool {
+    // Walk self and ancestors up to MAX_PARENT_HOPS so entities nested under a
+    // `SCENE_FLAG_LOCKED` ancestor (e.g. `FormulaNode` children under a locked `FormulaRoot`)
+    // are protected fail-closed against non-privileged Co-Editor mutations (s-912).
     let is_locked = |eid: u32| -> bool {
-        led.flags_of(eid)
-            .is_some_and(alchemy_protocol::scene_entry_locked)
+        let mut cur = eid;
+        let mut hops = 0usize;
+        while cur != 0 {
+            if led
+                .flags_of(cur)
+                .is_some_and(alchemy_protocol::scene_entry_locked)
+            {
+                return true;
+            }
+            hops += 1;
+            if hops > alchemy_shared_sim::MAX_PARENT_HOPS {
+                return true;
+            }
+            cur = led.parent_of(cur);
+        }
+        false
     };
     match op {
         OpKind::Spawn(_) => false,

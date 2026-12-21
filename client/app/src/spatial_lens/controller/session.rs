@@ -291,12 +291,17 @@ impl SpatialLensController {
         self.fresh_pack = false;
     }
 
-    /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
+    /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to Name, Hierarchy filter,
+    /// or Formula DSL text surface.
     pub fn on_text_input(&mut self, text: &str) {
         if self.state.read_only {
             return;
         }
-        if self.state.is_editing_hierarchy_filter() {
+        if self.state.is_editing_formula_text() {
+            self.state
+                .formula_text
+                .on_text_input(text, self.state.read_only);
+        } else if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_text_input(text);
         } else {
             self.state.on_name_text_input(text);
@@ -304,12 +309,15 @@ impl SpatialLensController {
         self.fresh_pack = false;
     }
 
-    /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
+    /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to Name, Hierarchy filter,
+    /// or Formula DSL text surface.
     pub fn on_backspace(&mut self) {
         if self.state.read_only {
             return;
         }
-        if self.state.is_editing_hierarchy_filter() {
+        if self.state.is_editing_formula_text() {
+            self.state.formula_text.on_backspace(self.state.read_only);
+        } else if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_backspace();
         } else {
             self.state.on_name_backspace();
@@ -400,5 +408,17 @@ impl SpatialLensController {
             holder_actor_id,
             is_mine,
         });
+    }
+
+    /// Visit the Formula DSL text surface state of the primary slot and all extra shared slots
+    /// so in-flight two-phase Apply commits still reach their originating panel after focus swaps (s-912).
+    pub fn for_each_formula_text_mut(
+        &mut self,
+        mut f: impl FnMut(&mut crate::spatial_lens::formula_text::FormulaTextSurfaceState),
+    ) {
+        f(&mut self.state.formula_text);
+        for extra in &mut self.extra_slots {
+            f(&mut extra.formula_text);
+        }
     }
 }

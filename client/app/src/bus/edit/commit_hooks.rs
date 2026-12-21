@@ -29,6 +29,11 @@ pub(super) fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accept
     if !is_local_commit_author(shared, commit) {
         return;
     }
+    if let Ok(mut queue) = shared.formula_apply_commits.lock() {
+        if queue.len() < 16 {
+            queue.push(commit.clone());
+        }
+    }
     let kind = shared.undo_stack.lock().ok().and_then(|mut s| {
         s.resolve_pending_origin(commit);
         s.resolve_in_flight_commit(commit, accepted)

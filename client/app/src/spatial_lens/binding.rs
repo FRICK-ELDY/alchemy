@@ -184,6 +184,12 @@ pub const ACTION_ATTACH_BROWSER_BACK: u16 = 27;
 pub const ACTION_CREATE_CHILD_ENTITY: u16 = 28;
 /// Inspector: create Empty parent then Reparent selection under it (s-717).
 pub const ACTION_CREATE_PARENT_ENTITY: u16 = 29;
+/// Inspector: focus Formula DSL text surface editing buffer (s-912).
+pub const ACTION_FORMULA_TEXT_FOCUS: u16 = 30;
+/// Inspector: Apply Formula DSL text buffer via AST Diff (s-912).
+pub const ACTION_FORMULA_APPLY: u16 = 31;
+/// Inspector: Revert Formula DSL text buffer to live SceneStore snapshot (s-912).
+pub const ACTION_FORMULA_REVERT: u16 = 32;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 

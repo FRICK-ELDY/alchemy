@@ -39,6 +39,7 @@ impl App {
 
     /// Pack Hierarchy/Inspector prims + Stickiness hover via device-agnostic controller (S10).
     pub(in crate::surface::desktop) fn tick_spatial_lens(&mut self, frame: &FrameViewPair) {
+        self.drain_formula_apply_commits();
         let (eye, look) = self.eye_and_look();
         let ray = desktop_look_ray(eye, look);
         let input = SpatialLensPointerInput {
@@ -262,6 +263,42 @@ impl App {
             if let Some(act) = sync_act {
                 self.dispatch_inspector_action(act);
             }
+        }
+    }
+
+    /// Drain local-authored `EditCommit` notifications to advance in-flight Formula two-phase
+    /// Apply state machines (Phase A `EditSpawnPrefab` -> Phase B `apply_batch` · s-912).
+    fn drain_formula_apply_commits(&mut self) {
+        let commits: Vec<alchemy_protocol::EditCommit> = self
+            .shared
+            .formula_apply_commits
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        if commits.is_empty() {
+            return;
+        }
+        let shared = &self.shared;
+        let zenoh = self.zenoh.as_ref();
+        for commit in commits {
+            self.lens.for_each_formula_text_mut(|formula_text| {
+                let next = formula_text.on_edit_commit(&commit);
+                if let Some(
+                    crate::spatial_lens::formula_text::FormulaApplyDispatch::PhaseBBatch { ops },
+                ) = next
+                {
+                    let Some(zenoh) = zenoh else {
+                        formula_text.mark_publish_failed("Zenoh disconnected before Phase B", true);
+                        return;
+                    };
+                    match crate::spatial_lens::inspector_edit::publish_formula_batch(
+                        shared, zenoh, ops,
+                    ) {
+                        Ok(op_id) => formula_text.mark_phase_b_in_flight(op_id),
+                        Err(err) => formula_text.mark_publish_failed(err.to_string(), true),
+                    }
+                }
+            });
         }
     }
 }

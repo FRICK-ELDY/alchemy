@@ -15,7 +15,7 @@ mod permission;
 mod prefab;
 mod sync;
 
-pub use permission::can_operate_shared_inspector;
+pub use permission::{can_edit_scene_in_room, can_operate_shared_inspector};
 #[cfg(test)]
 pub use prefab::{build_shared_scene_inspector_prefab, SCENE_INSPECTOR_SLOT_NAME};
 pub use prefab::{compute_spawn_pose_in_front_of_ray, spawn_shared_scene_inspector};

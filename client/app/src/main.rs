@@ -291,6 +291,7 @@ fn main() -> Result<()> {
         pending_parent_create_ops: Mutex::new(std::collections::HashMap::new()),
         pending_parent_reparent_ops: Mutex::new(std::collections::HashMap::new()),
         pending_hierarchy_select: Mutex::new(None),
+        formula_apply_commits: Mutex::new(Vec::new()),
         volatile_visual_overrides: Mutex::new(Default::default()),
         eye_pose_cache: Mutex::new(None),
     });

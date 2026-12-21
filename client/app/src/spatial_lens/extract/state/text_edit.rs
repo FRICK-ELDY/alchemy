@@ -27,10 +27,18 @@ impl SpatialLensState {
         self.visible && self.hierarchy_filter_editing
     }
 
-    /// True when either Name or Hierarchy filter is capturing keyboard input.
+    /// True when the Formula DSL text surface is actively capturing keyboard input (s-912).
+    #[inline]
+    pub fn is_editing_formula_text(&self) -> bool {
+        self.visible && self.formula_text.editing && self.formula_text.root_entity_id.is_some()
+    }
+
+    /// True when Name, Hierarchy filter, or Formula DSL text is capturing keyboard input.
     #[inline]
     pub fn is_editing_text(&self) -> bool {
-        self.is_editing_name() || self.is_editing_hierarchy_filter()
+        self.is_editing_name()
+            || self.is_editing_hierarchy_filter()
+            || self.is_editing_formula_text()
     }
 
     /// Finish inline text editing (Node Name or Component `Utf8Text`) and emit the corresponding
@@ -227,6 +235,35 @@ impl SpatialLensState {
                 break;
             }
             buf.push(ch);
+        }
+    }
+
+    /// Handle Formula DSL text surface click actions (s-912).
+    pub(super) fn handle_formula_text_click(
+        &mut self,
+        binding: u32,
+    ) -> Option<(bool, Option<InspectorAction>)> {
+        use super::super::bindings::{
+            INSPECT_ACTION_FORMULA_APPLY, INSPECT_ACTION_FORMULA_REVERT,
+            INSPECT_ACTION_FORMULA_TEXT_FOCUS,
+        };
+        match binding {
+            INSPECT_ACTION_FORMULA_TEXT_FOCUS => {
+                self.formula_text.begin_edit(self.read_only);
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_REVERT => {
+                self.formula_text.revert();
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_APPLY => {
+                let act = self
+                    .formula_text
+                    .root_entity_id
+                    .map(|root_entity_id| InspectorAction::ApplyFormulaText { root_entity_id });
+                Some((true, act))
+            }
+            _ => None,
         }
     }
 

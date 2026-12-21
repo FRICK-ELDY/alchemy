@@ -25,6 +25,7 @@ pub mod binding;
 pub mod brand;
 pub mod controller;
 pub mod extract;
+pub mod formula_text;
 pub mod frame_view;
 pub mod glass;
 pub mod gpu;
