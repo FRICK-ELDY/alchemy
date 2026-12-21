@@ -16,6 +16,9 @@ hex = "0.4"
 # x0069: Room-key AEAD (XChaCha20Poly1305); human-approved dependency.
 chacha20poly1305 = "0.10"
 base64 = "0.22"
+# s-897: FlatBuffers runtime + isolated generated bindings (human-approved 2026-12-21, #897).
+flatbuffers = "26.12.11"
+alchemy-protocol-fb = { path = "fb" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # S21: enable JS entropy for rand/ed25519-dalek on wasm32-unknown-unknown (human-approved wasm-bindgen).

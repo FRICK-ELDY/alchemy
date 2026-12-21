@@ -1,0 +1,12 @@
+[package]
+name = "alchemy-protocol-fb"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Generated FlatBuffers bindings for alchemy-protocol (isolated from forbid(unsafe_code))"
+
+[dependencies]
+flatbuffers = "26.12.11"
+
+# Path dep of alchemy-protocol; not a workspace member — do not inherit workspace.lints.
+[lints]

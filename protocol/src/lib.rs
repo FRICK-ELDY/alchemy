@@ -32,6 +32,10 @@
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
+//! - [`frame_delta`] 60Hz FlatBuffers `FrameDelta` contract + domain-separated outer Ed25519
+//!   envelope (`[host_sig(64B) || "ALCHFD01" || fb_payload]`, `file_identifier "ALFD"`) and
+//!   zero-copy Verifier + `decode_limits` validation (s-897; **does not bump** pin — coexists
+//!   with Protobuf `RenderFrame` until s-899 cutover).
 //! - Delivery class table: [`peer-delivery.md`](../peer-delivery.md). Frame tick gap → snapshot
 //!   ([`decide_frame_tick`], [`FRAME_TICK_GAP_RESYNC`]; x0024). Spatial Interest tick gates:
 //!   Room [`decide_room_frame_tick`] (x00c0; default client path), cell [`decide_cell_frame_tick`]
@@ -75,6 +79,7 @@ pub mod decode_limits;
 pub mod demo_scene_vector;
 pub mod edit_field;
 mod edit_field_ids;
+pub mod frame_delta;
 mod frame_tick;
 pub mod generation_gate;
 pub mod host_ipc;

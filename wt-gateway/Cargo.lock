@@ -56,10 +56,12 @@ dependencies = [
 name = "alchemy-protocol"
 version = "0.1.0"
 dependencies = [
+ "alchemy-protocol-fb",
  "base64 0.22.1",
  "blake3",
  "chacha20poly1305",
  "ed25519-dalek",
+ "flatbuffers",
  "getrandom 0.2.17",
  "hex",
  "prost",
@@ -68,6 +70,13 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "alchemy-protocol-fb"
+version = "0.1.0"
+dependencies = [
+ "flatbuffers",
 ]
 
 [[package]]
@@ -790,6 +799,16 @@ name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
+name = "flatbuffers"
+version = "26.12.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b0b29c95a6f9bbe80ede8bc6954f7d58185a9efa2b6de5d37f5fc4234c52a60"
+dependencies = [
+ "bitflags",
+ "rustc_version",
+]
 
 [[package]]
 name = "flate2"
