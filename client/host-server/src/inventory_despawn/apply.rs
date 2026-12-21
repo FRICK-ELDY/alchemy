@@ -31,6 +31,8 @@ pub struct ReadyDespawn {
     pub prepare: DespawnPrepare,
     pub edit_proposal: Option<EditProposal>,
     pub compensate_entry: Option<alchemy_protocol::SceneEntry>,
+    /// Last-writer identity propagated to parent `FormulaRoot` only if despawn commits (s-940).
+    pub despawn_author: Option<crate::live_edit::LogicAuthor>,
 }
 
 /// Physics drains at most one ready despawn per tick (no HTTP on the sim thread).

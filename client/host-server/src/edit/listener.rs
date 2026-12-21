@@ -13,11 +13,12 @@ use super::acl::{
 use super::batch::apply_batch;
 use super::commit::{classify_ops, publish_commit, reject_commit, OpKind, ReadyEdit};
 use super::ops::{
-    apply_attach_component, apply_create_node, apply_despawn, apply_detach_component,
-    apply_duplicate, apply_reparent, apply_restore_from_trash, apply_set_component_enabled,
-    apply_set_field, apply_set_fields_pos, apply_spawn,
+    apply_attach_component_with_author, apply_create_node_with_author, apply_despawn_with_author,
+    apply_detach_component_with_author, apply_duplicate_with_author, apply_reparent_with_author,
+    apply_restore_from_trash_with_author, apply_set_component_enabled_with_author,
+    apply_set_field_with_author, apply_set_fields_pos, apply_spawn,
 };
-use super::prefab::apply_spawn_prefab;
+use super::prefab::apply_spawn_prefab_with_author;
 use super::save::apply_save;
 use crate::control_rate::SharedControlRate;
 use crate::inventory_despawn::ReadyDespawn;
@@ -388,6 +389,11 @@ pub(super) fn process_proposal(
         ));
     }
 
+    let logic_author = crate::live_edit::LogicAuthor {
+        editor_sub: editor_sub.clone(),
+        is_privileged,
+    };
+    let la = Some(&logic_author);
     match op {
         OpKind::Spawn(spawn) => apply_spawn(
             &proposal,
@@ -399,7 +405,7 @@ pub(super) fn process_proposal(
             shared_scene,
             live_edit,
         ),
-        OpKind::Despawn(entity_id) => apply_despawn(
+        OpKind::Despawn(entity_id) => apply_despawn_with_author(
             &proposal,
             entity_id,
             room_id,
@@ -409,12 +415,11 @@ pub(super) fn process_proposal(
             shared_scene,
             live_edit,
             actor_id,
+            la,
         ),
-        OpKind::Reparent(r) => apply_reparent(&proposal, r, live_edit, actor_id),
-        OpKind::SetField(f) => apply_set_field(&proposal, f, live_edit, actor_id),
-        OpKind::SetFieldsPos(fields) => {
-            apply_set_fields_pos(&proposal, fields, live_edit, actor_id)
-        }
+        OpKind::Reparent(r) => apply_reparent_with_author(&proposal, r, live_edit, actor_id, la),
+        OpKind::SetField(f) => apply_set_field_with_author(&proposal, f, live_edit, actor_id, la),
+        OpKind::SetFieldsPos(f) => apply_set_fields_pos(&proposal, f, live_edit, actor_id),
         OpKind::Save => apply_save(
             &proposal,
             room_id,
@@ -426,15 +431,25 @@ pub(super) fn process_proposal(
             force_reseal,
             snapshot_cache,
         ),
-        OpKind::AttachComponent(a) => apply_attach_component(&proposal, a, live_edit, actor_id),
-        OpKind::DetachComponent(d) => apply_detach_component(&proposal, d, live_edit, actor_id),
-        OpKind::SetComponentEnabled(e) => {
-            apply_set_component_enabled(&proposal, e, live_edit, actor_id)
+        OpKind::AttachComponent(a) => {
+            apply_attach_component_with_author(&proposal, a, live_edit, actor_id, la)
         }
-        OpKind::Duplicate(d) => apply_duplicate(&proposal, d, shared_scene, live_edit, actor_id),
-        OpKind::CreateNode(c) => apply_create_node(&proposal, c, shared_scene, live_edit, actor_id),
-        OpKind::RestoreFromTrash(r) => apply_restore_from_trash(&proposal, r, live_edit, actor_id),
-        OpKind::SpawnPrefab(p) => apply_spawn_prefab(
+        OpKind::DetachComponent(d) => {
+            apply_detach_component_with_author(&proposal, d, live_edit, actor_id, la)
+        }
+        OpKind::SetComponentEnabled(e) => {
+            apply_set_component_enabled_with_author(&proposal, e, live_edit, actor_id, la)
+        }
+        OpKind::Duplicate(d) => {
+            apply_duplicate_with_author(&proposal, d, shared_scene, live_edit, actor_id, la)
+        }
+        OpKind::CreateNode(c) => {
+            apply_create_node_with_author(&proposal, c, shared_scene, live_edit, actor_id, la)
+        }
+        OpKind::RestoreFromTrash(r) => {
+            apply_restore_from_trash_with_author(&proposal, r, live_edit, actor_id, la)
+        }
+        OpKind::SpawnPrefab(p) => apply_spawn_prefab_with_author(
             &proposal,
             p,
             room_id,
@@ -445,6 +460,7 @@ pub(super) fn process_proposal(
             shared_scene,
             live_edit,
             actor_id,
+            la,
         ),
         OpKind::Batch(items) => apply_batch(
             &proposal,

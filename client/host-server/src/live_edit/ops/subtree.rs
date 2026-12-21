@@ -147,6 +147,7 @@ impl LiveEditLedger {
             trash: self.trash.clone(),
             next_component_id: self.next_component_id,
             grab_leases: self.grab_leases.clone(),
+            logic_authors: self.logic_authors.clone(),
         }
     }
 
@@ -159,6 +160,7 @@ impl LiveEditLedger {
         self.trash = snap.trash.clone();
         self.next_component_id = snap.next_component_id;
         self.grab_leases = snap.grab_leases.clone();
+        self.logic_authors = snap.logic_authors.clone();
     }
 
     /// Export, deterministically remap, and optimistically apply a subtree duplicate

@@ -15,7 +15,7 @@
 
 | 層 | 保証する | 保証しない |
 |:---|:---|:---|
-| **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能）。編集レーン（12 種 op＋原子バッチ）の Dual-auth / SoftLease / 保護ロック / サブツリー ACL / `op_chain_hash` 畳み込み。Dual-AST Ring1→`EditCommit`・Ring2 揮発＝`visual_overrides`（Light/Emissive）＋ transform delta（別経路） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない）。**Logic 駆動 Ring1 はアクター RBAC / 保護ロック / サブツリー ACL / SoftLease の外**（host 署名で台帳へ直接反映） |
+| **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能）。編集レーン（12 種 op＋原子バッチ）の Dual-auth / SoftLease / 保護ロック / サブツリー ACL / `op_chain_hash` 畳み込み。Dual-AST Ring1→`EditCommit`（**s-940:** `FormulaRoot` / `Logic` 最終書込アクターまたは有効区画所有者を基点に保護ロック・サブツリー ACL・SoftLease・`ContextRadialRoot` 本人限定を fail-closed 評価）・Ring2 揮発＝`visual_overrides`（Light/Emissive）＋ transform delta（別経路） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない）。**Logic 駆動 Ring2 揮発オーバーライドの ACL 適用・Formula の許可 ComponentKind / field 帯スキーマ固定・`logic_authors` の永続化／Handover 引継ぎ**（セッション内メモリのみ；未記録時は非 `Privileged` フォールバック） |
 | **world-server（波及）** | Save / overlay / scene entries / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・SpawnTicket・writer ACL・duplicate 出所・`components` 全置換）で検証。Save の正本 despawn は `World.Verifier.verify_ripple/3`（既定 `DefaultRippleEngine`・**owner のみ canonical despawn**・P1-2） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・Save 以外の `verify_ripple` 結線・**world 側での `op_chain_hash` 照合**（連鎖検証は host/client の EditCommit / catchup / snapshot） |
 | **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない。`EditCommit` catchup の署名・連続性・`op_chain_hash` 照合 | host 経由で届く他者表現の真正性。**受理 `EditCommit` が人の Proposal 由来か Dual-AST Ring1 由来かの区別**（いずれも host 署名） |
 
@@ -207,3 +207,4 @@ flowchart TB
 | x0154 | client 当事者通報 UI・Hermetic WAN E2E（5+3 シナリオ）・Compose 負荷記録・正本整合 |
 | s-888 | Context Radial 共有 SceneStore 化（`CoEditor` の `ContextRadialRoot` ルート限定 `SpawnPrefab` 自己スコープ許可、`ContextRadialRoot` 配下の操作 Op を `Privileged` 含め本人限定・`Despawn` のみ `Privileged` 例外許可［案 A］） |
 | s-897 / s-899 | 60Hz `FrameDelta`（`…/frame` / `…/frame/cell/*` / `…/frame/lod/*`）の FlatBuffers 切替（`PROTOCOL_PIN = 0.30.0-s899`、外側 64B Ed25519＋8B `"ALCHFD01"` ドメイン分離＋`flatbuffers::root_with_opts` Verifier＋`decode_limits`＋finite/非ゼロ quat の fail-closed 検証順；`…/snapshot` は Protobuf `RenderFrame` 維持） |
+| s-940 | Formula / Dual-AST Ring 1 書込の編集 ACL 統合（`FormulaRoot` / `Logic` 最終書込アクター記録＋未記録時は有効区画所有者へ fail-closed フォールバック；`apply_logic_ring1_effect` で保護ロック・サブツリー ACL・SoftLease・`ContextRadialRoot` 本人限定を適用） |

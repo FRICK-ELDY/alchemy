@@ -286,6 +286,7 @@ pub(super) fn fallback_to_shared_view(
                 prepare: DespawnPrepare::Resync { world, round },
                 edit_proposal: None,
                 compensate_entry: None,
+                despawn_author: None,
             };
             if tx.send(ready).is_err() {
                 // Absent at observation: use revision-1 so the next physics tick can settle
@@ -377,6 +378,7 @@ pub(super) fn run_resync_job(job: ResyncJob) {
                 },
                 edit_proposal: None,
                 compensate_entry: None,
+                despawn_author: None,
             };
             if job.tx.send(ready).is_err() {
                 let rev = job

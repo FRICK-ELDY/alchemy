@@ -1562,3 +1562,300 @@ fn fail_closed_on_unresolved_upstream_ports_and_disabled_write_target() {
     }
     assert_eq!(k.formula_node_state(1007).and_then(|s| s.value), None);
 }
+
+#[test]
+fn ring1_sources_track_formula_root_and_reject_corrupt_context_radial_s940() {
+    let mut b = TestBuilder::new();
+    // FormulaRoot on entity 10, target Light on entity 20 (inside corrupt ContextRadialRoot 20 missing EDIT_SCOPE_OWNER_SUB),
+    // and valid target Light on entity 30.
+    b.add_formula_root(10, 100);
+    b.spawn(20, None);
+    b.attach(20, 200, ComponentKind::ContextRadialRoot);
+    b.attach(20, 201, ComponentKind::Light);
+    b.spawn(30, None);
+    b.attach(30, 301, ComponentKind::Light);
+
+    b.add_formula_node(10, 11, 1001, FormulaOp::Const, FormulaValueType::F32);
+    b.set_prop(
+        1001,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([18.0, 0.0, 0.0, 0.0]),
+    );
+
+    // Sink 1: targets Light 201 under corrupt ContextRadialRoot -> must be rejected fail-closed.
+    b.add_formula_node(10, 12, 1002, FormulaOp::DriveField, FormulaValueType::F32);
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(1001),
+    );
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+        PropValue::ComponentRef(201),
+    );
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+        PropValue::U32(edit_field_id::LIGHT_RANGE),
+    );
+
+    // Sink 2: targets valid Light 301 -> emits Ring 1 effect with ring1_sources == [10].
+    b.add_formula_node(10, 13, 1003, FormulaOp::DriveField, FormulaValueType::F32);
+    b.set_prop(
+        1003,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(1001),
+    );
+    b.set_prop(
+        1003,
+        edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+        PropValue::ComponentRef(301),
+    );
+    b.set_prop(
+        1003,
+        edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+        PropValue::U32(edit_field_id::LIGHT_RANGE),
+    );
+
+    let mut k = DualAstKernel::new();
+    let out = k.step_split(&b.store, 1.0 / 60.0);
+    assert_eq!(out.ring1.len(), 1);
+    assert_eq!(out.ring1_sources, &[10]);
+    assert_eq!(
+        out.ring1[0],
+        Ring1DiscreteEffect::SetComponentProp {
+            component_id: 301,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(18.0),
+        }
+    );
+}
+
+#[test]
+fn cross_formula_root_wiring_blocked_and_rate_budget_isolated_s940() {
+    let mut b = TestBuilder::new();
+    // Target Light on entity 50.
+    b.spawn(50, None);
+    b.attach(50, 501, ComponentKind::Light);
+
+    // Privileged FormulaRoot 10: StateVar (1001, initial=1.0) -> DriveField (1002 -> Light 501).
+    b.add_formula_root(10, 100);
+    b.add_formula_node(10, 11, 1001, FormulaOp::StateVar, FormulaValueType::F32);
+    b.set_prop(
+        1001,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([1.0, 0.0, 0.0, 0.0]),
+    );
+    b.add_formula_node(10, 12, 1002, FormulaOp::DriveField, FormulaValueType::F32);
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(1001),
+    );
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+        PropValue::ComponentRef(501),
+    );
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+        PropValue::U32(edit_field_id::LIGHT_RANGE),
+    );
+
+    // Attacker FormulaRoot 20: OnPulse (2001) + Const(99.0, 2002) -> SetVar (2003 -> 1001 in root 10!).
+    b.add_formula_root(20, 200);
+    b.add_formula_node(20, 21, 2001, FormulaOp::OnPulse, FormulaValueType::I32);
+    b.set_prop(
+        2001,
+        edit_field_id::FORMULA_NODE_CONST_U32,
+        PropValue::U32(0),
+    );
+    b.add_formula_node(20, 22, 2002, FormulaOp::Const, FormulaValueType::F32);
+    b.set_prop(
+        2002,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([99.0, 0.0, 0.0, 0.0]),
+    );
+    b.add_formula_node(20, 23, 2003, FormulaOp::SetVar, FormulaValueType::F32);
+    b.set_prop(
+        2003,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN,
+        PropValue::ComponentRef(2001),
+    );
+    b.set_prop(
+        2003,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(2002),
+    );
+    b.set_prop(
+        2003,
+        edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+        PropValue::ComponentRef(1001),
+    );
+
+    let mut k = DualAstKernel::new();
+    // Tick 1: baseline init; Root 10 emits 1.0 to Light 501.
+    let out1 = k.step_split(&b.store, 1.0 / 60.0);
+    assert_eq!(out1.ring1.len(), 1);
+    assert_eq!(out1.ring1_sources, &[10]);
+    assert_eq!(
+        out1.ring1[0],
+        Ring1DiscreteEffect::SetComponentProp {
+            component_id: 501,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(1.0),
+        }
+    );
+    // Cross-root feedback edge must NOT exist in FormulaGraph.
+    assert!(k.formula_graph().feedback_edges.is_empty());
+
+    // Tick 2: Attacker pulses SetVar targeting root 10's StateVar -> must NOT inject 99.0.
+    b.set_prop(
+        2001,
+        edit_field_id::FORMULA_NODE_CONST_U32,
+        PropValue::U32(1),
+    );
+    let out2 = k.step_split(&b.store, 1.0 / 60.0);
+    assert!(out2.ring1.is_empty());
+    let out3 = k.step_split(&b.store, 1.0 / 60.0);
+    assert!(out3.ring1.is_empty());
+    assert_eq!(
+        k.formula_node_state(1001).and_then(|s| s.value),
+        Some(alchemy_shared_sim::FormulaValue::F32(1.0))
+    );
+
+    // Rate budget isolation: Root 20 exhausting its per-second budget on Light 501 must not
+    // starve Root 10's budget on Light 501.
+    b.add_formula_node(20, 24, 2004, FormulaOp::SetField, FormulaValueType::F32);
+    b.set_prop(
+        2004,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN,
+        PropValue::ComponentRef(2001),
+    );
+    b.set_prop(
+        2004,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(2002),
+    );
+    b.set_prop(
+        2004,
+        edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+        PropValue::ComponentRef(501),
+    );
+    b.set_prop(
+        2004,
+        edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+        PropValue::U32(edit_field_id::LIGHT_RANGE),
+    );
+    for pulse in 2u32..=20 {
+        b.set_prop(
+            2001,
+            edit_field_id::FORMULA_NODE_CONST_U32,
+            PropValue::U32(pulse),
+        );
+        let _ = k.step_split(&b.store, 1.0 / 60.0);
+    }
+    // Now Root 10 updates its own Const -> DriveField on Light 501 within the same 1s window:
+    // Root 10 must still have its own Ring 1 rate budget.
+    b.add_formula_node(10, 13, 1003, FormulaOp::Const, FormulaValueType::F32);
+    b.set_prop(
+        1003,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([7.5, 0.0, 0.0, 0.0]),
+    );
+    b.set_prop(
+        1002,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(1003),
+    );
+    let out4 = k.step_split(&b.store, 1.0 / 60.0);
+    assert_eq!(out4.ring1.len(), 1);
+    assert_eq!(out4.ring1_sources, &[10]);
+    assert_eq!(
+        out4.ring1[0],
+        Ring1DiscreteEffect::SetComponentProp {
+            component_id: 501,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(7.5),
+        }
+    );
+
+    // Corrupt ContextRadialRoot target for Impulse SetNodeActive must be rejected pre-budget.
+    b.spawn(60, None);
+    b.attach(60, 600, ComponentKind::ContextRadialRoot);
+    b.add_formula_node(10, 14, 1004, FormulaOp::OnPulse, FormulaValueType::I32);
+    b.set_prop(
+        1004,
+        edit_field_id::FORMULA_NODE_CONST_U32,
+        PropValue::U32(0),
+    );
+    b.add_formula_node(10, 15, 1005, FormulaOp::Const, FormulaValueType::Bool);
+    b.set_prop(
+        1005,
+        edit_field_id::FORMULA_NODE_CONST_U32,
+        PropValue::U32(0),
+    );
+    b.add_formula_node(
+        10,
+        16,
+        1006,
+        FormulaOp::SetNodeActive,
+        FormulaValueType::Bool,
+    );
+    b.set_prop(
+        1006,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN,
+        PropValue::ComponentRef(1004),
+    );
+    b.set_prop(
+        1006,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(1005),
+    );
+    b.set_prop(
+        1006,
+        edit_field_id::FORMULA_NODE_TARGET_ENTITY,
+        PropValue::EntityRef(60),
+    );
+    let _ = k.step_split(&b.store, 1.0 / 60.0);
+    b.set_prop(
+        1004,
+        edit_field_id::FORMULA_NODE_CONST_U32,
+        PropValue::U32(1),
+    );
+    let out5 = k.step_split(&b.store, 1.0 / 60.0);
+    assert!(out5.ring1.is_empty());
+
+    // Legacy Logic cross-entity ToggleVariable must be blocked fail-closed.
+    b.spawn(70, None);
+    b.spawn(71, None);
+    b.attach(70, 701, ComponentKind::Logic);
+    b.attach(71, 711, ComponentKind::Logic);
+    b.set_prop(
+        701,
+        edit_field_id::LOGIC_KIND,
+        PropValue::U32(alchemy_shared_sim::LogicNodeKind::Variable as u32),
+    );
+    b.set_prop(701, edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.0));
+    b.set_prop(
+        711,
+        edit_field_id::LOGIC_KIND,
+        PropValue::U32(alchemy_shared_sim::LogicNodeKind::Switch as u32),
+    );
+    b.set_prop(
+        711,
+        edit_field_id::LOGIC_TARGET_COMPONENT,
+        PropValue::ComponentRef(701),
+    );
+    b.set_prop(
+        711,
+        edit_field_id::LOGIC_TARGET_OP,
+        PropValue::U32(alchemy_shared_sim::LogicTargetOp::ToggleVariable as u32),
+    );
+    let _ = k.step_split(&b.store, 1.0 / 60.0);
+    b.set_prop(711, edit_field_id::LOGIC_PULSE, PropValue::U32(1));
+    let _ = k.step_split(&b.store, 1.0 / 60.0);
+    assert_eq!(k.node_state(701).map(|s| s.output), Some(0.0));
+}

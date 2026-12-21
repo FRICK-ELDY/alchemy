@@ -28,12 +28,13 @@ pub struct DualAstKernel {
     formula_cached_sig: (u64, usize),
     formula_graph_ready: bool,
     effects_scratch: Vec<LogicEffect>,
-    effect_sources_scratch: Vec<LogicNodeKind>,
+    effect_sources_scratch: Vec<(LogicNodeKind, EntityId)>,
     ring1_scratch: Vec<Ring1DiscreteEffect>,
+    ring1_sources_scratch: Vec<EntityId>,
     ring2_scratch: Vec<VolatileRing2Effect>,
     pending_var_toggles_scratch: Vec<ComponentId>,
-    /// Per-target Ring 1 rate-limit window `((kind_tag, target_id) -> (window_start_sec, count))` (S20).
-    ring1_rate_budget: BTreeMap<(u8, u64), (f64, u32)>,
+    /// Per-(source, target) Ring 1 rate-limit window `((source_eid, kind_tag, target_id) -> (window_start_sec, count))` (S20 / s-940).
+    ring1_rate_budget: BTreeMap<(EntityId, u8, u64), (f64, u32)>,
     sim_time_sec: f64,
 }
 
@@ -122,6 +123,7 @@ impl DualAstKernel {
         self.effects_scratch.clear();
         self.effect_sources_scratch.clear();
         self.ring1_scratch.clear();
+        self.ring1_sources_scratch.clear();
         self.ring2_scratch.clear();
         self.pending_var_toggles_scratch.clear();
         self.ring1_rate_budget.clear();
@@ -143,6 +145,7 @@ impl DualAstKernel {
         grabbed_entities: &[EntityId],
     ) -> DualAstStepOutput<'_> {
         self.ring1_scratch.clear();
+        self.ring1_sources_scratch.clear();
         self.ring2_scratch.clear();
         let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
             dt_sec.min(MAX_STEP_DT_SEC)
@@ -164,6 +167,7 @@ impl DualAstKernel {
             &self.effect_sources_scratch,
             &mut self.ring1_rate_budget,
             &mut self.ring1_scratch,
+            &mut self.ring1_sources_scratch,
             &mut self.ring2_scratch,
             now,
         );
@@ -196,6 +200,7 @@ impl DualAstKernel {
                 grabbed_entities,
                 ring1_rate_budget: &mut self.ring1_rate_budget,
                 ring1_out: &mut self.ring1_scratch,
+                ring1_sources_out: &mut self.ring1_sources_scratch,
                 ring2_out: &mut self.ring2_scratch,
                 ops_budget: MAX_LOGIC_OPS_PER_TICK.saturating_sub(legacy_ops),
             };
@@ -204,6 +209,7 @@ impl DualAstKernel {
 
         DualAstStepOutput {
             ring1: &self.ring1_scratch,
+            ring1_sources: &self.ring1_sources_scratch,
             ring2: &self.ring2_scratch,
         }
     }
@@ -421,12 +427,19 @@ impl DualAstKernel {
             if should_emit_target && has_target(&node) {
                 state.last_applied_output = Some(cur_out);
                 if node.target_op == LogicTargetOp::ToggleVariable && node.target_component != 0 {
-                    self.pending_var_toggles_scratch.push(node.target_component);
+                    if legacy_toggle_variable_allowed(
+                        store,
+                        node.owner_entity_id,
+                        node.target_component,
+                    ) {
+                        self.pending_var_toggles_scratch.push(node.target_component);
+                    }
                 } else {
                     let before = self.effects_scratch.len();
                     emit_target_effects(store, &node, cur_out, &mut self.effects_scratch);
                     for _ in before..self.effects_scratch.len() {
-                        self.effect_sources_scratch.push(node.kind);
+                        self.effect_sources_scratch
+                            .push((node.kind, node.owner_entity_id));
                     }
                 }
             }
@@ -434,4 +447,19 @@ impl DualAstKernel {
 
         &self.effects_scratch
     }
+}
+
+/// Fail-closed boundary check for legacy `LogicTargetOp::ToggleVariable` (s-940).
+///
+/// Restricts `ToggleVariable` to the same owner entity so a lower-privilege `Logic` node on one
+/// entity cannot flip another entity's `Variable` as a confused-deputy trigger.
+#[inline]
+fn legacy_toggle_variable_allowed(
+    store: &SceneStore,
+    src_owner: EntityId,
+    target_var_cid: ComponentId,
+) -> bool {
+    store
+        .component(target_var_cid)
+        .is_some_and(|comp| comp.attached && comp.owner == src_owner && store.is_live(comp.owner))
 }

@@ -117,6 +117,7 @@ pub fn prepare_despawn(
                 prepare: DespawnPrepare::Overlay { scene },
                 edit_proposal: None,
                 compensate_entry,
+                despawn_author: None,
             })
         }
         DespawnIntent::CanonicalHide => Ok(ReadyDespawn {
@@ -124,6 +125,7 @@ pub fn prepare_despawn(
             prepare: DespawnPrepare::CanonicalHide,
             edit_proposal: None,
             compensate_entry,
+            despawn_author: None,
         }),
     }
 }

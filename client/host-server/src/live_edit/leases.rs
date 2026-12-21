@@ -34,6 +34,7 @@ impl LiveEditLedger {
             self.session_created_nodes.remove(&entity_id);
             self.soft_leases.clear(entity_id);
             self.grab_leases.remove(&entity_id);
+            self.logic_authors.remove(&entity_id);
         }
         doomed
     }
@@ -48,6 +49,7 @@ impl LiveEditLedger {
             let _ = self.store.remove_node_sparse(entity_id);
             self.soft_leases.clear(entity_id);
             self.grab_leases.remove(&entity_id);
+            self.logic_authors.remove(&entity_id);
         }
     }
 
