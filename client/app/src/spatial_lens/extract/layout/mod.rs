@@ -14,4 +14,6 @@ mod view;
 pub(super) use attach_popup::push_attach_browser_popup;
 pub(super) use placement::{content_pad, label_scale, layout_color, push_entity_label, ROW_H};
 pub use placement::{place_in_front_of_ray, row_id_for_entity, scrub_selected_entity};
+#[cfg(test)]
 pub use view::build_lens_view;
+pub use view::build_lens_view_with_held_ref;

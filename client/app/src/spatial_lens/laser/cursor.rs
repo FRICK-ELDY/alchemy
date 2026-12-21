@@ -23,6 +23,8 @@ pub enum LaserCursorKind {
     Slider,
     /// Pointing at an entity or Inspector control currently soft-leased by another peer (S10).
     PeerLocked,
+    /// Holding a grabbed `EntityRef` / `ComponentRef` token ready for Primary interact apply (s-905).
+    RefGrab,
 }
 
 impl LaserCursorKind {
@@ -36,6 +38,7 @@ impl LaserCursorKind {
             Self::Text => 0.75,
             Self::Slider => 1.5,
             Self::PeerLocked => 1.6,
+            Self::RefGrab => 1.55,
         }
     }
 
@@ -49,6 +52,7 @@ impl LaserCursorKind {
             Self::Text => [0.45, 1.0, 0.72, 1.0],
             Self::Slider => [1.0, 0.92, 0.35, 1.0],
             Self::PeerLocked => [1.0, 0.35, 0.12, 1.0],
+            Self::RefGrab => [0.35, 0.95, 0.65, 1.0],
         }
     }
 

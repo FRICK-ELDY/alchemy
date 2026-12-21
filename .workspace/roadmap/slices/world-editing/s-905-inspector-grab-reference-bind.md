@@ -1,7 +1,7 @@
 ---
 id: s-905
 slug: inspector-grab-reference-bind
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-904]
@@ -29,15 +29,15 @@ depends_on: [s-904]
 
 ## 完了条件
 
-- [ ] `SpatialLensController` にパネル横断の `HeldRefGrab`（`Entity` / `Component`）と、バインディングからのグラブ開始／解放・Primary インタラクト適用 API が実装され、コンポーネントヘッダおよびヒエラルキー行の双方から ID を掴める単体テストが緑
-- [ ] `HeldRefGrab` 保持中に適合する `EntityRef` / `ComponentRef` フィールドへ Primary インタラクトしたときのみ `InspectorAction::SetComponentField` が発行され、同一 Grab 保持中に複数フィールドへ連続適用できること、および参照フィールド上で Grab を離しても適用されないことのテストが緑
-- [ ] 型不一致（`Entity`→`ComponentRef` / `Component`→`EntityRef`）・`ComponentRole` 不一致・role 制約あり時の `enabled == false`・Detach 済み Component・非 live Entity・`read_only` パネル・Canvas 駆動 Driven フィールドに対してすべて fail-closed 拒否するテストが緑
-- [ ] 現行のクリック `[Pick]` 方式（`RefBindPending` / `COMP_HEADER_PICK_REF` / `[Pick]` ボタン / 3D レーザー Pick / `surface/` 各所の旧 `is_ref_bind_pending` 参照）が完全に撤去され、`Clr` ボタンのクリア機能および旧 `s15_dod_ui_ref_bind_*` 相当のシナリオテストが新方式へ更新されて緑
-- [ ] Desktop（RMB で参照グラブ開始・RMB 保持中の LMB でパネル Primary インタラクト・RMB 解放で解除）および OpenXR（Grip で参照グラブ開始・Trigger でパネル Primary インタラクト・Grip 解放で解除、左右ハンド整合）双方で、参照グラブ対象上ではパネル本体 Grab を抑止し、パネル余白では従来どおりパネル本体 Grab が動くテストが緑
-- [ ] ローカル視覚フィードバック（保持中 ID のローカル表示・レーザーカーソル種別・適合参照フィールドのハイライト／不適合の非強調）が描画プリミティブに反映されるテストが緑
-- [ ] 複数枚共有インスペクター（パネル A で掴み → パネル B の参照フィールドへインタラクト適用）および同一パネル内（Entity A のコンポーネントを掴み → ヒエラルキーを Primary クリックして Entity B を開く → Entity B の参照フィールドへインタラクト適用）のテストが緑
-- [ ] `architecture/current/10_client_app.md` の `spatial_lens/` および `world_ui/` 節を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `SpatialLensController` にパネル横断の `HeldRefGrab`（`Entity` / `Component`）と、バインディングからのグラブ開始／解放・Primary インタラクト適用 API が実装され、コンポーネントヘッダおよびヒエラルキー行の双方から ID を掴める単体テストが緑
+- [x] `HeldRefGrab` 保持中に適合する `EntityRef` / `ComponentRef` フィールドへ Primary インタラクトしたときのみ `InspectorAction::SetComponentField` が発行され、同一 Grab 保持中に複数フィールドへ連続適用できること、および参照フィールド上で Grab を離しても適用されないことのテストが緑
+- [x] 型不一致（`Entity`→`ComponentRef` / `Component`→`EntityRef`）・`ComponentRole` 不一致・role 制約あり時の `enabled == false`・Detach 済み Component・非 live Entity・`read_only` パネル・Canvas 駆動 Driven フィールドに対してすべて fail-closed 拒否するテストが緑
+- [x] 現行のクリック `[Pick]` 方式（`RefBindPending` / `COMP_HEADER_PICK_REF` / `[Pick]` ボタン / 3D レーザー Pick / `surface/` 各所の旧 `is_ref_bind_pending` 参照）が完全に撤去され、`Clr` ボタンのクリア機能および旧 `s15_dod_ui_ref_bind_*` 相当のシナリオテストが新方式へ更新されて緑
+- [x] Desktop（RMB で参照グラブ開始・RMB 保持中の LMB でパネル Primary インタラクト・RMB 解放で解除）および OpenXR（Grip で参照グラブ開始・Trigger でパネル Primary インタラクト・Grip 解放で解除、左右ハンド整合）双方で、参照グラブ対象上ではパネル本体 Grab を抑止し、パネル余白では従来どおりパネル本体 Grab が動くテストが緑
+- [x] ローカル視覚フィードバック（保持中 ID のローカル表示・レーザーカーソル種別・適合参照フィールドのハイライト／不適合の非強調）が描画プリミティブに反映されるテストが緑
+- [x] 複数枚共有インスペクター（パネル A で掴み → パネル B の参照フィールドへインタラクト適用）および同一パネル内（Entity A のコンポーネントを掴み → ヒエラルキーを Primary クリックして Entity B を開く → Entity B の参照フィールドへインタラクト適用）のテストが緑
+- [x] `architecture/current/10_client_app.md` の `spatial_lens/` および `world_ui/` 節を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

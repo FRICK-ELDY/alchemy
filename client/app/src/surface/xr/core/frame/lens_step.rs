@@ -24,7 +24,6 @@ pub(super) struct LensStepOutput {
     pub(super) lens_active: bool,
     pub(super) kb_tip_stage: Option<(Vec3, LaserCursorKind)>,
     pub(super) gizmo_mesh: Option<Arc<alchemy_client_core::gizmo::GizmoMeshData>>,
-    pub(super) ref_bind_consumed: bool,
 }
 
 impl XrFrameCore {
@@ -42,7 +41,6 @@ impl XrFrameCore {
         select_down_for_ui: bool,
         context_closed_this_frame: bool,
         grab_released_this_frame: bool,
-        world_hit_id: Option<u32>,
         floor_model: Mat4,
         spatial_laser_cfg: &InteractionLaserConfig,
         shared: &SharedState,
@@ -76,7 +74,6 @@ impl XrFrameCore {
         let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
         let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
         let mut gizmo_mesh: Option<Arc<alchemy_client_core::gizmo::GizmoMeshData>> = None;
-        let mut ref_bind_consumed = false;
 
         if lens_active {
             let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
@@ -115,11 +112,10 @@ impl XrFrameCore {
             }
             // Track raw trigger state regardless of keyboard hit so sweeping an already-held
             // trigger onto the keyboard never fires a spurious rising-edge press.
-            let lens_trigger_rising = lens_primary_down && !self.lens_kb_primary_was_down;
             self.lens_kb_primary_was_down = lens_primary_down;
             self.lens_kb_hit_active = kb_consumed_ray;
 
-            let mut cmds = self.lens.tick_without_slot_sync(
+            let cmds = self.lens.tick_without_slot_sync(
                 SpatialLensPointerInput {
                     eye_pos: head_pos,
                     ray: if kb_consumed_ray { None } else { stage_ray_opt },
@@ -136,21 +132,6 @@ impl XrFrameCore {
                 &frame,
                 spatial_laser_cfg,
             );
-            // S15: XR laser reference bind — trigger rising edge on a world entity while
-            // off-panel completes pending EntityRef / ComponentRef binding.
-            if !kb_consumed_ray
-                && lens_trigger_rising
-                && self.lens.hit_t().is_none()
-                && !self.lens.gizmo.captures_pointer()
-                && self.lens.state.is_ref_bind_pending()
-            {
-                if let Some(eid) = world_hit_id {
-                    if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame) {
-                        cmds.push(SpatialLensCommand::Action(act));
-                        ref_bind_consumed = true;
-                    }
-                }
-            }
             if !cmds.is_empty() {
                 if let Ok(mut q) = shared.spatial_lens_commands.lock() {
                     q.extend(cmds);
@@ -165,6 +146,7 @@ impl XrFrameCore {
             let two_hand_blocked = self.ui.state.open
                 || self.context_radial.open
                 || self.held_grab.is_some()
+                || self.ref_grab_hand.is_some()
                 || grab_released_this_frame;
             // On the handoff frame where a 1-frame-early single-hand Grab is releasing,
             // withhold `both_grab_down` so `two_hand_was_down` stays `false` and the next
@@ -216,7 +198,6 @@ impl XrFrameCore {
             lens_active,
             kb_tip_stage: lens_kb_tip_stage,
             gizmo_mesh,
-            ref_bind_consumed,
         }
     }
 

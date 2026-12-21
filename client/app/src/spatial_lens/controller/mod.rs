@@ -21,6 +21,7 @@
 mod gizmo;
 mod multi_slot;
 mod rebase;
+mod ref_grab;
 mod session;
 mod shared_slot;
 mod tick;

@@ -94,6 +94,8 @@ pub struct XrFrameCore {
     context_save_owner: Option<HandSide>,
     context_save_started_at: Option<Instant>,
     held_grab: Option<HeldGrabState>,
+    /// Hand currently holding a Spatial Lens local reference grab token (s-905).
+    ref_grab_hand: Option<HandSide>,
     /// Per-hand controller grip hysteresis state `[left, right]` (#560).
     grip_held: [bool; 2],
     view_yaw: f32,

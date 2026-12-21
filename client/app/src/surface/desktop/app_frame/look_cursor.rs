@@ -255,6 +255,7 @@ impl App {
             context_board,
             context_ray,
             held_aim,
+            holding_ref_grab: self.lens.is_holding_ref(),
             spatial_lens_hit,
             world_ui_hit: self.world_ui_hit.map(|h| (h.t, h.cursor_kind())),
             world_hit_t,

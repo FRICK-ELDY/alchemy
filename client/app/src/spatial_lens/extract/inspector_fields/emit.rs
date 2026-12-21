@@ -13,14 +13,14 @@ use super::super::super::frame_view::{
 };
 use super::super::super::glass::{
     control_payload, ACCENT, CHROME_FILL, CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER,
-    FIELD_FOCUS, FIELD_IDLE, MUTED, ROW_SELECT, SHELL_BORDER, TEXT,
+    FIELD_FOCUS, FIELD_IDLE, MUTED, SHELL_BORDER, TEXT,
 };
 use super::super::super::msdf::{measure_ascii_width, MSDF_ADVANCE_SCALE};
 use super::super::super::property_schema::{
     emit_schema_rows, PropertyRow, PropertyValue, SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
 use super::super::bindings::{
-    comp_pick_ref_binding, comp_remove_binding, comp_toggle_binding, create_child_entity_label,
+    comp_remove_binding, comp_toggle_binding, create_child_entity_label,
     create_parent_entity_label, INSPECT_ACTION_CREATE_CHILD_ENTITY,
     INSPECT_ACTION_CREATE_PARENT_ENTITY, INSPECT_FIELD_NAME, SLOT_ACTIVE_DESC, TRANSFORM_POS_DESC,
     TRANSFORM_ROT_DESC, TRANSFORM_SCALE_DESC,
@@ -28,9 +28,7 @@ use super::super::bindings::{
 use super::super::layout::{
     label_scale, layout_color, push_entity_label, row_id_for_entity, ROW_H,
 };
-use super::super::state::{
-    component_kind_title, quat_to_euler_deg, InspectorScrub, RefBindPending,
-};
+use super::super::state::{component_kind_title, quat_to_euler_deg, HeldRefGrab, InspectorScrub};
 use super::component_field::{push_component_field_row, ComponentFieldRowCtx};
 use crate::sync::epoch_view::EpochViewState;
 use crate::system_ui::paint::{AdaptedViewBuilder, LabelText};
@@ -53,7 +51,7 @@ pub(in super::super) fn push_inspector_fields(
     pos_draft: Option<&InspectorScrub>,
     draft: Option<&InspectorDraft>,
     collapsed_components: &HashSet<u64>,
-    ref_bind_pending: Option<RefBindPending>,
+    held_ref: Option<HeldRefGrab>,
     formula_text: &crate::spatial_lens::formula_text::FormulaTextSurfaceState,
     read_only: bool,
 ) -> f32 {
@@ -286,22 +284,19 @@ pub(in super::super) fn push_inspector_fields(
     }
     y += 22.0;
 
-    // 4. Attached component cards from frozen SceneStore (S7 / s-770 role-filtered [Pick])
+    // 4. Attached component cards from frozen SceneStore (S7 / s-905)
     for (ci, comp) in frame.scene.entity_components(entity_id).enumerate() {
         let collapsed = collapsed_components.contains(&comp.id);
         let toggle_b = comp_toggle_binding(ci);
         let remove_b = comp_remove_binding(ci);
-        let pick_b = comp_pick_ref_binding(ci);
-        let pick_this_comp = ref_bind_pending
-            .is_some_and(|p| p.accepts_component_candidate(comp.kind, comp.attached, comp.enabled));
-        // Component header bar
+        // Component header bar (Primary toggles collapse; Grab picks ComponentRef · s-905)
         if y + ROW_H > clip_top && y < clip_bottom {
             let hdr_fill = if hovered_binding == toggle_b {
                 CONTROL_HOT
             } else {
                 CHROME_FILL
             };
-            let right_btns_w = if pick_this_comp { 72.0 } else { 26.0 };
+            let right_btns_w = 26.0;
             view.push_rect_bound(
                 toggle_b,
                 LayoutRect::new(
@@ -326,40 +321,12 @@ pub(in super::super) fn push_inspector_fields(
             );
             view.push_label_bound(
                 0,
-                LayoutRect::new(
-                    label_x + 24.0,
-                    y + 5.0,
-                    (pane_w - 80.0 - if pick_this_comp { 46.0 } else { 0.0 }).max(24.0),
-                    16.0,
-                ),
+                LayoutRect::new(label_x + 24.0, y + 5.0, (pane_w - 80.0).max(24.0), 16.0),
                 LabelText::Static(component_kind_title(comp.kind)),
                 layout_color(ACCENT),
                 label_scale(16.0),
                 Some(MSDF_ADVANCE_SCALE),
             );
-            if pick_this_comp {
-                let pick_x = pane_x + pane_w - pad - 68.0;
-                let pick_fill = if hovered_binding == pick_b {
-                    CONTROL_HOT
-                } else {
-                    ROW_SELECT
-                };
-                view.push_rect_bound(
-                    pick_b,
-                    LayoutRect::new(pick_x, y, 42.0, ROW_H - 2.0),
-                    layout_color(pick_fill),
-                    Some(control_payload()),
-                    Some(ACCENT.packed()),
-                );
-                view.push_label_bound(
-                    0,
-                    LayoutRect::new(pick_x + 5.0, y + 5.0, 32.0, 14.0),
-                    LabelText::Static("Pick"),
-                    layout_color(TEXT),
-                    label_scale(13.0),
-                    Some(MSDF_ADVANCE_SCALE),
-                );
-            }
             let rm_x = pane_x + pane_w - pad - 22.0;
             let rm_fill = if hovered_binding == remove_b {
                 CONTROL_DANGER
@@ -404,7 +371,7 @@ pub(in super::super) fn push_inspector_fields(
                     border,
                     hovered_binding,
                     name_editing,
-                    ref_bind_pending,
+                    held_ref,
                 };
                 push_component_field_row(view, &mut m, &ctx);
             }

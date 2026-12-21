@@ -1,200 +1,204 @@
-//! Reference-bind state and role-constrained target resolution (`EntityRef` / `ComponentRef` · S15 / s-770).
+//! Resonite-style reference grab payloads and fail-closed validation (`EntityRef` / `ComponentRef` · s-905).
 //!
-//! Guarantees: fail-closed role validation against [`lookup_field_spec`] for both `[Pick]` buttons
-//! and 3D laser / Hierarchy clicks.
-//! Non-guarantees: UI layout or network proposal signing.
+//! Guarantees:
+//! - Strict type matching (`Entity` -> `EntityRef`, `Component` -> `ComponentRef`; no implicit
+//!   component-to-parent-entity coercion).
+//! - Fail-closed re-validation against [`SceneStore`] and [`lookup_field_spec`] for live status,
+//!   `attached`, `enabled` (when role-constrained), `ComponentRole`, `read_only`, and Canvas-driven
+//!   `BoxCollider` lock.
+//!
+//! Non-guarantees:
+//! - Network synchronization of held grab tokens (strictly client-local volatile state).
+//! - Drop-on-release reference application (application fires exclusively on Primary interact).
 
-use alchemy_shared_sim::{lookup_field_spec, ComponentKind, ComponentRole, PropValue};
+use alchemy_shared_sim::{
+    lookup_field_spec, ComponentKind, ComponentSpec, FieldValueKind, PropValue, SceneStore,
+};
 
+use super::super::super::binding::{
+    decode_hierarchy_binding, decode_inspector_binding, InspectorSection, COMP_FIELD_SUB_PRIMARY,
+    COMP_HEADER_COLLAPSE,
+};
 use super::super::super::frame_view::FrameViewPair;
 use super::model::{InspectorAction, SpatialLensState};
 
-/// Target kind for a pending reference bind in Spatial Lens (S15 / s-770).
+/// Payload carried by a locally grabbed Inspector reference token (s-905).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefBindTarget {
-    /// Binding an `EntityRef` field.
-    Entity,
-    /// Binding a `ComponentRef` field; `accepts = Some(role)` filters candidates to `role`.
-    Component { accepts: Option<ComponentRole> },
-}
-
-/// Active laser / Hierarchy / Component-row reference bind request (S15 / s-770).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RefBindPending {
-    pub owner_entity_id: u32,
-    pub component_id: u64,
-    pub field_id: u32,
-    pub target: RefBindTarget,
-}
-
-impl RefBindPending {
-    /// True when binding a `ComponentRef` field (as opposed to `EntityRef`).
-    #[inline]
-    pub const fn is_component_ref(self) -> bool {
-        matches!(self.target, RefBindTarget::Component { .. })
-    }
-
-    /// Resolve the single-source-of-truth accepted [`ComponentRole`] filter from
-    /// [`lookup_field_spec`], failing closed if `self.target` disagrees with the field spec.
-    #[inline]
-    pub fn validated_component_accepts(self) -> Option<Option<ComponentRole>> {
-        let RefBindTarget::Component { accepts } = self.target else {
-            return None;
-        };
-        let spec_accepts =
-            lookup_field_spec(self.field_id).and_then(|s| s.kind.component_ref_accepts())?;
-        (accepts == spec_accepts).then_some(spec_accepts)
-    }
-
-    /// True iff a live entity's component record `(kind, attached, enabled)` is eligible for
-    /// `[Pick]` or 3D-pick binding under this pending request (S15 / s-770).
-    ///
-    /// - Role-constrained `ComponentRef { accepts: Some(role) }` (e.g. `MeshRenderer.Mesh` /
-    ///   `Material`): requires `attached && enabled && kind.role() == role` to stay aligned with
-    ///   [`alchemy_shared_sim::resolve_component_ref_by_role`].
-    /// - Unconstrained `ComponentRef { accepts: None }` (e.g. `Logic.SOURCE/TARGET_COMPONENT`):
-    ///   requires `attached`, intentionally allowing `enabled == false` targets so S15 gimmicks
-    ///   can bind an initially-OFF `Light` and toggle it on via pulse.
-    #[inline]
-    pub fn accepts_component_candidate(
-        self,
+pub enum GrabbedRefPayload {
+    /// Grabbed from a Hierarchy entity row (`EntityRef`).
+    Entity { entity_id: u32 },
+    /// Grabbed from a Component card header (`ComponentRef`).
+    Component {
+        owner_entity_id: u32,
+        component_id: u64,
         kind: ComponentKind,
-        attached: bool,
-        enabled: bool,
-    ) -> bool {
-        if !attached {
-            return false;
-        }
-        let Some(accepts) = self.validated_component_accepts() else {
-            return false;
-        };
-        match accepts {
-            Some(role) => enabled && kind.role() == role,
-            None => true,
-        }
-    }
+    },
 }
 
-/// Choose the most appropriate live component on `target_entity_id` when binding a
-/// `ComponentRef` field via a 3D laser pick or Hierarchy row click (S15 / s-770).
-///
-/// - Role-constrained `ComponentRef { accepts: Some(role) }`: fail-closed on both role and
-///   `enabled` (mirrors [`alchemy_shared_sim::resolve_component_ref_by_role`]).
-/// - Unconstrained `ComponentRef { accepts: None }` (Logic): preserves S15 preference order,
-///   preferring enabled components first and allowing initially-disabled targets (e.g. an OFF
-///   `Light` driven by a `Logic` toggle).
-pub(super) fn resolve_preferred_component_ref_for_field(
-    scene: &alchemy_shared_sim::SceneStore,
-    target_entity_id: u32,
-    field_id: u32,
-) -> Option<u64> {
-    if !scene.is_live(target_entity_id) {
-        return None;
-    }
-    let accepts = lookup_field_spec(field_id).and_then(|s| s.kind.component_ref_accepts())?;
-    if let Some(required_role) = accepts {
-        // Role-constrained field (e.g. MeshRenderer.Mesh / Material): delegate to shared-sim SSoT
-        // for deterministic minimum ComponentId selection among live enabled matching-role comps.
-        return alchemy_shared_sim::entity_first_enabled_component_by_role(
-            scene,
-            target_entity_id,
-            Some(required_role),
-        );
-    }
-    // Unconstrained ComponentRef (e.g. Logic SOURCE/TARGET_COMPONENT): enabled-first S15 order,
-    // allowing disabled targets (e.g. initially-OFF Light toggled by Logic).
-    let preferred: &[ComponentKind] = match field_id {
-        alchemy_protocol::edit_field_id::LOGIC_SOURCE_COMPONENT => &[ComponentKind::Logic],
-        alchemy_protocol::edit_field_id::LOGIC_TARGET_COMPONENT => &[
-            ComponentKind::Light,
-            ComponentKind::Material,
-            ComponentKind::Logic,
-        ],
-        _ => &[],
-    };
-    for &wanted in preferred {
-        if let Some(comp) = scene
-            .entity_components(target_entity_id)
-            .find(|c| c.attached && c.enabled && c.kind == wanted)
-        {
-            return Some(comp.id);
+/// Controller-scoped local volatile reference grab state (panel-crossing · s-905).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldRefGrab {
+    pub payload: GrabbedRefPayload,
+    /// Shared `SceneInspector` Slot entity ID where the grab originated (`None` for local panel).
+    pub source_slot_entity_id: Option<u32>,
+}
+
+impl GrabbedRefPayload {
+    /// True iff `self` is strictly compatible with `field_kind` on the current `scene` (fail-closed).
+    ///
+    /// - `FieldValueKind::EntityRef`: requires `Self::Entity` with a live non-zero `entity_id`.
+    /// - `FieldValueKind::ComponentRef { accepts: Some(role) }`: requires `Self::Component` that is
+    ///   live, `attached`, `enabled`, and matches `role`.
+    /// - `FieldValueKind::ComponentRef { accepts: None }`: requires `Self::Component` that is live
+    ///   and `attached` (allowing `enabled == false` targets such as initially-OFF Lights for Logic).
+    #[inline]
+    pub fn accepts_field(self, scene: &SceneStore, field_kind: FieldValueKind) -> bool {
+        match (self, field_kind) {
+            (Self::Entity { entity_id }, FieldValueKind::EntityRef) => {
+                entity_id != 0 && scene.is_live(entity_id)
+            }
+            (
+                Self::Component {
+                    owner_entity_id,
+                    component_id,
+                    kind,
+                },
+                FieldValueKind::ComponentRef { accepts },
+            ) => {
+                if owner_entity_id == 0 || component_id == 0 || !scene.is_live(owner_entity_id) {
+                    return false;
+                }
+                let Some(comp) = scene.component(component_id) else {
+                    return false;
+                };
+                if !comp.attached || comp.owner != owner_entity_id || comp.kind != kind {
+                    return false;
+                }
+                match accepts {
+                    Some(role) => comp.enabled && comp.kind.role() == role,
+                    None => true,
+                }
+            }
+            _ => false,
         }
     }
-    for &wanted in preferred {
-        if let Some(comp) = scene
-            .entity_components(target_entity_id)
-            .find(|c| c.attached && c.kind == wanted)
-        {
-            return Some(comp.id);
+
+    /// Validate `self` against the single-source-of-truth [`lookup_field_spec`] for `field_id`
+    /// and convert to a [`PropValue`] on success.
+    #[inline]
+    pub fn validate_for_field_id(self, scene: &SceneStore, field_id: u32) -> Option<PropValue> {
+        let spec = lookup_field_spec(field_id)?;
+        if !self.accepts_field(scene, spec.kind) {
+            return None;
         }
-    }
-    scene
-        .entity_components(target_entity_id)
-        .find(|c| c.attached && c.enabled)
-        .or_else(|| {
-            scene
-                .entity_components(target_entity_id)
-                .find(|c| c.attached)
+        Some(match self {
+            Self::Entity { entity_id } => PropValue::EntityRef(entity_id),
+            Self::Component { component_id, .. } => PropValue::ComponentRef(component_id),
         })
-        .map(|c| c.id)
+    }
 }
 
 impl SpatialLensState {
-    /// True while waiting for a 3D laser pick, Hierarchy click, or Component `[Pick]` to bind a reference (S15).
-    #[inline]
-    pub fn is_ref_bind_pending(&self) -> bool {
-        self.ref_bind_pending.is_some()
-    }
-
-    /// Cancel an active reference bind request; returns true if one was active (S15).
-    #[inline]
-    pub fn cancel_ref_bind(&mut self) -> bool {
-        self.ref_bind_pending.take().is_some()
-    }
-
-    /// Complete a pending `EntityRef` / `ComponentRef` bind against `target_entity_id` (3D laser or Hierarchy · S15).
+    /// Resolve a grabbable reference (`Entity` or `Component`) from `binding` on this panel (s-905).
     ///
-    /// If binding a `ComponentRef` and `target_entity_id` has no live component attached,
-    /// keeps the bind mode pending and returns `None` so the user can point at another target.
-    pub fn try_complete_world_ref_bind(
+    /// Returns `Some` only for Hierarchy entity rows and Component card header bars when this panel
+    /// is interactive (`!read_only`) and the target is live/attached. Returns `None` for panel
+    /// margins, collapse chevrons, buttons, or fields so normal world/panel Grab still runs.
+    pub fn resolve_grabbable_ref(
         &mut self,
-        target_entity_id: u32,
+        binding: u32,
         frame: &FrameViewPair,
-    ) -> Option<InspectorAction> {
-        let pending = self.ref_bind_pending?;
-        if target_entity_id == 0 || !frame.scene.is_live(target_entity_id) {
+    ) -> Option<GrabbedRefPayload> {
+        if self.read_only || binding == 0 {
             return None;
         }
-        if pending.is_component_ref() {
-            pending.validated_component_accepts()?;
-            let cid = resolve_preferred_component_ref_for_field(
-                &frame.scene,
-                target_entity_id,
-                pending.field_id,
-            )?;
-            let target_comp = frame.scene.component(cid)?;
-            if !pending.accepts_component_candidate(
-                target_comp.kind,
-                target_comp.attached,
-                target_comp.enabled,
-            ) {
+        if let Some(vis_idx) = decode_hierarchy_binding(binding) {
+            let row = self
+                .ensure_hierarchy_cache(frame)
+                .get(vis_idx as usize)
+                .copied()?;
+            if row.entity_id != 0 && frame.scene.is_live(row.entity_id) {
+                return Some(GrabbedRefPayload::Entity {
+                    entity_id: row.entity_id,
+                });
+            }
+            return None;
+        }
+        let dec = decode_inspector_binding(binding)?;
+        if dec.section == InspectorSection::ComponentHeader && dec.sub_slot == COMP_HEADER_COLLAPSE
+        {
+            let eid = self.selected_entity_id?;
+            if eid == 0 || !frame.scene.is_live(eid) {
                 return None;
             }
-            self.ref_bind_pending = None;
-            Some(InspectorAction::SetComponentField {
-                entity_id: pending.owner_entity_id,
-                component_id: pending.component_id,
-                field_id: pending.field_id,
-                value: PropValue::ComponentRef(cid),
-            })
-        } else {
-            self.ref_bind_pending = None;
-            Some(InspectorAction::SetComponentField {
-                entity_id: pending.owner_entity_id,
-                component_id: pending.component_id,
-                field_id: pending.field_id,
-                value: PropValue::EntityRef(target_entity_id),
-            })
+            let comp = frame
+                .scene
+                .entity_components(eid)
+                .nth(dec.comp_slot as usize)?;
+            if !comp.attached || comp.id == 0 {
+                return None;
+            }
+            return Some(GrabbedRefPayload::Component {
+                owner_entity_id: eid,
+                component_id: comp.id,
+                kind: comp.kind,
+            });
         }
+        None
+    }
+
+    /// Try to apply `held` to a reference field at `binding` on this panel (Primary interact · s-905).
+    ///
+    /// Fail-closed on `read_only`, non-live owner/target, detached component, role mismatch,
+    /// disabled component when role-constrained, type mismatch, or Canvas-driven Driven lock.
+    pub fn try_apply_held_ref_at_binding(
+        &self,
+        binding: u32,
+        held: HeldRefGrab,
+        frame: &FrameViewPair,
+    ) -> Option<InspectorAction> {
+        if self.read_only || binding == 0 {
+            return None;
+        }
+        let eid = self.selected_entity_id?;
+        if eid == 0 || !frame.scene.is_live(eid) {
+            return None;
+        }
+        let dec = decode_inspector_binding(binding)?;
+        if dec.section != InspectorSection::ComponentField || dec.sub_slot != COMP_FIELD_SUB_PRIMARY
+        {
+            return None;
+        }
+        let comp = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)?;
+        if !comp.attached {
+            return None;
+        }
+        let spec = ComponentSpec::lookup(comp.kind)
+            .fields
+            .get(dec.field_idx as usize)?;
+        if !matches!(
+            spec.kind,
+            FieldValueKind::EntityRef | FieldValueKind::ComponentRef { .. }
+        ) {
+            return None;
+        }
+        if alchemy_shared_sim::is_box_collider_field_driven(&frame.scene, comp.id, spec.field_id) {
+            return None;
+        }
+        if !held.payload.accepts_field(&frame.scene, spec.kind) {
+            return None;
+        }
+        let value = held
+            .payload
+            .validate_for_field_id(&frame.scene, spec.field_id)?;
+        Some(InspectorAction::SetComponentField {
+            entity_id: eid,
+            component_id: comp.id,
+            field_id: spec.field_id,
+            value,
+        })
     }
 }

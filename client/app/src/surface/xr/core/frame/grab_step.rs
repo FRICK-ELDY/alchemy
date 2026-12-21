@@ -84,14 +84,21 @@ impl XrFrameCore {
         // defer world physical Grab so two-hand scale/rotate & Gizmo never conflict.
         let next_grip_left = update_grip_hysteresis(self.grip_held[0], input.grab[0]);
         let next_grip_right = update_grip_hysteresis(self.grip_held[1], input.grab[1]);
+        self.step_xr_ref_grab(
+            [next_grip_left, next_grip_right],
+            smooth_left,
+            smooth_right,
+            resuming_from_yield,
+            shared,
+        );
         let both_grips_for_manip = self.lens.is_visible()
             && self.lens.state.selected_entity_id.is_some()
+            && self.ref_grab_hand.is_none()
             && next_grip_left
             && next_grip_right;
         let suppress_world_grab = (self.lens.is_visible()
-            && (self.lens.gizmo.captures_pointer()
-                || both_grips_for_manip
-                || self.lens.state.is_ref_bind_pending()))
+            && (self.lens.gizmo.captures_pointer() || both_grips_for_manip))
+            || self.ref_grab_hand.is_some()
             || crate::spatial_lens::shared_slot::inspector_suppresses_grab(&self.lens.state)
             || crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
         let grab_candidates = if suppress_world_grab {

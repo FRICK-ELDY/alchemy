@@ -9,11 +9,13 @@ use alchemy_client_core::pending_edits::PendingEditOverlay;
 use super::super::super::frame_view::FrameViewPair;
 use super::super::super::glass::{
     control_payload, shell_payload, shell_rect_inset, ACCENT, CHROME_FILL, CONTROL_DANGER,
-    CONTROL_HOT, CONTROL_IDLE, DANGER, MUTED, SHELL_BORDER, SHELL_FILL, TEXT,
+    CONTROL_HOT, CONTROL_IDLE, DANGER, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_FILL, TEXT,
 };
 use super::super::super::msdf::MSDF_ADVANCE_SCALE;
 use super::super::bindings::INSPECT_ACTION_CLOSE_PANEL;
-use super::super::state::{left_pane_width, SoftLeaseChrome, SpatialLensState, PANE_GAP};
+use super::super::state::{
+    left_pane_width, GrabbedRefPayload, HeldRefGrab, SoftLeaseChrome, SpatialLensState, PANE_GAP,
+};
 use super::hierarchy_pane::push_hierarchy_pane;
 use super::inspector_pane::push_inspector_pane;
 use super::placement::{content_pad, label_scale, layout_color, TITLE_H};
@@ -26,12 +28,25 @@ use crate::system_ui::Rect as LayoutRect;
 /// Reads Hierarchy and Inspector state exclusively from the frozen [`FrameViewPair`]
 /// (`Arc<SceneStore>`) + [`PendingEditOverlay`] + `state.draft`.
 /// Returns how many hierarchy rows were emitted.
+#[cfg(test)]
 pub fn build_lens_view(
     out: &mut AdaptedLayout,
     state: &mut SpatialLensState,
     frame: &FrameViewPair,
     pending: &PendingEditOverlay,
     epoch: &EpochViewState,
+) -> usize {
+    build_lens_view_with_held_ref(out, state, frame, pending, epoch, None)
+}
+
+/// Build Personal Lens paint+hit with optional controller-scoped [`HeldRefGrab`] visual feedback (s-905).
+pub fn build_lens_view_with_held_ref(
+    out: &mut AdaptedLayout,
+    state: &mut SpatialLensState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
+    epoch: &EpochViewState,
+    held_ref: Option<HeldRefGrab>,
 ) -> usize {
     out.clear();
     if !state.visible {
@@ -103,6 +118,63 @@ pub fn build_lens_view(
             label_scale(16.0),
             Some(MSDF_ADVANCE_SCALE),
         );
+    } else if let Some(held) = held_ref {
+        // Local volatile held-reference chip (0-byte sync · s-905).
+        let chip_x = pad + 190.0;
+        let chip_w = 170.0_f32.min((w - pad - 250.0 - chip_x).max(80.0));
+        view.push_rect_bound(
+            0,
+            LayoutRect::new(chip_x, title_y + 3.0, chip_w, TITLE_H - 6.0),
+            layout_color(ROW_SELECT),
+            Some(control_payload()),
+            Some(ACCENT.packed()),
+        );
+        match held.payload {
+            GrabbedRefPayload::Entity { entity_id } => {
+                view.push_label_bound(
+                    0,
+                    LayoutRect::new(chip_x + 6.0, title_y + 6.0, 46.0, 16.0),
+                    LabelText::Static("Ref #"),
+                    layout_color(ACCENT),
+                    label_scale(14.0),
+                    Some(MSDF_ADVANCE_SCALE),
+                );
+                view.push_direct_number(
+                    0,
+                    LayoutRect::new(
+                        chip_x + 52.0,
+                        title_y + 6.0,
+                        (chip_w - 58.0).max(20.0),
+                        16.0,
+                    ),
+                    layout_color(TEXT),
+                    f64::from(entity_id),
+                    0,
+                );
+            }
+            GrabbedRefPayload::Component { component_id, .. } => {
+                view.push_label_bound(
+                    0,
+                    LayoutRect::new(chip_x + 6.0, title_y + 6.0, 56.0, 16.0),
+                    LabelText::Static("Ref C#"),
+                    layout_color(ACCENT),
+                    label_scale(14.0),
+                    Some(MSDF_ADVANCE_SCALE),
+                );
+                view.push_direct_number(
+                    0,
+                    LayoutRect::new(
+                        chip_x + 62.0,
+                        title_y + 6.0,
+                        (chip_w - 68.0).max(20.0),
+                        16.0,
+                    ),
+                    layout_color(TEXT),
+                    component_id as f64,
+                    0,
+                );
+            }
+        }
     }
     if let Some(lease) = state.soft_lease {
         let lk_x = w - pad - 240.0;
@@ -161,8 +233,19 @@ pub fn build_lens_view(
         &mut view, state, frame, pending, left_x, pane_top, left_w, pane_h, border, row_start,
         row_count,
     );
+    let effective_held_ref = if state.read_only { None } else { held_ref };
     push_inspector_pane(
-        &mut view, state, frame, pending, epoch, right_x, pane_top, right_w, pane_h, border,
+        &mut view,
+        state,
+        frame,
+        pending,
+        epoch,
+        right_x,
+        pane_top,
+        right_w,
+        pane_h,
+        border,
+        effective_held_ref,
     );
 
     row_count

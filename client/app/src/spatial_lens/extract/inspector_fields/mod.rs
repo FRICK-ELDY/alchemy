@@ -11,4 +11,6 @@ mod pack;
 mod schema_row;
 
 pub(super) use emit::push_inspector_fields;
-pub use pack::{pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2};
+#[cfg(test)]
+pub use pack::pack_personal_lens_with_frame_tier2;
+pub use pack::{pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2_with_held_ref};

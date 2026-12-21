@@ -61,8 +61,10 @@ impl App {
             self.dispatch_spatial_lens_command(cmd);
         }
         // S14: 3D Gizmo hover / drag / scrub / commit in world space.
-        let blocked_by_ui =
-            self.ui.state.open || self.context_radial.open || self.held_grab.is_some();
+        let blocked_by_ui = self.ui.state.open
+            || self.context_radial.open
+            || self.held_grab.is_some()
+            || self.lens.is_holding_ref();
         let (gizmo_cmds, gizmo_mesh) = self.lens.tick_gizmo(
             &self.shared,
             frame,

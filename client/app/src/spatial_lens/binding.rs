@@ -266,8 +266,6 @@ pub const SLOT_ATTR_SCALE: u16 = 5;
 pub const COMP_HEADER_COLLAPSE: u8 = 0;
 pub const COMP_HEADER_ENABLED: u8 = 1;
 pub const COMP_HEADER_REMOVE: u8 = 2;
-/// Pick this component as the target of a pending `ComponentRef` laser bind (S15).
-pub const COMP_HEADER_PICK_REF: u8 = 3;
 
 /// Sub-slot IDs for [`InspectorSection::ComponentField`] reference/trigger controls (S15).
 pub const COMP_FIELD_SUB_PRIMARY: u8 = 0;

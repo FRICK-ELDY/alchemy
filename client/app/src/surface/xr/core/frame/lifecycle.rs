@@ -91,6 +91,7 @@ impl XrFrameCore {
             context_save_owner: None,
             context_save_started_at: None,
             held_grab: None,
+            ref_grab_hand: None,
             grip_held: [false; 2],
             view_yaw: 0.0,
             snap_armed: true,
@@ -201,6 +202,8 @@ impl XrFrameCore {
         let resuming_vr = !self.was_vr_active && vr_active;
         if self.was_vr_active && !vr_active {
             self.held_grab = None;
+            self.ref_grab_hand = None;
+            self.lens.release_held_ref();
             self.grip_held = [false; 2];
             self.last_grab_scale_scrub = None;
             shared.clear_held_grab_prediction();

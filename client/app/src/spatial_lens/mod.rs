@@ -40,6 +40,8 @@ pub mod shaders;
 pub mod shared_slot;
 
 pub use controller::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
+#[cfg(test)]
+pub use extract::GrabbedRefPayload;
 pub use extract::{InspectorAction, SpatialLensState};
 pub use frame_view::FrameViewPair;
 pub use glass::GlassColor;

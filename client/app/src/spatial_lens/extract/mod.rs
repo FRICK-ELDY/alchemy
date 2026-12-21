@@ -30,12 +30,16 @@ pub use bindings::{
     world_pos_xyz_for_entity, world_trs_for_entities, INSPECTOR_SCRUB_M_PER_PX,
     INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
 };
-pub use inspector_fields::{pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2};
+pub use inspector_fields::{
+    pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2_with_held_ref,
+};
 pub use layout::{place_in_front_of_ray, row_id_for_entity, scrub_selected_entity};
+#[cfg(test)]
+pub use state::GrabbedRefPayload;
 pub(crate) use state::SharedSpawnPending;
 pub use state::{
-    is_inspector_scalar_binding, InspectorAction, InspectorScalarScrub, InspectorScrub,
-    SoftLeaseChrome, SpatialLensState,
+    is_inspector_scalar_binding, HeldRefGrab, InspectorAction, InspectorScalarScrub,
+    InspectorScrub, SoftLeaseChrome, SpatialLensState,
 };
 #[cfg(test)]
 pub(crate) use state::{

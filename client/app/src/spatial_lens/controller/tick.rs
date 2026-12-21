@@ -75,6 +75,7 @@ impl SpatialLensController {
                 shared.pending_local.clear(prev.entity_id);
             }
             self.state.soft_lease = None;
+            self.held_ref = None;
             self.headers.clear();
             self.prims.clear();
             self.state.hovered_binding = 0;
@@ -196,6 +197,7 @@ impl SpatialLensController {
             if let Some(prev) = self.state.scrub.take() {
                 shared.pending_local.clear(prev.entity_id);
             }
+            self.held_ref = None;
             self.state.reset_transient_ui();
         } else {
             self.tick_interaction(
@@ -258,9 +260,13 @@ impl SpatialLensController {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
-                    let (consumed, action) =
-                        self.state
-                            .handle_click_with_frame(binding, frame, &pending, &shared.epoch);
+                    let (consumed, action) = self.state.handle_click_with_held_ref(
+                        binding,
+                        frame,
+                        &pending,
+                        &shared.epoch,
+                        self.held_ref,
+                    );
                     if let Some(act) = action {
                         commands.push(SpatialLensCommand::Action(act));
                     }

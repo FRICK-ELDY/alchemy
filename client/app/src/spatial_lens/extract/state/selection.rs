@@ -172,16 +172,11 @@ impl SpatialLensState {
     }
 
     /// Select an entity by `EntityId` and reset right-pane transient state (S7).
-    ///
-    /// Preserves an active `ComponentRef` [`Self::ref_bind_pending`] request so the user can
-    /// click another entity in Hierarchy and then click `[Pick]` on any of its component headers (S15).
     pub fn select_entity(&mut self, entity_id: u32, epoch: &EpochViewState) {
-        let keep_ref_bind = self.ref_bind_pending.filter(|p| p.is_component_ref());
         self.selected_entity_id = Some(entity_id);
         self.multi_selected.clear();
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
-        self.ref_bind_pending = keep_ref_bind;
         epoch.set_xray_row(row_id_for_entity(epoch, entity_id));
     }
 
@@ -244,7 +239,6 @@ impl SpatialLensState {
         self.finish_hierarchy_filter_edit();
         self.close_attach_browser();
         self.reparent_pending_child = None;
-        self.ref_bind_pending = None;
         self.scalar_scrub = None;
         self.draft = None;
     }

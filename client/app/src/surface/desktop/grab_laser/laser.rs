@@ -20,6 +20,8 @@ pub(in crate::surface::desktop) struct DesktopLaserInput {
     pub(in crate::surface::desktop) context_board: Option<(glam::Vec3, glam::Quat)>,
     pub(in crate::surface::desktop) context_ray: Option<Ray>,
     pub(in crate::surface::desktop) held_aim: Option<glam::Vec3>,
+    /// True while a Spatial Lens local reference grab token is held (s-905).
+    pub(in crate::surface::desktop) holding_ref_grab: bool,
     /// `(smoothed_dir, hit_t, cursor_kind)` for Desktop Personal Lens.
     /// Desktop Lens uses `pick_panel`'s `t` directly (magnetic UV bending is XR-only).
     pub(in crate::surface::desktop) spatial_lens_hit: Option<(glam::Vec3, f32, LaserCursorKind)>,
@@ -66,7 +68,9 @@ pub(in crate::surface::desktop) fn resolve_desktop_laser_draw(
             )
         } else if let Some(t) = input.world_hit_t {
             let len = (t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE);
-            let kind = if input.world_hit_peer_locked {
+            let kind = if input.holding_ref_grab {
+                LaserCursorKind::RefGrab
+            } else if input.world_hit_peer_locked {
                 LaserCursorKind::PeerLocked
             } else {
                 LaserCursorKind::Grab
@@ -80,7 +84,11 @@ pub(in crate::surface::desktop) fn resolve_desktop_laser_draw(
             (
                 input.look_ray,
                 input.look_ray.origin + input.look_ray.dir * OPEN_AIR_LASER_LENGTH,
-                LaserCursorKind::Default,
+                if input.holding_ref_grab {
+                    LaserCursorKind::RefGrab
+                } else {
+                    LaserCursorKind::Default
+                },
             )
         };
     Some(build_desktop_laser_draw(beam_ray, target, cursor))
