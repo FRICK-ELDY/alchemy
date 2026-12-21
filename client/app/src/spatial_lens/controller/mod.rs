@@ -20,6 +20,7 @@
 
 mod gizmo;
 mod multi_slot;
+mod open_target;
 mod rebase;
 mod ref_grab;
 mod session;

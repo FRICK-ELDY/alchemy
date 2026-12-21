@@ -22,6 +22,7 @@ mod asset_decode_budget;
 mod bus;
 mod clipboard;
 mod context_radial;
+mod dev_tool;
 mod dual_editor;
 mod friend_refresh;
 mod host_supervisor;

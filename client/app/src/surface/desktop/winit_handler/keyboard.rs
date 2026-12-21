@@ -215,7 +215,35 @@ impl App {
                 return;
             }
             if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
-                self.toggle_spatial_lens();
+                if self.dev_tool.is_equipped() {
+                    self.open_inspector_for_dev_tool();
+                } else {
+                    self.toggle_spatial_lens();
+                }
+            }
+            // Dev Tool equip toggle (U) & quick Open Inspector (R while equipped · s-701).
+            if pressed
+                && !event.repeat
+                && !is_synthetic
+                && code == KeyCode::KeyU
+                && self.owns_input()
+                && !shortcut_chord
+                && !self.ui.state.open
+                && !self.lens.is_editing_text()
+            {
+                self.toggle_dev_tool();
+            }
+            if pressed
+                && !event.repeat
+                && !is_synthetic
+                && code == KeyCode::KeyR
+                && self.owns_input()
+                && !shortcut_chord
+                && !self.ui.state.open
+                && !self.lens.is_editing_text()
+                && self.dev_tool.is_equipped()
+            {
+                self.open_inspector_for_dev_tool();
             }
             if pressed
                 && !event.repeat
