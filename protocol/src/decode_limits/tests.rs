@@ -320,3 +320,56 @@ fn scene_snapshot_enforces_op_chain_hash_and_prop_ceilings() {
         })
     ));
 }
+
+#[test]
+fn sim_state_rejects_out_of_range_formula_value_type() {
+    let bad_val = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 42,
+            is_formula_node: true,
+            has_formula_value: true,
+            formula_value_type: MAX_FORMULA_VALUE_TYPE + 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_sim_state(&bad_val),
+        Err(DecodeLimitError::ValueOutOfRange {
+            field: "dual_ast_state.formula_value_type",
+            ..
+        })
+    ));
+
+    let bad_last = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 43,
+            is_formula_node: true,
+            has_last_applied_formula_value: true,
+            last_applied_formula_value_type: MAX_FORMULA_VALUE_TYPE + 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_sim_state(&bad_last),
+        Err(DecodeLimitError::ValueOutOfRange {
+            field: "dual_ast_state.last_applied_formula_value_type",
+            ..
+        })
+    ));
+
+    let ok_state = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 44,
+            is_formula_node: true,
+            has_formula_value: true,
+            formula_value_type: MAX_FORMULA_VALUE_TYPE,
+            has_last_applied_formula_value: true,
+            last_applied_formula_value_type: 0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(check_sim_state(&ok_state).is_ok());
+}

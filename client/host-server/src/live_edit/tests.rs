@@ -898,3 +898,37 @@ fn s16_commit_log_incremental_catchup_and_ring_buffer_eviction() {
     assert!(!recent.snapshot_required);
     assert_eq!(recent.commits.len(), 3);
 }
+
+#[test]
+fn apply_logic_ring1_effect_encodes_f32x3_and_generic_props_s910() {
+    use alchemy_protocol::{decode_f32x3, edit_field_id, edit_op::Op};
+    use alchemy_shared_sim::{ComponentKind, LogicEffect, PropValue};
+
+    let mut led = LiveEditLedger::default();
+    assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Box".into()));
+    assert!(led
+        .apply_attach_component(10, 600, ComponentKind::BoxMesh)
+        .is_success());
+
+    let eff = LogicEffect::SetComponentProp {
+        component_id: 600,
+        field_id: edit_field_id::BOX_MESH_SIZE,
+        value: PropValue::F32x3([2.0, 3.5, 4.25]),
+    };
+    let Some(op) = led.apply_logic_ring1_effect(&eff) else {
+        panic!("PropValue::F32x3 must encode and apply via apply_logic_ring1_effect");
+    };
+    match op.op {
+        Some(Op::SetField(sf)) => {
+            assert_eq!(sf.entity_id, 10);
+            assert_eq!(sf.component_id, 600);
+            assert_eq!(sf.field_id, edit_field_id::BOX_MESH_SIZE);
+            assert_eq!(decode_f32x3(&sf.value), Some([2.0, 3.5, 4.25]));
+        }
+        other => panic!("expected SetField op, got {other:?}"),
+    }
+    assert_eq!(
+        led.component_property_of(600, edit_field_id::BOX_MESH_SIZE),
+        Some(&PropValue::F32x3([2.0, 3.5, 4.25]))
+    );
+}

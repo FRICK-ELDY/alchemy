@@ -1,9 +1,14 @@
 //! Target effect emission (`emit_target_effects`) with registry validation and tick budget cap.
 
+use std::collections::BTreeMap;
+
 use alchemy_protocol::{edit_field_id, known_field_id};
 
 use super::super::ast::{LogicGraphNode, LogicNodeKind, LogicTargetOp};
-use super::effects::{LogicEffect, MAX_LOGIC_EFFECTS_PER_TICK};
+use super::effects::{
+    LogicEffect, Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_EFFECTS_PER_TICK,
+};
+use super::formula_impulse::push_ring1_rate_limited;
 use crate::scene_store::{
     ComponentKind, FieldValueKind, PropValue, SceneStore, ALL_COMPONENT_SPECS, LOGIC_SCALAR_MAX,
     LOGIC_VALUE_B_MAX,
@@ -220,6 +225,101 @@ pub(super) fn emit_target_effects(
                 field_id,
                 value: prop,
             });
+        }
+    }
+}
+
+/// Route legacy `ComponentKind::Logic` [`LogicEffect`]s into Ring 1 (rate-limited) or Ring 2 (volatile).
+pub(super) fn route_legacy_split_effects(
+    effects: &[LogicEffect],
+    sources: &[LogicNodeKind],
+    rate_budget: &mut BTreeMap<(u8, u64), (f64, u32)>,
+    ring1_out: &mut Vec<Ring1DiscreteEffect>,
+    ring2_out: &mut Vec<VolatileRing2Effect>,
+    now: f64,
+) {
+    for (eff, &src_kind) in effects.iter().zip(sources.iter()) {
+        match eff {
+            LogicEffect::SetEntityTransformDelta {
+                entity_id,
+                delta_pos_y,
+                delta_yaw_rad,
+            } => {
+                ring2_out.push(VolatileRing2Effect::SetEntityTransformDelta {
+                    entity_id: *entity_id,
+                    delta_pos_y: *delta_pos_y,
+                    delta_yaw_rad: *delta_yaw_rad,
+                });
+            }
+            LogicEffect::SetComponentProp {
+                component_id,
+                field_id,
+                value,
+            } if src_kind == LogicNodeKind::Timer
+                && *field_id == edit_field_id::LIGHT_COLOR_RGBA =>
+            {
+                if let PropValue::F32x4(rgba) = value {
+                    ring2_out.push(VolatileRing2Effect::SetLightIntensityOverride {
+                        component_id: *component_id,
+                        intensity: rgba[3],
+                    });
+                }
+            }
+            LogicEffect::SetComponentProp {
+                component_id,
+                field_id,
+                value,
+            } if src_kind == LogicNodeKind::Timer
+                && *field_id == edit_field_id::MATERIAL_EMISSIVE_RGBA =>
+            {
+                if let PropValue::F32x4(rgba) = value {
+                    ring2_out.push(VolatileRing2Effect::SetMaterialEmissiveOverride {
+                        component_id: *component_id,
+                        emissive_rgb: [rgba[0], rgba[1], rgba[2]],
+                    });
+                }
+            }
+            LogicEffect::SetComponentEnabled {
+                component_id,
+                enabled,
+            } => {
+                let _ = push_ring1_rate_limited(
+                    rate_budget,
+                    ring1_out,
+                    now,
+                    Ring1DiscreteEffect::SetComponentEnabled {
+                        component_id: *component_id,
+                        enabled: *enabled,
+                    },
+                );
+            }
+            LogicEffect::SetComponentProp {
+                component_id,
+                field_id,
+                value,
+            } => {
+                let _ = push_ring1_rate_limited(
+                    rate_budget,
+                    ring1_out,
+                    now,
+                    Ring1DiscreteEffect::SetComponentProp {
+                        component_id: *component_id,
+                        field_id: *field_id,
+                        value: value.clone(),
+                    },
+                );
+            }
+            LogicEffect::SetNodeActive { entity_id, active } => {
+                let _ = push_ring1_rate_limited(
+                    rate_budget,
+                    ring1_out,
+                    now,
+                    Ring1DiscreteEffect::SetNodeActive {
+                        entity_id: *entity_id,
+                        active: *active,
+                    },
+                );
+            }
         }
     }
 }

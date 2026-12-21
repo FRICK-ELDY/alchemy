@@ -12,9 +12,9 @@ pub use ast::{
     MAX_DSL_TEXT_BYTES, MAX_LOGIC_NODES_PER_TICK,
 };
 pub use kernel::{
-    DualAstKernel, DualAstRuntimeState, DualAstStepOutput, LogicEffect, NodeRuntimeState,
-    Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
-    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    DualAstKernel, DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect,
+    NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, MAX_IMPULSE_STEPS_PER_TICK,
+    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 
 #[cfg(test)]

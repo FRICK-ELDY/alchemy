@@ -1,7 +1,7 @@
 ---
 id: s-910
 slug: formula-dataflow-impulse-kernel
-status: planned
+status: done
 area: [protocol, shared-sim, host, docs]
 depends_on: [s-909]
 ---

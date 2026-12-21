@@ -1,0 +1,318 @@
+//! Integration test verifying zero heap allocations on steady 60Hz Formula ticks (s-910).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use alchemy_protocol::edit_field_id;
+use alchemy_shared_sim::{
+    ComponentKind, CrdtOp, DualAstKernel, FormulaFieldChannel, FormulaOp, FormulaValueType,
+    OpTimestamp, PropValue, SceneStore, VolatileRing2Effect,
+};
+
+struct CountingAlloc;
+
+static COUNTING: AtomicBool = AtomicBool::new(false);
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: CountingAlloc forwards all allocation/deallocation calls directly to `std::alloc::System`
+// without altering alignment, layout, or pointer validity.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if COUNTING.load(Ordering::Relaxed) {
+            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: Delegates directly to `System::alloc` with the caller-provided `layout`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` and `layout` were originally returned by `System::alloc` via `Self::alloc`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+#[test]
+fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations() {
+    let mut store = SceneStore::new();
+    let mut lamport = 0u64;
+    let mut next_ts = || {
+        lamport += 1;
+        OpTimestamp {
+            lamport,
+            actor_id: 1,
+        }
+    };
+
+    // External Slider + Light + Grabbable entity.
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            node: 10,
+            parent: None,
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            owner: 10,
+            component_id: 500,
+            kind: ComponentKind::Slider,
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 500,
+            prop_key: edit_field_id::SLIDER_VALUE,
+            value: PropValue::F32(0.5),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            owner: 10,
+            component_id: 501,
+            kind: ComponentKind::Light,
+            ts: next_ts(),
+        })
+        .is_success());
+
+    // FormulaRoot + ReadComponentField(Slider) -> Mul(2.0) -> DriveField(Light.w, Ring 2)
+    // + OnTimer -> SetVar -> StateVar + OnGrabStart / OnGrabEnd.
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            node: 100,
+            parent: None,
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            owner: 100,
+            component_id: 1000,
+            kind: ComponentKind::FormulaRoot,
+            ts: next_ts(),
+        })
+        .is_success());
+
+    for (eid, cid, op, vt) in [
+        (
+            101,
+            1001,
+            FormulaOp::ReadComponentField,
+            FormulaValueType::F32,
+        ),
+        (102, 1002, FormulaOp::Const, FormulaValueType::F32),
+        (103, 1003, FormulaOp::Mul, FormulaValueType::F32),
+        (104, 1004, FormulaOp::DriveField, FormulaValueType::F32),
+        (105, 1005, FormulaOp::OnTimer, FormulaValueType::F32),
+        (106, 1006, FormulaOp::StateVar, FormulaValueType::Bool),
+        (107, 1007, FormulaOp::Not, FormulaValueType::Bool),
+        (108, 1008, FormulaOp::SetVar, FormulaValueType::Bool),
+        (109, 1009, FormulaOp::OnGrabStart, FormulaValueType::Bool),
+        (110, 1010, FormulaOp::OnGrabEnd, FormulaValueType::Bool),
+    ] {
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                node: eid,
+                parent: Some(100),
+                ts: next_ts(),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                owner: eid,
+                component_id: cid,
+                kind: ComponentKind::FormulaNode,
+                ts: next_ts(),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_OP,
+                value: PropValue::U32(op as u32),
+                ts: next_ts(),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_VALUE_TYPE,
+                value: PropValue::U32(vt as u32),
+                ts: next_ts(),
+            })
+            .is_success());
+    }
+
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1001,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(500),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1001,
+            prop_key: edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID,
+            value: PropValue::U32(edit_field_id::SLIDER_VALUE),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1002,
+            prop_key: edit_field_id::FORMULA_NODE_CONST_F32X4,
+            value: PropValue::F32x4([2.0, 0.0, 0.0, 0.0]),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1003,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1001),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1003,
+            prop_key: edit_field_id::FORMULA_NODE_IN_B,
+            value: PropValue::ComponentRef(1002),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1004,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1003),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1004,
+            prop_key: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+            value: PropValue::ComponentRef(501),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1004,
+            prop_key: edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+            value: PropValue::U32(edit_field_id::LIGHT_COLOR_RGBA),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1004,
+            prop_key: edit_field_id::FORMULA_NODE_FIELD_CHANNEL,
+            value: PropValue::U32(FormulaFieldChannel::W as u32),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1005,
+            prop_key: edit_field_id::FORMULA_NODE_CONST_F32X4,
+            value: PropValue::F32x4([0.1, 0.0, 0.0, 0.0]),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1006,
+            prop_key: edit_field_id::FORMULA_NODE_CONST_U32,
+            value: PropValue::U32(0),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1007,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1006),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1008,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1007),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1008,
+            prop_key: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value: PropValue::ComponentRef(1005),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1008,
+            prop_key: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
+            value: PropValue::ComponentRef(1006),
+            ts: next_ts(),
+        })
+        .is_success());
+    for cid in [1009, 1010] {
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_SOURCE_ENTITY,
+                value: PropValue::EntityRef(10),
+                ts: next_ts(),
+            })
+            .is_success());
+    }
+
+    let mut kernel = DualAstKernel::new();
+    // Warmup tick compiles SoA IR and preallocates scratch buffers.
+    let warmup = kernel.step_split_with_grabbed(&store, 1.0 / 60.0, &[]);
+    assert_eq!(
+        warmup.ring2,
+        &[VolatileRing2Effect::SetLightIntensityOverride {
+            component_id: 501,
+            intensity: 1.0,
+        }]
+    );
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    COUNTING.store(true, Ordering::SeqCst);
+    let mut saw_true = false;
+    for tick in 0..120 {
+        let grabbed: &[u32] = if (tick / 15) % 2 == 0 { &[10] } else { &[] };
+        let out = kernel.step_split_with_grabbed(&store, 1.0 / 60.0, grabbed);
+        assert!(out.ring1.is_empty());
+        assert_eq!(out.ring2.len(), 1);
+        if kernel.formula_node_state(1006).and_then(|s| s.value)
+            == Some(alchemy_shared_sim::FormulaValue::Bool(true))
+        {
+            saw_true = true;
+        }
+    }
+    COUNTING.store(false, Ordering::SeqCst);
+
+    assert!(
+        saw_true,
+        "OnTimer -> SetVar -> StateVar impulse path must actually fire during the 120-tick steady loop"
+    );
+    assert_eq!(
+        ALLOC_COUNT.load(Ordering::SeqCst),
+        0,
+        "steady 60Hz Formula ticks must perform zero heap allocations"
+    );
+}

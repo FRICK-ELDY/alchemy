@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use alchemy_protocol::edit_field_id;
-
-use super::super::ast::{LogicGraph, LogicNodeKind, LogicTargetOp};
+use super::super::ast::{FormulaGraph, LogicGraph, LogicNodeKind, LogicTargetOp};
 use super::effects::{
-    DualAstRuntimeState, DualAstStepOutput, LogicEffect, NodeRuntimeState, Ring1DiscreteEffect,
-    VolatileRing2Effect, MAX_LOGIC_OPS_PER_TICK, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState,
+    Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_OPS_PER_TICK,
 };
-use super::emit::{emit_target_effects, has_target};
-use crate::scene_store::{ComponentId, PropValue, SceneStore};
+use super::emit::{emit_target_effects, has_target, route_legacy_split_effects};
+use super::formula_eval::{eval_formula_program, FormulaEvalContext};
+use super::formula_ir::CompiledFormulaProgram;
+use crate::scene_store::{ComponentId, EntityId, SceneStore};
 
 /// Maximum finite delta time clamped into a single kernel step (seconds).
 const MAX_STEP_DT_SEC: f32 = 0.25;
@@ -22,6 +22,11 @@ pub struct DualAstKernel {
     cached_graph: LogicGraph,
     cached_sig: (u64, usize),
     graph_ready: bool,
+    cached_formula_graph: FormulaGraph,
+    compiled_formula: CompiledFormulaProgram,
+    pending_formula_states: BTreeMap<ComponentId, FormulaNodeRuntimeState>,
+    formula_cached_sig: (u64, usize),
+    formula_graph_ready: bool,
     effects_scratch: Vec<LogicEffect>,
     effect_sources_scratch: Vec<LogicNodeKind>,
     ring1_scratch: Vec<Ring1DiscreteEffect>,
@@ -43,16 +48,38 @@ impl DualAstKernel {
         &self.cached_graph
     }
 
+    /// Borrow the most recently extracted [`FormulaGraph`] (s-910).
+    #[inline]
+    pub fn formula_graph(&self) -> &FormulaGraph {
+        &self.cached_formula_graph
+    }
+
     /// Inspect a single node's current runtime state (tests & diagnostics).
     #[inline]
     pub fn node_state(&self, component_id: ComponentId) -> Option<NodeRuntimeState> {
         self.states.get(&component_id).copied()
     }
 
+    /// Inspect a single `FormulaNode`'s current runtime state (tests & diagnostics · s-910).
+    #[inline]
+    pub fn formula_node_state(&self, component_id: ComponentId) -> Option<FormulaNodeRuntimeState> {
+        if self.formula_graph_ready {
+            self.compiled_formula.node_state(component_id)
+        } else {
+            self.pending_formula_states.get(&component_id).copied()
+        }
+    }
+
     /// Export deterministic runtime state for host handover (`SimState`).
     pub fn export_runtime_state(&self) -> DualAstRuntimeState {
+        let formula_states = if self.formula_graph_ready {
+            self.compiled_formula.export_states()
+        } else {
+            self.pending_formula_states.clone()
+        };
         DualAstRuntimeState {
             states: self.states.clone(),
+            formula_states,
         }
     }
 
@@ -67,8 +94,18 @@ impl DualAstKernel {
             }
             st.last_applied_output = st.last_applied_output.filter(|v| v.is_finite());
         }
+        for st in snapshot.formula_states.values_mut() {
+            st.value = st.value.filter(|v| v.is_finite());
+            if !st.timer_accum_sec.is_finite() || st.timer_accum_sec < 0.0 {
+                st.timer_accum_sec = 0.0;
+            }
+            st.last_applied_value = st.last_applied_value.filter(|v| v.is_finite());
+        }
         self.states = snapshot.states;
+        self.pending_formula_states = snapshot.formula_states;
+        self.compiled_formula.clear();
         self.graph_ready = false;
+        self.formula_graph_ready = false;
         self.ring1_rate_budget.clear();
         self.sim_time_sec = 0.0;
     }
@@ -78,6 +115,10 @@ impl DualAstKernel {
         self.states.clear();
         self.cached_graph = LogicGraph::default();
         self.graph_ready = false;
+        self.cached_formula_graph = FormulaGraph::default();
+        self.compiled_formula.clear();
+        self.pending_formula_states.clear();
+        self.formula_graph_ready = false;
         self.effects_scratch.clear();
         self.effect_sources_scratch.clear();
         self.ring1_scratch.clear();
@@ -87,12 +128,20 @@ impl DualAstKernel {
         self.sim_time_sec = 0.0;
     }
 
-    /// Advance all reactive Logic nodes by `dt_sec` and emit type-separated Ring 1 discrete
-    /// effects (rate-limited) and Ring 2 volatile continuous overrides (S20).
-    ///
-    /// Continuous Timer-driven visual/transform outputs are routed strictly to Ring 2 so
-    /// `SceneStore::mutation_rev`, `scene_rev`, and CRDT logs remain untouched at 60Hz.
+    /// Advance all reactive Logic and Formula nodes by `dt_sec` and emit type-separated Ring 1
+    /// discrete effects (rate-limited) and Ring 2 volatile continuous overrides (S20 / s-910).
     pub fn step_split(&mut self, store: &SceneStore, dt_sec: f32) -> DualAstStepOutput<'_> {
+        self.step_split_with_grabbed(store, dt_sec, &[])
+    }
+
+    /// Same as [`Self::step_split`] with currently grabbed entity IDs supplied for `OnGrabStart`
+    /// / `OnGrabEnd` Impulse triggers (zero-alloc steady path · s-910).
+    pub fn step_split_with_grabbed(
+        &mut self,
+        store: &SceneStore,
+        dt_sec: f32,
+        grabbed_entities: &[EntityId],
+    ) -> DualAstStepOutput<'_> {
         self.ring1_scratch.clear();
         self.ring2_scratch.clear();
         let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
@@ -102,7 +151,7 @@ impl DualAstKernel {
         };
         self.sim_time_sec += f64::from(dt);
 
-        // Run existing deterministic graph evaluation into `effects_scratch`.
+        // Run existing deterministic `ComponentKind::Logic` evaluation into `effects_scratch`.
         let _ = self.step(store, dt_sec);
 
         let now = self.sim_time_sec;
@@ -110,117 +159,52 @@ impl DualAstKernel {
         self.ring1_rate_budget
             .retain(|_, (window_start, _)| now - *window_start < 1.0);
 
-        for (eff, &src_kind) in self
-            .effects_scratch
-            .iter()
-            .zip(self.effect_sources_scratch.iter())
-        {
-            match eff {
-                LogicEffect::SetEntityTransformDelta {
-                    entity_id,
-                    delta_pos_y,
-                    delta_yaw_rad,
-                } => {
-                    self.ring2_scratch
-                        .push(VolatileRing2Effect::SetEntityTransformDelta {
-                            entity_id: *entity_id,
-                            delta_pos_y: *delta_pos_y,
-                            delta_yaw_rad: *delta_yaw_rad,
-                        });
-                }
-                LogicEffect::SetComponentProp {
-                    component_id,
-                    field_id,
-                    value,
-                } if src_kind == LogicNodeKind::Timer
-                    && *field_id == edit_field_id::LIGHT_COLOR_RGBA =>
-                {
-                    if let PropValue::F32x4(rgba) = value {
-                        self.ring2_scratch
-                            .push(VolatileRing2Effect::SetLightIntensityOverride {
-                                component_id: *component_id,
-                                intensity: rgba[3],
-                            });
-                    }
-                }
-                LogicEffect::SetComponentProp {
-                    component_id,
-                    field_id,
-                    value,
-                } if src_kind == LogicNodeKind::Timer
-                    && *field_id == edit_field_id::MATERIAL_EMISSIVE_RGBA =>
-                {
-                    if let PropValue::F32x4(rgba) = value {
-                        self.ring2_scratch
-                            .push(VolatileRing2Effect::SetMaterialEmissiveOverride {
-                                component_id: *component_id,
-                                emissive_rgb: [rgba[0], rgba[1], rgba[2]],
-                            });
-                    }
-                }
-                LogicEffect::SetComponentEnabled {
-                    component_id,
-                    enabled,
-                } => Self::push_ring1_if_allowed(
-                    &mut self.ring1_rate_budget,
-                    &mut self.ring1_scratch,
-                    now,
-                    Ring1DiscreteEffect::SetComponentEnabled {
-                        component_id: *component_id,
-                        enabled: *enabled,
-                    },
-                ),
-                LogicEffect::SetComponentProp {
-                    component_id,
-                    field_id,
-                    value,
-                } => Self::push_ring1_if_allowed(
-                    &mut self.ring1_rate_budget,
-                    &mut self.ring1_scratch,
-                    now,
-                    Ring1DiscreteEffect::SetComponentProp {
-                        component_id: *component_id,
-                        field_id: *field_id,
-                        value: value.clone(),
-                    },
-                ),
-                LogicEffect::SetNodeActive { entity_id, active } => Self::push_ring1_if_allowed(
-                    &mut self.ring1_rate_budget,
-                    &mut self.ring1_scratch,
-                    now,
-                    Ring1DiscreteEffect::SetNodeActive {
-                        entity_id: *entity_id,
-                        active: *active,
-                    },
-                ),
-            }
+        route_legacy_split_effects(
+            &self.effects_scratch,
+            &self.effect_sources_scratch,
+            &mut self.ring1_rate_budget,
+            &mut self.ring1_scratch,
+            &mut self.ring2_scratch,
+            now,
+        );
+
+        // s-910: compile FormulaGraph only on `logic_mutation_rev` changes; steady ticks are zero-alloc.
+        let sig = (store.logic_mutation_rev(), store.len());
+        if !self.formula_graph_ready || self.formula_cached_sig != sig {
+            let prior = if self.formula_graph_ready {
+                self.compiled_formula.export_states()
+            } else {
+                std::mem::take(&mut self.pending_formula_states)
+            };
+            self.cached_formula_graph = FormulaGraph::from_scene_store(store);
+            self.compiled_formula
+                .compile(&self.cached_formula_graph, &prior);
+            self.formula_cached_sig = sig;
+            self.formula_graph_ready = true;
+        }
+
+        if !self.compiled_formula.is_empty() {
+            let legacy_ops = self
+                .cached_graph
+                .topo_order
+                .len()
+                .min(MAX_LOGIC_OPS_PER_TICK);
+            let mut ctx = FormulaEvalContext {
+                store,
+                dt,
+                now_sec: now,
+                grabbed_entities,
+                ring1_rate_budget: &mut self.ring1_rate_budget,
+                ring1_out: &mut self.ring1_scratch,
+                ring2_out: &mut self.ring2_scratch,
+                ops_budget: MAX_LOGIC_OPS_PER_TICK.saturating_sub(legacy_ops),
+            };
+            eval_formula_program(&mut self.compiled_formula, &mut ctx);
         }
 
         DualAstStepOutput {
             ring1: &self.ring1_scratch,
             ring2: &self.ring2_scratch,
-        }
-    }
-
-    fn push_ring1_if_allowed(
-        budget: &mut BTreeMap<(u8, u64), (f64, u32)>,
-        out: &mut Vec<Ring1DiscreteEffect>,
-        now: f64,
-        eff: Ring1DiscreteEffect,
-    ) {
-        let key = eff.rate_limit_key();
-        let entry = budget.entry(key).or_insert((now, 0));
-        let allowed = if now - entry.0 >= 1.0 {
-            *entry = (now, 1);
-            true
-        } else if entry.1 < MAX_RING1_WRITES_PER_SEC_PER_COMPONENT {
-            entry.1 += 1;
-            true
-        } else {
-            false
-        };
-        if allowed {
-            out.push(eff);
         }
     }
 

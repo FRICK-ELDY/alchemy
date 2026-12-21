@@ -46,14 +46,13 @@ impl PlannedHandoverBundle {
     }
 }
 
-/// Encode [`alchemy_shared_sim::DualAstRuntimeState`] into wire `DualAstNodeState` entries (S24).
+/// Encode [`alchemy_shared_sim::DualAstRuntimeState`] into wire `DualAstNodeState` entries (S24 / s-910).
 pub fn dual_ast_state_to_proto(
     state: &alchemy_shared_sim::DualAstRuntimeState,
 ) -> Vec<alchemy_protocol::DualAstNodeState> {
-    state
-        .states
-        .iter()
-        .map(|(&component_id, st)| alchemy_protocol::DualAstNodeState {
+    let mut out = Vec::with_capacity(state.states.len() + state.formula_states.len());
+    for (&component_id, st) in &state.states {
+        out.push(alchemy_protocol::DualAstNodeState {
             component_id,
             output: st.output,
             prev_pulse: st.prev_pulse,
@@ -61,29 +60,177 @@ pub fn dual_ast_state_to_proto(
             initialized: st.initialized,
             has_last_applied_output: st.last_applied_output.is_some(),
             last_applied_output: st.last_applied_output.unwrap_or(0.0),
-        })
-        .collect()
+            has_prev_button_pulse: st.prev_button_pulse.is_some(),
+            prev_button_pulse: st.prev_button_pulse.unwrap_or(0),
+            ..Default::default()
+        });
+    }
+    for (&component_id, st) in &state.formula_states {
+        let mut msg = alchemy_protocol::DualAstNodeState {
+            component_id,
+            prev_pulse: st.prev_pulse,
+            timer_accum_sec: st.timer_accum_sec,
+            initialized: st.initialized,
+            is_formula_node: true,
+            has_prev_button_pulse: st.prev_button_pulse.is_some(),
+            prev_button_pulse: st.prev_button_pulse.unwrap_or(0),
+            prev_grabbed: st.prev_grabbed,
+            ..Default::default()
+        };
+        if let Some(val) = st.value {
+            msg.has_formula_value = true;
+            encode_formula_value_primary(val, &mut msg);
+        }
+        if let Some(val) = st.last_applied_value {
+            msg.has_last_applied_formula_value = true;
+            encode_formula_value_last_applied(val, &mut msg);
+        }
+        out.push(msg);
+    }
+    out
 }
 
-/// Decode wire `DualAstNodeState` entries into [`alchemy_shared_sim::DualAstRuntimeState`] (S24).
+fn encode_formula_value_primary(
+    val: alchemy_shared_sim::FormulaValue,
+    msg: &mut alchemy_protocol::DualAstNodeState,
+) {
+    use alchemy_shared_sim::FormulaValue;
+    msg.formula_value_type = val.value_type() as u32;
+    match val {
+        FormulaValue::Bool(b) => msg.formula_bool = b,
+        FormulaValue::I32(i) => msg.formula_i32 = i,
+        FormulaValue::F32(f) => msg.formula_f0 = f,
+        FormulaValue::Vec3(a) => {
+            msg.formula_f0 = a[0];
+            msg.formula_f1 = a[1];
+            msg.formula_f2 = a[2];
+        }
+        FormulaValue::Quat(q) => {
+            msg.formula_f0 = q[0];
+            msg.formula_f1 = q[1];
+            msg.formula_f2 = q[2];
+            msg.formula_f3 = q[3];
+        }
+        FormulaValue::EntityRef(id) => msg.formula_entity_ref = id,
+        FormulaValue::ComponentRef(id) => msg.formula_component_ref = id,
+    }
+}
+
+fn encode_formula_value_last_applied(
+    val: alchemy_shared_sim::FormulaValue,
+    msg: &mut alchemy_protocol::DualAstNodeState,
+) {
+    use alchemy_shared_sim::FormulaValue;
+    msg.last_applied_formula_value_type = val.value_type() as u32;
+    match val {
+        FormulaValue::Bool(b) => msg.last_applied_formula_bool = b,
+        FormulaValue::I32(i) => msg.last_applied_formula_i32 = i,
+        FormulaValue::F32(f) => msg.last_applied_formula_f0 = f,
+        FormulaValue::Vec3(a) => {
+            msg.last_applied_formula_f0 = a[0];
+            msg.last_applied_formula_f1 = a[1];
+            msg.last_applied_formula_f2 = a[2];
+        }
+        FormulaValue::Quat(q) => {
+            msg.last_applied_formula_f0 = q[0];
+            msg.last_applied_formula_f1 = q[1];
+            msg.last_applied_formula_f2 = q[2];
+            msg.last_applied_formula_f3 = q[3];
+        }
+        FormulaValue::EntityRef(id) => msg.last_applied_formula_entity_ref = id,
+        FormulaValue::ComponentRef(id) => msg.last_applied_formula_component_ref = id,
+    }
+}
+
+struct RawWireFormulaValue {
+    value_type: u32,
+    b: bool,
+    i: i32,
+    f: [f32; 4],
+    entity_ref: u32,
+    component_ref: u64,
+}
+
+fn decode_formula_value(raw: RawWireFormulaValue) -> Option<alchemy_shared_sim::FormulaValue> {
+    use alchemy_shared_sim::{FormulaValue, FormulaValueType};
+    match FormulaValueType::from_u32(raw.value_type)? {
+        FormulaValueType::Bool => Some(FormulaValue::Bool(raw.b)),
+        FormulaValueType::I32 => Some(FormulaValue::I32(raw.i)),
+        FormulaValueType::F32 => Some(FormulaValue::F32(raw.f[0])),
+        FormulaValueType::Vec3 => Some(FormulaValue::Vec3([raw.f[0], raw.f[1], raw.f[2]])),
+        FormulaValueType::Quat => Some(FormulaValue::Quat(raw.f)),
+        FormulaValueType::EntityRef => Some(FormulaValue::EntityRef(raw.entity_ref)),
+        FormulaValueType::ComponentRef => Some(FormulaValue::ComponentRef(raw.component_ref)),
+    }
+}
+
+/// Decode wire `DualAstNodeState` entries into [`alchemy_shared_sim::DualAstRuntimeState`] (S24 / s-910).
 pub fn dual_ast_state_from_proto(
     nodes: &[alchemy_protocol::DualAstNodeState],
 ) -> alchemy_shared_sim::DualAstRuntimeState {
     let mut states = std::collections::BTreeMap::new();
+    let mut formula_states = std::collections::BTreeMap::new();
     for n in nodes {
-        states.insert(
-            n.component_id,
-            alchemy_shared_sim::NodeRuntimeState {
-                output: n.output,
-                prev_pulse: n.prev_pulse,
-                prev_button_pulse: None,
-                timer_accum_sec: n.timer_accum_sec,
-                initialized: n.initialized,
-                last_applied_output: n.has_last_applied_output.then_some(n.last_applied_output),
-            },
-        );
+        if n.is_formula_node {
+            let value = if n.has_formula_value {
+                decode_formula_value(RawWireFormulaValue {
+                    value_type: n.formula_value_type,
+                    b: n.formula_bool,
+                    i: n.formula_i32,
+                    f: [n.formula_f0, n.formula_f1, n.formula_f2, n.formula_f3],
+                    entity_ref: n.formula_entity_ref,
+                    component_ref: n.formula_component_ref,
+                })
+            } else {
+                None
+            };
+            let last_applied_value = if n.has_last_applied_formula_value {
+                decode_formula_value(RawWireFormulaValue {
+                    value_type: n.last_applied_formula_value_type,
+                    b: n.last_applied_formula_bool,
+                    i: n.last_applied_formula_i32,
+                    f: [
+                        n.last_applied_formula_f0,
+                        n.last_applied_formula_f1,
+                        n.last_applied_formula_f2,
+                        n.last_applied_formula_f3,
+                    ],
+                    entity_ref: n.last_applied_formula_entity_ref,
+                    component_ref: n.last_applied_formula_component_ref,
+                })
+            } else {
+                None
+            };
+            formula_states.insert(
+                n.component_id,
+                alchemy_shared_sim::FormulaNodeRuntimeState {
+                    value,
+                    prev_pulse: n.prev_pulse,
+                    prev_button_pulse: n.has_prev_button_pulse.then_some(n.prev_button_pulse),
+                    prev_grabbed: n.prev_grabbed,
+                    timer_accum_sec: n.timer_accum_sec,
+                    initialized: n.initialized,
+                    last_applied_value,
+                },
+            );
+        } else {
+            states.insert(
+                n.component_id,
+                alchemy_shared_sim::NodeRuntimeState {
+                    output: n.output,
+                    prev_pulse: n.prev_pulse,
+                    prev_button_pulse: n.has_prev_button_pulse.then_some(n.prev_button_pulse),
+                    timer_accum_sec: n.timer_accum_sec,
+                    initialized: n.initialized,
+                    last_applied_output: n.has_last_applied_output.then_some(n.last_applied_output),
+                },
+            );
+        }
     }
-    alchemy_shared_sim::DualAstRuntimeState { states }
+    alchemy_shared_sim::DualAstRuntimeState {
+        states,
+        formula_states,
+    }
 }
 
 /// Export a complete handover bundle from the outgoing host using a cached Dual-AST state (S24).
@@ -159,6 +306,15 @@ pub fn quarantine_planned_handover_bundle(
             || !st.timer_accum_sec.is_finite()
             || st.timer_accum_sec < 0.0
             || st.last_applied_output.is_some_and(|v| !v.is_finite())
+        {
+            return Err(HandoverBundleError::InvalidDualAstState { component_id: cid });
+        }
+    }
+    for (&cid, st) in &bundle.dual_ast_state.formula_states {
+        if st.value.is_some_and(|v| !v.is_finite())
+            || !st.timer_accum_sec.is_finite()
+            || st.timer_accum_sec < 0.0
+            || st.last_applied_value.is_some_and(|v| !v.is_finite())
         {
             return Err(HandoverBundleError::InvalidDualAstState { component_id: cid });
         }

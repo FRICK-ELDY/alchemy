@@ -407,6 +407,7 @@ fn s24_planned_handover_bundle_wire_roundtrip_preserves_dual_ast_and_scene() {
                 last_applied_output: Some(0.5),
             },
         )]),
+        ..Default::default()
     });
     let expected_ast = outgoing_ast.export_runtime_state();
     let mut sim_e = entity(10, 1.0, 0.0);
@@ -437,6 +438,92 @@ fn s24_planned_handover_bundle_wire_roundtrip_preserves_dual_ast_and_scene() {
     .expect("wire roundtrip handover must pass quarantine");
     assert_eq!(incoming_ast.export_runtime_state(), expected_ast);
     assert!(incoming_led.store().component(501).is_some());
+}
+
+#[test]
+fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite() {
+    use alchemy_shared_sim::{
+        DualAstKernel, DualAstRuntimeState, FormulaNodeRuntimeState, FormulaValue,
+    };
+
+    let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
+    assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "FormulaRoot".into()));
+    let mut outgoing_ast = DualAstKernel::new();
+    let mut formula_states = std::collections::BTreeMap::new();
+    formula_states.insert(
+        701,
+        FormulaNodeRuntimeState {
+            value: Some(FormulaValue::Bool(true)),
+            prev_pulse: 4,
+            prev_button_pulse: Some(9),
+            prev_grabbed: true,
+            timer_accum_sec: 0.35,
+            initialized: true,
+            last_applied_value: Some(FormulaValue::Vec3([1.0, 2.0, 3.0])),
+        },
+    );
+    formula_states.insert(
+        702,
+        FormulaNodeRuntimeState {
+            value: Some(FormulaValue::Quat([0.0, 0.707, 0.0, 0.707])),
+            prev_pulse: 0,
+            prev_button_pulse: None,
+            prev_grabbed: false,
+            timer_accum_sec: 0.0,
+            initialized: true,
+            last_applied_value: Some(FormulaValue::EntityRef(10)),
+        },
+    );
+    outgoing_ast.import_runtime_state(DualAstRuntimeState {
+        states: std::collections::BTreeMap::new(),
+        formula_states,
+    });
+    let expected = outgoing_ast.export_runtime_state();
+
+    let mut sim_e = entity(10, 1.0, 0.0);
+    sim_e.flags = 1;
+    let sim_state = SimState {
+        protocol_pin: "pin".into(),
+        room_id: "local".into(),
+        entities: vec![sim_e],
+        ..Default::default()
+    };
+    let wire_sim = export_planned_handover_bundle(sim_state.clone(), &outgoing_led, &outgoing_ast)
+        .into_sim_state_wire();
+    assert_eq!(wire_sim.dual_ast_states.len(), 2);
+    assert!(alchemy_protocol::decode_limits::check_sim_state(&wire_sim).is_ok());
+
+    let Some(decoded) = PlannedHandoverBundle::from_sim_state_wire(wire_sim) else {
+        panic!("wire SimState must decode into PlannedHandoverBundle");
+    };
+    let mut incoming_led = crate::live_edit::LiveEditLedger::default();
+    let mut incoming_ast = DualAstKernel::new();
+    let canonical = std::collections::HashSet::from([10u32]);
+    let res = apply_planned_handover_bundle(
+        decoded,
+        Some(outgoing_led.op_chain_hash),
+        &mut incoming_led,
+        &mut incoming_ast,
+        &canonical,
+    );
+    assert!(res.is_ok());
+    assert_eq!(incoming_ast.export_runtime_state(), expected);
+
+    // Non-finite FormulaValue in handover bundle must fail closed with InvalidDualAstState.
+    let mut bad_bundle = export_planned_handover_bundle(sim_state, &outgoing_led, &outgoing_ast);
+    bad_bundle.dual_ast_state.formula_states.insert(
+        703,
+        FormulaNodeRuntimeState {
+            value: Some(FormulaValue::Vec3([1.0, f32::NAN, 0.0])),
+            initialized: true,
+            ..Default::default()
+        },
+    );
+    let err = quarantine_planned_handover_bundle(&bad_bundle, Some(outgoing_led.op_chain_hash));
+    assert_eq!(
+        err,
+        Err(HandoverBundleError::InvalidDualAstState { component_id: 703 })
+    );
 }
 
 #[test]
