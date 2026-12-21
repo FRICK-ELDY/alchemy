@@ -43,19 +43,11 @@ pub(in crate::surface::desktop) fn apply_unequip_common_tool(
     Some(prev)
 }
 
-/// Apply explicit Common Tool equip and show feedback toast only on actual transition (s-934).
-///
-/// Re-equipping an already-equipped tool returns [`ToolEquipOutcome::AlreadyEquipped`] without
-/// unequipping, spawning, or emitting redundant toasts.
-pub(in crate::surface::desktop) fn apply_equip_common_tool(
-    tools: &mut ToolEquipState,
+fn record_equip_outcome_feedback(
     hud_toast: &mut HudToastState,
-    kind: CommonToolKind,
-    scene: &SceneStore,
-    can_spawn_live: bool,
+    outcome: ToolEquipOutcome,
     now: Instant,
-) -> ToolEquipOutcome {
-    let outcome = tools.equip(kind, scene, can_spawn_live);
+) {
     match outcome {
         ToolEquipOutcome::AlreadyEquipped(kind) => {
             log::debug!("common_tool already equipped tool={}", kind.display_name());
@@ -79,6 +71,37 @@ pub(in crate::surface::desktop) fn apply_equip_common_tool(
             log::info!("common_tool equipped (local) tool={}", kind.display_name());
         }
     }
+}
+
+/// Apply explicit Common Tool equip and show feedback toast only on actual transition (s-934).
+///
+/// Re-equipping an already-equipped tool returns [`ToolEquipOutcome::AlreadyEquipped`] without
+/// unequipping, spawning, or emitting redundant toasts.
+pub(in crate::surface::desktop) fn apply_equip_common_tool(
+    tools: &mut ToolEquipState,
+    hud_toast: &mut HudToastState,
+    kind: CommonToolKind,
+    scene: &SceneStore,
+    can_spawn_live: bool,
+    now: Instant,
+) -> ToolEquipOutcome {
+    let outcome = tools.equip(kind, scene, can_spawn_live);
+    record_equip_outcome_feedback(hud_toast, outcome, now);
+    outcome
+}
+
+/// Apply Common Tool equip bound to a specifically grabbed live tool entity (s-936).
+pub(in crate::surface::desktop) fn apply_equip_grabbed_common_tool(
+    tools: &mut ToolEquipState,
+    hud_toast: &mut HudToastState,
+    kind: CommonToolKind,
+    entity_id: u32,
+    scene: &SceneStore,
+    can_spawn_live: bool,
+    now: Instant,
+) -> ToolEquipOutcome {
+    let outcome = tools.equip_grabbed(kind, entity_id, scene, can_spawn_live);
+    record_equip_outcome_feedback(hud_toast, outcome, now);
     outcome
 }
 
@@ -141,6 +164,32 @@ impl App {
         log::info!("dev_tool open_inspector target={target:?} visible={visible}");
     }
 
+    /// Equip a grabbed live Common Tool entity, binding directly to `entity_id` (s-936).
+    pub(in crate::surface::desktop) fn equip_grabbed_common_tool(
+        &mut self,
+        kind: CommonToolKind,
+        entity_id: u32,
+    ) {
+        let now = Instant::now();
+        let scene = self.shared.scene_store.load();
+        let can_spawn_live = self.ui.state.room_save_live()
+            && self.zenoh.is_some()
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        let outcome = apply_equip_grabbed_common_tool(
+            &mut self.tools,
+            &mut self.hud_toast,
+            kind,
+            entity_id,
+            &scene,
+            can_spawn_live,
+            now,
+        );
+        self.spawn_common_tool_if_needed(outcome);
+        if self.context_radial.open {
+            self.sync_context_radial_items();
+        }
+    }
+
     /// Explicitly equip a [`CommonToolKind`]; in a Live room with edit permission spawns its
     /// prefab if absent. Re-equipping an already-equipped tool is an idempotent no-op (s-933 / s-934).
     pub(in crate::surface::desktop) fn equip_common_tool(&mut self, kind: CommonToolKind) {
@@ -157,6 +206,13 @@ impl App {
             can_spawn_live,
             now,
         );
+        self.spawn_common_tool_if_needed(outcome);
+        if self.context_radial.open {
+            self.sync_context_radial_items();
+        }
+    }
+
+    fn spawn_common_tool_if_needed(&mut self, outcome: ToolEquipOutcome) {
         if let ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool) = outcome {
             let (eye, look) = self.eye_and_look();
             let ray = desktop_look_ray(eye, look);
@@ -169,9 +225,6 @@ impl App {
             } else {
                 self.tools.clear_spawn_pending();
             }
-        }
-        if self.context_radial.open {
-            self.sync_context_radial_items();
         }
     }
 

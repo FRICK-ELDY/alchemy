@@ -40,7 +40,7 @@ pub use catalog::{
     CategoryPathChildren, ComponentKind, ALL_COMPONENT_SPECS, MAX_CATEGORY_PATH_SUBCATEGORIES,
 };
 pub use data::OBJECT_ROOT_COMPONENT_SPEC;
-pub use interaction::GRABBABLE_COMPONENT_SPEC;
+pub use interaction::{DEV_TOOL_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC};
 pub use node_fields::NODE_FIELD_SPECS;
 pub use physics::{
     RigidBodyMotionType, BOX_COLLIDER_COMPONENT_SPEC, CONE_COLLIDER_COMPONENT_SPEC,

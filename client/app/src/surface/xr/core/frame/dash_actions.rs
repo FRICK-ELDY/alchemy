@@ -313,6 +313,8 @@ impl XrFrameCore {
             }
             UiAction::AuthLogout => {
                 shared.presentation.request_leave();
+                self.tools.reset_all();
+                self.tool_trigger_was_down = [false; 2];
                 self.ui.state.end_session_enter();
                 self.ui.state.room.worlds_waiting_host = false;
                 self.ui.state.room.worlds_host_disconnect = false;
@@ -351,6 +353,8 @@ impl XrFrameCore {
                         .apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
                 }
                 shared.presentation.request_session_leave();
+                self.tools.reset_all();
+                self.tool_trigger_was_down = [false; 2];
                 self.ui.state.end_session_enter();
                 self.ui.state.room.worlds_waiting_host = false;
                 self.ui.state.room.worlds_host_disconnect = false;

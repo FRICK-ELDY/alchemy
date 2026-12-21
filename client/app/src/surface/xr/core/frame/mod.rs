@@ -15,4 +15,8 @@ mod lens_step;
 mod lifecycle;
 mod ref_grab_step;
 mod step;
+mod tools_step;
 mod ui_pack;
+
+#[cfg(test)]
+mod tools_tests;

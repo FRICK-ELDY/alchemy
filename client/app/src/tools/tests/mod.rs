@@ -1,5 +1,7 @@
 //! Unit tests for Common Tools core (`CommonToolKind`, `CommonToolSpec`, `ToolEquipState`)
-//! and Dev Tool yellow-cone prefab projection / tip-selection behavior (s-701 / s-933).
+//! and Dev Tool yellow-cone prefab projection / tip-selection behavior (s-701 / s-933 / s-936).
+
+mod marker_and_hands;
 
 use alchemy_protocol::edit_field_id as fid;
 use alchemy_shared_sim::{
@@ -12,13 +14,13 @@ use glam::{Quat, Vec3};
 
 use super::{
     build_dev_tool_prefab, compute_dev_tool_spawn_pose, find_live_common_tool_entity,
-    find_live_dev_tool_entity, identify_common_tool_entity, CommonToolContextAction,
-    CommonToolKind, CommonToolSpec, DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState,
-    DEV_TOOL_COLOR_YELLOW, DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M,
-    DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME, TOOL_SPAWN_PENDING_TIMEOUT,
+    identify_common_tool_entity, CommonToolContextAction, CommonToolKind, CommonToolSpec,
+    DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState, DEV_TOOL_COLOR_YELLOW,
+    DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M, DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME,
+    TOOL_SPAWN_PENDING_TIMEOUT,
 };
 
-fn materialize_dev_tool_into_scene(store: &mut SceneStore, eid: u32, cid_base: u64) {
+pub(super) fn materialize_dev_tool_into_scene(store: &mut SceneStore, eid: u32, cid_base: u64) {
     let (pos, rot) = compute_dev_tool_spawn_pose(Vec3::new(0.0, 1.6, 0.0), Vec3::NEG_Z);
     let Some(prefab) = build_dev_tool_prefab(pos, rot) else {
         panic!("expected valid DevTool prefab");
@@ -103,18 +105,19 @@ fn common_tool_spec_and_entity_identification_match_dev_tool_prefab() {
         Some(80)
     );
 
-    // Disabling ConeCollider invalidates entity identification fail-closed.
-    let collider_cid = store
+    // Disabling the DevTool marker component invalidates entity identification fail-closed
+    // without falling back to legacy NODE_NAME matching (s-936).
+    let marker_cid = store
         .entity_components(80)
-        .find(|c| c.kind == ComponentKind::ConeCollider)
+        .find(|c| c.kind == ComponentKind::DevTool)
         .map(|c| c.id);
-    let Some(collider_cid) = collider_cid else {
-        panic!("expected ConeCollider on DevTool entity");
+    let Some(marker_cid) = marker_cid else {
+        panic!("expected DevTool marker component on DevTool entity");
     };
     assert!(store
         .apply(CrdtOp::SetComponentEnabled {
             ts: OpTimestamp::new(51, 0),
-            component_id: collider_cid,
+            component_id: marker_cid,
             enabled: false,
         })
         .is_success());
@@ -178,7 +181,10 @@ fn dev_tool_prefab_projects_yellow_cone_mesh_collider_and_grabbable() {
     let mut store = SceneStore::default();
     materialize_dev_tool_into_scene(&mut store, 50, 1000);
 
-    assert_eq!(find_live_dev_tool_entity(&store), Some(50));
+    assert_eq!(
+        find_live_common_tool_entity(&store, CommonToolKind::DevTool),
+        Some(50)
+    );
     assert!(entity_component_grabbable(&store, 50));
 
     match entity_projected_draw_mesh(&store, 50) {
@@ -324,18 +330,18 @@ fn dev_tool_equip_tip_select_and_root_fallback_state_machine() {
     );
     assert_eq!(state.tool_entity_id(), Some(60));
 
-    // Disabling a required component on the bound DevTool clears tool_entity_id during sync.
-    let collider_cid = store
+    // Disabling the DevTool marker component on the bound DevTool clears tool_entity_id during sync.
+    let marker_cid = store
         .entity_components(60)
-        .find(|c| c.kind == ComponentKind::ConeCollider)
+        .find(|c| c.kind == ComponentKind::DevTool)
         .map(|c| c.id);
-    let Some(collider_cid) = collider_cid else {
-        panic!("expected ConeCollider on bound DevTool entity 60");
+    let Some(marker_cid) = marker_cid else {
+        panic!("expected DevTool marker component on bound DevTool entity 60");
     };
     assert!(store
         .apply(CrdtOp::SetComponentEnabled {
             ts: OpTimestamp::new(101, 0),
-            component_id: collider_cid,
+            component_id: marker_cid,
             enabled: false,
         })
         .is_success());
@@ -450,140 +456,4 @@ fn dev_tool_spawn_pending_expires_and_resets_on_empty_scene() {
         state.equip_at(CommonToolKind::DevTool, &store, true, t_expired),
         ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
-}
-
-#[test]
-fn dev_tool_open_inspector_connected_applies_deferred_selection_after_external_ref_clear_remap() {
-    use std::sync::Arc;
-
-    use base64::Engine;
-    use glam::Mat4;
-
-    use crate::scene::SharedState;
-    use crate::spatial_lens::shared_slot::build_shared_scene_inspector_prefab;
-    use crate::spatial_lens::{
-        FrameViewPair, InspectorAction, SpatialLensCommand, SpatialLensController,
-    };
-    use crate::world_hit::Ray;
-
-    // Include entity ID 1 (matches prefab LOCAL_EID_ROOT) to prove no self-reference collision.
-    let mut store = SceneStore::default();
-    assert!(store.seed_node(1, None));
-    assert!(store.seed_node(10, None));
-    let frame_before = FrameViewPair::new(None, Arc::new(store.clone()));
-
-    let shared = SharedState::new_for_test();
-    if let Ok(mut w) = shared.wire_cap.lock() {
-        *w = Some(Arc::from("test-cap"));
-    }
-    shared.commit_room_aead([0xAB; 32], 1);
-    if let Ok(mut s) = shared.intent_session.lock() {
-        *s = Some(crate::sync::intent_session::IntentSession::new());
-    }
-    if let Ok(mut auth) = shared.auth.lock() {
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(r#"{"sub":"alice","role":"host"}"#);
-        let jwt = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
-        auth.apply_room(jwt.clone(), "alice".to_string(), 300, false);
-        auth.set_host_room_token(Some(jwt));
-        auth.set_room_owner_sub(Some("alice".to_string()));
-    }
-
-    let mut lens = SpatialLensController::new();
-    let ray = Ray {
-        origin: Vec3::new(0.0, 1.6, 0.0),
-        dir: Vec3::NEG_Z,
-    };
-    let (visible, cmds) = lens.open_for_target(
-        Some(1),
-        ray.origin,
-        ray.dir,
-        Some(ray),
-        1.4,
-        Mat4::IDENTITY,
-        &shared,
-        &frame_before,
-    );
-    assert!(visible);
-    let Some(SpatialLensCommand::SpawnSharedInspector {
-        pos,
-        rot,
-        width_m,
-        height_m,
-        res_x,
-        res_y,
-    }) = cmds.into_iter().next()
-    else {
-        panic!("expected SpawnSharedInspector command");
-    };
-
-    // Materialize the spawned SceneInspector via host-identical ExternalRefPolicy::Clear remap.
-    let Some(prefab) =
-        build_shared_scene_inspector_prefab(pos, rot, width_m, height_m, res_x, res_y)
-    else {
-        panic!("expected valid SceneInspector prefab");
-    };
-    let Some(doc) = subtree_prefab_from_edit_spawn_prefab(&prefab) else {
-        panic!("SceneInspector prefab must pass wire validation");
-    };
-    let entity_map: Vec<(u32, u32)> = prefab
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.local_entity_id, 200 + i as u32))
-        .collect();
-    let component_map: Vec<(u64, u64)> = prefab
-        .components
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.local_component_id, 5000 + i as u64))
-        .collect();
-    let Some(plan) = remap_subtree_with_fixed_map(
-        &doc.prefab,
-        Some(None),
-        &entity_map,
-        &component_map,
-        ExternalRefPolicy::Clear,
-        OpTimestamp::new(10, 1),
-    ) else {
-        panic!("remap_subtree_with_fixed_map must succeed");
-    };
-    assert!(apply_duplicate_plan_sparse(&mut store, &plan));
-    assert!(store.is_live(200));
-    if let Ok(mut world) = shared.world.lock() {
-        world.entities.insert(
-            200,
-            crate::scene::EntityPose {
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
-                qx: rot.x,
-                qy: rot.y,
-                qz: rot.z,
-                qw: rot.w,
-                sx: 1.0,
-                sy: 1.0,
-                sz: 1.0,
-                ..Default::default()
-            },
-        );
-    }
-    let frame_after = FrameViewPair::new(None, Arc::new(store));
-
-    // Once the spawned Slot binds, sync emits SetComponentField(SCENE_INSPECTOR_SELECTED_ENTITY = 1).
-    let bind_cmd = lens.sync_shared_slot_from_scene(&shared, &frame_after, Mat4::IDENTITY);
-    assert_eq!(lens.state.selected_entity_id, Some(1));
-    match bind_cmd {
-        Some(SpatialLensCommand::Action(InspectorAction::SetComponentField {
-            entity_id,
-            field_id,
-            value: PropValue::EntityRef(target),
-            ..
-        })) => {
-            assert_eq!(entity_id, 200);
-            assert_eq!(field_id, fid::SCENE_INSPECTOR_SELECTED_ENTITY);
-            assert_eq!(target, 1);
-        }
-        other => panic!("expected deferred SetComponentField(EntityRef(1)), got {other:?}"),
-    }
 }

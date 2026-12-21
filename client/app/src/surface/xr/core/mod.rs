@@ -101,6 +101,14 @@ pub struct XrFrameCore {
     dual_editor_trigger_was_down: [bool; 2],
     /// Per-hand controller grip hysteresis state `[left, right]` (#560).
     grip_held: [bool; 2],
+    /// Independent Left / Right hand Common Tools equip state (s-936).
+    tools: crate::tools::PerHandToolEquipState,
+    /// Per-hand primary trigger edge state for XR Common Tool tip selection `[left, right]` (s-936).
+    tool_trigger_was_down: [bool; 2],
+    /// Last observed room ID for clearing per-hand tool state on room switch (s-936).
+    last_room_id: String,
+    /// Previous `room_save_live` flag for clearing per-hand tool state on room leave (s-936).
+    was_room_save_live: bool,
     view_yaw: f32,
     snap_armed: bool,
     was_vr_active: bool,
