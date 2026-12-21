@@ -65,7 +65,7 @@ pub(crate) struct WorkerState {
     /// Last published Dual-AST Ring 2 volatile visual overrides (S24): preserved on
     /// `removes_only` flushes and compared on empty-delta ticks to deliver clear transitions.
     pub(crate) last_visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
-    /// Reusable plaintext/ciphertext scratch for 60Hz `AeadKind::Frame` publishing (s-898).
+    /// Reusable plaintext/ciphertext scratch for 30Hz `AeadKind::Frame` publishing (s-898 / s-941).
     /// Separate from `snapshot_cache` (Protobuf `RenderFrame`).
     pub(in crate::network_worker) frame_scratch: FrameWireScratch,
 }

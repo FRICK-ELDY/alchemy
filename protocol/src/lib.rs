@@ -32,11 +32,11 @@
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
-//! - [`frame_delta`] 60Hz FlatBuffers `FrameDelta` contract + domain-separated outer Ed25519
+//! - [`frame_delta`] 30Hz FlatBuffers `FrameDelta` contract + domain-separated outer Ed25519
 //!   envelope (`[host_sig(64B) || "ALCHFD01" || fb_payload]`, `file_identifier "ALFD"`) and
 //!   zero-copy Verifier + `decode_limits` validation (s-897 contract; s-899 active wire format
 //!   on `…/frame*` with `PROTOCOL_PIN` bumped to `0.30.0-s899`, while `…/snapshot` stays
-//!   Protobuf `RenderFrame`).
+//!   Protobuf `RenderFrame`; host `NET_HZ=30`, internal physics `PHYSICS_HZ=60` · s-941).
 //! - Delivery class table: [`peer-delivery.md`](../peer-delivery.md). Frame tick gap → snapshot
 //!   ([`decide_frame_tick`], [`FRAME_TICK_GAP_RESYNC`]; x0024). Spatial Interest tick gates:
 //!   Room [`decide_room_frame_tick`] (x00c0; default client path), cell [`decide_cell_frame_tick`]

@@ -1,4 +1,4 @@
-//! s-897: after warm-up, the 60Hz `FrameDelta` hot path performs zero heap allocations per frame —
+//! s-897: after warm-up, the 30Hz `FrameDelta` hot path performs zero heap allocations per frame —
 //! sender (`FlatBufferBuilder::reset` → domain-separated outer Ed25519 sign → `seal_into`)
 //! **and** receiver (`open_into_current_or_prev` → domain + Ed25519 verify with cached key →
 //! FlatBuffers Verifier + `decode_limits` zero-copy read).

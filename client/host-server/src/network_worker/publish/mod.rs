@@ -50,8 +50,8 @@ use alchemy_protocol::{Entity, VolatileVisualOverride};
 use std::collections::{HashMap, HashSet};
 use zenoh::Wait;
 
-/// Reusable FlatBuffers builder and wire scratch buffers for 60Hz `AeadKind::Frame` publishing
-/// (s-898 / s-899).
+/// Reusable FlatBuffers builder and wire scratch buffers for 30Hz `AeadKind::Frame` publishing
+/// (s-898 / s-899 / s-941).
 ///
 /// Shared across Room / cell / lod frame delta puts on `zenoh-publish`. Kept separate from
 /// `snapshot_cache` (Protobuf `RenderFrame` with `SceneSnapshot`).
@@ -64,7 +64,7 @@ pub(in crate::network_worker) struct FrameWireScratch {
     pub(super) ciphertext: Vec<u8>,
 }
 
-/// Borrowed inputs for one 60Hz `FrameDelta` publish (Room / cell / lod).
+/// Borrowed inputs for one 30Hz `FrameDelta` publish (Room / cell / lod).
 pub(super) struct FrameDeltaBatch<'a> {
     pub tick: u64,
     pub host_time_ms: u64,

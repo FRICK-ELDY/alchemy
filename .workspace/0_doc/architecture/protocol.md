@@ -2,7 +2,7 @@
 
 > **正本**: [`protocol/`](../../../protocol/)  
 > **配送契約**: [`protocol/peer-delivery.md`](../../../protocol/peer-delivery.md)（x0024）  
-> **PROTOCOL_PIN**: `alchemy-protocol/0.30.0-s899`（60Hz `…/frame*` デルタを FlatBuffers `FrameDelta`＋ドメイン分離付き外側 Ed25519 署名 `[host_sig(64B) || "ALCHFD01" || fb_payload]` へ切替・`…/snapshot` は Protobuf `RenderFrame` 維持 · s-899；前ピン `0.29.0-s24` は Manifest/Presence で拒否。`RenderFrame.visual_overrides` が `frame_signing_bytes` に入る · s24；`InputEvent.grab_rot_{x,y,z,w}` · s-562；`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`EditCommit.op_chain_hash` / `host_epoch` + `…/edit_log` catchup · S16；`SceneSnapshot` on snapshot/`SimState` · S8/S12；`DualAstNodeState` · S20/S24；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；12 種 `EditOp`（Spawn〜SpawnPrefab）+ 原子バッチ · S1–S13；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`/`components`（PIN 非バンプ）
+> **PROTOCOL_PIN**: `alchemy-protocol/0.30.0-s899`（30Hz `…/frame*` デルタを FlatBuffers `FrameDelta`＋ドメイン分離付き外側 Ed25519 署名 `[host_sig(64B) || "ALCHFD01" || fb_payload]` へ切替・`…/snapshot` は Protobuf `RenderFrame` 維持 · s-899；前ピン `0.29.0-s24` は Manifest/Presence で拒否。`RenderFrame.visual_overrides` が `frame_signing_bytes` に入る · s24；`InputEvent.grab_rot_{x,y,z,w}` · s-562；`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`EditCommit.op_chain_hash` / `host_epoch` + `…/edit_log` catchup · S16；`SceneSnapshot` on snapshot/`SimState` · S8/S12；`DualAstNodeState` · S20/S24；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；12 種 `EditOp`（Spawn〜SpawnPrefab）+ 原子バッチ · S1–S13；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`/`components`（PIN 非バンプ）
 
 ## 置き場の方針
 
@@ -14,7 +14,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 
 | 保証する | 保証しない |
 |:---|:---|
-| `SceneManifest` / `FrameDelta`（60Hz FlatBuffers デルタ）/ `RenderFrame`（`…/snapshot` フル置換）/ `InputEvent` / `PresenceState` の encode / decode | 本格ビット圧縮・予測符号化 |
+| `SceneManifest` / `FrameDelta`（30Hz FlatBuffers デルタ；物理 60Hz）/ `RenderFrame`（`…/snapshot` フル置換）/ `InputEvent` / `PresenceState` の encode / decode | 本格ビット圧縮・予測符号化 |
 | `PROTOCOL_PIN` を Manifest / Presence に載せ、不一致検出可能（x0023） | フル DrawCommand 体系・多世代同時運用 |
 | f64 空間座標（描画境界） | tracking（audio は x0149 でワイヤ契約のみ；キャプチャ / Opus 実行は後続） |
 | Intent: Ed25519 `session_pub` / `intent_seq` / `intent_sig` + 任意 `room_token`（bind 時）（x0023） | Token JWKS 検証そのもの（host-server） |
@@ -48,9 +48,9 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 - **host_generation**: HostAttestation / ManifestSeal claim とワイヤ一致。同一 generation 内は revision 単調非減少かつ **`host_pub` 固定**（不一致は discard）。generation 切替は world が認めた新鍵（handoff）のみ。world `claim_host_generation` は CAS（二重 host 起動を脅威に含む）
 - **定義の正本は world 発行 entries**（host は実行・配信、client は描画/Grab）。**GLB バイトは載せない**（assets-server CAS 参照のみ）
 
-### FrameDelta（`fbs/frame_delta.fbs`）— 60Hz 高頻度デルタ（FlatBuffers・s-897 / s-899）
+### FrameDelta（`fbs/frame_delta.fbs`）— 30Hz 高頻度デルタ（FlatBuffers・s-897 / s-899；物理 60Hz）
 
-- 対象経路: `AeadKind::Frame` 上の 60Hz デルタ（`…/frame`・`…/frame/cell/*`・`…/frame/lod/*`）。`…/snapshot`（`AeadKind::Snapshot`・`SceneSnapshot` 内包）は引き続き下記 Protobuf `RenderFrame` を維持
+- 対象経路: `AeadKind::Frame` 上の 30Hz デルタ（`…/frame`・`…/frame/cell/*`・`…/frame/lod/*`；host `NET_HZ=30`・物理 `PHYSICS_HZ=60`）。`…/snapshot`（`AeadKind::Snapshot`・`SceneSnapshot` 内包）は引き続き下記 Protobuf `RenderFrame` を維持
 - 平文エンベロープ（Room 鍵 AEAD の内側）: `[host_sig(64B) || domain_hdr(8B = "ALCHFD01") || fb_payload]`（固定ヘッダ 72B・8B 境界）。Ed25519 署名対象は `&plain[64..]`（`domain_hdr || fb_payload`）で、再シリアライズ・`clone` なしのゼロコピー署名／検証
 - `EntityPose`（104B）・`VisualOverride`（24B）は 8B アライン・パディングゼロの固定長 `struct` 配列、`file_identifier "ALFD"`。受信側は `AEAD 復号 → 長さ検査（72..=MAX_FRAME_BYTES）→ domain_hdr 一致 → 外側 64B Ed25519 署名検証 → file_identifier "ALFD" & FlatBuffers Verifier（root_with_opts・root_unchecked 禁止）& decode_limits & finite/非ゼロ quat → ゼロコピー適用` の fail-closed 順を強制
 - デルタ規則: 静止 Entity は `upserts` に載せない（回転 / scale 変化も upsert）。host は空デルタで `net_tick` を進めない。client は `FRAME_TICK_GAP_RESYNC`（既定 1）超過で適用せず `…/snapshot` へ再同期（x0024）
@@ -64,9 +64,9 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
   - scale: identity `(1,1,1)`。全ゼロは unset → 消費側は `(1,1,1)`。box 見た目 = Manifest `half_extent*2` × Frame scale
 - late join / **tick 欠落再同期**の `…/snapshot` queryable で全 Entity upsert と任意 `SceneSnapshot` を返す。snapshot キャッシュ tick は **最後に publish した `FrameDelta` の tick**（次の未送 `net_tick` 禁止）
 - Snapshot 成功条件: **`upserts` 非空**（空は未準備。host は `reply_err`）。client は snapshot に tick ゲートをかけない
-- **`SceneSnapshot`（field 10・S8）:** `…/snapshot` 応答および `SimState` に載せる疎 SceneStore（`host_epoch` / `room_seq` / `op_chain_hash` / nodes / components / `duplicate_origins`）。60Hz デルタには載せない
+- **`SceneSnapshot`（field 10・S8）:** `…/snapshot` 応答および `SimState` に載せる疎 SceneStore（`host_epoch` / `room_seq` / `op_chain_hash` / nodes / components / `duplicate_origins`）。30Hz デルタには載せない
 - **`SnapshotQueryRequest`（P1-1・additive）:** 任意の `…/snapshot` get payload（`session_pub` 32B）。欠落は匿名 soft bucket。`PROTOCOL_PIN` 非対象（`host_sig` 非関与）
-- **`visual_overrides`（field 11・S24）:** Dual-AST Ring2 の揮発上書き（LightIntensity / MaterialEmissive）。`…/snapshot` では `frame_signing_bytes` に含まれる（60Hz デルタでは `FrameDelta.visual_overrides` として外側署名対象）
+- **`visual_overrides`（field 11・S24）:** Dual-AST Ring2 の揮発上書き（LightIntensity / MaterialEmissive）。`…/snapshot` では `frame_signing_bytes` に含まれる（30Hz デルタでは `FrameDelta.visual_overrides` として外側署名対象）
 - `host_sig`: Protobuf encode（`host_sig` 空の `frame_signing_bytes`）を host 秘密鍵で署名
 - entity id は Manifest entries 由来（デモ: Coin=`1`、user_root=`0x1000_0000..`＝entries 本数、grabbable boxes=`10..18`）。Presence 容量は連続 user_root entries（protocol DoS 天井 `USER_ROOT_SLOTS_MAX`・x004d / x009b）。client/host は ID 帯ハードコードで Grab しない（x0027）
 

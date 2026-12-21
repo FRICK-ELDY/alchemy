@@ -39,7 +39,7 @@ pub(super) struct FrameSampleOpts<'a> {
 }
 
 /// Per-subscriber-thread cache of the parsed Ed25519 verifying key to avoid
-/// per-frame `Vec<u8>` cloning and curve decompression on the 60 Hz hot path.
+/// per-frame `Vec<u8>` cloning and curve decompression on the 30 Hz hot path.
 pub(super) type HostKeyCache = Option<([u8; PUBLIC_KEY_LENGTH], VerifyingKey)>;
 
 fn resolve_host_verifying_key(

@@ -123,7 +123,7 @@ pub(crate) fn move_input(key: &SigningKey, room_token: Option<&str>, seq: u64) -
     event
 }
 
-/// Structural + size + domain + Verifier check for a 60Hz FlatBuffers `FrameDelta` envelope
+/// Structural + size + domain + Verifier check for a 30Hz FlatBuffers `FrameDelta` envelope
 /// (signature verification against `host_pub` is covered by `trust-probe` and `protocol` tests).
 pub(crate) fn decode_frame_delta_envelope(payload: &[u8]) -> Result<FrameDelta<'_>> {
     if payload.len() < FRAME_DELTA_HEADER_LEN {

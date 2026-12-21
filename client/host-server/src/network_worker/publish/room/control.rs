@@ -35,7 +35,7 @@ pub(super) fn seal_or_die(
     }
 }
 
-/// Fail-closed 60Hz Room frame sign + encode + AEAD seal via reusable `scratch` (s-898 / s-899).
+/// Fail-closed 30Hz Room frame sign + encode + AEAD seal via reusable `scratch` (s-898 / s-899 / s-941).
 pub(super) fn seal_frame_or_die<'a>(
     key: &SigningKey,
     room_id: &str,
