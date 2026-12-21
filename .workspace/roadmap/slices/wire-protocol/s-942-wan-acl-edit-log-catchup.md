@@ -1,7 +1,7 @@
 ---
 id: s-942
 slug: wan-acl-edit-log-catchup
-status: planned
+status: done
 area: [relay, host, client, ci, docs]
 ---
 
@@ -30,7 +30,7 @@ area: [relay, host, client, ci, docs]
 
 ## 完了条件
 
-- [ ] `config.wan.json5` / `config.wan.e2e.json5` に `…/edit_log` の最小権限 ACL が追加されている
-- [ ] `.scripts/check-wan-acl-e2e-coverage.sh` が `edit_log` を検査し、`e2e-compose`（`wan-host-e2e`）が緑
-- [ ] `.workspace/0_doc/architecture/trust-boundary.md` の `…/edit_log` 行（L94）が更新されている
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #942` を記載する
+- [x] `config.wan.json5` / `config.wan.e2e.json5` に `…/edit_log` の最小権限 ACL が追加されている
+- [x] `.scripts/check-wan-acl-e2e-coverage.sh` が `edit_log` を検査し、`e2e-compose`（`wan-host-e2e`）が緑
+- [x] `.workspace/0_doc/architecture/trust-boundary.md` の `…/edit_log` 行（L94）が更新されている
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #942` を記載する
