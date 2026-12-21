@@ -1,7 +1,7 @@
 ---
 id: s-934
 slug: desktop-tool-hotkeys-1-unequip-2-dev-tool
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-933]
@@ -28,12 +28,12 @@ depends_on: [s-933]
 
 ## 完了条件
 
-- [ ] Desktop キー入力ハンドラで `Digit2` が `equip(CommonToolKind::DevTool)`、`Digit1` が `unequip()` を呼び出し、Dash 開時・テキスト編集中（Dash / Lens）・修飾キー押下時・key repeat・synthetic イベント時は発火しないことが単体テストで固定されている
-- [ ] Inspector（Lens）表示中に `Digit1` / `Digit2` を押しても `gizmo_mode` を書き換えずにツール装備解除／Dev Tool 装備が優先され、旧 `KeyU` によるトグルと `Digit1`/`Digit2`/`Digit3` の Gizmo 切替が撤去されていることが単体テストで固定されている
-- [ ] `2` キー連打（既に装備中）で意図せず装備解除されないこと、`1` キー連打（未装備）で不要なトーストや副作用が起きないことがテストで固定されている
-- [ ] `hud_toast.rs`（および必要に応じ `hud_help.rs`）の文言が新キーバインドに更新されている
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] Desktop キー入力ハンドラで `Digit2` が `equip(CommonToolKind::DevTool)`、`Digit1` が `unequip()` を呼び出し、Dash 開時・テキスト編集中（Dash / Lens）・修飾キー押下時・key repeat・synthetic イベント時は発火しないことが単体テストで固定されている
+- [x] Inspector（Lens）表示中に `Digit1` / `Digit2` を押しても `gizmo_mode` を書き換えずにツール装備解除／Dev Tool 装備が優先され、旧 `KeyU` によるトグルと `Digit1`/`Digit2`/`Digit3` の Gizmo 切替が撤去されていることが単体テストで固定されている
+- [x] `2` キー連打（既に装備中）で意図せず装備解除されないこと、`1` キー連打（未装備）で不要なトーストや副作用が起きないことがテストで固定されている
+- [x] `hud_toast.rs`（および必要に応じ `hud_help.rs`）の文言が新キーバインドに更新されている
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
