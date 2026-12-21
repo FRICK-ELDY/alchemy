@@ -1,14 +1,17 @@
 defmodule WorldWeb.Plugs.WebGuestStaticTest do
   use WorldWeb.ConnCase, async: false
 
+  alias World.TestWebGuestStaticDir
   alias WorldWeb.Plugs.WebGuestStatic
 
   @moduletag :web_guest_static
 
   setup do
     root =
-      Path.expand("../../../../client/web-guest/static/public", __DIR__)
-      |> Path.expand()
+      case TestWebGuestStaticDir.resolve() do
+        {:ok, dir} -> dir
+        {:error, message} -> raise message
+      end
 
     previous = Application.get_env(:world, :web_guest_static_dir)
     Application.put_env(:world, :web_guest_static_dir, root)

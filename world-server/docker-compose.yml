@@ -24,6 +24,8 @@ services:
       # Container loopback is not the host zenohd (client/host use 127.0.0.1 on the host).
       ZENOH_CONNECT: tcp/host.docker.internal:7447
       WORLD_DATABASE_PATH: /app/priv/data/world_dev.db
+      # s-943: test-only locator for WebGuestStaticTest (runtime reads WEB_GUEST_STATIC_DIR).
+      ALCHEMY_WEB_GUEST_STATIC_DIR: /client/web-guest/static/public
       # x0066 WAN: create priv/mtls then uncomment (container paths; not Windows D:\…).
       # Unset = csr_pem ignored, Token only — easy to miss if path is set but files absent.
       # MTLS_CA_CERT_PATH: /app/priv/mtls/client-ca-cert.pem
@@ -36,6 +38,10 @@ services:
       # P1-3: Rust-generated fixtures read by World.AudioWireVectorTest (read-only; tests only).
       # Also attached to `docker compose up` (dev); the runtime never reads it.
       - ../protocol/testdata:/protocol/testdata:ro
+      # s-943: Web Guest static public fixtures read by WorldWeb.Plugs.WebGuestStaticTest
+      # (read-only; tests only). Also attached to `docker compose up` (dev); the runtime
+      # never reads it unless WEB_GUEST_STATIC_DIR is explicitly configured.
+      - ../client/web-guest/static/public:/client/web-guest/static/public:ro
       - world_deps:/app/deps
       - world_build:/app/_build
       - world_data:/app/priv/data

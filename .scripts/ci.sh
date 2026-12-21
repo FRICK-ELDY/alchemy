@@ -156,10 +156,12 @@ run_world_docker() {
   # /protocol/testdata (with WORKDIR /app the mount alone also satisfies the test's repo-relative lookup).
   # ALCHEMY_PROTOCOL_TESTDATA is set on purpose: a missing mount then fails loudly instead of
   # the test passing via a fallback.
+  # s-943: same pattern for client/web-guest/static/public (WebGuestStaticTest).
   step "world mix checks (Docker)" env MSYS_NO_PATHCONV=1 docker compose -f "$compose" run --rm --entrypoint "" \
     -v alchemy-ci-world-deps:/app/deps \
     -v alchemy-ci-world-build:/app/_build \
     -e ALCHEMY_PROTOCOL_TESTDATA=/protocol/testdata \
+    -e ALCHEMY_WEB_GUEST_STATIC_DIR=/client/web-guest/static/public \
     -e MIX_ENV=test \
     -e WORLD_DATABASE_PATH=/tmp/alchemy-world-test-must-ignore.db \
     -e ASSETS_JWKS_URL=http://127.0.0.1:4004/.well-known/jwks.json \
