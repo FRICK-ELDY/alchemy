@@ -23,6 +23,7 @@ use super::super::wgpu_interop::{
 use super::super::wgpu_overlays::{GpuController, XrOverlays};
 use super::bindings::{locate_aim, suggest_bindings};
 use super::render::{render_stereo_frame, update_controller_poses};
+use crate::dual_editor::DualEditorRenderer;
 use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
@@ -175,6 +176,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     let mut mesh_epoch = 0u64;
     let mut overlays = XrOverlays::new(bridge.device(), bridge.queue(), wgpu_format)?;
     let mut spatial_lens_gpu = SpatialLensGpu::new(bridge.device(), bridge.queue(), wgpu_format)?;
+    let (msdf_view, msdf_samp) = spatial_lens_gpu.msdf_atlas();
+    let mut dual_editor =
+        DualEditorRenderer::new(bridge.device(), wgpu_format, msdf_view, msdf_samp);
 
     let mut frame_core = XrFrameCore::new(&shared);
 
@@ -356,6 +360,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             &mut scene,
             &mut overlays,
             &mut spatial_lens_gpu,
+            &mut dual_editor,
             &mut frame_core,
             &draw,
             &views,
@@ -412,6 +417,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     drop(view_ref);
     drop(stage);
     drop(overlays);
+    drop(dual_editor);
     drop(spatial_lens_gpu);
     drop(scene);
     drop(depth_right);

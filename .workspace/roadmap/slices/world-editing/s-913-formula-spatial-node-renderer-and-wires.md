@@ -1,7 +1,7 @@
 ---
 id: s-913
 slug: formula-spatial-node-renderer-and-wires
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-909]
@@ -28,12 +28,12 @@ depends_on: [s-909]
 
 ## 完了条件
 
-- [ ] `client/app/src/dual_editor/`（`extract.rs` / `pack.rs` / `gpu/` / `shaders/`）に、3D ノードカード＆ポートインスタンス・非共面 3D ベジェワイヤーリボンインスタンス・MSDF ラベルインスタンス（計 3 パス定数ドローコール）のパック＆ WGSL シェーダが実装され、Packed 時および表示トグル OFF 時にインスタンス数 0・ドローコール 0 となる単体テストが緑
-- [ ] 全 `FormulaValueType`（7 種）と Impulse ポートの型別色分け、非共面 3D ポート座標間のベジェ制御点生成（非有限座標の fail-closed 除外）、および循環隔離ノード・欠損ターゲット参照の警告表示テストが緑
-- [ ] 100 ノードの Unpacked グラフをパックしたときに `SceneStore` の Entity / Component 数が一切増えないこと（Zero-SubSlot 保証）と、グラフ／Transform 無変更時のダーティスキップ（再パック抑止）を検証するテストが緑
-- [ ] Desktop（`surface/desktop/`）および OpenXR（`surface/xr/`）の 3D 描画パスへ Unpacked ノードカード＆ 3D ベジェワイヤーが結線され、シェーダ検証（`naga` / `wgpu` コンパイル）および既存描画テストを含め全テストが緑
-- [ ] `architecture/current/10_client_app.md` の `dual_editor/`（新規）および描画パイプライン節を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/dual_editor/`（`extract.rs` / `pack.rs` / `gpu/` / `shaders/`）に、3D ノードカード＆ポートインスタンス・非共面 3D ベジェワイヤーリボンインスタンス・MSDF ラベルインスタンス（計 3 パス定数ドローコール）のパック＆ WGSL シェーダが実装され、Packed 時および表示トグル OFF 時にインスタンス数 0・ドローコール 0 となる単体テストが緑
+- [x] 全 `FormulaValueType`（7 種）と Impulse ポートの型別色分け、非共面 3D ポート座標間のベジェ制御点生成（非有限座標の fail-closed 除外）、および循環隔離ノード・欠損ターゲット参照の警告表示テストが緑
+- [x] 100 ノードの Unpacked グラフをパックしたときに `SceneStore` の Entity / Component 数が一切増えないこと（Zero-SubSlot 保証）と、グラフ／Transform 無変更時のダーティスキップ（再パック抑止）を検証するテストが緑
+- [x] Desktop（`surface/desktop/`）および OpenXR（`surface/xr/`）の 3D 描画パスへ Unpacked ノードカード＆ 3D ベジェワイヤーが結線され、シェーダ検証（`naga` / `wgpu` コンパイル）および既存描画テストを含め全テストが緑
+- [x] `architecture/current/10_client_app.md` の `dual_editor/`（新規）および描画パイプライン節を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

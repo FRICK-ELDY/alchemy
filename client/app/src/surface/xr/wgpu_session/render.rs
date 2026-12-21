@@ -13,6 +13,7 @@ use super::super::math::{projection_from_fov_default, view_from_pose};
 use super::super::render_model::RenderModelCache;
 use super::super::wgpu_interop::{XrWgpuBridge, VIEW_COUNT};
 use super::super::wgpu_overlays::{GpuController, XrOverlays};
+use crate::dual_editor::{DualEditorRenderer, PoseSource};
 use crate::scene::{SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
 
@@ -69,6 +70,7 @@ pub(super) fn render_stereo_frame(
     scene: &mut SceneGpu,
     overlays: &mut XrOverlays,
     spatial_lens_gpu: &mut SpatialLensGpu,
+    dual_editor: &mut DualEditorRenderer,
     frame_core: &mut XrFrameCore,
     draw: &XrFrameDraw,
     views: &[xr::View],
@@ -115,6 +117,19 @@ pub(super) fn render_stereo_frame(
 
     let floor_model = draw.floor_model;
     let highlight = draw.highlight;
+    {
+        let scene_snap = shared.scene_store.load();
+        let display_snap = shared.epoch.display_frame_snapshot();
+        dual_editor.sync_and_upload(
+            bridge.device(),
+            bridge.queue(),
+            &scene_snap,
+            PoseSource::Shared {
+                shared,
+                display: display_snap.as_deref(),
+            },
+        );
+    }
     let has_gizmo = draw
         .gizmo_mesh
         .as_ref()
@@ -140,6 +155,14 @@ pub(super) fn render_stereo_frame(
             proj,
             wgpu::LoadOp::Clear(WORLD_CLEAR),
             highlight,
+        );
+        dual_editor.draw(
+            &mut encoder,
+            bridge.queue(),
+            &eyes[eye],
+            depths[eye],
+            view_world,
+            proj,
         );
         if has_gizmo {
             overlays.draw_gizmo(&mut encoder, &eyes[eye], depths[eye], proj * view_world);
