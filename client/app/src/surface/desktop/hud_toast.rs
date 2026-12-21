@@ -32,8 +32,8 @@ pub(super) const GRAB_MISS_HINT_MSG: &str =
 pub(super) const GRAB_HOST_REJECT_DURATION: Duration = Duration::from_millis(3500);
 pub(super) const GRAB_MISS_HINT_DURATION: Duration = Duration::from_millis(2500);
 pub(super) const DEV_TOOL_EQUIPPED_MSG: &str =
-    "Dev Tool equipped — LMB to select tip target, I / R / Context to Open Inspector";
-pub(super) const DEV_TOOL_UNEQUIPPED_MSG: &str = "Dev Tool unequipped";
+    "Dev Tool equipped — LMB select, I / R / Context Inspector, 1 unequip";
+pub(super) const DEV_TOOL_UNEQUIPPED_MSG: &str = "Dev Tool unequipped (press 2 to equip)";
 pub(super) const DEV_TOOL_SELECTED_MSG: &str =
     "Dev Tool target selected — press I / R or Context > Open Inspector";
 pub(super) const DEV_TOOL_ROOT_SELECTED_MSG: &str =

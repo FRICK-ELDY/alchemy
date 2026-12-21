@@ -14,7 +14,8 @@ pub(super) use hold::DesktopHeldGrab;
 pub(super) use input_gate::desktop_grab_may_start;
 pub(super) use input_gate::{
     dash_requires_look_release, desktop_lens_scroll_steps, desktop_wheel_mode,
-    desktop_world_grab_button_held, escape_toggles_dash, is_shortcut_chord, DesktopWheelMode,
+    desktop_world_grab_button_held, escape_toggles_dash, has_any_modifier, is_shortcut_chord,
+    DesktopWheelMode,
 };
 #[cfg(test)]
 pub(super) use laser::build_desktop_laser_draw;
