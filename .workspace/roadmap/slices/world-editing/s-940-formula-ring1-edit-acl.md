@@ -1,7 +1,7 @@
 ---
 id: s-940
 slug: formula-ring1-edit-acl
-status: planned
+status: done
 area: [host, shared-sim, docs]
 ---
 
@@ -31,8 +31,8 @@ area: [host, shared-sim, docs]
 
 ## 完了条件
 
-- [ ] `apply_logic_ring1_effect`（および必要に応じ Formula compile 段階）で、保護ロック・サブツリー ACL・SoftLease・`ContextRadialRoot` 本人限定が fail-closed で適用される
-- [ ] ロック済み部品・他人区画・他人の `ContextRadialRoot` への Formula 書込が拒否される否定系テストが追加され緑
-- [ ] `.workspace/0_doc/architecture/trust-boundary.md` L18 の記述が現行仕様に合わせて更新される
-- [ ] `cargo fmt --manifest-path client/Cargo.toml --check` / `cargo clippy --manifest-path client/Cargo.toml --workspace -- -D warnings` / `cargo test --manifest-path client/Cargo.toml --workspace` / `.scripts/check-pr-hygiene.sh` が緑
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #940` を記載する
+- [x] `apply_logic_ring1_effect`（および必要に応じ Formula compile 段階）で、保護ロック・サブツリー ACL・SoftLease・`ContextRadialRoot` 本人限定が fail-closed で適用される
+- [x] ロック済み部品・他人区画・他人の `ContextRadialRoot` への Formula 書込が拒否される否定系テストが追加され緑
+- [x] `.workspace/0_doc/architecture/trust-boundary.md` L18 の記述が現行仕様に合わせて更新される
+- [x] `cargo fmt --manifest-path client/Cargo.toml --check` / `cargo clippy --manifest-path client/Cargo.toml --workspace -- -D warnings` / `cargo test --manifest-path client/Cargo.toml --workspace` / `.scripts/check-pr-hygiene.sh` が緑
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #940` を記載する

@@ -179,10 +179,12 @@ impl LogicGraph {
                     }
                 }
             }
-            // Write dependency: ToggleVariable writer -> target Variable node
+            // Write dependency: ToggleVariable writer -> target Variable node (same owner entity only · s-940).
             if node.target_op == LogicTargetOp::ToggleVariable && node.target_component != 0 {
                 if let Some(&dst_idx) = id_to_idx.get(&node.target_component) {
-                    if !outgoing[idx].contains(&dst_idx) {
+                    if nodes[dst_idx].owner_entity_id == node.owner_entity_id
+                        && !outgoing[idx].contains(&dst_idx)
+                    {
                         outgoing[idx].push(dst_idx);
                         indegree[dst_idx] += 1;
                     }

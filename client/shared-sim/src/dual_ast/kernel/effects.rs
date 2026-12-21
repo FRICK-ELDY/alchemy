@@ -91,10 +91,13 @@ pub enum VolatileRing2Effect {
     },
 }
 
-/// Split Ring 1 / Ring 2 output returned by [`super::DualAstKernel::step_split`] (S20).
+/// Split Ring 1 / Ring 2 output returned by [`super::DualAstKernel::step_split`] (S20 / s-940).
 #[derive(Clone, Copy, Debug)]
 pub struct DualAstStepOutput<'a> {
     pub ring1: &'a [Ring1DiscreteEffect],
+    /// Parallel SoA source entity IDs (`ring1_sources.len() == ring1.len()`):
+    /// `FormulaRoot` owner entity ID for Formula effects, or `Logic` owner entity ID for legacy effects.
+    pub ring1_sources: &'a [EntityId],
     pub ring2: &'a [VolatileRing2Effect],
 }
 

@@ -232,19 +232,23 @@ impl FormulaGraph {
                     continue;
                 }
                 if let Some(&src_idx) = id_to_idx.get(&src_cid) {
-                    if !outgoing[src_idx].contains(&idx) {
+                    if nodes[src_idx].root_entity_id == node.root_entity_id
+                        && !outgoing[src_idx].contains(&idx)
+                    {
                         outgoing[src_idx].push(idx);
                         indegree[idx] += 1;
                     }
                 }
             }
 
-            // Separated Impulse feedback edge: SetVar -> StateVar.
+            // Separated Impulse feedback edge: SetVar -> StateVar (same FormulaRoot only · s-940).
             // Intentionally NOT added to Kahn indegree/outgoing so toggle circuits
             // (`StateVar -> Not -> SetVar -> StateVar`) are not falsely quarantined.
             if node.op.is_feedback_writer() && node.target_component != 0 {
                 if let Some(&state_var_idx) = id_to_idx.get(&node.target_component) {
-                    if nodes[state_var_idx].op == FormulaOp::StateVar {
+                    if nodes[state_var_idx].op == FormulaOp::StateVar
+                        && nodes[state_var_idx].root_entity_id == node.root_entity_id
+                    {
                         feedback_edges.push(FormulaFeedbackEdge {
                             writer_idx: idx,
                             state_var_idx,

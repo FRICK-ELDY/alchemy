@@ -135,6 +135,27 @@ pub(in super::super) fn op_blocked_by_protection_lock(
     Ok(blocked)
 }
 
+/// True when `eid` or any live ancestor (up to `MAX_PARENT_HOPS`, fail-closed on cycle/overflow)
+/// carries `SCENE_FLAG_LOCKED` (S9 / s-912 / s-940).
+pub(super) fn entity_is_protection_locked(led: &LiveEditLedger, eid: u32) -> bool {
+    let mut cur = eid;
+    let mut hops = 0usize;
+    while cur != 0 {
+        if led
+            .flags_of(cur)
+            .is_some_and(alchemy_protocol::scene_entry_locked)
+        {
+            return true;
+        }
+        hops += 1;
+        if hops > alchemy_shared_sim::MAX_PARENT_HOPS {
+            return true;
+        }
+        cur = led.parent_of(cur);
+    }
+    false
+}
+
 pub(in super::super) fn op_blocked_by_protection_lock_locked(
     op: &OpKind,
     led: &LiveEditLedger,
@@ -142,24 +163,7 @@ pub(in super::super) fn op_blocked_by_protection_lock_locked(
     // Walk self and ancestors up to MAX_PARENT_HOPS so entities nested under a
     // `SCENE_FLAG_LOCKED` ancestor (e.g. `FormulaNode` children under a locked `FormulaRoot`)
     // are protected fail-closed against non-privileged Co-Editor mutations (s-912).
-    let is_locked = |eid: u32| -> bool {
-        let mut cur = eid;
-        let mut hops = 0usize;
-        while cur != 0 {
-            if led
-                .flags_of(cur)
-                .is_some_and(alchemy_protocol::scene_entry_locked)
-            {
-                return true;
-            }
-            hops += 1;
-            if hops > alchemy_shared_sim::MAX_PARENT_HOPS {
-                return true;
-            }
-            cur = led.parent_of(cur);
-        }
-        false
-    };
+    let is_locked = |eid: u32| -> bool { entity_is_protection_locked(led, eid) };
     match op {
         OpKind::Spawn(_) => false,
         OpKind::Save => true,

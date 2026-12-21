@@ -40,6 +40,7 @@ fn apply_overlay_despawn_installs_and_reseals() {
         },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     };
     let mut physics_called = false;
     let out = apply_ready_despawn(ready, &shared, &force, |_id| {
@@ -86,6 +87,7 @@ fn apply_canonical_hide_skips_reseal_and_scene() {
         prepare: DespawnPrepare::CanonicalHide,
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     };
     let out = apply_ready_despawn(ready, &shared, &force, |_| true).unwrap();
     assert!(out.scene_applied);
@@ -107,6 +109,7 @@ fn apply_overlay_despawn_skips_stale_revision() {
         },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     };
     let mut physics_called = false;
     let out = apply_ready_despawn(ready, &shared, &force, |_id| {
@@ -210,6 +213,7 @@ fn resync_after_lost_install_race_converges_scene_store_physics_and_shared() {
         },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     };
     let mut removed_during_apply = false;
     let out = apply_ready_despawn(ready, &shared, &force, |_| {
@@ -411,6 +415,7 @@ fn apply_ready_despawn_rejects_resync_prepare() {
         },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     };
     assert!(apply_ready_despawn(ready, &shared, &force, |_| true).is_err());
 }

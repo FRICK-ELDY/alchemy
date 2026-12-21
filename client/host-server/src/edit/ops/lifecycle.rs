@@ -113,6 +113,7 @@ pub(in crate::edit) fn spawn_world_reject_reason(err: &anyhow::Error) -> u32 {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::edit) fn apply_despawn(
     proposal: &EditProposal,
@@ -124,6 +125,33 @@ pub(in crate::edit) fn apply_despawn(
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_despawn_with_author(
+        proposal,
+        entity_id,
+        room_id,
+        world_url,
+        token,
+        pop_key,
+        shared_scene,
+        live_edit,
+        actor_id,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::edit) fn apply_despawn_with_author(
+    proposal: &EditProposal,
+    entity_id: u32,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &SigningKey,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     // S14: refuse Despawn with SOFT_LEASE if self, any ancestor, or any descendant is
     // currently leased / physically grabbed by another peer, and immediately acquire our
@@ -157,13 +185,16 @@ pub(in crate::edit) fn apply_despawn(
         shared_scene,
         live_edit,
     ) {
-        Ok(ready) => Ok((
-            None,
-            Some(ReadyEdit::Despawn {
-                ready,
-                proposal: proposal.clone(),
-            }),
-        )),
+        Ok(mut ready) => {
+            ready.despawn_author = author.cloned();
+            Ok((
+                None,
+                Some(ReadyEdit::Despawn {
+                    ready,
+                    proposal: proposal.clone(),
+                }),
+            ))
+        }
         Err(DespawnPrepareError::NotPresent) => {
             let mut led = live_edit
                 .lock()
@@ -191,11 +222,22 @@ pub(in crate::edit) fn apply_despawn(
     }
 }
 
+#[cfg(test)]
 pub(in crate::edit) fn apply_reparent(
     proposal: &EditProposal,
     r: EditReparent,
     live_edit: &SharedLiveEdit,
     actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_reparent_with_author(proposal, r, live_edit, actor_id, None)
+}
+
+pub(in crate::edit) fn apply_reparent_with_author(
+    proposal: &EditProposal,
+    r: EditReparent,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    author: Option<&crate::live_edit::LogicAuthor>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let mut led = live_edit
         .lock()
@@ -263,6 +305,16 @@ pub(in crate::edit) fn apply_reparent(
             None,
         ));
     }
+    // Update logic_authors atomically under the same lock and isolate its undo log inside
+    // ReadyLiveEdit so client-supplied `op_id` collisions cannot cross-contaminate rollback.
+    let logic_author_undo = super::super::acl::record_logic_author_for_reparent(
+        &mut led,
+        r.child_entity_id,
+        prev_parent,
+        r.new_parent_entity_id,
+        author,
+        true,
+    );
     // Sparse success → refresh SoftLease (barrier fail keeps it for same-actor retry).
     // Same-lock: allows just passed, so Err is unreachable; still compensate if it fires.
     let child = r.child_entity_id;
@@ -271,6 +323,7 @@ pub(in crate::edit) fn apply_reparent(
         op: r,
         prev_parent,
         lease_holder_actor_id: actor_id,
+        logic_author_undo,
     };
     if led.try_acquire_soft_lease(child, actor_id).is_err() {
         if !led.rollback_mirrors(&ready) {

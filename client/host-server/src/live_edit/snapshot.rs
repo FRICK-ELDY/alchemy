@@ -192,12 +192,16 @@ impl LiveEditLedger {
         }
     }
 
-    /// Apply one host-authoritative Ring 1 [`alchemy_shared_sim::LogicEffect`] to `SceneStore`
-    /// and return the wire [`alchemy_protocol::EditOp`] to broadcast via `EditCommit` (S15).
+    /// Apply one host-authoritative Ring 1 [`alchemy_shared_sim::LogicEffect`] originating from
+    /// `source_entity_id` (`FormulaRoot` or legacy `Logic` owner entity; `0` fails closed as
+    /// unrecorded non-privileged), gated by the same protection-lock, subtree ACL,
+    /// `ContextRadialRoot` owner-only ACL, and SoftLease checks as human `EditProposal`s (S15 / s-940).
     pub fn apply_logic_ring1_effect(
         &mut self,
         effect: &alchemy_shared_sim::LogicEffect,
+        source_entity_id: u32,
     ) -> Option<alchemy_protocol::EditOp> {
+        use crate::edit::logic_ring1_target_allowed;
         use alchemy_protocol::{
             edit_field_id, edit_op::Op, encode_bool_u8, encode_color_rgba, encode_component_ref,
             encode_entity_ref, encode_f32, encode_f32x3, encode_flags, EditOp,
@@ -205,13 +209,18 @@ impl LiveEditLedger {
         };
         use alchemy_shared_sim::{LogicEffect, PropValue};
 
+        let src = source_entity_id;
         match effect {
             LogicEffect::SetComponentEnabled {
                 component_id,
                 enabled,
             } => {
                 let comp = self.store.component(*component_id)?;
-                if !comp.attached || !self.store.is_live(comp.owner) || comp.enabled == *enabled {
+                if !comp.attached
+                    || !self.store.is_live(comp.owner)
+                    || comp.enabled == *enabled
+                    || !logic_ring1_target_allowed(self, src, comp.owner, Some(comp.kind), None)
+                {
                     return None;
                 }
                 if self
@@ -234,13 +243,20 @@ impl LiveEditLedger {
                 value,
             } => {
                 let comp = self.store.component(*component_id)?;
+                let owner = comp.owner;
                 if !comp.attached
-                    || !self.store.is_live(comp.owner)
+                    || !self.store.is_live(owner)
                     || comp.property(*field_id) == Some(value)
+                    || !logic_ring1_target_allowed(
+                        self,
+                        src,
+                        owner,
+                        Some(comp.kind),
+                        Some(*field_id),
+                    )
                 {
                     return None;
                 }
-                let owner = comp.owner;
                 let bytes = match value {
                     PropValue::Bool(b) => encode_bool_u8(*b).to_vec(),
                     PropValue::U32(u) => encode_flags(*u).to_vec(),
@@ -270,25 +286,22 @@ impl LiveEditLedger {
                 }
             }
             LogicEffect::SetNodeActive { entity_id, active } => {
+                let fid = edit_field_id::NODE_ACTIVE;
                 if !self.store.is_live(*entity_id)
-                    || self.store.property(*entity_id, edit_field_id::NODE_ACTIVE)
-                        == Some(&PropValue::Bool(*active))
+                    || self.store.property(*entity_id, fid) == Some(&PropValue::Bool(*active))
+                    || !logic_ring1_target_allowed(self, src, *entity_id, None, Some(fid))
                 {
                     return None;
                 }
                 if self
-                    .apply_set_field(
-                        *entity_id,
-                        edit_field_id::NODE_ACTIVE,
-                        PropValue::Bool(*active),
-                    )
+                    .apply_set_field(*entity_id, fid, PropValue::Bool(*active))
                     .is_success()
                 {
                     Some(EditOp {
                         op: Some(Op::SetField(EditSetField {
                             entity_id: *entity_id,
                             component_id: 0,
-                            field_id: edit_field_id::NODE_ACTIVE,
+                            field_id: fid,
                             value: encode_bool_u8(*active).to_vec(),
                             expected_value_hash: vec![],
                         })),
@@ -407,6 +420,7 @@ impl LiveEditLedger {
         self.in_flight_duplicate_ids.clear();
         self.duplicate_committed_poses.clear();
         self.pending_despawns.clear();
+        self.logic_authors.clear();
         self.trash = TrashStore::default();
         // Rebuild TrashStore + Save `pending_despawns` for canonical entries trashed before handover.
         let mut trashed_ids: Vec<u32> = self

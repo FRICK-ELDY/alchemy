@@ -232,13 +232,14 @@ pub(super) fn emit_target_effects(
 /// Route legacy `ComponentKind::Logic` [`LogicEffect`]s into Ring 1 (rate-limited) or Ring 2 (volatile).
 pub(super) fn route_legacy_split_effects(
     effects: &[LogicEffect],
-    sources: &[LogicNodeKind],
-    rate_budget: &mut BTreeMap<(u8, u64), (f64, u32)>,
+    sources: &[(LogicNodeKind, crate::scene_store::EntityId)],
+    rate_budget: &mut BTreeMap<(crate::scene_store::EntityId, u8, u64), (f64, u32)>,
     ring1_out: &mut Vec<Ring1DiscreteEffect>,
+    ring1_sources_out: &mut Vec<crate::scene_store::EntityId>,
     ring2_out: &mut Vec<VolatileRing2Effect>,
     now: f64,
 ) {
-    for (eff, &src_kind) in effects.iter().zip(sources.iter()) {
+    for (eff, &(src_kind, src_entity_id)) in effects.iter().zip(sources.iter()) {
         match eff {
             LogicEffect::SetEntityTransformDelta {
                 entity_id,
@@ -286,6 +287,8 @@ pub(super) fn route_legacy_split_effects(
                 let _ = push_ring1_rate_limited(
                     rate_budget,
                     ring1_out,
+                    ring1_sources_out,
+                    src_entity_id,
                     now,
                     Ring1DiscreteEffect::SetComponentEnabled {
                         component_id: *component_id,
@@ -301,6 +304,8 @@ pub(super) fn route_legacy_split_effects(
                 let _ = push_ring1_rate_limited(
                     rate_budget,
                     ring1_out,
+                    ring1_sources_out,
+                    src_entity_id,
                     now,
                     Ring1DiscreteEffect::SetComponentProp {
                         component_id: *component_id,
@@ -313,6 +318,8 @@ pub(super) fn route_legacy_split_effects(
                 let _ = push_ring1_rate_limited(
                     rate_budget,
                     ring1_out,
+                    ring1_sources_out,
+                    src_entity_id,
                     now,
                     Ring1DiscreteEffect::SetNodeActive {
                         entity_id: *entity_id,

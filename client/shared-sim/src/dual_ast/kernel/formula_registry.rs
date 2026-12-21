@@ -161,7 +161,12 @@ pub(super) fn build_component_prop_write(
     channel: FormulaFieldChannel,
     value: FormulaValue,
 ) -> Option<ValidatedPropWrite> {
-    if target_component == 0 || !known_field_id(target_field_id) || !value.is_finite() {
+    if target_component == 0
+        || !known_field_id(target_field_id)
+        || target_field_id == edit_field_id::FLAGS
+        || target_field_id == edit_field_id::EDIT_SCOPE_OWNER_SUB
+        || !value.is_finite()
+    {
         return None;
     }
     let comp = store.component(target_component)?;
@@ -169,6 +174,9 @@ pub(super) fn build_component_prop_write(
         || !comp.enabled
         || !store.is_live(comp.owner)
         || comp.kind.role() == ComponentRole::Logic
+        || comp.kind == ComponentKind::ContextRadialRoot
+        || store.effective_context_radial_owner(comp.owner).is_err()
+        || store.effective_edit_scope_owner(comp.owner).is_err()
     {
         return None;
     }
@@ -344,6 +352,8 @@ pub(super) fn eval_drive_field(
     let pushed = push_ring1_rate_limited(
         ctx.ring1_rate_budget,
         ctx.ring1_out,
+        ctx.ring1_sources_out,
+        prog.root_entities[idx],
         ctx.now_sec,
         Ring1DiscreteEffect::SetComponentProp {
             component_id: write.component_id,

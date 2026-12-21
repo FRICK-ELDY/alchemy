@@ -50,6 +50,7 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use acl::subtree_acl_allows;
+pub(crate) use acl::{despawn_logic_author_root, logic_ring1_target_allowed};
 pub use listener::edit_listener;
 
 // Shared by unchanged `acl.rs` / `save.rs` (`use super::*;`).

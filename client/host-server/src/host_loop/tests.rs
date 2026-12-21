@@ -200,6 +200,7 @@ fn overlay_resync_converges_scene_store_physics_and_shared_view() {
         },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     })
     .unwrap();
     host.tick(Instant::now());
@@ -227,6 +228,7 @@ fn overlay_resync_converges_scene_store_physics_and_shared_view() {
         prepare: inventory_despawn::DespawnPrepare::Resync { world, round: 0 },
         edit_proposal: None,
         compensate_entry: None,
+        despawn_author: None,
     })
     .unwrap();
 
@@ -295,6 +297,7 @@ fn overlay_resync_superseded_rounds_are_bounded() {
             prepare: inventory_despawn::DespawnPrepare::Resync { world, round },
             edit_proposal: None,
             compensate_entry: None,
+            despawn_author: None,
         })
         .unwrap();
         host.tick(Instant::now());
@@ -357,6 +360,7 @@ fn abandoned_overlay_resync_reconciles_when_later_install_drops_id() {
             prepare: inventory_despawn::DespawnPrepare::Resync { world, round },
             edit_proposal: None,
             compensate_entry: None,
+            despawn_author: None,
         })
         .unwrap();
         host.tick(Instant::now());
