@@ -110,6 +110,16 @@ impl App {
             .lock()
             .ok()
             .and_then(|g| g.local_sub.clone());
+        if self.dual_editor.drag_wire.is_some() {
+            if let Some(ray) = self.context_aim_ray() {
+                let pose_source = crate::dual_editor::PoseSource::Shared {
+                    shared: &self.shared,
+                    display: frame_pair.display.as_deref(),
+                };
+                self.dual_editor
+                    .update_wire_drag(&frame_pair.scene, pose_source, ray);
+            }
+        }
         let world_ui_eligible =
             crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
                 owns_input,
@@ -118,7 +128,8 @@ impl App {
                 pointer_available: self.look_captured,
                 higher_priority_ui_active: self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
-                    || self.lens.is_holding_ref(),
+                    || self.lens.is_holding_ref()
+                    || self.dual_editor.is_active(),
                 held_grab_active: self.held_grab.is_some(),
             });
         // Refresh cached canvas poses against current-frame Grab prediction before hit-testing (s-885).
@@ -275,6 +286,7 @@ impl App {
                 &mut self.world_ui,
                 self.world_ui_hover,
                 &self.world_ui_volatile,
+                &self.dual_editor,
                 show_local_context_fallback
                     .then_some((&mut self.context_uix, &self.context_radial)),
                 context_board,

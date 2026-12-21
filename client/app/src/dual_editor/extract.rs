@@ -65,6 +65,16 @@ pub fn extract_unpacked_graph(
     store: &SceneStore,
     pose_source: PoseSource<'_>,
 ) -> ExtractedDualGraph {
+    extract_unpacked_graph_with_override(store, pose_source, None).1
+}
+
+/// Extract the [`FormulaGraph`] and Unpacked spatial graph with an optional volatile world-position
+/// override applied **before** wire control points are synthesized (s-914).
+pub fn extract_unpacked_graph_with_override(
+    store: &SceneStore,
+    pose_source: PoseSource<'_>,
+    preview_override: Option<(EntityId, Vec3)>,
+) -> (FormulaGraph, ExtractedDualGraph) {
     let graph = FormulaGraph::from_scene_store(store);
 
     let mut unpacked_roots: BTreeSet<EntityId> = BTreeSet::new();
@@ -88,7 +98,7 @@ pub fn extract_unpacked_graph(
         }
     }
     if unpacked_roots.is_empty() {
-        return ExtractedDualGraph::default();
+        return (graph, ExtractedDualGraph::default());
     }
 
     let cycle_set: BTreeSet<ComponentId> = graph.cycle_nodes.iter().copied().collect();
@@ -180,8 +190,17 @@ pub fn extract_unpacked_graph(
     }
 
     nodes.sort_unstable_by_key(|n| n.component_id);
+    if let Some((eid, pos)) = preview_override {
+        if pos.is_finite() {
+            for node in &mut nodes {
+                if node.owner_entity_id == eid {
+                    node.pose.pos = pos;
+                }
+            }
+        }
+    }
     let wires = extract_wires(&graph, &nodes);
-    ExtractedDualGraph { nodes, wires }
+    (graph, ExtractedDualGraph { nodes, wires })
 }
 
 fn next_slot(counters: &mut BTreeMap<EntityId, usize>, root_eid: EntityId) -> usize {

@@ -69,6 +69,7 @@ impl App {
                 self.hud_toast.clear();
             }
             self.lens.release_held_ref();
+            self.dual_editor.cancel();
             if self.held_grab.is_some() {
                 log::info!("desktop grab released (dash/look)");
                 self.clear_grab_attach(true);
@@ -78,6 +79,7 @@ impl App {
         // Context radial owns Primary (LMB) — freeze world Grab while open (x00ce) and release
         // any volatile reference grab to match XR (`step_xr_ref_grab` · s-905).
         if self.context_radial.open {
+            self.dual_editor.cancel();
             if self.lens.release_held_ref() {
                 self.grab_needs_release = true;
             }
@@ -87,13 +89,20 @@ impl App {
             if self.lens.is_holding_ref() {
                 return;
             }
-            // Dragging a World UI Slider/ScrollRect or scrubbing Spatial Lens fields:
-            // do not start world Grab or steal an active UI drag (s-885 / s-886).
+            if self.dual_editor.drag_node.is_some() {
+                let (eye, look) = self.eye_and_look();
+                self.dual_editor
+                    .update_node_move(desktop_look_ray(eye, look));
+                return;
+            }
+            // Dragging a World UI Slider/ScrollRect, scrubbing Spatial Lens fields, or
+            // dragging a Formula port wire: do not start world Grab or steal an active drag.
             let suppressed_by_world_ui =
                 crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging())
                     || crate::spatial_lens::shared_slot::inspector_suppresses_grab(
                         &self.lens.state,
-                    );
+                    )
+                    || self.dual_editor.is_active();
             if self.held_grab.is_none() && suppressed_by_world_ui {
                 // Latch until RMB is released so ending a Slider/ScrollRect drag while RMB is held
                 // cannot unexpectedly fire a Grab on the release frame (matches XR rising-edge grip).
@@ -117,6 +126,71 @@ impl App {
                         self.world_ui_hit = None;
                         self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
                         return;
+                    }
+                }
+                // s-914: Unpacked FormulaNode card move / input-port disconnect suppresses world Grab.
+                {
+                    let display_snap = self.shared.epoch.display_frame_snapshot();
+                    let scene = self.shared.scene_store.load();
+                    let pose_source = crate::dual_editor::PoseSource::Shared {
+                        shared: &self.shared,
+                        display: display_snap.as_deref(),
+                    };
+                    if let Some(dual_hit) = self.dual_editor.pick(&scene, pose_source, ray) {
+                        let read_only = self.lens.state.read_only
+                            || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(
+                                &self.shared,
+                            );
+                        let is_body = matches!(
+                            dual_hit.kind,
+                            crate::dual_editor::DualEditorHitKind::NodeBody
+                        );
+                        let is_in_port = matches!(
+                            dual_hit.kind,
+                            crate::dual_editor::DualEditorHitKind::Port(p) if p.as_input().is_some()
+                        );
+                        let is_out_port = matches!(
+                            dual_hit.kind,
+                            crate::dual_editor::DualEditorHitKind::Port(p) if p.as_output().is_some()
+                        );
+                        match crate::dual_editor::arbitrate_desktop_rmb(
+                            false,
+                            is_body,
+                            is_in_port,
+                            is_out_port,
+                        ) {
+                            crate::dual_editor::DesktopRmbTarget::DualEditorDisconnectPort => {
+                                if let Some(cmd) = self.dual_editor.try_disconnect_port_at_ray(
+                                    &scene,
+                                    pose_source,
+                                    ray,
+                                    read_only,
+                                ) {
+                                    self.dispatch_dual_editor_command(cmd);
+                                }
+                                self.grab_needs_release = true;
+                                return;
+                            }
+                            crate::dual_editor::DesktopRmbTarget::DualEditorNodeMove => {
+                                let _ = self.dual_editor.begin_node_move(
+                                    &scene,
+                                    pose_source,
+                                    ray,
+                                    None,
+                                    read_only,
+                                );
+                                self.grab_needs_release = true;
+                                self.world_ui_volatile.cancel_drags();
+                                self.world_ui_hit = None;
+                                self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
+                                return;
+                            }
+                            crate::dual_editor::DesktopRmbTarget::DualEditorSuppressGrab => {
+                                self.grab_needs_release = true;
+                                return;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 let (boxes, defs) = self.grabbable_boxes();
@@ -241,6 +315,12 @@ impl App {
                 );
                 if let Some(cmd) = self.lens.release_held_ref_for_ray(Some(ray), &frame) {
                     self.dispatch_spatial_lens_command(cmd);
+                }
+            }
+            if self.dual_editor.drag_node.is_some() {
+                let scene = self.shared.scene_store.load();
+                if let Some(cmd) = self.dual_editor.end_node_move(&scene) {
+                    self.dispatch_dual_editor_command(cmd);
                 }
             }
             if self.held_grab.is_some() {

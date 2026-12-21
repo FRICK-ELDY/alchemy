@@ -16,6 +16,7 @@ use super::commit::FormulaApplyPhase;
 use super::state::FormulaTextSurfaceState;
 use crate::spatial_lens::binding::{
     action_binding, ACTION_FORMULA_APPLY, ACTION_FORMULA_REVERT, ACTION_FORMULA_TEXT_FOCUS,
+    ACTION_FORMULA_TOGGLE_UNPACK,
 };
 use crate::spatial_lens::glass::{
     control_payload, GlassColor, ACCENT, CHROME_FILL, CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE,
@@ -28,6 +29,7 @@ use crate::system_ui::Rect as LayoutRect;
 const INSPECT_ACTION_FORMULA_TEXT_FOCUS: u32 = action_binding(ACTION_FORMULA_TEXT_FOCUS);
 const INSPECT_ACTION_FORMULA_APPLY: u32 = action_binding(ACTION_FORMULA_APPLY);
 const INSPECT_ACTION_FORMULA_REVERT: u32 = action_binding(ACTION_FORMULA_REVERT);
+const INSPECT_ACTION_FORMULA_TOGGLE_UNPACK: u32 = action_binding(ACTION_FORMULA_TOGGLE_UNPACK);
 
 #[inline]
 fn layout_color(c: GlassColor) -> crate::system_ui::Color {
@@ -192,10 +194,10 @@ pub(crate) fn push_formula_text_section(
         y += DIAG_LINE_H;
     }
 
-    // Action row: Apply / Revert buttons (fail-closed disabled when read_only).
+    // Action row: Apply / Revert / Pack-Unpack buttons (fail-closed disabled when read_only).
     if y + BTN_ROW_H > clip_top && y < clip_bottom {
         let gap = 6.0;
-        let bw = ((content_w - gap) * 0.5).max(32.0);
+        let bw = ((content_w - gap * 2.0) / 3.0).max(28.0);
         let apply_binding = if read_only || formula.is_applying() {
             0
         } else {
@@ -205,6 +207,11 @@ pub(crate) fn push_formula_text_section(
             0
         } else {
             INSPECT_ACTION_FORMULA_REVERT
+        };
+        let unpack_binding = if read_only {
+            0
+        } else {
+            INSPECT_ACTION_FORMULA_TOGGLE_UNPACK
         };
         let apply_fill = if apply_binding == 0 {
             FIELD_IDLE
@@ -222,6 +229,13 @@ pub(crate) fn push_formula_text_section(
         } else {
             CONTROL_IDLE
         };
+        let unpack_fill = if unpack_binding == 0 {
+            FIELD_IDLE
+        } else if hovered_binding == INSPECT_ACTION_FORMULA_TOGGLE_UNPACK {
+            CONTROL_HOT
+        } else {
+            CONTROL_IDLE
+        };
         view.push_rect_bound(
             apply_binding,
             LayoutRect::new(label_x, y, bw, BTN_ROW_H - 2.0),
@@ -231,7 +245,7 @@ pub(crate) fn push_formula_text_section(
         );
         view.push_label_bound(
             0,
-            LayoutRect::new(label_x + 8.0, y + 4.0, (bw - 16.0).max(8.0), 14.0),
+            LayoutRect::new(label_x + 6.0, y + 4.0, (bw - 12.0).max(8.0), 14.0),
             LabelText::Static("Apply"),
             layout_color(if apply_binding == 0 { MUTED } else { TEXT }),
             label_scale(13.0),
@@ -247,10 +261,26 @@ pub(crate) fn push_formula_text_section(
         );
         view.push_label_bound(
             0,
-            LayoutRect::new(rx + 8.0, y + 4.0, (bw - 16.0).max(8.0), 14.0),
+            LayoutRect::new(rx + 6.0, y + 4.0, (bw - 12.0).max(8.0), 14.0),
             LabelText::Static("Revert"),
             layout_color(if revert_binding == 0 { MUTED } else { TEXT }),
             label_scale(13.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        let px = rx + bw + gap;
+        view.push_rect_bound(
+            unpack_binding,
+            LayoutRect::new(px, y, bw, BTN_ROW_H - 2.0),
+            layout_color(unpack_fill),
+            Some(control_payload()),
+            Some(border),
+        );
+        view.push_label_bound(
+            0,
+            LayoutRect::new(px + 6.0, y + 4.0, (bw - 12.0).max(8.0), 14.0),
+            LabelText::Static("Pack/Unpack"),
+            layout_color(if unpack_binding == 0 { MUTED } else { TEXT }),
+            label_scale(12.0),
             Some(MSDF_ADVANCE_SCALE),
         );
     }

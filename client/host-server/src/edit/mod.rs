@@ -36,6 +36,8 @@ mod acl;
 mod batch;
 mod commit;
 #[cfg(test)]
+mod formula_collab_tests;
+#[cfg(test)]
 mod formula_diff_tests;
 #[cfg(test)]
 mod formula_tests;

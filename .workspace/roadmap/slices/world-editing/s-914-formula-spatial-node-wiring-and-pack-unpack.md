@@ -1,7 +1,7 @@
 ---
 id: s-914
 slug: formula-spatial-node-wiring-and-pack-unpack
-status: planned
+status: done
 area: [shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-910, s-912, s-913, s-905]
@@ -29,14 +29,14 @@ depends_on: [s-910, s-912, s-913, s-905]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/dual_ast/ast/` にポート接続互換・自己接続・Dataflow 循環形成を事前判定する純ロジックヘルパー（`can_connect_port` 等；`SetVar → StateVar` フィードバック辺は正当受理）が実装され、単体テストが緑
-- [ ] `client/app/src/dual_editor/` にノードカード・ポート専用ピッキング、ノード掴み移動（解放時 `POS_X/Y/Z` 3 軸 POS バッチ 1 `EditProposal` 確定）、ポート間結線・解除（型不一致・自己接続・循環形成は fail-closed 拒否＋ローカル視覚フィードバック）の単体テストが緑
-- [ ] `s-905` の `HeldRefGrab` で Inspector から掴んだ `Entity` / `Component`（例：`Button` / `Slider` / `Light` / `Material`）を Unpacked `FormulaNode` のポートへ Primary インタラクトで結線でき、不適合型・`read_only`・`SCENE_FLAG_LOCKED` で fail-closed 拒否するテストが緑
-- [ ] Pack ⇄ Unpack（`FORMULA_ROOT_UNPACKED`）切替で、Pack 中は 3D 空間描画・ピッキング対象が 0 になり、再 Unpack で子 Slot の 3D 配置座標が復元されるテストが緑
-- [ ] Desktop（LMB/RMB）および OpenXR（Trigger/Grip、左右ハンド整合）の入力アービトレーションテスト（ノード／ポート上ではワールド Grab を抑止し、空間外では通常 Grab が動く）が緑
-- [ ] 複数ユーザー統合テスト（ユーザー A がノード 1 を移動しつつユーザー B がノード 2 を結線 → 双方の `SceneStore` が収束し、テキスト面表示および `host-server` 60Hz `DualAstKernel` の実行結果が一致）が緑
-- [ ] `architecture/current/10_client_app.md` と `11_host_server.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/dual_ast/ast/` にポート接続互換・自己接続・Dataflow 循環形成を事前判定する純ロジックヘルパー（`can_connect_port` 等；`SetVar → StateVar` フィードバック辺は正当受理）が実装され、単体テストが緑
+- [x] `client/app/src/dual_editor/` にノードカード・ポート専用ピッキング、ノード掴み移動（解放時 `POS_X/Y/Z` 3 軸 POS バッチ 1 `EditProposal` 確定）、ポート間結線・解除（型不一致・自己接続・循環形成は fail-closed 拒否＋ローカル視覚フィードバック）の単体テストが緑
+- [x] `s-905` の `HeldRefGrab` で Inspector から掴んだ `Entity` / `Component`（例：`Button` / `Slider` / `Light` / `Material`）を Unpacked `FormulaNode` のポートへ Primary インタラクトで結線でき、不適合型・`read_only`・`SCENE_FLAG_LOCKED` で fail-closed 拒否するテストが緑
+- [x] Pack ⇄ Unpack（`FORMULA_ROOT_UNPACKED`）切替で、Pack 中は 3D 空間描画・ピッキング対象が 0 になり、再 Unpack で子 Slot の 3D 配置座標が復元されるテストが緑
+- [x] Desktop（LMB/RMB）および OpenXR（Trigger/Grip、左右ハンド整合）の入力アービトレーションテスト（ノード／ポート上ではワールド Grab を抑止し、空間外では通常 Grab が動く）が緑
+- [x] 複数ユーザー統合テスト（ユーザー A がノード 1 を移動しつつユーザー B がノード 2 を結線 → 双方の `SceneStore` が収束し、テキスト面表示および `host-server` 60Hz `DualAstKernel` の実行結果が一致）が緑
+- [x] `architecture/current/10_client_app.md` と `11_host_server.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

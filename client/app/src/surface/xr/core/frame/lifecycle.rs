@@ -92,6 +92,8 @@ impl XrFrameCore {
             context_save_started_at: None,
             held_grab: None,
             ref_grab_hand: None,
+            dual_editor: crate::dual_editor::DualEditorInteraction::new(),
+            dual_editor_trigger_was_down: [false; 2],
             grip_held: [false; 2],
             view_yaw: 0.0,
             snap_armed: true,

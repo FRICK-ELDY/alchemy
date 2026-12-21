@@ -13,6 +13,7 @@ use alchemy_shared_sim::SceneStore;
 use glam::Mat4;
 
 use super::gpu::DualEditorGpu;
+use super::interact::DualEditorInteraction;
 use super::pack::DualEditorPacker;
 use super::pose::PoseSource;
 
@@ -35,15 +36,18 @@ impl DualEditorRenderer {
         }
     }
 
-    /// Sync from `SceneStore` and upload dirty buffers once per frame (before stereo eye loop).
-    pub fn sync_and_upload(
+    /// Sync from `SceneStore` with optional local drag/wire preview and upload dirty buffers (s-914).
+    pub fn sync_and_upload_with_interaction(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         store: &SceneStore,
         pose_source: PoseSource<'_>,
+        interaction: Option<&DualEditorInteraction>,
     ) {
-        let _ = self.packer.sync(store, pose_source);
+        let _ = self
+            .packer
+            .sync_with_interaction(store, pose_source, interaction);
         self.gpu.upload(device, queue, &self.packer);
     }
 
@@ -68,6 +72,7 @@ impl DualEditorRenderer {
         scene: &crate::scene::SceneGpu,
         shared: &crate::scene::SharedState,
         frame_pair: &crate::spatial_lens::FrameViewPair,
+        interaction: Option<&DualEditorInteraction>,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
@@ -78,7 +83,13 @@ impl DualEditorRenderer {
             shared,
             display: frame_pair.display.as_deref(),
         };
-        self.sync_and_upload(&scene.device, &scene.queue, &frame_pair.scene, pose_source);
+        self.sync_and_upload_with_interaction(
+            &scene.device,
+            &scene.queue,
+            &frame_pair.scene,
+            pose_source,
+            interaction,
+        );
         self.draw(encoder, &scene.queue, color_view, depth_view, view, proj);
     }
 }

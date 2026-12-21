@@ -152,6 +152,7 @@ impl DesktopGpu {
         world_ui: &mut crate::world_ui::UixEngine,
         world_ui_hover: crate::world_ui::WorldUiHoverState,
         world_ui_volatile: &crate::world_ui::WorldUiVolatileState,
+        dual_editor_inter: &crate::dual_editor::DualEditorInteraction,
         context_uix: Option<(
             &mut context_radial::ContextRadialUix,
             &context_radial::ContextRadialState,
@@ -385,6 +386,7 @@ impl DesktopGpu {
             &self.scene,
             shared,
             frame_pair,
+            Some(dual_editor_inter),
             &mut encoder,
             &frame_view,
             &self.depth_view,

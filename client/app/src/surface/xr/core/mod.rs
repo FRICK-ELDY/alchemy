@@ -96,6 +96,9 @@ pub struct XrFrameCore {
     held_grab: Option<HeldGrabState>,
     /// Hand currently holding a Spatial Lens local reference grab token (s-905).
     ref_grab_hand: Option<HandSide>,
+    /// Spatial Formula node editor local interaction state (s-914).
+    pub dual_editor: crate::dual_editor::DualEditorInteraction,
+    dual_editor_trigger_was_down: [bool; 2],
     /// Per-hand controller grip hysteresis state `[left, right]` (#560).
     grip_held: [bool; 2],
     view_yaw: f32,

@@ -150,6 +150,7 @@ struct App {
     world_ui_hover: crate::world_ui::WorldUiHoverState,
     /// Local volatile `Slider` drag preview and `ScrollRect` offsets (0-Byte network · s-868).
     world_ui_volatile: crate::world_ui::WorldUiVolatileState,
+    dual_editor: crate::dual_editor::DualEditorInteraction,
     /// Latest frame World UI widget hit (for cursor kind, laser tip, and wheel scroll routing).
     world_ui_hit: Option<crate::world_ui::WorldUiHit>,
     /// Merged Lens + Dash/Context headers for one upload.

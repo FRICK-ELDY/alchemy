@@ -120,7 +120,7 @@ pub(super) fn render_stereo_frame(
     {
         let scene_snap = shared.scene_store.load();
         let display_snap = shared.epoch.display_frame_snapshot();
-        dual_editor.sync_and_upload(
+        dual_editor.sync_and_upload_with_interaction(
             bridge.device(),
             bridge.queue(),
             &scene_snap,
@@ -128,6 +128,7 @@ pub(super) fn render_stereo_frame(
                 shared,
                 display: display_snap.as_deref(),
             },
+            Some(&frame_core.dual_editor),
         );
     }
     let has_gizmo = draw

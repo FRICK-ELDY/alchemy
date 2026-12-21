@@ -7,11 +7,16 @@ pub mod diff;
 pub mod kernel;
 
 pub use ast::{
-    format_formula_dsl, parse_dsl_text, parse_formula_dsl, DslParseError, FormulaDslError,
-    FormulaDslErrorKind, FormulaDslSpan, FormulaFeedbackEdge, FormulaFieldChannel, FormulaGraph,
-    FormulaGraphNode, FormulaGraphRoot, FormulaOp, FormulaValue, FormulaValueType, LogicCompareOp,
-    LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1,
-    MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH, MAX_LOGIC_NODES_PER_TICK,
+    can_bind_external_ref, can_connect_port, can_disconnect_port, data_input_field_id,
+    format_formula_dsl, op_data_input_count, op_has_data_out, op_has_impulse_in,
+    op_has_impulse_out, parse_dsl_text, parse_formula_dsl, would_create_dataflow_cycle,
+    would_create_impulse_cycle, DslParseError, FormulaConnectPlan, FormulaConnectReject,
+    FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, FormulaExternalRef,
+    FormulaExternalRefPlan, FormulaExternalRefReject, FormulaFeedbackEdge, FormulaFieldChannel,
+    FormulaGraph, FormulaGraphNode, FormulaGraphRoot, FormulaInputPort, FormulaOp,
+    FormulaOutputPort, FormulaValue, FormulaValueType, LogicCompareOp, LogicGraph, LogicGraphNode,
+    LogicNodeKind, LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1, MAX_DSL_TEXT_BYTES,
+    MAX_FORMULA_DSL_EXPR_DEPTH, MAX_LOGIC_NODES_PER_TICK,
 };
 pub use diff::{
     extract_formula_root_graph, format_formula_root_dsl, plan_formula_create_new_root,

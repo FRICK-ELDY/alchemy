@@ -190,6 +190,8 @@ pub const ACTION_FORMULA_TEXT_FOCUS: u16 = 30;
 pub const ACTION_FORMULA_APPLY: u16 = 31;
 /// Inspector: Revert Formula DSL text buffer to live SceneStore snapshot (s-912).
 pub const ACTION_FORMULA_REVERT: u16 = 32;
+/// Inspector: Toggle Pack / Unpack (`FORMULA_ROOT_UNPACKED`) on selected `FormulaRoot` (s-914).
+pub const ACTION_FORMULA_TOGGLE_UNPACK: u16 = 33;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 

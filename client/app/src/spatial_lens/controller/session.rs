@@ -56,6 +56,8 @@ pub enum SpatialLensCommand {
     },
     /// Despawn a bound shared `SceneInspector` Slot without recording Undo (s-886).
     DespawnSharedInspector { entity_id: u32 },
+    /// Spatial Formula node editor command (node move POS batch, port wire, HeldRef bind · s-914).
+    DualEditor(crate::dual_editor::DualEditorCommand),
 }
 
 /// Device-agnostic pointer snapshot for one Spatial Lens tick.
