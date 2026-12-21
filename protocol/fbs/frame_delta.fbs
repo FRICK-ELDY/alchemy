@@ -1,4 +1,4 @@
-// Alchemy 60Hz FrameDelta wire contract (FlatBuffers).
+// Alchemy 30Hz FrameDelta wire contract (FlatBuffers; host NET_HZ=30, physics PHYSICS_HZ=60).
 //
 // Coexists with Protobuf `RenderFrame` (`protocol/proto/render_frame.proto`) until s-899 cutover.
 // Wire envelope (after AEAD open): `[host_sig(64B) || domain_hdr(8B = "ALCHFD01") || fb_payload]`.

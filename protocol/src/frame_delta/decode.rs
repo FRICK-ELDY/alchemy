@@ -16,7 +16,7 @@ use super::envelope::{
 };
 
 /// Parse a 32-byte host Ed25519 public key once so receivers can cache [`VerifyingKey`] on the
-/// 60Hz hot path without re-parsing every frame. Rejects small-order (weak) public keys.
+/// 30Hz hot path without re-parsing every frame. Rejects small-order (weak) public keys.
 pub fn parse_host_pub(host_pub: &[u8]) -> Result<VerifyingKey, WireCryptoError> {
     let vk = verifying_key_from(host_pub)?;
     if vk.is_weak() {

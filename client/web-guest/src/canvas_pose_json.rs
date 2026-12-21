@@ -61,8 +61,8 @@ pub(super) fn manifest_json(
     .map_err(|_| GuestWireError("manifest_json"))
 }
 
-/// Serialize a verified 60Hz Frame delta (`AeadKind::Frame`) from iterator inputs without
-/// requiring contiguous slices (s-898).
+/// Serialize a verified 30Hz Frame delta (`AeadKind::Frame`) from iterator inputs without
+/// requiring contiguous slices (s-898 / s-941).
 pub(super) fn frame_delta_json<A, U, R>(
     tick: u64,
     acked_intent_seq: A,

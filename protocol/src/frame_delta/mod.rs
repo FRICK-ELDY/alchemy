@@ -1,4 +1,4 @@
-//! 60Hz `FrameDelta` FlatBuffers wire contract and domain-separated outer signature envelope (s-897).
+//! 30Hz `FrameDelta` FlatBuffers wire contract and domain-separated outer signature envelope (s-897 / s-941).
 //!
 //! # Guarantees
 //! - Wire plaintext envelope (inside Room-key AEAD):

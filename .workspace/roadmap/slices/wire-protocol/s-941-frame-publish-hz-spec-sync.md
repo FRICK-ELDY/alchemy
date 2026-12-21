@@ -1,7 +1,7 @@
 ---
 id: s-941
 slug: frame-publish-hz-spec-sync
-status: planned
+status: done
 area: [protocol, host, docs]
 ---
 
@@ -32,7 +32,7 @@ area: [protocol, host, docs]
 
 ## 完了条件
 
-- [ ] 配信周期の方針（30Hz 正本化 or 60Hz 配信引き上げ）が決定され、`host_loop/mod.rs`・`main.rs` と `architecture/` 正本群の周波数表記が完全に一致している
-- [ ] コード変更を伴う場合は `cargo fmt --check` / `cargo clippy` / 関連テストが緑
-- [ ] `.scripts/check-pr-hygiene.sh` が緑
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #941` を記載する
+- [x] 配信周期の方針（現行実配信 `NET_HZ=30`・物理 `PHYSICS_HZ=60` の **30Hz 正本化**）が決定され、`host_loop/mod.rs`・`main.rs`・`protocol/`・`client/` コメントおよび `architecture/` 正本群の周波数表記が完全に一致している
+- [x] コード変更を伴う場合は `cargo fmt --check` / `cargo clippy` / 関連テストが緑
+- [x] `.scripts/check-pr-hygiene.sh` が緑
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #941` を記載する

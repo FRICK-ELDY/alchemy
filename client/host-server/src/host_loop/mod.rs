@@ -38,7 +38,9 @@ use crate::presence::PresenceIntents;
 use crate::scrub::SharedScrubOverlays;
 use crate::sim::PhysicsWorld;
 
-/// Shared with `main` sleep / startup log so net_hz and publish cadence stay linked.
+/// Shared with `main` sleep / startup log so `PHYSICS_HZ` (60Hz) and `NET_HZ` (30Hz) stay linked.
+/// Canonical wire publish cadence is 30Hz (`…/frame*` FlatBuffers `FrameDelta`); internal physics
+/// and Dual-AST tick at 60Hz (s-941).
 pub(crate) const PHYSICS_HZ: u64 = 60;
 pub(crate) const NET_HZ: u64 = 30;
 /// Publish a network frame every N physics steps (`PHYSICS_HZ / NET_HZ`).
