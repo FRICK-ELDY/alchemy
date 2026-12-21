@@ -229,11 +229,21 @@ pub fn build_lens_view_with_held_ref(
     let right_x = left_x + left_w + PANE_GAP;
     let right_w = (w - pad - right_x).max(160.0);
 
-    push_hierarchy_pane(
-        &mut view, state, frame, pending, left_x, pane_top, left_w, pane_h, border, row_start,
-        row_count,
-    );
     let effective_held_ref = if state.read_only { None } else { held_ref };
+    push_hierarchy_pane(
+        &mut view,
+        state,
+        frame,
+        pending,
+        left_x,
+        pane_top,
+        left_w,
+        pane_h,
+        border,
+        row_start,
+        row_count,
+        effective_held_ref,
+    );
     push_inspector_pane(
         &mut view,
         state,

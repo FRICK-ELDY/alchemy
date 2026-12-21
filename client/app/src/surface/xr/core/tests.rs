@@ -1873,3 +1873,187 @@ fn s905_xr_ref_grab_left_right_grip_trigger_apply_release_and_margin_panel_grab(
         "panel margin Grip must still grab the shared inspector panel"
     );
 }
+
+#[test]
+fn s906_xr_grip_drop_reparent_hierarchy_and_root() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, InspectorAction, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::SpatialLensCommand;
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+
+    let shared = SharedState::new_for_test();
+    let mut store = SceneStore::new();
+    for (idx, (node, parent)) in [(10u32, None), (11, Some(10)), (20, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp {
+                lamport: (idx + 1) as u64,
+                actor_id: 1,
+            },
+            node,
+            parent,
+        });
+    }
+    shared.scene_store.publish(store);
+
+    let mut core = core_for_logic_tests();
+    core.lens.state.visible = true;
+    core.lens.state.hierarchy_root_open = true;
+    core.lens.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+
+    let aim_at_board_uv = |hdr: &GpuPanelHeader, u: f32, v: f32| -> (glam::Vec3, glam::Quat) {
+        let target = canvas_uv_to_world_pos(hdr, u, hdr.dimensions[1] - v, 0.0);
+        let origin = target + glam::Vec3::Z;
+        (origin, glam::Quat::IDENTITY)
+    };
+
+    let mut sample = XrInputSample {
+        vr_active: true,
+        should_render: true,
+        head: (glam::Vec3::new(0.0, 1.6, 0.0), glam::Quat::IDENTITY),
+        aim: [
+            Some((glam::Vec3::new(-0.2, 1.4, -0.5), glam::Quat::IDENTITY)),
+            Some((glam::Vec3::new(0.2, 1.4, -0.5), glam::Quat::IDENTITY)),
+        ],
+        ..Default::default()
+    };
+
+    // Frame 1: pack panel headers/prims.
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    let frame = crate::spatial_lens::FrameViewPair::new(
+        shared.epoch.display_frame_snapshot(),
+        shared.scene_store.load(),
+    );
+    let vis_idx_of = |core: &mut XrFrameCore, eid: u32| -> u32 {
+        match core
+            .lens
+            .state
+            .ensure_hierarchy_cache(&frame)
+            .iter()
+            .position(|r| r.entity_id == eid)
+        {
+            Some(i) => i as u32,
+            None => panic!("entity {eid} missing in XR hierarchy"),
+        }
+    };
+    let b_11 = encode_hierarchy_binding(vis_idx_of(&mut core, 11));
+    let b_20 = encode_hierarchy_binding(vis_idx_of(&mut core, 20));
+    let hdr = core.lens.headers[0];
+    let prim_11 = match core.lens.prims.iter().find(|p| p.binding_id == b_11) {
+        Some(p) => *p,
+        None => panic!("row 11 prim missing in XR"),
+    };
+    let prim_20 = match core.lens.prims.iter().find(|p| p.binding_id == b_20) {
+        Some(p) => *p,
+        None => panic!("row 20 prim missing in XR"),
+    };
+
+    // Frame 2: Right Grip press on Entity 11 row -> holds Entity(11).
+    let pose_11 = aim_at_board_uv(
+        &hdr,
+        prim_11.rect[0] + prim_11.rect[2] * 0.5,
+        prim_11.rect[1] + prim_11.rect[3] * 0.5,
+    );
+    sample.aim[1] = Some(pose_11);
+    sample.grab = [0.0, 1.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, Some(HandSide::Right));
+    assert_eq!(
+        core.lens.held_ref().map(|h| h.payload),
+        Some(GrabbedRefPayload::Entity { entity_id: 11 })
+    );
+
+    // Frame 3: Aim Right hand at Entity 20 row and release Right Grip -> queues ReparentNode(11 -> 20).
+    let pose_20 = aim_at_board_uv(
+        &hdr,
+        prim_20.rect[0] + prim_20.rect[2] * 0.5,
+        prim_20.rect[1] + prim_20.rect[3] * 0.5,
+    );
+    sample.aim[1] = Some(pose_20);
+    sample.grab = [0.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, None);
+    assert!(!core.lens.is_holding_ref());
+    let queued: Vec<SpatialLensCommand> = match shared.spatial_lens_commands.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => panic!("spatial_lens_commands lock poisoned"),
+    };
+    assert!(
+        queued.iter().any(|c| matches!(
+            c,
+            SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 20,
+            })
+        )),
+        "expected XR Grip drop ReparentNode(11 -> 20), got {queued:?}"
+    );
+
+    // Frame 4: Left Grip press on Entity 11 row -> packs `* Root` drop rect.
+    sample.aim[0] = Some(pose_11);
+    sample.grab = [1.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, Some(HandSide::Left));
+    let hdr = core.lens.headers[0];
+    let prim_root = match core
+        .lens
+        .prims
+        .iter()
+        .find(|p| p.binding_id == INSPECT_ACTION_REPARENT_ROOT)
+    {
+        Some(p) => *p,
+        None => panic!("* Root drop prim missing in XR"),
+    };
+
+    // Frame 5: Left Grip release over `* Root` -> queues ReparentNode(11 -> 0).
+    let pose_root = aim_at_board_uv(
+        &hdr,
+        prim_root.rect[0] + prim_root.rect[2] * 0.5,
+        prim_root.rect[1] + prim_root.rect[3] * 0.5,
+    );
+    sample.aim[0] = Some(pose_root);
+    sample.grab = [0.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, None);
+    let queued_root: Vec<SpatialLensCommand> = match shared.spatial_lens_commands.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => panic!("spatial_lens_commands lock poisoned"),
+    };
+    assert!(
+        queued_root.iter().any(|c| matches!(
+            c,
+            SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 0,
+            })
+        )),
+        "expected XR Grip drop ReparentNode(11 -> 0), got {queued_root:?}"
+    );
+
+    // Frame 6: Dash interruption while holding Entity 11 over Entity 20 cancels without emitting ReparentNode.
+    sample.aim[1] = Some(pose_11);
+    sample.grab = [0.0, 1.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, Some(HandSide::Right));
+    core.ui.state.open = true;
+    sample.aim[1] = Some(pose_20);
+    sample.grab = [0.0, 0.0];
+    let _ = core.step(&sample, 1.0 / 90.0, &shared, None);
+    assert_eq!(core.ref_grab_hand, None);
+    assert!(!core.lens.is_holding_ref());
+    let queued_interrupt: Vec<SpatialLensCommand> = match shared.spatial_lens_commands.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => panic!("spatial_lens_commands lock poisoned"),
+    };
+    assert!(
+        !queued_interrupt.iter().any(|c| matches!(
+            c,
+            SpatialLensCommand::Action(InspectorAction::ReparentNode { .. })
+        )),
+        "Dash interruption must cancel ref grab without emitting ReparentNode, got {queued_interrupt:?}"
+    );
+}

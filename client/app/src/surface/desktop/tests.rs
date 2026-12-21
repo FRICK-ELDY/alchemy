@@ -605,3 +605,133 @@ fn s905_desktop_laser_ref_grab_cursor_and_panel_margin_arbitration() {
         )
     );
 }
+
+#[test]
+fn s906_desktop_rmb_release_emits_drop_reparent_and_keeps_isolation() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, InspectorAction, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::{FrameViewPair, SpatialLensCommand, SpatialLensController};
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+
+    let mut store = SceneStore::new();
+    for (idx, (node, parent)) in [(10u32, None), (11, Some(10)), (20, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp {
+                lamport: (idx + 1) as u64,
+                actor_id: 1,
+            },
+            node,
+            parent,
+        });
+    }
+    let frame = FrameViewPair::new(None, std::sync::Arc::new(store));
+    let shared = crate::scene::SharedState::new_for_test();
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.shared_slot_entity_id = Some(900);
+    ctrl.state.hierarchy_root_open = true;
+    ctrl.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+    let _ = ctrl.tick_without_slot_sync(
+        crate::spatial_lens::SpatialLensPointerInput {
+            eye_pos: glam::Vec3::new(0.0, 1.4, 0.0),
+            ray: None,
+            ray_already_smoothed: true,
+            primary_down: false,
+            trigger_analog: 0.0,
+            active_grab_entity: None,
+        },
+        &shared,
+        &frame,
+        &crate::spatial_lens::InteractionLaserConfig::default(),
+    );
+
+    let ray_to_binding = |ctrl: &SpatialLensController, binding: u32| -> crate::world_hit::Ray {
+        let hdr = ctrl.headers[0];
+        let prim = match ctrl.prims.iter().find(|p| p.binding_id == binding) {
+            Some(p) => *p,
+            None => panic!("binding {binding} prim missing"),
+        };
+        let u = prim.rect[0] + prim.rect[2] * 0.5;
+        let v = hdr.dimensions[1] - (prim.rect[1] + prim.rect[3] * 0.5);
+        let target = crate::spatial_lens::canvas_uv_to_world_pos(&hdr, u, v, 0.0);
+        crate::world_hit::Ray {
+            origin: target + glam::Vec3::Z,
+            dir: glam::Vec3::NEG_Z,
+        }
+    };
+
+    let idx_11 = match ctrl
+        .state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .position(|r| r.entity_id == 11)
+    {
+        Some(i) => i as u32,
+        None => panic!("entity 11 missing"),
+    };
+    let idx_20 = match ctrl
+        .state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .position(|r| r.entity_id == 20)
+    {
+        Some(i) => i as u32,
+        None => panic!("entity 20 missing"),
+    };
+
+    // RMB press on Entity 11 row -> starts Entity ref grab.
+    let ray_11 = ray_to_binding(&ctrl, encode_hierarchy_binding(idx_11));
+    let grabbed = ctrl.try_begin_ref_grab_for_ray(ray_11, &frame);
+    assert_eq!(
+        grabbed.map(|h| h.payload),
+        Some(GrabbedRefPayload::Entity { entity_id: 11 })
+    );
+
+    // RMB release over Entity 20 row -> emits SpatialLensCommand::Action(ReparentNode(11 -> 20)).
+    let ray_20 = ray_to_binding(&ctrl, encode_hierarchy_binding(idx_20));
+    let cmd = ctrl.release_held_ref_for_ray(Some(ray_20), &frame);
+    assert!(
+        matches!(
+            cmd,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 20,
+            }))
+        ),
+        "expected Desktop RMB drop ReparentNode(11 -> 20), got {cmd:?}"
+    );
+    assert!(!ctrl.is_holding_ref());
+
+    // RMB press on Entity 11 again, tick to pack `* Root` drop rect, release over `* Root` -> ReparentNode(11 -> 0).
+    assert!(ctrl.try_begin_ref_grab_for_ray(ray_11, &frame).is_some());
+    let _ = ctrl.tick_without_slot_sync(
+        crate::spatial_lens::SpatialLensPointerInput {
+            eye_pos: glam::Vec3::new(0.0, 1.4, 0.0),
+            ray: None,
+            ray_already_smoothed: true,
+            primary_down: false,
+            trigger_analog: 0.0,
+            active_grab_entity: None,
+        },
+        &shared,
+        &frame,
+        &crate::spatial_lens::InteractionLaserConfig::default(),
+    );
+    let ray_root = ray_to_binding(&ctrl, INSPECT_ACTION_REPARENT_ROOT);
+    let cmd_root = ctrl.release_held_ref_for_ray(Some(ray_root), &frame);
+    assert!(
+        matches!(
+            cmd_root,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 0,
+            }))
+        ),
+        "expected Desktop RMB drop ReparentNode(11 -> 0), got {cmd_root:?}"
+    );
+}

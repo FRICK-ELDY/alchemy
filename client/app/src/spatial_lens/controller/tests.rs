@@ -737,3 +737,645 @@ fn s905_controller_cross_panel_grab_apply_and_margin_fallback() {
         "cross-panel Primary apply must keep held_ref active until Grab release"
     );
 }
+
+fn s906_build_hierarchy_scene() -> (
+    std::sync::Arc<alchemy_shared_sim::SceneStore>,
+    crate::sync::epoch_view::EpochViewState,
+) {
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+    let mut store = SceneStore::new();
+    // Root children: 10 (parent of 11 -> 12 -> 13) and 20 (sibling root).
+    for (idx, (node, parent)) in [
+        (10u32, None),
+        (11, Some(10)),
+        (12, Some(11)),
+        (13, Some(12)),
+        (20, None),
+        (30, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _ = store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp {
+                lamport: (idx + 1) as u64,
+                actor_id: 1,
+            },
+            node,
+            parent,
+        });
+    }
+    // Attach BoxMesh(200) on Entity 20 and MeshRenderer(201) on Entity 20 for isolation tests.
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp {
+            lamport: 20,
+            actor_id: 1,
+        },
+        owner: 20,
+        component_id: 200,
+        kind: ComponentKind::BoxMesh,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp {
+            lamport: 21,
+            actor_id: 1,
+        },
+        owner: 20,
+        component_id: 201,
+        kind: ComponentKind::MeshRenderer,
+    });
+    // Trash Entity 30 so it exists in store but is non-live.
+    let _ = store.apply_sparse(CrdtOp::MoveNode {
+        ts: OpTimestamp {
+            lamport: 22,
+            actor_id: 1,
+        },
+        node: 30,
+        new_parent: Some(alchemy_shared_sim::TRASH_ENTITY_ID),
+    });
+
+    (
+        std::sync::Arc::new(store),
+        crate::sync::epoch_view::EpochViewState::new(),
+    )
+}
+
+#[test]
+fn s906_drop_reparent_valid_target_and_root() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, InspectorAction, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::frame_view::FrameViewPair;
+
+    let (scene, _epoch) = s906_build_hierarchy_scene();
+    let shared = crate::scene::SharedState::new_for_test();
+    let frame = FrameViewPair::new(None, scene);
+
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.hierarchy_root_open = true;
+    ctrl.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+    ctrl.pack_all_panels(&shared, &frame, None);
+
+    let vis_idx_of = |ctrl: &mut SpatialLensController, eid: u32| -> u32 {
+        match ctrl
+            .state
+            .ensure_hierarchy_cache(&frame)
+            .iter()
+            .position(|r| r.entity_id == eid)
+        {
+            Some(i) => i as u32,
+            None => panic!("entity {eid} missing in hierarchy cache"),
+        }
+    };
+
+    // 1) Grab Entity 11 (child of 10) and drop onto Entity 20 -> ReparentNode(11 -> 20).
+    let idx_11 = vis_idx_of(&mut ctrl, 11);
+    let idx_20 = vis_idx_of(&mut ctrl, 20);
+    let grabbed_11 = ctrl.try_begin_ref_grab_at_binding(encode_hierarchy_binding(idx_11), &frame);
+    assert_eq!(
+        grabbed_11.map(|h| h.payload),
+        Some(GrabbedRefPayload::Entity { entity_id: 11 })
+    );
+    ctrl.pack_all_panels(&shared, &frame, None);
+    let hdr = ctrl.headers[0];
+    let b_20 = encode_hierarchy_binding(idx_20);
+    let prim_20 = match ctrl.prims.iter().find(|p| p.binding_id == b_20) {
+        Some(p) => *p,
+        None => panic!("hierarchy row 20 prim missing"),
+    };
+    let ray_20 = s905_ray_to_prim_center(&hdr, &prim_20);
+    let cmd_20 = ctrl.release_held_ref_for_ray(Some(ray_20), &frame);
+    assert!(
+        matches!(
+            cmd_20,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 20,
+            }))
+        ),
+        "expected ReparentNode(11 -> 20), got {cmd_20:?}"
+    );
+    assert!(
+        !ctrl.is_holding_ref(),
+        "release_held_ref_for_ray must clear held_ref"
+    );
+
+    // 2) Grab Entity 11 (child of 10) and drop onto `* Root` -> ReparentNode(11 -> 0).
+    assert!(ctrl
+        .try_begin_ref_grab_at_binding(encode_hierarchy_binding(idx_11), &frame)
+        .is_some());
+    ctrl.pack_all_panels(&shared, &frame, None);
+    let hdr = ctrl.headers[0];
+    let prim_root = match ctrl
+        .prims
+        .iter()
+        .find(|p| p.binding_id == INSPECT_ACTION_REPARENT_ROOT)
+    {
+        Some(p) => *p,
+        None => panic!("* Root drop prim missing while holding child entity"),
+    };
+    let ray_root = s905_ray_to_prim_center(&hdr, &prim_root);
+    let cmd_root = ctrl.release_held_ref_for_ray(Some(ray_root), &frame);
+    assert!(
+        matches!(
+            cmd_root,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 0,
+            }))
+        ),
+        "expected ReparentNode(11 -> 0), got {cmd_root:?}"
+    );
+    assert!(!ctrl.is_holding_ref());
+}
+
+#[test]
+fn s906_drop_reparent_fail_closed_invalid_targets() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, HeldRefGrab, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::frame_view::FrameViewPair;
+
+    let (scene, _epoch) = s906_build_hierarchy_scene();
+    let frame = FrameViewPair::new(None, scene);
+
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.hierarchy_root_open = true;
+
+    let vis_idx_of = |ctrl: &mut SpatialLensController, eid: u32| -> u32 {
+        match ctrl
+            .state
+            .ensure_hierarchy_cache(&frame)
+            .iter()
+            .position(|r| r.entity_id == eid)
+        {
+            Some(i) => i as u32,
+            None => panic!("entity {eid} missing in hierarchy cache"),
+        }
+    };
+    let idx_10 = vis_idx_of(&mut ctrl, 10);
+    let idx_11 = vis_idx_of(&mut ctrl, 11);
+    let idx_12 = vis_idx_of(&mut ctrl, 12);
+    let idx_13 = vis_idx_of(&mut ctrl, 13);
+    let idx_20 = vis_idx_of(&mut ctrl, 20);
+
+    let held_10 = HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 10 },
+        source_slot_entity_id: None,
+    };
+    let held_11 = HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 11 },
+        source_slot_entity_id: None,
+    };
+
+    // Self-drop (10 -> 10) rejected.
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_10), held_10, &frame),
+        None
+    );
+    // Direct child drop (10 -> 11) rejected (cycle).
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_11), held_10, &frame),
+        None
+    );
+    // 2-level and 3-level deep descendant drops (10 -> 12, 10 -> 13) rejected (cycle).
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_12), held_10, &frame),
+        None
+    );
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_13), held_10, &frame),
+        None
+    );
+    // Current parent no-op: child 11 -> parent 10 rejected, and root child 10 -> * Root rejected.
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_10), held_11, &frame),
+        None
+    );
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(INSPECT_ACTION_REPARENT_ROOT, held_10, &frame),
+        None
+    );
+    // Non-live source (trashed entity 30 / unknown 999) rejected.
+    let held_dead = HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 30 },
+        source_slot_entity_id: None,
+    };
+    assert_eq!(
+        ctrl.state.try_drop_reparent_at_binding(
+            encode_hierarchy_binding(idx_20),
+            held_dead,
+            &frame
+        ),
+        None
+    );
+    assert!(!GrabbedRefPayload::Entity { entity_id: 999 }.can_reparent_to(&frame.scene, 20));
+    // Non-live target (trashed entity 30 / unknown 999) rejected.
+    assert!(!held_11.payload.can_reparent_to(&frame.scene, 30));
+    assert!(!held_11.payload.can_reparent_to(&frame.scene, 999));
+
+    // Read-only panel rejects otherwise valid drop (11 -> 20 and 11 -> * Root).
+    ctrl.state.read_only = true;
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(encode_hierarchy_binding(idx_20), held_11, &frame),
+        None
+    );
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(INSPECT_ACTION_REPARENT_ROOT, held_11, &frame),
+        None
+    );
+}
+
+#[test]
+fn s906_drop_reparent_operation_isolation() {
+    use crate::spatial_lens::binding::{
+        comp_field_binding, encode_hierarchy_binding, COMP_FIELD_SUB_PRIMARY,
+    };
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, HeldRefGrab, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::frame_view::FrameViewPair;
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::ComponentKind;
+
+    let (scene, _epoch) = s906_build_hierarchy_scene();
+    let shared = crate::scene::SharedState::new_for_test();
+    let frame = FrameViewPair::new(None, scene);
+
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.hierarchy_root_open = true;
+    ctrl.state.selected_entity_id = Some(20);
+    ctrl.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.4, -1.5));
+    ctrl.pack_all_panels(&shared, &frame, None);
+
+    let idx_11 = match ctrl
+        .state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .position(|r| r.entity_id == 11)
+    {
+        Some(i) => i as u32,
+        None => panic!("entity 11 missing"),
+    };
+
+    // 1) Releasing a held Component over a Hierarchy row or * Root never emits ReparentNode.
+    let held_comp = HeldRefGrab {
+        payload: GrabbedRefPayload::Component {
+            owner_entity_id: 20,
+            component_id: 200,
+            kind: ComponentKind::BoxMesh,
+        },
+        source_slot_entity_id: None,
+    };
+    assert_eq!(
+        ctrl.state.try_drop_reparent_at_binding(
+            encode_hierarchy_binding(idx_11),
+            held_comp,
+            &frame
+        ),
+        None
+    );
+    assert_eq!(
+        ctrl.state
+            .try_drop_reparent_at_binding(INSPECT_ACTION_REPARENT_ROOT, held_comp, &frame),
+        None
+    );
+
+    // 2) Releasing over a compatible reference field emits neither SetComponentField nor ReparentNode.
+    let mr_mesh_fi = s905_field_index(
+        ComponentKind::MeshRenderer,
+        edit_field_id::MESH_RENDERER_MESH,
+    );
+    let ref_field_b = comp_field_binding(1, mr_mesh_fi, COMP_FIELD_SUB_PRIMARY);
+    let hdr = ctrl.headers[0];
+    let ref_field_prim = match ctrl.prims.iter().find(|p| p.binding_id == ref_field_b) {
+        Some(p) => *p,
+        None => panic!("MeshRenderer.Mesh prim missing"),
+    };
+    let ray_ref_field = s905_ray_to_prim_center(&hdr, &ref_field_prim);
+    ctrl.held_ref = Some(held_comp);
+    assert!(
+        ctrl.release_held_ref_for_ray(Some(ray_ref_field), &frame)
+            .is_none(),
+        "releasing Component over reference field must not apply reference or reparent"
+    );
+    assert!(!ctrl.is_holding_ref());
+
+    ctrl.held_ref = Some(HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 11 },
+        source_slot_entity_id: None,
+    });
+    assert!(
+        ctrl.release_held_ref_for_ray(Some(ray_ref_field), &frame)
+            .is_none(),
+        "releasing Entity over reference field must not apply reference or reparent"
+    );
+    assert!(!ctrl.is_holding_ref());
+
+    // 3) Releasing in open space outside the panel only clears held_ref.
+    ctrl.held_ref = Some(HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 11 },
+        source_slot_entity_id: None,
+    });
+    let miss_ray = crate::world_hit::Ray {
+        origin: glam::Vec3::new(0.0, 1.4, 0.0),
+        dir: glam::Vec3::Y,
+    };
+    assert!(ctrl
+        .release_held_ref_for_ray(Some(miss_ray), &frame)
+        .is_none());
+    assert!(!ctrl.is_holding_ref());
+}
+
+#[test]
+fn s906_drop_reparent_cross_panel_a_to_b() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        GrabbedRefPayload, InspectorAction, SpatialLensState, INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::frame_view::FrameViewPair;
+
+    let (scene, _epoch) = s906_build_hierarchy_scene();
+    let shared = crate::scene::SharedState::new_for_test();
+    let frame = FrameViewPair::new(None, scene);
+
+    let mut ctrl = SpatialLensController::new();
+    // Panel A (active, panel_index=0) at x = -1.2.
+    ctrl.state.visible = true;
+    ctrl.state.shared_slot_entity_id = Some(901);
+    ctrl.state.hierarchy_root_open = true;
+    ctrl.state.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(-1.2, 1.4, -1.5));
+
+    // Panel B (extra, panel_index=1) at x = +1.2.
+    let mut panel_b = SpatialLensState::default();
+    panel_b.visible = true;
+    panel_b.shared_slot_entity_id = Some(902);
+    panel_b.hierarchy_root_open = true;
+    panel_b.world_matrix = glam::Mat4::from_translation(glam::Vec3::new(1.2, 1.4, -1.5));
+    ctrl.extra_slots.push(panel_b);
+
+    ctrl.pack_all_panels(&shared, &frame, None);
+    assert_eq!(ctrl.headers.len(), 2);
+
+    let idx_11 = match ctrl
+        .state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .position(|r| r.entity_id == 11)
+    {
+        Some(i) => i as u32,
+        None => panic!("entity 11 missing on Panel A"),
+    };
+    let idx_20 = match ctrl.extra_slots[0]
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .position(|r| r.entity_id == 20)
+    {
+        Some(i) => i as u32,
+        None => panic!("entity 20 missing on Panel B"),
+    };
+
+    // Grab Entity 11 from Panel A via ray.
+    let hdr_a = ctrl.headers[0];
+    let a_start = hdr_a.prim_start_index as usize;
+    let a_end = a_start + hdr_a.prim_count as usize;
+    let b_11 = encode_hierarchy_binding(idx_11);
+    let prim_a_11 = match ctrl.prims[a_start..a_end]
+        .iter()
+        .find(|p| p.binding_id == b_11)
+    {
+        Some(p) => *p,
+        None => panic!("Panel A row 11 missing"),
+    };
+    let grabbed =
+        ctrl.try_begin_ref_grab_for_ray(s905_ray_to_prim_center(&hdr_a, &prim_a_11), &frame);
+    assert_eq!(
+        grabbed.map(|h| (h.payload, h.source_slot_entity_id)),
+        Some((GrabbedRefPayload::Entity { entity_id: 11 }, Some(901)))
+    );
+
+    // Drop onto Panel B's Entity 20 row -> emits ReparentNode(11 -> 20).
+    ctrl.pack_all_panels(&shared, &frame, None);
+    let hdr_b = ctrl.headers[1];
+    let b_start = hdr_b.prim_start_index as usize;
+    let b_end = b_start + hdr_b.prim_count as usize;
+    let b_20 = encode_hierarchy_binding(idx_20);
+    let prim_b_20 = match ctrl.prims[b_start..b_end]
+        .iter()
+        .find(|p| p.binding_id == b_20)
+    {
+        Some(p) => *p,
+        None => panic!("Panel B row 20 missing"),
+    };
+    let cmd =
+        ctrl.release_held_ref_for_ray(Some(s905_ray_to_prim_center(&hdr_b, &prim_b_20)), &frame);
+    assert!(
+        matches!(
+            cmd,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 20,
+            }))
+        ),
+        "expected cross-panel ReparentNode(11 -> 20), got {cmd:?}"
+    );
+    assert!(!ctrl.is_holding_ref());
+
+    // Grab Entity 11 from Panel A again and drop onto Panel B's `* Root` -> ReparentNode(11 -> 0).
+    assert!(ctrl
+        .try_begin_ref_grab_for_ray(s905_ray_to_prim_center(&hdr_a, &prim_a_11), &frame)
+        .is_some());
+    ctrl.pack_all_panels(&shared, &frame, None);
+    let hdr_b = ctrl.headers[1];
+    let b_start = hdr_b.prim_start_index as usize;
+    let b_end = b_start + hdr_b.prim_count as usize;
+    let prim_b_root = match ctrl.prims[b_start..b_end]
+        .iter()
+        .find(|p| p.binding_id == INSPECT_ACTION_REPARENT_ROOT)
+    {
+        Some(p) => *p,
+        None => panic!("Panel B * Root prim missing"),
+    };
+    let cmd_root =
+        ctrl.release_held_ref_for_ray(Some(s905_ray_to_prim_center(&hdr_b, &prim_b_root)), &frame);
+    assert!(
+        matches!(
+            cmd_root,
+            Some(SpatialLensCommand::Action(InspectorAction::ReparentNode {
+                child_entity_id: 11,
+                new_parent_entity_id: 0,
+            }))
+        ),
+        "expected cross-panel ReparentNode(11 -> 0), got {cmd_root:?}"
+    );
+}
+
+#[test]
+fn s906_drop_reparent_hover_highlight_primitives() {
+    use crate::spatial_lens::binding::encode_hierarchy_binding;
+    use crate::spatial_lens::extract::{
+        pack_personal_lens_with_frame_tier2_with_held_ref, GrabbedRefPayload, HeldRefGrab,
+        INSPECT_ACTION_REPARENT_ROOT,
+    };
+    use crate::spatial_lens::frame_view::FrameViewPair;
+    use crate::spatial_lens::glass::{ACCENT, CONTROL_HOT, CONTROL_IDLE, SHELL_BORDER};
+    use crate::spatial_lens::prim::{unpack_kind, UiPrimKind};
+
+    let (scene, epoch) = s906_build_hierarchy_scene();
+    let frame = FrameViewPair::new(None, scene);
+    let pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
+
+    let mut ctrl = SpatialLensController::new();
+    ctrl.state.visible = true;
+    ctrl.state.hierarchy_root_open = true;
+
+    let vis_idx_of = |ctrl: &mut SpatialLensController, eid: u32| -> u32 {
+        match ctrl
+            .state
+            .ensure_hierarchy_cache(&frame)
+            .iter()
+            .position(|r| r.entity_id == eid)
+        {
+            Some(i) => i as u32,
+            None => panic!("entity {eid} missing in hierarchy cache"),
+        }
+    };
+    let b_10 = encode_hierarchy_binding(vis_idx_of(&mut ctrl, 10));
+    let b_11 = encode_hierarchy_binding(vis_idx_of(&mut ctrl, 11));
+    let b_12 = encode_hierarchy_binding(vis_idx_of(&mut ctrl, 12));
+    let b_20 = encode_hierarchy_binding(vis_idx_of(&mut ctrl, 20));
+
+    let held_11 = Some(HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 11 },
+        source_slot_entity_id: None,
+    });
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+
+    // 1) Hover valid target row 20 while holding Entity 11 -> CONTROL_HOT + ACCENT border.
+    ctrl.state.hovered_binding = b_20;
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        &mut ctrl.state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+        None,
+        held_11,
+    );
+    let prim_20 = match prims
+        .iter()
+        .find(|p| p.binding_id == b_20 && unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox)
+    {
+        Some(p) => *p,
+        None => panic!("row 20 rect missing"),
+    };
+    assert_eq!(prim_20.color_rgba, CONTROL_HOT.packed());
+    assert_eq!(prim_20.border_rgba, ACCENT.packed());
+
+    // 2) Hover invalid targets (self=11, descendant=12, current parent=10) -> NO valid highlight.
+    for invalid_b in [b_11, b_12, b_10] {
+        ctrl.state.hovered_binding = invalid_b;
+        pack_personal_lens_with_frame_tier2_with_held_ref(
+            &mut ctrl.state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+            None,
+            held_11,
+        );
+        let prim = match prims.iter().find(|p| {
+            p.binding_id == invalid_b && unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
+        }) {
+            Some(p) => *p,
+            None => panic!("invalid target rect missing for binding {invalid_b}"),
+        };
+        assert_eq!(prim.color_rgba, CONTROL_IDLE.packed());
+        assert_eq!(prim.border_rgba, SHELL_BORDER.packed());
+    }
+
+    // 3) Hover `* Root` while holding child Entity 11 (valid) -> CONTROL_HOT + ACCENT border.
+    ctrl.state.hovered_binding = INSPECT_ACTION_REPARENT_ROOT;
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        &mut ctrl.state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+        None,
+        held_11,
+    );
+    let root_rect = match prims.iter().find(|p| {
+        p.binding_id == INSPECT_ACTION_REPARENT_ROOT
+            && unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
+    }) {
+        Some(p) => *p,
+        None => panic!("* Root valid drop rect missing"),
+    };
+    assert_eq!(root_rect.color_rgba, CONTROL_HOT.packed());
+    assert_eq!(root_rect.border_rgba, ACCENT.packed());
+
+    // 4) Hover `* Root` while holding root child Entity 10 (invalid no-op) -> no valid highlight rect.
+    let held_10 = Some(HeldRefGrab {
+        payload: GrabbedRefPayload::Entity { entity_id: 10 },
+        source_slot_entity_id: None,
+    });
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        &mut ctrl.state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+        None,
+        held_10,
+    );
+    assert!(
+        !prims.iter().any(|p| {
+            p.binding_id == INSPECT_ACTION_REPARENT_ROOT
+                && unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
+                && p.border_rgba == ACCENT.packed()
+        }),
+        "* Root must not show valid drop highlight for an entity already at root"
+    );
+
+    // 5) Read-only panel suppresses drop highlight even for valid target 20.
+    ctrl.state.read_only = true;
+    ctrl.state.hovered_binding = b_20;
+    pack_personal_lens_with_frame_tier2_with_held_ref(
+        &mut ctrl.state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+        None,
+        held_11,
+    );
+    let prim_20_ro = match prims
+        .iter()
+        .find(|p| p.binding_id == b_20 && unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox)
+    {
+        Some(p) => *p,
+        None => panic!("row 20 rect missing in read_only"),
+    };
+    assert_eq!(prim_20_ro.border_rgba, SHELL_BORDER.packed());
+}

@@ -1,16 +1,19 @@
-//! Controller-scoped Resonite-style reference grab lifecycle (`HeldRefGrab` · s-905).
+//! Controller-scoped Resonite-style reference grab & Hierarchy drop-Reparent lifecycle
+//! (`HeldRefGrab` · s-905 / s-906).
 //!
 //! Guarantees:
 //! - Holds a single client-local volatile [`HeldRefGrab`] across all live shared `SceneInspector`
-//!   panels so a reference grabbed on panel A can be applied on panel B via Primary interact.
+//!   panels so a reference grabbed on panel A can be applied on panel B via Primary interact or
+//!   dropped onto a valid Hierarchy row / `* Root` to emit `InspectorAction::ReparentNode`.
 //! - Ray-based grab start (`try_begin_ref_grab_for_ray`) inspects both the active panel and any
 //!   extra shared panels; returns `None` on panel margins / non-grabbable controls so normal
 //!   shared-panel Grab proceeds unhindered.
-//! - Releasing the grab (`release_held_ref`) never emits a reference bind action.
+//! - Releasing the grab (`release_held_ref` / `release_held_ref_for_ray`) never emits a reference
+//!   bind action (`SetComponentField`).
 //!
 //! Non-guarantees:
 //! - Network replication of held reference tokens.
-//! - Drop-on-release Reparent (see s-906).
+//! - Sibling ordering or Component drag-and-drop relocation.
 
 use crate::spatial_lens::extract::HeldRefGrab;
 #[cfg(test)]
@@ -19,7 +22,7 @@ use crate::spatial_lens::frame_view::FrameViewPair;
 use crate::spatial_lens::hit::pick_panel;
 use crate::world_hit::Ray;
 
-use super::session::SpatialLensController;
+use super::session::{SpatialLensCommand, SpatialLensController};
 
 impl SpatialLensController {
     /// Currently held local reference grab token, if any (s-905).
@@ -35,7 +38,7 @@ impl SpatialLensController {
         self.held_ref.is_some()
     }
 
-    /// Release any held reference grab token without emitting a bind action (s-905).
+    /// Release any held reference grab token without emitting an action (cancel path · s-905).
     /// Returns `true` if a token was held.
     #[inline]
     pub fn release_held_ref(&mut self) -> bool {
@@ -44,6 +47,47 @@ impl SpatialLensController {
             self.fresh_pack = false;
         }
         had
+    }
+
+    /// Release any held reference grab token and, if a `GrabbedRefPayload::Entity` is released
+    /// over a valid Hierarchy row or `* Root` on any visible interactive panel, emit
+    /// `SpatialLensCommand::Action(InspectorAction::ReparentNode { .. })` (s-906).
+    ///
+    /// Always clears `self.held_ref` regardless of whether a valid drop target was hit.
+    /// Never emits a reference bind (`SetComponentField`); reference fields respond exclusively
+    /// to Primary interact.
+    pub fn release_held_ref_for_ray(
+        &mut self,
+        ray: Option<Ray>,
+        frame: &FrameViewPair,
+    ) -> Option<SpatialLensCommand> {
+        let held = self.held_ref.take()?;
+        self.fresh_pack = false;
+        let ray = ray?;
+        if !self.state.visible
+            || self.state.scrub.is_some()
+            || self.state.scalar_scrub.is_some()
+            || self.headers.is_empty()
+        {
+            return None;
+        }
+        let hit = pick_panel(ray, &self.headers, &self.prims)?;
+        if hit.binding_id == 0 {
+            return None;
+        }
+        let action = if hit.panel_index == 0 {
+            self.state
+                .try_drop_reparent_at_binding(hit.binding_id, held, frame)
+        } else {
+            let visible_extra_idx = (hit.panel_index - 1) as usize;
+            let extra = self
+                .extra_slots
+                .iter_mut()
+                .filter(|e| e.visible)
+                .nth(visible_extra_idx)?;
+            extra.try_drop_reparent_at_binding(hit.binding_id, held, frame)
+        };
+        action.map(SpatialLensCommand::Action)
     }
 
     /// Attempt to start a reference grab from `binding` on the currently focused panel (s-905).
