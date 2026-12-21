@@ -312,7 +312,11 @@ impl App {
                         crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
                     }
                 }
-                if !world_ui_consumed && self.dev_tool.is_equipped() {
+                if !world_ui_consumed
+                    && self
+                        .tools
+                        .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
+                {
                     self.select_dev_tool_tip(world_hit_entity);
                 }
             }

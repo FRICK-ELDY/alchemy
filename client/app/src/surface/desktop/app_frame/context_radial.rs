@@ -49,7 +49,10 @@ impl App {
                 can_redo,
                 scale_mode,
                 create_entity_enabled,
-                Some(self.dev_tool.is_equipped()),
+                Some(
+                    self.tools
+                        .is_equipped_kind(crate::tools::CommonToolKind::DevTool),
+                ),
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -215,7 +218,10 @@ impl App {
                 None
             }
             ContextEvent::Fired(ContextItemId::Inspector) => {
-                if self.dev_tool.is_equipped() {
+                if self
+                    .tools
+                    .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
+                {
                     self.open_inspector_for_dev_tool();
                 } else {
                     self.toggle_spatial_lens();

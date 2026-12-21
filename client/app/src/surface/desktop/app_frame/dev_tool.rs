@@ -1,17 +1,23 @@
-//! Desktop Dev Tool equip, tip selection, Open Inspector, and root Empty create dispatch (s-701 / s-720).
+//! Desktop Dev Tool equip, tip selection, Open Inspector, and root Empty create dispatch
+//! via Common Tools [`crate::tools::ToolEquipState`] (s-701 / s-720 / s-933).
 //!
 //! Guarantees:
-//! - Equips / unequips `DevToolState`, gating Live `EditSpawnPrefab` behind both
-//!   `room_save_live()` + Zenoh availability and `can_edit_scene_in_room`.
+//! - Equips / unequips `ToolEquipState` (`CommonToolKind::DevTool`), gating Live
+//!   `EditSpawnPrefab` behind both `room_save_live()` + Zenoh availability and
+//!   `can_edit_scene_in_room`.
 //! - Reuses caller-computed world hit entity IDs for tip selection (no redundant OBB raycast).
 //! - Routes Open Inspector through `SpatialLensController::open_for_target`.
 //! - Gates root Empty `CreateNode` behind Dev Tool equip + `room_save_live()` + Zenoh
 //!   availability + `can_edit_scene_in_room`.
 //!
 //! Non-guarantees:
-//! - Prefab construction or state-machine transitions (see `crate::dev_tool`).
+//! - Prefab construction or state-machine transitions (see `crate::tools`).
 
 use crate::spatial_lens::{FrameViewPair, InspectorAction};
+use crate::tools::{
+    compute_dev_tool_spawn_pose, publish_spawn_dev_tool, CommonToolKind, DevToolTipSelectResult,
+    ToolEquipOutcome,
+};
 use crate::world_hit::desktop_look_ray;
 
 use crate::surface::desktop::App;
@@ -19,7 +25,7 @@ use crate::surface::desktop::App;
 impl App {
     /// Create a root Empty entity from the equipped Dev Tool (s-720 · Live + edit permission only).
     pub(in crate::surface::desktop) fn create_entity_from_dev_tool(&mut self) {
-        if !self.dev_tool.is_equipped() {
+        if !self.tools.is_equipped_kind(CommonToolKind::DevTool) {
             return;
         }
         let now = std::time::Instant::now();
@@ -57,8 +63,8 @@ impl App {
             self.shared.epoch.display_frame_snapshot(),
             self.shared.scene_store.load(),
         );
-        self.dev_tool.sync_from_scene(&frame.scene);
-        let target = self.dev_tool.inspector_target();
+        self.tools.sync_from_scene(&frame.scene);
+        let target = self.tools.inspector_target();
         let (visible, cmds) = self.lens.open_for_target(
             target,
             ray.origin,
@@ -76,70 +82,84 @@ impl App {
     }
 
     /// Toggle Dev Tool equip; in a Live room with edit permission spawns the yellow-cone
-    /// `DevTool` prefab if absent (s-701).
+    /// `DevTool` prefab if absent (s-701 / s-933).
     pub(in crate::surface::desktop) fn toggle_dev_tool(&mut self) {
-        let scene = self.shared.scene_store.load();
-        let can_spawn_live = self.ui.state.room_save_live()
-            && self.zenoh.is_some()
-            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
         let now = std::time::Instant::now();
-        match self.dev_tool.toggle_equip(&scene, can_spawn_live) {
-            crate::dev_tool::DevToolToggleOutcome::Unequipped => {
+        if self.tools.is_equipped_kind(CommonToolKind::DevTool) {
+            if let Some(prev) = self.tools.unequip() {
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_UNEQUIPPED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
                     now,
                 );
-                log::info!("dev_tool unequipped");
+                log::info!("common_tool unequipped tool={}", prev.display_name());
             }
-            crate::dev_tool::DevToolToggleOutcome::EquippedExisting(eid) => {
+            return;
+        }
+
+        let scene = self.shared.scene_store.load();
+        let can_spawn_live = self.ui.state.room_save_live()
+            && self.zenoh.is_some()
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        match self
+            .tools
+            .equip(CommonToolKind::DevTool, &scene, can_spawn_live)
+        {
+            ToolEquipOutcome::AlreadyEquipped(kind) => {
+                log::debug!("common_tool already equipped tool={}", kind.display_name());
+            }
+            ToolEquipOutcome::EquippedExisting { kind, entity_id } => {
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_EQUIPPED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
                     now,
                 );
-                log::info!("dev_tool equipped existing entity={eid}");
+                log::info!(
+                    "common_tool equipped existing tool={} entity={entity_id}",
+                    kind.display_name()
+                );
             }
-            crate::dev_tool::DevToolToggleOutcome::EquippedNeedsSpawn => {
+            ToolEquipOutcome::EquippedNeedsSpawn(kind) => {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
-                let (pos, rot) = crate::dev_tool::compute_dev_tool_spawn_pose(ray.origin, ray.dir);
+                let (pos, rot) = compute_dev_tool_spawn_pose(ray.origin, ray.dir);
                 if let Some(zenoh) = self.zenoh.as_ref() {
-                    if let Err(err) =
-                        crate::dev_tool::publish_spawn_dev_tool(&self.shared, zenoh, pos, rot)
-                    {
+                    if let Err(err) = publish_spawn_dev_tool(&self.shared, zenoh, pos, rot) {
                         log::warn!("dev_tool spawn failed: {err:#}");
-                        self.dev_tool.clear_spawn_pending();
+                        self.tools.clear_spawn_pending();
                     }
                 } else {
-                    self.dev_tool.clear_spawn_pending();
+                    self.tools.clear_spawn_pending();
                 }
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_EQUIPPED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
                     now,
                 );
-                log::info!("dev_tool equipped (spawn requested)");
+                log::info!(
+                    "common_tool equipped (spawn requested) tool={}",
+                    kind.display_name()
+                );
             }
-            crate::dev_tool::DevToolToggleOutcome::EquippedLocal => {
+            ToolEquipOutcome::EquippedLocal(kind) => {
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_EQUIPPED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
                     now,
                 );
-                log::info!("dev_tool equipped (local)");
+                log::info!("common_tool equipped (local) tool={}", kind.display_name());
             }
         }
     }
 
     /// Select the aimed world entity with the equipped Dev Tool tip (empty space → Root · s-701).
     pub(in crate::surface::desktop) fn select_dev_tool_tip(&mut self, hit_eid: Option<u32>) {
-        if !self.dev_tool.is_equipped() {
+        if !self.tools.is_equipped_kind(CommonToolKind::DevTool) {
             return;
         }
         let now = std::time::Instant::now();
-        match self.dev_tool.select_tip_hit(hit_eid) {
-            crate::dev_tool::DevToolTipSelectResult::Selected(eid) => {
+        match self.tools.select_tip_hit(hit_eid) {
+            DevToolTipSelectResult::Selected(eid) => {
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_SELECTED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
@@ -147,7 +167,7 @@ impl App {
                 );
                 log::info!("dev_tool tip selected entity={eid}");
             }
-            crate::dev_tool::DevToolTipSelectResult::ClearedToRoot => {
+            DevToolTipSelectResult::ClearedToRoot => {
                 self.hud_toast.show_hint(
                     crate::surface::desktop::hud_toast::DEV_TOOL_ROOT_SELECTED_MSG,
                     crate::surface::desktop::hud_toast::DEV_TOOL_TOAST_DURATION,
@@ -155,8 +175,7 @@ impl App {
                 );
                 log::info!("dev_tool tip cleared to Root");
             }
-            crate::dev_tool::DevToolTipSelectResult::IgnoredSelf
-            | crate::dev_tool::DevToolTipSelectResult::NotEquipped => {}
+            DevToolTipSelectResult::IgnoredSelf | DevToolTipSelectResult::NotEquipped => {}
         }
     }
 }

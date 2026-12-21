@@ -187,7 +187,7 @@ pub fn run(
         ime_allowed_latched: false,
         ime_suppress_key_text: None,
         lens: SpatialLensController::new(),
-        dev_tool: crate::dev_tool::DevToolState::new(),
+        tools: crate::tools::ToolEquipState::new(),
         gizmo_mesh_visible: false,
         frame_interval,
         next_redraw_at: None,

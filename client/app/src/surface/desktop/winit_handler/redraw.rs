@@ -48,7 +48,7 @@ impl App {
             self.shared.epoch.display_frame_snapshot(),
             self.shared.scene_store.load(),
         );
-        self.dev_tool.sync_from_scene(&frame_pair.scene);
+        self.tools.sync_from_scene(&frame_pair.scene);
         // Lens hit before Grab so panel look blocks world pick this frame.
         self.tick_spatial_lens(&frame_pair);
         if self.owns_input() {
