@@ -243,6 +243,31 @@ pub struct InventorySpawnBatch {
     pub status: Option<String>,
 }
 
+/// Borrowed / wire-agnostic Ring 2 visual override item accepted by
+/// [`VolatileVisualOverrides::apply_wire`] (s-898: compatible with both Protobuf slices and
+/// FlatBuffers `Vector` iterators).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisualOverrideEntry {
+    pub component_id: u64,
+    pub kind: u32,
+    pub v0: f32,
+    pub v1: f32,
+    pub v2: f32,
+}
+
+impl From<&alchemy_protocol::VolatileVisualOverride> for VisualOverrideEntry {
+    #[inline]
+    fn from(ov: &alchemy_protocol::VolatileVisualOverride) -> Self {
+        Self {
+            component_id: ov.component_id,
+            kind: ov.kind,
+            v0: ov.v0,
+            v1: ov.v1,
+            v2: ov.v2,
+        }
+    }
+}
+
 /// Dual-AST Ring 2 volatile visual overrides received via `RenderFrame.visual_overrides` (S24).
 ///
 /// Applied ephemerally in `FrameLightsPacker` and `MaterialTableGpu` without mutating Ring 1
@@ -256,8 +281,12 @@ pub struct VolatileVisualOverrides {
 }
 
 impl VolatileVisualOverrides {
-    pub fn apply_wire(&mut self, overrides: &[alchemy_protocol::VolatileVisualOverride]) {
-        if overrides.is_empty()
+    pub fn apply_wire<I>(&mut self, overrides: I)
+    where
+        I: IntoIterator<Item = VisualOverrideEntry>,
+    {
+        let mut iter = overrides.into_iter().peekable();
+        if iter.peek().is_none()
             && self.light_intensity.is_empty()
             && self.material_emissive.is_empty()
         {
@@ -265,7 +294,7 @@ impl VolatileVisualOverrides {
         }
         self.light_intensity.clear();
         let mut next_emissive: HashMap<u64, [f32; 3]> = HashMap::new();
-        for ov in overrides {
+        for ov in iter {
             match ov.kind {
                 1 if ov.v0.is_finite() => {
                     self.light_intensity.insert(ov.component_id, ov.v0.max(0.0));

@@ -213,7 +213,7 @@ impl GuestWireSession {
     /// # Errors
     /// Rejects the same invalid envelope, signature or pose as [`Self::open_frame_json`].
     pub fn verified_frame_tick(&mut self, envelope: &[u8]) -> Result<u64, GuestWireError> {
-        Ok(self.open_verified_poses(AeadKind::Frame, envelope)?.tick)
+        Ok(self.open_verified_frame_delta(envelope)?.tick)
     }
 
     /// Open a signed Room delta and return checked, Canvas-ready pose JSON.
@@ -225,12 +225,12 @@ impl GuestWireSession {
     /// Rejects invalid samples or stale/duplicate ticks (`frame_stale`).
     /// `snapshot_required` signals a missing baseline or a verified tick gap.
     pub fn open_frame_json(&mut self, envelope: &[u8]) -> Result<String, GuestWireError> {
-        let frame = self.open_verified_poses(AeadKind::Frame, envelope)?;
+        let frame = self.open_verified_frame_delta(envelope)?;
         let last = self
             .last_frame_tick
             .ok_or(GuestWireError("snapshot_required"))?;
         match decide_frame_tick(Some(last), frame.tick, FRAME_TICK_GAP_RESYNC) {
-            FrameTickDecision::Apply => self.commit_poses(&frame),
+            FrameTickDecision::Apply => self.commit_frame_delta(&frame),
             FrameTickDecision::DropStale => Err(GuestWireError("frame_stale")),
             FrameTickDecision::ResyncSnapshot => Err(GuestWireError("snapshot_required")),
         }
@@ -243,11 +243,11 @@ impl GuestWireSession {
     /// # Errors
     /// Rejects invalid samples and empty, not-yet-ready Snapshot poses.
     pub fn open_snapshot_json(&mut self, envelope: &[u8]) -> Result<String, GuestWireError> {
-        let frame = self.open_verified_poses(AeadKind::Snapshot, envelope)?;
+        let frame = self.open_verified_snapshot(envelope)?;
         if frame.upserts.is_empty() {
             return Err(GuestWireError("snapshot_empty"));
         }
-        self.commit_poses(&frame)
+        self.commit_snapshot(&frame)
     }
 
     fn move_intent(
@@ -278,13 +278,13 @@ impl GuestWireSession {
         Ok(event)
     }
 
-    fn open_verified_poses(
+    /// Frame delta (`AeadKind::Frame`) verification path — single cutover point for s-899.
+    fn open_verified_frame_delta(
         &mut self,
-        kind: AeadKind,
         envelope: &[u8],
     ) -> Result<RenderFrame, GuestWireError> {
         let host = self.host.ok_or(GuestWireError("manifest_required"))?;
-        self.open(kind, envelope)?;
+        self.open(AeadKind::Frame, envelope)?;
         let frame =
             decode_frame_checked(&self.plaintext).map_err(|_| GuestWireError("frame_decode"))?;
         verify_frame(&host.pubkey, &frame).map_err(|_| GuestWireError("frame_signature"))?;
@@ -294,8 +294,35 @@ impl GuestWireSession {
         Ok(frame)
     }
 
-    fn commit_poses(&mut self, frame: &RenderFrame) -> Result<String, GuestWireError> {
-        let json = canvas_pose_json::frame_json(frame)?;
+    /// Snapshot (`AeadKind::Snapshot`) verification path — stays on Protobuf `RenderFrame`.
+    fn open_verified_snapshot(&mut self, envelope: &[u8]) -> Result<RenderFrame, GuestWireError> {
+        let host = self.host.ok_or(GuestWireError("manifest_required"))?;
+        self.open(AeadKind::Snapshot, envelope)?;
+        let frame =
+            decode_frame_checked(&self.plaintext).map_err(|_| GuestWireError("frame_decode"))?;
+        verify_frame(&host.pubkey, &frame).map_err(|_| GuestWireError("frame_signature"))?;
+        if !frame_entities_finite(&frame) {
+            return Err(GuestWireError("frame_pose"));
+        }
+        Ok(frame)
+    }
+
+    fn commit_frame_delta(&mut self, frame: &RenderFrame) -> Result<String, GuestWireError> {
+        let json = canvas_pose_json::frame_delta_json(
+            frame.tick,
+            frame.acked_intent_seq.iter().copied(),
+            frame
+                .upserts
+                .iter()
+                .map(canvas_pose_json::CanvasPoseUpsert::from),
+            frame.removes.iter().copied(),
+        )?;
+        self.last_frame_tick = Some(frame.tick);
+        Ok(json)
+    }
+
+    fn commit_snapshot(&mut self, frame: &RenderFrame) -> Result<String, GuestWireError> {
+        let json = canvas_pose_json::snapshot_json(frame)?;
         self.last_frame_tick = Some(frame.tick);
         Ok(json)
     }

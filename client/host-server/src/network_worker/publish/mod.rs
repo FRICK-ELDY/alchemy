@@ -9,7 +9,7 @@
 //! ## `WorkerState` method index (call order inside `put_signed_frame`)
 //!
 //! 1. [`room`] `handle_frame` — delta / gate / defer → `put_signed_frame`
-//! 2. Room fail-closed put (`put_or_die` / `seal_or_die`) inside `put_signed_frame`
+//! 2. Room fail-closed put (`put_or_die` / `seal_frame_or_die`) inside `put_signed_frame`
 //! 3. [`cell`] `put_cell_dirty_after_room` — dirty soft-puts (free fn `soft_put_cell_frame`)
 //! 4. [`cell`] `put_cell_keyframe_after_room` — ≤1 Hz roster
 //! 5. [`lod`] `put_lod_after_room` — ≤5 Hz avatar mid-band (free fn `soft_put_lod_frame`)
@@ -40,11 +40,50 @@ pub(super) use cell::{apply_last_wire_cell, bucket_upserts_by_cell, collect_keyf
 pub(super) use lod::LodPublisherCache;
 
 use super::PublishStats;
-use alchemy_protocol::wire_aead::AeadKind;
+use alchemy_protocol::wire_aead::{AeadKind, WireAeadError};
 use alchemy_protocol::wire_crypto::{sign_frame, SigningKey};
 use alchemy_protocol::{Entity, Message, RenderFrame};
 use std::collections::{HashMap, HashSet};
 use zenoh::Wait;
+
+/// Reusable plaintext/ciphertext buffers for 60Hz `AeadKind::Frame` publishing (s-898).
+///
+/// Shared across Room / cell / lod frame delta puts on `zenoh-publish`. Kept separate from
+/// `snapshot_cache` (Protobuf `RenderFrame` with `SceneSnapshot`).
+#[derive(Default)]
+pub(in crate::network_worker) struct FrameWireScratch {
+    pub(super) plaintext: Vec<u8>,
+    pub(super) ciphertext: Vec<u8>,
+}
+
+/// Sign, encode into `scratch.plaintext`, and AEAD-seal (`AeadKind::Frame`) into
+/// `scratch.ciphertext` (s-898: single encode/seal boundary for Room, cell, and lod deltas).
+///
+/// Returns the sealed ciphertext slice on success; clears `scratch.ciphertext` on any error.
+pub(super) fn encode_and_seal_frame_delta<'a>(
+    key: &SigningKey,
+    room_id: &str,
+    room_aead: &host_server::room_aead::SharedRoomAead,
+    frame: &mut RenderFrame,
+    scratch: &'a mut FrameWireScratch,
+) -> Result<&'a [u8], WireAeadError> {
+    sign_frame(key, frame);
+    scratch.plaintext.clear();
+    scratch.plaintext.reserve(frame.encoded_len());
+    if frame.encode(&mut scratch.plaintext).is_err() {
+        scratch.plaintext.clear();
+        scratch.ciphertext.clear();
+        return Err(WireAeadError::CryptographicFailure);
+    }
+    host_server::room_aead::seal_shared_into(
+        room_aead,
+        room_id,
+        AeadKind::Frame,
+        &scratch.plaintext,
+        &mut scratch.ciphertext,
+    )?;
+    Ok(scratch.ciphertext.as_slice())
+}
 
 /// One planned cell / lod soft-put: `(cell, upserts, removes)`.
 pub type CellSoftPut = ([i32; 3], Vec<Entity>, Vec<u32>);
@@ -62,9 +101,14 @@ pub(super) struct SoftPutCtx<'a> {
 }
 
 impl SoftPutCtx<'_> {
-    /// Sign + soft-seal a cell / lod `RenderFrame` (`acked_intent_seq` stays Room-only).
-    /// `None` on AEAD seal failure (caller counts its own failure stat).
-    fn seal_frame(&self, upserts: Vec<Entity>, removes: Vec<u32>) -> Option<Vec<u8>> {
+    /// Sign + encode + soft-seal a cell / lod `RenderFrame` (`acked_intent_seq` stays Room-only)
+    /// into reusable `scratch`. `None` on AEAD seal failure (caller counts its own failure stat).
+    fn seal_frame_into<'a>(
+        &self,
+        upserts: Vec<Entity>,
+        removes: Vec<u32>,
+        scratch: &'a mut FrameWireScratch,
+    ) -> Option<&'a [u8]> {
         let mut frame = RenderFrame {
             tick: self.tick,
             host_time_ms: self.host_time_ms,
@@ -78,13 +122,22 @@ impl SoftPutCtx<'_> {
             scene_snapshot: None,
             visual_overrides: vec![],
         };
-        sign_frame(self.key, &mut frame);
-        seal_soft(
-            AeadKind::Frame,
+        match encode_and_seal_frame_delta(
+            self.key,
             self.room_id,
             self.room_aead,
-            frame.encode_to_vec(),
-        )
+            &mut frame,
+            scratch,
+        ) {
+            Ok(env) => Some(env),
+            Err(e) => {
+                log::warn!(
+                    "AEAD seal {:?} soft-failed (Room path kept): {e}",
+                    AeadKind::Frame
+                );
+                None
+            }
+        }
     }
 }
 
@@ -113,28 +166,12 @@ pub(in crate::network_worker) fn lru_evicts_before_insert(current_len: usize, ca
 }
 
 /// Soft put for Spatial Interest cell frame (x00be/x00c0). Does not exit the process.
-fn put_soft(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: Vec<u8>) -> bool {
+fn put_soft(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: &[u8]) -> bool {
     if let Err(e) = pub_.put(bytes).wait() {
         log::warn!("{label} soft-put failed (Room path kept): {e}");
         return false;
     }
     true
-}
-
-/// Soft seal for cell frames after Room put succeeded (x00c0). Never exits the process.
-fn seal_soft(
-    kind: AeadKind,
-    room_id: &str,
-    room_aead: &host_server::room_aead::SharedRoomAead,
-    plaintext: Vec<u8>,
-) -> Option<Vec<u8>> {
-    match host_server::room_aead::seal_shared(room_aead, room_id, kind, &plaintext) {
-        Ok(env) => Some(env),
-        Err(e) => {
-            log::warn!("AEAD seal {kind:?} soft-failed (Room path kept): {e}");
-            None
-        }
-    }
 }
 
 /// Shared occupied-id-set diff for keyframe / lod rosters (x00c7 · x0107).
@@ -221,5 +258,55 @@ mod tests {
         assert_eq!(out[1], (b, Vec::new(), vec![7]));
         assert!(out.iter().all(|(cell, _, _)| *cell != c));
         assert!(plan_cell_roster_diff(HashMap::new(), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn encode_and_seal_frame_delta_reuses_scratch_and_roundtrips(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use alchemy_protocol::wire_aead::ROOM_KEY_LEN;
+        use alchemy_protocol::wire_crypto::{public_key_bytes, verify_frame};
+
+        let host_key = SigningKey::from_bytes(&[7u8; 32]);
+        let host_pub = public_key_bytes(&host_key);
+        let room_aead = host_server::room_aead::shared_room_aead([9u8; ROOM_KEY_LEN], 3);
+        let mut scratch = FrameWireScratch::default();
+
+        let mut f1 = RenderFrame {
+            tick: 10,
+            host_time_ms: 1000,
+            upserts: vec![ent(1), ent(2)],
+            removes: vec![],
+            ..Default::default()
+        };
+        let env1 =
+            encode_and_seal_frame_delta(&host_key, "room-s898", &room_aead, &mut f1, &mut scratch)?;
+        let pt1 =
+            host_server::room_aead::open_shared(&room_aead, "room-s898", AeadKind::Frame, env1)?;
+        let dec1 = RenderFrame::decode(pt1.as_slice())?;
+        verify_frame(&host_pub, &dec1)?;
+        assert_eq!(dec1.tick, 10);
+        assert_eq!(dec1.upserts.len(), 2);
+
+        let pt_cap = scratch.plaintext.capacity();
+        let ct_cap = scratch.ciphertext.capacity();
+
+        let mut f2 = RenderFrame {
+            tick: 11,
+            host_time_ms: 1016,
+            upserts: vec![],
+            removes: vec![2],
+            ..Default::default()
+        };
+        let env2 =
+            encode_and_seal_frame_delta(&host_key, "room-s898", &room_aead, &mut f2, &mut scratch)?;
+        let pt2 =
+            host_server::room_aead::open_shared(&room_aead, "room-s898", AeadKind::Frame, env2)?;
+        let dec2 = RenderFrame::decode(pt2.as_slice())?;
+        verify_frame(&host_pub, &dec2)?;
+        assert_eq!(dec2.tick, 11);
+        assert_eq!(dec2.removes, vec![2]);
+        assert!(scratch.plaintext.capacity() >= pt_cap);
+        assert!(scratch.ciphertext.capacity() >= ct_cap);
+        Ok(())
     }
 }

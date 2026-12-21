@@ -57,6 +57,25 @@ pub fn flatten_scene_hierarchy_from(
     scene: &SceneStore,
     root_entity_id: EntityId,
 ) -> Vec<HierarchyTreeRow> {
+    flatten_scene_hierarchy_from_inner(scene, root_entity_id, None)
+}
+
+/// Flatten the subtree rooted at `root_entity_id`, skipping descendants of any entity in
+/// `collapsed` while preserving `has_children: true` on collapsed parents (s-904).
+pub fn flatten_scene_hierarchy_from_with_collapsed(
+    scene: &SceneStore,
+    root_entity_id: EntityId,
+    collapsed: &HashSet<EntityId>,
+) -> Vec<HierarchyTreeRow> {
+    let filter = (!collapsed.is_empty()).then_some(collapsed);
+    flatten_scene_hierarchy_from_inner(scene, root_entity_id, filter)
+}
+
+fn flatten_scene_hierarchy_from_inner(
+    scene: &SceneStore,
+    root_entity_id: EntityId,
+    collapsed: Option<&HashSet<EntityId>>,
+) -> Vec<HierarchyTreeRow> {
     if root_entity_id == 0 || !scene.is_live(root_entity_id) {
         return Vec::new();
     }
@@ -74,6 +93,9 @@ pub fn flatten_scene_hierarchy_from(
             depth,
             has_children,
         });
+        if collapsed.is_some_and(|set| set.contains(&eid)) {
+            continue;
+        }
         for &child in kids.iter().rev() {
             if child != eid && scene.is_live(child) && !visited.contains(&child) {
                 stack.push((child, depth.saturating_add(1)));
@@ -83,12 +105,56 @@ pub fn flatten_scene_hierarchy_from(
     out
 }
 
+/// Mark descendants of collapsed parents as visited without emitting rows so orphan/cycle
+/// fallback checks do not misclassify intentionally hidden subtrees as disconnected nodes.
+fn mark_collapsed_descendants_visited(
+    scene: &SceneStore,
+    skipped_parents: &[EntityId],
+    visited: &mut HashSet<EntityId>,
+) {
+    let mut stack: Vec<EntityId> = Vec::new();
+    for &parent in skipped_parents {
+        for &child in scene.children_of(Some(parent)) {
+            if child != parent && scene.contains(child) && !visited.contains(&child) {
+                stack.push(child);
+            }
+        }
+    }
+    while let Some(eid) = stack.pop() {
+        if !visited.insert(eid) {
+            continue;
+        }
+        for &child in scene.children_of(Some(eid)) {
+            if child != eid && scene.contains(child) && !visited.contains(&child) {
+                stack.push(child);
+            }
+        }
+    }
+}
+
 /// Flatten `scene` parent/child tree into deterministic DFS order (`EntityId` ascending).
 ///
 /// Uses `SceneStore::children_of` (already sorted, O(1) lookup · S16) so normal scenes
 /// traverse in O(N) without rebuilding a `HashMap` or sorting every frame.
 /// Guards against orphan parents / disconnected cycles via a visited set.
 pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
+    flatten_scene_hierarchy_inner(scene, None)
+}
+
+/// Flatten `scene` parent/child tree into deterministic DFS order, skipping descendants of
+/// entities in `collapsed` while preserving `has_children: true` on collapsed parents (s-904).
+pub fn flatten_scene_hierarchy_with_collapsed(
+    scene: &SceneStore,
+    collapsed: &HashSet<EntityId>,
+) -> Vec<HierarchyTreeRow> {
+    let filter = (!collapsed.is_empty()).then_some(collapsed);
+    flatten_scene_hierarchy_inner(scene, filter)
+}
+
+fn flatten_scene_hierarchy_inner(
+    scene: &SceneStore,
+    collapsed: Option<&HashSet<EntityId>>,
+) -> Vec<HierarchyTreeRow> {
     let total = scene.len();
     if total == 0 {
         return Vec::new();
@@ -97,6 +163,7 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
     let mut out = Vec::with_capacity(total);
     let mut visited = HashSet::with_capacity(total);
     let mut stack: Vec<(EntityId, u16)> = Vec::new();
+    let mut skipped_collapsed: Vec<EntityId> = Vec::new();
 
     // Fast path: merge sorted `root_entity_ids` and virtual-trash children (both O(1) slice lookups)
     // in descending EntityId order onto the DFS stack so even scenes with trashed nodes avoid a
@@ -138,11 +205,19 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
             depth,
             has_children,
         });
+        if has_children && collapsed.is_some_and(|set| set.contains(&eid)) {
+            skipped_collapsed.push(eid);
+            continue;
+        }
         for &child in kids.iter().rev() {
             if child != eid && scene.contains(child) && !visited.contains(&child) {
                 stack.push((child, depth.saturating_add(1)));
             }
         }
+    }
+
+    if visited.len() < total && !skipped_collapsed.is_empty() {
+        mark_collapsed_descendants_visited(scene, &skipped_collapsed, &mut visited);
     }
 
     // Slow path: orphan parents (e.g. missing parent or virtual TRASH) or disconnected cycles.
@@ -151,6 +226,7 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
         out.clear();
         visited.clear();
         stack.clear();
+        skipped_collapsed.clear();
 
         let mut extra_roots: Vec<EntityId> = scene
             .entity_ids()
@@ -178,11 +254,19 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
                 depth,
                 has_children,
             });
+            if has_children && collapsed.is_some_and(|set| set.contains(&eid)) {
+                skipped_collapsed.push(eid);
+                continue;
+            }
             for &child in kids.iter().rev() {
                 if child != eid && scene.contains(child) && !visited.contains(&child) {
                     stack.push((child, depth.saturating_add(1)));
                 }
             }
+        }
+
+        if visited.len() < total && !skipped_collapsed.is_empty() {
+            mark_collapsed_descendants_visited(scene, &skipped_collapsed, &mut visited);
         }
 
         if visited.len() < total {

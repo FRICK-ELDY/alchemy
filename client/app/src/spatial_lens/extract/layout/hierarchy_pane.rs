@@ -14,9 +14,10 @@ use super::super::super::glass::{
 };
 use super::super::super::msdf::{measure_ascii_width, MSDF_ADVANCE_SCALE};
 use super::super::bindings::{
-    hierarchy_binding, INSPECT_ACTION_CLEAR_HIERARCHY, INSPECT_ACTION_CREATE_BOX,
-    INSPECT_ACTION_CREATE_EMPTY, INSPECT_ACTION_CREATE_LIGHT, INSPECT_ACTION_CREATE_SPHERE,
-    INSPECT_ACTION_HIERARCHY_FILTER, INSPECT_ACTION_OPEN_ROOT, INSPECT_ACTION_REPARENT_ROOT,
+    hierarchy_binding, hierarchy_collapse_binding, INSPECT_ACTION_CLEAR_HIERARCHY,
+    INSPECT_ACTION_CREATE_BOX, INSPECT_ACTION_CREATE_EMPTY, INSPECT_ACTION_CREATE_LIGHT,
+    INSPECT_ACTION_CREATE_SPHERE, INSPECT_ACTION_HIERARCHY_FILTER, INSPECT_ACTION_OPEN_ROOT,
+    INSPECT_ACTION_REPARENT_ROOT,
 };
 use super::super::state::SpatialLensState;
 use super::placement::{
@@ -261,6 +262,7 @@ pub(super) fn push_hierarchy_pane(
             );
             y += ROW_H;
 
+            let filter_active = !state.hierarchy_filter().trim().is_empty();
             for (offset, row) in state.hierarchy_cache[row_start..row_start + row_count]
                 .iter()
                 .enumerate()
@@ -271,6 +273,36 @@ pub(super) fn push_hierarchy_pane(
                 let vis_idx = (row_start + offset) as u32;
                 let binding = hierarchy_binding(vis_idx);
                 let indent = left_x + 12.0 + (row.depth as f32) * 12.0;
+                let row_x = if row.has_children && !filter_active {
+                    let toggle_w = 18.0;
+                    let collapse_b = hierarchy_collapse_binding(vis_idx);
+                    let collapse_fill = if state.hovered_binding == collapse_b {
+                        CONTROL_HOT
+                    } else {
+                        CONTROL_IDLE
+                    };
+                    let is_collapsed = state.is_hierarchy_collapsed(row.entity_id);
+                    view.push_rect_bound(
+                        collapse_b,
+                        LayoutRect::new(indent, y, toggle_w, ROW_H - 2.0),
+                        layout_color(collapse_fill),
+                        Some(control_payload()),
+                        Some(border),
+                    );
+                    view.push_icon_bound(
+                        0,
+                        LayoutRect::new(indent + 2.0, y + 5.0, 14.0, 14.0),
+                        if is_collapsed {
+                            "chevron_right"
+                        } else {
+                            "chevron_down"
+                        },
+                        layout_color(ACCENT),
+                    );
+                    indent + toggle_w + 2.0
+                } else {
+                    indent
+                };
                 let fill = if state.is_entity_selected(row.entity_id) {
                     ROW_SELECT
                 } else if state.hovered_binding == binding {
@@ -278,10 +310,10 @@ pub(super) fn push_hierarchy_pane(
                 } else {
                     CONTROL_IDLE
                 };
-                let row_w = (left_x + left_w - indent - 6.0).max(20.0);
+                let row_w = (left_x + left_w - row_x - 6.0).max(20.0);
                 view.push_rect_bound(
                     binding,
-                    LayoutRect::new(indent, y, row_w, ROW_H - 2.0),
+                    LayoutRect::new(row_x, y, row_w, ROW_H - 2.0),
                     layout_color(fill),
                     Some(control_payload()),
                     Some(border),
@@ -291,7 +323,7 @@ pub(super) fn push_hierarchy_pane(
                 push_entity_label(
                     view,
                     binding,
-                    [indent + 8.0, y + 5.0, (row_w - 14.0).max(8.0), 16.0],
+                    [row_x + 8.0, y + 5.0, (row_w - 14.0).max(8.0), 16.0],
                     name,
                     row.entity_id,
                     layout_color(TEXT),

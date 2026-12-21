@@ -1,9 +1,11 @@
 //! Structured `binding_id: u32` bit layout for Spatial Lens (S3 · §7.2).
 //!
 //! Guarantees:
-//! - Bit 31 (`is_inspector`): `0` = Hierarchy visible row (`1 + visible_row_index`),
-//!   `1` = Inspector element.
-//! - Bits 30..28 (`section`, 3 bits):
+//! - Bit 31 (`is_inspector`): `0` = Hierarchy space, `1` = Inspector element.
+//! - Bit 30 (`HIERARCHY_COLLAPSE_BIT`, when Bit 31 = `0`):
+//!   - `0` = Hierarchy visible row (`1 + visible_row_index`)
+//!   - `1` = Hierarchy collapse chevron toggle (`HIERARCHY_COLLAPSE_BIT | (1 + visible_row_index)`)
+//! - Bits 30..28 (`section`, 3 bits, when Bit 31 = `1`):
 //!   - `0` = Chrome / Action (`Close`, `Home`, `Clear`, `Attach Menu`, ...)
 //!   - `1` = Slot basic attribute (`Name`, `Active`, `Pos`, `Rot`, `Scale`, `Ready`)
 //!   - `2` = Component header (`sub_slot`: `0 = Collapse`, `1 = Enabled`, `2 = Remove`)
@@ -25,6 +27,12 @@
 
 /// Inspector bit flag (bit 31).
 pub const INSPECTOR_BIT: u32 = 0x8000_0000;
+
+/// Hierarchy collapse chevron toggle flag within non-Inspector space (bit 30 · s-904).
+pub const HIERARCHY_COLLAPSE_BIT: u32 = 0x4000_0000;
+
+/// Payload mask for Hierarchy row indices (bits 29..0).
+const HIERARCHY_ROW_MASK: u32 = !(INSPECTOR_BIT | HIERARCHY_COLLAPSE_BIT);
 
 /// Inspector section (bits 30..28).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,16 +69,41 @@ pub struct DecodedInspectorBinding {
 /// Encode a hierarchy visible row index (`0`-based) into a non-zero `binding_id`.
 #[inline]
 pub const fn encode_hierarchy_binding(visible_row_index: u32) -> u32 {
-    visible_row_index.saturating_add(1) & !INSPECTOR_BIT
+    let clamped = if visible_row_index >= HIERARCHY_ROW_MASK {
+        HIERARCHY_ROW_MASK - 1
+    } else {
+        visible_row_index
+    };
+    clamped + 1
 }
 
 /// Decode a hierarchy `binding_id` back to its `0`-based visible row index.
 #[inline]
 pub const fn decode_hierarchy_binding(binding: u32) -> Option<u32> {
-    if binding == 0 || (binding & INSPECTOR_BIT) != 0 {
+    if binding == 0 || (binding & (INSPECTOR_BIT | HIERARCHY_COLLAPSE_BIT)) != 0 {
         None
     } else {
         Some(binding - 1)
+    }
+}
+
+/// Encode a hierarchy collapse chevron toggle for a `0`-based visible row index (s-904).
+#[inline]
+pub const fn encode_hierarchy_collapse_binding(visible_row_index: u32) -> u32 {
+    HIERARCHY_COLLAPSE_BIT | encode_hierarchy_binding(visible_row_index)
+}
+
+/// Decode a hierarchy collapse chevron toggle `binding_id` back to its `0`-based visible row index (s-904).
+#[inline]
+pub const fn decode_hierarchy_collapse_binding(binding: u32) -> Option<u32> {
+    if (binding & INSPECTOR_BIT) != 0 || (binding & HIERARCHY_COLLAPSE_BIT) == 0 {
+        return None;
+    }
+    let payload = binding & HIERARCHY_ROW_MASK;
+    if payload == 0 {
+        None
+    } else {
+        Some(payload - 1)
     }
 }
 
@@ -273,10 +306,42 @@ mod tests {
             let b = encode_hierarchy_binding(idx);
             assert_ne!(b, 0);
             assert_eq!(b & INSPECTOR_BIT, 0);
+            assert_eq!(b & HIERARCHY_COLLAPSE_BIT, 0);
             assert_eq!(decode_hierarchy_binding(b), Some(idx));
+            assert_eq!(decode_hierarchy_collapse_binding(b), None);
             assert_eq!(decode_inspector_binding(b), None);
         }
         assert_eq!(decode_hierarchy_binding(0), None);
+        assert_eq!(decode_hierarchy_binding(HIERARCHY_COLLAPSE_BIT | 1), None);
+    }
+
+    #[test]
+    fn hierarchy_collapse_binding_roundtrips_without_collision() {
+        for idx in [0u32, 1, 42, 1024] {
+            let c = encode_hierarchy_collapse_binding(idx);
+            let r = encode_hierarchy_binding(idx);
+            assert_ne!(c, 0);
+            assert_ne!(c, r);
+            assert_eq!(c & INSPECTOR_BIT, 0);
+            assert_ne!(c & HIERARCHY_COLLAPSE_BIT, 0);
+            assert_eq!(decode_hierarchy_collapse_binding(c), Some(idx));
+            assert_eq!(decode_hierarchy_binding(c), None);
+            assert_eq!(decode_inspector_binding(c), None);
+        }
+        assert_eq!(decode_hierarchy_collapse_binding(0), None);
+        assert_eq!(
+            decode_hierarchy_collapse_binding(HIERARCHY_COLLAPSE_BIT),
+            None,
+            "zero payload with HIERARCHY_COLLAPSE_BIT must fail closed"
+        );
+        assert_eq!(
+            decode_hierarchy_collapse_binding(action_binding(ACTION_OPEN_ROOT)),
+            None
+        );
+        assert_eq!(
+            decode_hierarchy_collapse_binding(comp_header_binding(0, COMP_HEADER_COLLAPSE)),
+            None
+        );
     }
 
     #[test]

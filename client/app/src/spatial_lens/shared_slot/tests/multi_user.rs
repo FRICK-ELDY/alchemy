@@ -256,9 +256,10 @@ fn multi_inspector_slots_keep_independent_root_selection_and_volatile_state() {
             .map(|r| r.entity_id)
             .collect();
         assert_eq!(rows_a, vec![100, 101]);
-        // Set local volatile state on Slot 42 (search filter + collapsed set).
+        // Set local volatile state on Slot 42 (search filter + collapsed sets).
         slot_a.set_hierarchy_filter("Alpha");
         slot_a.collapsed_components.insert(999);
+        slot_a.toggle_hierarchy_collapse(100);
     }
     {
         let Some(slot_b) = ctrl.slot_state_mut(77) else {
@@ -274,6 +275,7 @@ fn multi_inspector_slots_keep_independent_root_selection_and_volatile_state() {
         assert_eq!(rows_b, vec![200, 201]);
         assert!(slot_b.hierarchy_filter().is_empty());
         assert!(slot_b.collapsed_components.is_empty());
+        assert!(slot_b.collapsed_entities().is_empty());
     }
 
     // Aim ray directly at Slot 77: focus swaps to Slot 77 without disturbing Slot 42's state.
@@ -304,6 +306,7 @@ fn multi_inspector_slots_keep_independent_root_selection_and_volatile_state() {
         assert_eq!(slot_a.selected_entity_id, Some(101));
         assert_eq!(slot_a.hierarchy_filter(), "Alpha");
         assert!(slot_a.collapsed_components.contains(&999));
+        assert!(slot_a.is_hierarchy_collapsed(100));
         assert_eq!(slot_a.hovered_binding, 0);
     }
 

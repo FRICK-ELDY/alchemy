@@ -25,9 +25,10 @@ mod layout;
 mod state;
 
 pub use bindings::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, inspector_pos_axis,
-    inspector_secondary_axis, pos_field_id_for_axis, world_pos_xyz, world_pos_xyz_for_entity,
-    world_trs_for_entities, INSPECTOR_SCRUB_M_PER_PX, INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
+    decode_hierarchy_binding, decode_hierarchy_collapse_binding, decode_inspector_pos_binding,
+    inspector_pos_axis, inspector_secondary_axis, pos_field_id_for_axis, world_pos_xyz,
+    world_pos_xyz_for_entity, world_trs_for_entities, INSPECTOR_SCRUB_M_PER_PX,
+    INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
 };
 pub use inspector_fields::{pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2};
 pub use layout::{place_in_front_of_ray, row_id_for_entity, scrub_selected_entity};

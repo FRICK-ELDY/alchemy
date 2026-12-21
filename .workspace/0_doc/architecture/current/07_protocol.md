@@ -4,8 +4,10 @@
 
 ```
 protocol/
-├── proto/           # .proto SSoT
-├── src/             # alchemy-protocol + 補助モジュール（音声ワイヤ・通報 intake を含む）
+├── proto/           # .proto SSoT（Protobuf）
+├── fbs/             # .fbs SSoT（FlatBuffers: frame_delta.fbs · s-897）
+├── fb/              # alchemy-protocol-fb（flatc 生成コード専用 Apache-2.0 隔離クレート · s-897）
+├── src/             # alchemy-protocol + 補助モジュール（音声ワイヤ・FrameDelta・通報 intake を含む）
 ├── src/bin/         # Elixir Port 用 CLI
 ├── examples/
 ├── fuzz/ · fuzz-tools/
@@ -80,6 +82,7 @@ flowchart TB
         edit["edit_field"]
         auri["asset_uri<br/>alch:// フェデレーション対応 URI（s-814）"]
         aw["audio_wire<br/>音声フレーム/チェックポイントの署名"]
+        fd["frame_delta<br/>60Hz FlatBuffers デルタ + 外側署名（s-897）"]
     end
 
     subgraph httpish["HTTP / IPC 契約"]
@@ -114,6 +117,7 @@ flowchart TB
 | フォルダ/ファイル | 役割 |
 |:---|:---|
 | `proto/` | ピア間スキーマ（pin 対象） |
+| `fbs/` + `fb/` + `frame_delta` + `testdata/frame_delta/` | **s-897:** 60Hz `FrameDelta` 専用 FlatBuffers スキーマ（`EntityPose` 104B / `VisualOverride` 24B 固定長 `struct` 配列、`file_identifier "ALFD"`）・生成コード隔離クレート `alchemy-protocol-fb`（`Apache-2.0`、`protocol/src/lib.rs` の `#![forbid(unsafe_code)]` を維持）・ドメイン分離付き外側 Ed25519 署名エンベロープ（`[host_sig(64B) || "ALCHFD01" || fb_payload]`）・Verifier＋`decode_limits`＋有限値／非ゼロ quat 検査・ゼロアロケーション検証テスト（`frame_hot_path_alloc`）・`decode_frame_delta` fuzz ターゲット（pin 非バンプ・既存 Protobuf `RenderFrame` と並存、ワイヤ切替は s-899） |
 | `edit_field` / `edit_field_id` | SetField 値域・既知 `field_id`。**s-714:** procedural box 系（`GRABBABLE_SCALABLE` / `BOX_MESH_*` / `MESH_RENDERER_*` / `BOX_COLLIDER_SIZE`）と `encode_f32x3` を追加（pin 非バンプ・未知 id は fail-closed）。**s-769:** 番号帯規約を導入（`1..=99` は既存互換凍結、新規コンポーネントフィールドは `k >= 1`・`local_idx in 0..=99` の `k * 100 + local_idx`；`is_legacy_frozen` / `component_field_id` / `is_in_component_band` で `k == 0` を fail-closed 拒否）。**s-772:** `SphereMesh`（`k = 9` → `SPHERE_MESH_RADIUS = 900` / `SPHERE_MESH_SEGMENTS = 901`）および `SphereCollider`（`k = 10` → `SPHERE_COLLIDER_RADIUS = 1000`）を新帯域へ初登録し、`is_procedural_sphere_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-773:** 凍結帯域の旧形状・旧 Grab 互換定数（`HALF_EXTENT` / `PRIMITIVE_KIND` / `SCENE_FLAG_GRABBABLE`）はワイヤ互換凍結としてプロトコル上に維持し、実行時参照は `alchemy_shared_sim::legacy_compat` へ完全隔離（`FLAGS` 上の `SCENE_FLAG_LOCKED` は現行 ACL 正本として維持）。**World UI Phase 1 / s-866 / s-868:** `Canvas`〜`Button`（`k = 11..=16` → `1100..=1699`；旧 `UI_LAYOUT_DIRECTION = 1300` は `HorizontalLayout` 分離に伴い廃止し `VerticalLayout` を `VERTICAL_LAYOUT_SPACING/PADDING/ALIGN = 1301..=1303` へ改名）、`HorizontalLayout`（`k = 20` → `2000..=2002`）、`LayoutElement`（`k = 21` → `2100..=2106`）、`Mask`（`k = 22` → `2200`）、**s-868（UIX Wave 3）:** `Checkbox`（`k = 23` → `2300..=2302`）、`Slider`（`k = 24` → `2400..=2406`）、`ScrollRect`（`k = 25` → `2500..=2504`）、`InteractionBlock`（`k = 26` → `2600..=2601`）、**s-869（UIX Wave 4）:** `OutlinedArc`（`k = 27` → `2700..=2706`）、`ArcLayout`（`k = 28` → `2800..=2806`）および `encode_ui_text` / `decode_ui_text`（`MAX_UI_TEXT_BYTES = 256`、UTF-8・制御文字拒否）を `is_ui_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-787 / s-789:** `RigidBody`（`k = 17` → `RIGID_BODY_MOTION_TYPE = 1700` / `RIGID_BODY_MASS = 1701` / `RIGID_BODY_GRAVITY_SCALE = 1702`［`f32` LE、`[-10.0, 10.0]`、既定 `1.0`］/ `RIGID_BODY_LINEAR_DAMPING = 1703`［`f32` LE、`[0.0, 1.0]`、既定 `0.0`］）を `is_rigid_body_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-812:** `QuadMesh`（`k = 18` → `QUAD_MESH_WIDTH = 1800` / `QUAD_MESH_DEPTH = 1801`）を追加。**s-814:** `StaticMesh`（`k = 19` → `STATIC_MESH_ASSET_URI = 1900`）を `is_static_mesh_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-883:** `BoxCollider`（`k = 8` → `BOX_COLLIDER_OFFSET = 800`、`3×f32` LE メートル・各成分有限・既定 `[0, 0, 0]`）を `is_procedural_box_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-884:** `Canvas`（`k = 11` → `UI_CANVAS_COLLIDER = 1106`、`u64` LE `ComponentRef`・`0`＝未設定・投影時に `BoxCollider` のみ駆動）を `is_ui_field_id` 経由で `known_field_id` に追加（pin 非バンプ）。**s-886:** `SceneInspector`（`k = 29` → 帯域 `2900..=2999`: `SCENE_INSPECTOR_ROOT_ENTITY = 2900` / `SCENE_INSPECTOR_SELECTED_ENTITY = 2901`、いずれも `u32` LE `EntityRef`・`0`＝未設定）を `is_ui_field_id` 経由で `known_field_id` に追加し、コンパイル時バンド検証（`band_checks.rs`）と未割当オフセット fail-closed 拒否を固定（pin 非バンプ） |
 | `asset_uri` + `testdata/asset_uri_vectors.json` | **s-814:** フェデレーション対応統一 Asset URI（`alch:///blob/<64-hex>` / `alch://<authority>/blob/<64-hex>` / 空文字；`MAX_ASSET_URI_BYTES = 256`）の構文検証・正規化・エンコード/デコード（pin 非バンプ）。私的/予約 TLD（`local` / `localhost` / `internal` 等）・IP リテラル・ポート・query/fragment・制御文字・`/vcs/` 予約経路を fail-closed 拒否。Rust と Elixir（`World.AssetUri`）が同一 JSON ベクタを照合 |
 | `wire_aead` / `wire_crypto` | Room-key AEAD・Intent/Frame 署名 |

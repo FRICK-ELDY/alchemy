@@ -1,7 +1,7 @@
 ---
 id: s-897
 slug: frame-delta-flatbuffers-protocol
-status: planned
+status: done
 area: [protocol, ci]
 surface: [desktop, vr, web]
 ---
@@ -38,15 +38,15 @@ surface: [desktop, vr, web]
 
 ## 完了条件
 
-- [ ] 着手前ゲート（`flatbuffers` 依存追加・`forbid(unsafe_code)` 両立方式・コード生成方式）の人間承認が記録されている
-- [ ] `protocol/src/lib.rs` の `#![forbid(unsafe_code)]` と `.github/workflows/rust-ci.yml` の `forbid-unsafe-roots` ゲートを維持したまま、`protocol/fbs/frame_delta.fbs` および `protocol/src/frame_delta/`（`mod.rs` 配線専用＋encode / verify / decode 責務分割、全 `.rs` ファイル 500 行以下）が追加され、`wasm32-unknown-unknown` ターゲットでもビルドが通る
-- [ ] `root_unchecked` を一切使用せず、`domain_hdr` 一致・外側 Ed25519 署名検証・`VerifierOptions`・`file_identifier`・`decode_limits`（byte / count / `holder` / finite / 非ゼロ quat）の正常系・異常系（切り詰め・不正ドメインヘッダ・不正オフセット・循環テーブル・上限超過・NaN/Inf・ゼロ quat・署名 1bit 反転）単体テストがすべて緑
-- [ ] `protocol/tests/frame_hot_path_alloc.rs`（`audio_hot_path_alloc.rs` と同型の `CountingAlloc` テスト）で、ウォームアップ後 200 フレーム連続の送信→受信ホットパスがヒープアロケーション 0 回であることを検証し緑
-- [ ] `protocol/testdata/frame_delta/` のゴールデンベクタと `protocol/fuzz/fuzz_targets/decode_frame_delta.rs`（シードコーパス・`protocol/fuzz/Cargo.toml`・`.scripts/ci-fuzz.sh` 登録含む）が追加され、`.github/workflows/protocol-ci.yml` で `.fbs` 検証と fuzz スモークが通る
-- [ ] `PROTOCOL_PIN` と既存 `RenderFrame`（Protobuf）のテスト（`render_frame_pin_compat` 含む）に回帰がない
-- [ ] `client/`・`wt-gateway/`・`relay-agent/` の `cargo deny check`（`rust-ci.yml` 相当）がすべて緑
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`fbs/`・`frame_delta` モジュール・並存位置づけ）
-- [ ] `cargo fmt` / `clippy -D warnings` / `cargo test` / `check-pr-hygiene.sh` がすべて緑
+- [x] 着手前ゲート（`flatbuffers` 依存追加・`forbid(unsafe_code)` 両立方式・コード生成方式）の人間承認が記録されている（[#897](https://github.com/FRICK-ELDY/alchemy/issues/897): `flatbuffers` 追加・方式 1 `protocol/fb/`・案 A コミット＋CI 差分ゼロ検証）
+- [x] `protocol/src/lib.rs` の `#![forbid(unsafe_code)]` と `.github/workflows/rust-ci.yml` の `forbid-unsafe-roots` ゲートを維持したまま、`protocol/fbs/frame_delta.fbs` および `protocol/src/frame_delta/`（`mod.rs` 配線専用＋encode / verify / decode 責務分割、全 `.rs` ファイル 500 行以下）が追加され、`wasm32-unknown-unknown` ターゲットでもビルドが通る
+- [x] `root_unchecked` を一切使用せず、`domain_hdr` 一致・外側 Ed25519 署名検証・`VerifierOptions`・`file_identifier`・`decode_limits`（byte / count / `holder` / finite / 非ゼロ quat）の正常系・異常系（切り詰め・不正ドメインヘッダ・不正オフセット・循環テーブル・上限超過・NaN/Inf・ゼロ quat・署名 1bit 反転）単体テストがすべて緑
+- [x] `protocol/tests/frame_hot_path_alloc.rs`（`audio_hot_path_alloc.rs` と同型の `CountingAlloc` テスト）で、ウォームアップ後 200 フレーム連続の送信→受信ホットパスがヒープアロケーション 0 回であることを検証し緑
+- [x] `protocol/testdata/frame_delta/` のゴールデンベクタと `protocol/fuzz/fuzz_targets/decode_frame_delta.rs`（シードコーパス・`protocol/fuzz/Cargo.toml`・`.scripts/ci-fuzz.sh` 登録含む）が追加され、`.github/workflows/protocol-ci.yml` で `.fbs` 検証と fuzz スモークが通る
+- [x] `PROTOCOL_PIN` と既存 `RenderFrame`（Protobuf）のテスト（`render_frame_pin_compat` 含む）に回帰がない
+- [x] `client/`・`wt-gateway/`・`relay-agent/` の `cargo deny check`（`rust-ci.yml` 相当）がすべて緑
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)（`fbs/`・`frame_delta` モジュール・並存位置づけ）
+- [x] `cargo fmt` / `clippy -D warnings` / `cargo test` / `check-pr-hygiene.sh` がすべて緑
 
 ## 主変更境界
 

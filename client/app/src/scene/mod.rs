@@ -36,9 +36,9 @@ pub(crate) use pose_uniforms::MeshRemountJob;
 pub use pose_uniforms::{
     desktop_camera_position, desktop_display_eye, is_user_root_entity, AssetStatusUpdate, BoxDefs,
     CameraLook, DesktopPov, EntityPose, InventorySpawnBatch, MoveIntent, PendingWorldMeshState,
-    ProceduralDrawShape, RemountedBlake3Update, Uniforms, WorldView, ACKED_INTENT_SEQ_UNSET,
-    DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET, MAX_DRAW_UNIFORM_CAPACITY,
-    MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
+    ProceduralDrawShape, RemountedBlake3Update, Uniforms, VisualOverrideEntry, WorldView,
+    ACKED_INTENT_SEQ_UNSET, DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET,
+    MAX_DRAW_UNIFORM_CAPACITY, MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
 use pose_uniforms::{scale_mul_draw_safe, MeshVertex};
 pub use shared_state::SharedState;

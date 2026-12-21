@@ -37,6 +37,34 @@ jobs:
             protocol/proto/sim_state.proto
           test -s /tmp/alchemy-descriptor.pb
 
+  fbs-verify:
+    name: "FlatBuffers — schema compile & generated diff check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatc v26.12.11 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          FLATC_VER="v26.12.11"
+          FLATC_ASSET="Linux.flatc.binary.g++-13.zip"
+          FLATC_SHA256="97dc397fd2ea57241a2419030299b66dc880ba0016abe6070dce3754b6ac44f9"
+          URL="https://github.com/google/flatbuffers/releases/download/${FLATC_VER}/Linux.flatc.binary.g%2B%2B-13.zip"
+          curl -fsSL "$URL" -o "/tmp/${FLATC_ASSET}"
+          echo "${FLATC_SHA256}  /tmp/${FLATC_ASSET}" | sha256sum -c -
+          unzip -o "/tmp/${FLATC_ASSET}" -d /tmp/flatc-bin
+          chmod +x /tmp/flatc-bin/flatc
+          /tmp/flatc-bin/flatc --version
+
+      - name: Verify generated FlatBuffers Rust bindings match protocol/fbs/frame_delta.fbs
+        run: |
+          set -euo pipefail
+          OUT_DIR="/tmp/flatc-gen-check"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          /tmp/flatc-bin/flatc --rust --rust-module-root-file -o "$OUT_DIR" protocol/fbs/frame_delta.fbs
+          diff -ruN protocol/fb/src/generated "$OUT_DIR"
+
   rust-test:
     name: "Rust — protocol crate tests"
     runs-on: ubuntu-latest

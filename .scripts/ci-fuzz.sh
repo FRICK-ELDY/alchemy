@@ -38,7 +38,7 @@ run_target() {
 
 run_protocol() {
   ensure_fuzz
-  for t in decode_manifest decode_frame decode_presence decode_input; do
+  for t in decode_manifest decode_frame decode_presence decode_input decode_frame_delta; do
     run_target protocol "$t"
   done
 }

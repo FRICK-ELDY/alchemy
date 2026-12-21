@@ -1,0 +1,63 @@
+// Alchemy 60Hz FrameDelta wire contract (FlatBuffers).
+//
+// Coexists with Protobuf `RenderFrame` (`protocol/proto/render_frame.proto`) until s-899 cutover.
+// Wire envelope (after AEAD open): `[host_sig(64B) || domain_hdr(8B = "ALCHFD01") || fb_payload]`.
+
+namespace alchemy.frame;
+
+// 24 bytes, 8-byte aligned, no padding.
+struct Vec3d {
+  x: double;
+  y: double;
+  z: double;
+}
+
+// 32 bytes, 8-byte aligned, no padding.
+struct Quatd {
+  x: double;
+  y: double;
+  z: double;
+  w: double;
+}
+
+// 16 bytes, 4-byte aligned, no padding.
+struct Rgba32 {
+  r: float;
+  g: float;
+  b: float;
+  a: float;
+}
+
+// 104 bytes, 8-byte aligned, no padding.
+struct EntityPose {
+  id: uint32;
+  holder: uint32;
+  pos: Vec3d;
+  rot: Quatd;
+  scale: Vec3d;
+  color: Rgba32;
+}
+
+// 24 bytes, 8-byte aligned, no padding.
+struct VisualOverride {
+  component_id: uint64;
+  kind: uint32;
+  v0: float;
+  v1: float;
+  v2: float;
+}
+
+table FrameDelta {
+  tick: uint64;
+  host_time_ms: uint64;
+  sim_tick: uint64;
+  scene_rev: uint64;
+  redundancy: uint32;
+  upserts: [EntityPose];
+  removes: [uint32];
+  acked_intent_seq: [uint64];
+  visual_overrides: [VisualOverride];
+}
+
+file_identifier "ALFD";
+root_type FrameDelta;
