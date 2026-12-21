@@ -641,9 +641,11 @@ fn persist_remember_me_deletes_orphan_when_clear_races_store() {
     std::env::set_var("APPDATA", &dir);
     std::env::remove_var("HOME");
     // Seed an existing key so mid-store clear bumps the isolated epoch.
-    let mut seeded = OnboardingPrefs::default();
-    seeded.refresh_vault_key = Some("user:kara".into());
-    seeded.last_login_at = Some(1);
+    let seeded = OnboardingPrefs {
+        refresh_vault_key: Some("user:kara".into()),
+        last_login_at: Some(1),
+        ..Default::default()
+    };
     save(&seeded);
 
     assert!(!persist_remember_me("kara", "rt-new", &vault, |_| {}));

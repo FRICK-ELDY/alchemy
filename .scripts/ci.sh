@@ -28,7 +28,7 @@ step() {
 run_rust() {
   pushd client >/dev/null
   step "cargo fmt --check" cargo fmt --all -- --check
-  step "cargo clippy" cargo clippy --workspace -- -D warnings
+  step "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
   # Local may SKIP; GitHub Actions rust-deny job always gates (x002d).
   if command -v cargo-deny >/dev/null 2>&1; then
     step "cargo deny check" cargo deny check

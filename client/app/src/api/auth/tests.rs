@@ -146,8 +146,10 @@ fn reconsent_session_takes_a_refresh_token_if_one_is_ever_issued() {
 
 #[test]
 fn access_expires_in_remaining_none_when_expired() {
-    let mut g = AuthGate::default();
-    g.access_hard_expire = Some(Instant::now() - Duration::from_secs(1));
+    let g = AuthGate {
+        access_hard_expire: Some(Instant::now() - Duration::from_secs(1)),
+        ..Default::default()
+    };
     assert!(g.access_expires_in_remaining().is_none());
 }
 

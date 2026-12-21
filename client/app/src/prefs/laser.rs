@@ -263,9 +263,11 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("laser.json");
         with_test_path(path.clone(), || {
-            let mut cfg = InteractionLaserConfig::default();
-            cfg.show_lasers_in_desktop_mode = true;
-            cfg.laser_show_primary_min = 0.35;
+            let cfg = InteractionLaserConfig {
+                show_lasers_in_desktop_mode: true,
+                laser_show_primary_min: 0.35,
+                ..Default::default()
+            };
             save(&cfg);
             flush_blocking();
             let loaded = load();
@@ -300,11 +302,15 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("laser.json");
         with_test_path(path, || {
-            let mut a = InteractionLaserConfig::default();
-            a.laser_show_primary_min = 0.2;
-            let mut b = InteractionLaserConfig::default();
-            b.laser_show_primary_min = 0.8;
-            b.show_lasers_in_desktop_mode = true;
+            let a = InteractionLaserConfig {
+                laser_show_primary_min: 0.2,
+                ..Default::default()
+            };
+            let b = InteractionLaserConfig {
+                laser_show_primary_min: 0.8,
+                show_lasers_in_desktop_mode: true,
+                ..Default::default()
+            };
             save(&a);
             save(&b);
             flush_blocking();
@@ -326,8 +332,10 @@ mod tests {
         let path = dir.join("laser.json");
         with_test_path(path, || {
             FAIL_NEXT_SPAWN.store(true, Ordering::Release);
-            let mut cfg = InteractionLaserConfig::default();
-            cfg.laser_stickiness = 0.9;
+            let mut cfg = InteractionLaserConfig {
+                laser_stickiness: 0.9,
+                ..Default::default()
+            };
             save(&cfg);
             // spawn-fail path drains sync; WRITER_LIVE must not stick.
             assert!(!WRITER_LIVE.load(Ordering::Acquire));
@@ -354,8 +362,10 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("laser.json");
         with_test_path(path, || {
-            let mut cfg = InteractionLaserConfig::default();
-            cfg.laser_smooth_speed = 20.0;
+            let mut cfg = InteractionLaserConfig {
+                laser_smooth_speed: 20.0,
+                ..Default::default()
+            };
             save(&cfg);
             FLUSHING.store(true, Ordering::Release);
             cfg.laser_smooth_speed = 33.0;

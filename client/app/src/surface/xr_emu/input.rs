@@ -331,8 +331,10 @@ mod tests {
 
     #[test]
     fn mouse_right_on_right_hand_aims_toward_positive_x() {
-        let mut s = EmuInputState::default();
-        s.target = EmuTarget::Right;
+        let mut s = EmuInputState {
+            target: EmuTarget::Right,
+            ..Default::default()
+        };
         s.on_mouse_delta(100.0, 0.0);
         assert!(
             s.hand_yaw[1] > 0.0,

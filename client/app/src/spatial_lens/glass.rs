@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(LOD2_SHELL.rgba[0], SHELL_FILL.rgba[0]);
         assert_eq!(LOD2_SHELL.rgba[1], SHELL_FILL.rgba[1]);
         assert_eq!(LOD2_SHELL.rgba[2], SHELL_FILL.rgba[2]);
-        assert!(LOD2_SHELL.rgba[3] < SHELL_FILL.rgba[3]);
+        const { assert!(LOD2_SHELL.rgba[3] < SHELL_FILL.rgba[3]) };
         assert_eq!(lod2_wgsl_vec4_literal(), "vec4(0.06, 0.07, 0.09, 0.85)");
     }
 

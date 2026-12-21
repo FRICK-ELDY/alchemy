@@ -55,7 +55,7 @@ fn same_script_same_dt_is_deterministic() {
     assert_eq!(caps_a, vec!["dash_open".to_string()]);
     assert_eq!(caps_b, caps_a);
     assert_eq!(pres_a, pres_b);
-    assert!(pres_a.iter().any(|p| *p == Some(false)));
+    assert!(pres_a.contains(&Some(false)));
 }
 
 #[test]

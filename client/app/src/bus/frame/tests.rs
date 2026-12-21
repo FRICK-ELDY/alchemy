@@ -729,7 +729,7 @@ fn lod_drain_same_tick_upsert_then_remove_merges() {
         1.0,
     );
     let mut frames = [
-        lod_sample_frame(5, vec![moved.clone()], vec![]),
+        lod_sample_frame(5, vec![moved], vec![]),
         lod_sample_frame(5, vec![], vec![mid_id]),
     ];
     let (changed, epoch_tick) =

@@ -6,13 +6,11 @@ use super::layout::*;
 use super::state::*;
 use super::*;
 use crate::lighting::FrameLightsPacker;
-use crate::scene::{CameraLook, EntityPose};
 use crate::spatial_lens::binding::{
     attach_category_binding, attach_kind_binding, comp_field_binding, encode_hierarchy_binding,
     COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
 };
 use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft, NODE_PROP_NAME};
-use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim, UiPrimKind};
 use crate::sync::epoch_view::{sync_topology_flat_roots, EpochViewState};
 use alchemy_client_core::pending_edits::PendingEditOverlay;
 use alchemy_protocol::edit_field_id;
@@ -908,10 +906,12 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
 
 #[test]
 fn spatial_lens_name_input_accepts_cjk_utf8_and_emits_set_node_field_s22() {
-    let mut state = SpatialLensState::default();
-    state.visible = true;
-    state.selected_entity_id = Some(42);
-    state.name_editing = true;
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        name_editing: true,
+        ..Default::default()
+    };
     state.on_name_text_input("照明_メイン");
     let action = state.finish_name_edit();
     assert_eq!(
@@ -939,9 +939,11 @@ fn s24_spatial_lens_cjk_name_emits_tier2_glyphs() {
     let frame = FrameViewPair::new(None, Arc::new(store));
     let pending = PendingEditOverlay::default();
     let epoch = EpochViewState::new();
-    let mut state = SpatialLensState::default();
-    state.visible = true;
-    state.selected_entity_id = Some(42);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        ..Default::default()
+    };
     let mut headers = Vec::new();
     let mut prims = Vec::new();
     let mut atlas = alchemy_ui_text::Tier2Atlas::new();
@@ -1023,8 +1025,10 @@ fn p2_2_hierarchy_filter_field_accepts_keyboard_and_filters_rows() {
     let frame = FrameViewPair::new(None, Arc::new(store));
     let pending = PendingEditOverlay::default();
     let epoch = EpochViewState::default();
-    let mut state = SpatialLensState::default();
-    state.visible = true;
+    let mut state = SpatialLensState {
+        visible: true,
+        ..Default::default()
+    };
 
     let (consumed, act) =
         state.handle_click_with_frame(INSPECT_ACTION_HIERARCHY_FILTER, &frame, &pending, &epoch);
@@ -2280,8 +2284,10 @@ fn ui_text_utf8_field_inline_edit_supports_utf8_cap_commit_and_cancel() {
     };
     let pending = PendingEditOverlay::default();
     let epoch = EpochViewState::new();
-    let mut state = SpatialLensState::default();
-    state.visible = true;
+    let mut state = SpatialLensState {
+        visible: true,
+        ..Default::default()
+    };
     state.select_entity(10, &epoch);
 
     let text_spec = ComponentSpec::lookup(ComponentKind::Text);
@@ -2381,8 +2387,10 @@ fn utf8_text_and_node_name_one_click_focus_transitions_and_reclick_retention() {
     };
     let pending = PendingEditOverlay::default();
     let epoch = EpochViewState::new();
-    let mut state = SpatialLensState::default();
-    state.visible = true;
+    let mut state = SpatialLensState {
+        visible: true,
+        ..Default::default()
+    };
     state.select_entity(10, &epoch);
 
     let text_spec = ComponentSpec::lookup(ComponentKind::Text);
@@ -3361,9 +3369,11 @@ fn s909_u32_range_fields_render_and_scrub_with_bounds() {
     let frame = FrameViewPair::new(None, Arc::new(store));
     let pending = PendingEditOverlay::default();
     let epoch = EpochViewState::new();
-    let mut state = SpatialLensState::default();
-    state.visible = true;
-    state.selected_entity_id = Some(10);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(10),
+        ..Default::default()
+    };
 
     // 1) Inspector view builds cleanly with FormulaRoot (U32Range 1..=1) & FormulaNode (U32Range 0..=100_000).
     let mut layout = crate::system_ui::paint::AdaptedLayout::default();

@@ -1,7 +1,7 @@
 ---
 id: s-944
 slug: client-clippy-all-targets-gate
-status: planned
+status: done
 area: [client, host, ci]
 ---
 
@@ -28,7 +28,7 @@ area: [client, host, ci]
 
 ## 完了条件
 
-- [ ] `cargo clippy --manifest-path client/Cargo.toml --workspace --all-targets -- -D warnings` がエラー 0 件で通過する
-- [ ] `.github/workflows/rust-ci.yml` と `.scripts/ci.sh` に `--all-targets` が追加されている
-- [ ] `cargo test --manifest-path client/Cargo.toml --workspace` の既存テストがすべて緑である
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #944` を記載する
+- [x] `cargo clippy --manifest-path client/Cargo.toml --workspace --all-targets -- -D warnings` がエラー 0 件で通過する
+- [x] `.github/workflows/rust-ci.yml` と `.scripts/ci.sh` に `--all-targets` が追加されている
+- [x] `cargo test --manifest-path client/Cargo.toml --workspace` の既存テストがすべて緑である
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #944` を記載する

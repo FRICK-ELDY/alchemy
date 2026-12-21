@@ -150,8 +150,7 @@ fn tiny_textured_glb_bytes(primitive_count: usize) -> Vec<u8> {
     }
     let bin_len = bin.len();
     let prim = r#"{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}"#;
-    let prims = std::iter::repeat(prim)
-        .take(primitive_count)
+    let prims = std::iter::repeat_n(prim, primitive_count)
         .collect::<Vec<_>>()
         .join(",");
     let json = format!(

@@ -425,7 +425,12 @@ fn s14_chunk_gizmo_commit_ops_keeps_entity_atomic_and_topmost_filter() {
             after: GizmoTargetPose {
                 entity_id: id,
                 pos: [1.0, 2.0, 3.0],
-                rot: [0.0, 0.7071, 0.0, 0.7071],
+                rot: [
+                    0.0,
+                    std::f32::consts::FRAC_1_SQRT_2,
+                    0.0,
+                    std::f32::consts::FRAC_1_SQRT_2,
+                ],
                 scale: [2.0, 2.0, 2.0],
             },
             pos_dirty: true,
@@ -700,5 +705,5 @@ fn s736_procedural_box_finalize_op_budget() {
     assert_eq!(setfields[0].value, mesh_bytes);
     assert_eq!(setfields[1].value, mat_bytes);
     // Create chain (6) + finalize batch (1) stays under SharedControlRate 8/10s.
-    assert!(PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len() + 1 <= 8);
+    assert!(PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len() < 8);
 }
