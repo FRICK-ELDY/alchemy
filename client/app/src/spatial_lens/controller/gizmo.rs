@@ -58,7 +58,7 @@ impl SpatialLensController {
         Vec<SpatialLensCommand>,
         Option<&alchemy_client_core::gizmo::GizmoMeshData>,
     ) {
-        if !self.state.visible {
+        if !self.state.visible || self.state.read_only {
             self.gizmo.cancel();
             return (Vec::new(), None);
         }
@@ -101,7 +101,7 @@ impl SpatialLensController {
         Vec<SpatialLensCommand>,
         Option<&alchemy_client_core::gizmo::GizmoMeshData>,
     ) {
-        if !self.state.visible {
+        if !self.state.visible || self.state.read_only {
             self.gizmo.cancel();
             return (Vec::new(), None);
         }
@@ -124,7 +124,7 @@ impl SpatialLensController {
         both_grab_down: bool,
         blocked_by_ui: bool,
     ) -> Vec<SpatialLensCommand> {
-        if !self.state.visible {
+        if !self.state.visible || self.state.read_only {
             return Vec::new();
         }
         self.gizmo

@@ -257,8 +257,11 @@ impl App {
             self.shared.epoch.display_frame_snapshot(),
             self.shared.scene_store.load(),
         );
-        if let Some(eid) = self.lens.select_hovered_binding(&self.shared, &frame) {
+        if let Some((eid, sync_act)) = self.lens.select_hovered_binding(&self.shared, &frame) {
             log::info!("spatial_lens select entity={eid}");
+            if let Some(act) = sync_act {
+                self.dispatch_inspector_action(act);
+            }
         }
     }
 }

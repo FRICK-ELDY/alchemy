@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+mod multi_user;
+
 use alchemy_protocol::edit_field_id as fid;
 use alchemy_shared_sim::{
     canvas_driven_target_collider_id, is_box_collider_field_driven,
@@ -491,6 +493,14 @@ fn xr_user_scale_folds_into_dimensions_and_close_resets_defaults() {
     connected.commit_room_aead([0xAA; 32], 1);
     if let Ok(mut s) = connected.intent_session.lock() {
         *s = Some(crate::sync::intent_session::IntentSession::new());
+    }
+    if let Ok(mut auth) = connected.auth.lock() {
+        use base64::Engine;
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"sub":"u-host","role":"host"}"#);
+        let host_jwt = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
+        auth.apply_room(host_jwt.clone(), "u-host".into(), 300, false);
+        auth.set_host_room_token(Some(host_jwt));
     }
     set_world_entity_pose(&connected, 88, [0.0, 2.0, -3.0], Quat::IDENTITY);
     let mut racer = SpatialLensController::new();

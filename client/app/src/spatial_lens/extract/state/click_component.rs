@@ -5,17 +5,65 @@
 //! Non-guarantees: top-level toolbar/Hierarchy click handling (see `click`).
 
 use alchemy_client_core::pending_edits::PendingEditOverlay;
-use alchemy_shared_sim::{ComponentSpec, FieldValueKind, PropValue};
+use alchemy_shared_sim::{ComponentKind, ComponentSpec, FieldValueKind, PropValue};
 
 use super::super::super::binding::{
-    decode_inspector_binding, InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
-    COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
+    decode_attach_category_slot, decode_attach_kind_disc, decode_inspector_binding,
+    InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE,
+    COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
 };
 use super::super::super::frame_view::{resolve_component_field, FrameViewPair, InspectorDraft};
+use super::super::bindings::attach_browser_subcategories_capped;
 use super::model::{InspectorAction, SpatialLensState};
 use super::ref_bind::{RefBindPending, RefBindTarget};
 
 impl SpatialLensState {
+    /// Handle hierarchical category drill-down / kind Attach clicks from the Attach browser
+    /// (s-716 / s-771). Returns `Some((consumed, action))` when `binding` belongs to the browser.
+    pub(super) fn handle_attach_browser_click(
+        &mut self,
+        binding: u32,
+        selected_entity: Option<u32>,
+        frame: &FrameViewPair,
+    ) -> Option<(bool, Option<InspectorAction>)> {
+        if let Some(sub_slot) = decode_attach_category_slot(binding) {
+            if selected_entity.is_none() || !self.attach_menu_open {
+                return Some((false, None));
+            }
+            let idx = usize::from(sub_slot);
+            let next_seg = {
+                let (entries, _) = self.ensure_attach_browser_cache();
+                attach_browser_subcategories_capped(entries)
+                    .get(idx)
+                    .copied()
+            };
+            if let Some(seg) = next_seg {
+                self.attach_browser_path.push(seg);
+            }
+            return Some((true, None));
+        }
+        if let Some(disc) = decode_attach_kind_disc(binding) {
+            let Some(eid) = selected_entity.filter(|_| self.attach_menu_open) else {
+                return Some((false, None));
+            };
+            let Some(kind) = ComponentKind::from_u16(disc) else {
+                // Unknown discriminant: consume, keep browser open (fail-closed · matches category).
+                return Some((true, None));
+            };
+            self.close_attach_browser();
+            let cid = self.alloc_component_id(frame);
+            return Some((
+                true,
+                Some(InspectorAction::AttachComponent {
+                    entity_id: eid,
+                    component_id: cid,
+                    kind,
+                }),
+            ));
+        }
+        None
+    }
+
     pub(super) fn handle_component_section_click(
         &mut self,
         binding: u32,

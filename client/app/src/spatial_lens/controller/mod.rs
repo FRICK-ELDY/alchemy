@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod gizmo;
+mod multi_slot;
 mod rebase;
 mod session;
 mod shared_slot;

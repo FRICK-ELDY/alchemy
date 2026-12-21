@@ -94,6 +94,16 @@ pub fn build_lens_view(
         label_scale(18.0),
         Some(MSDF_ADVANCE_SCALE),
     );
+    if state.read_only {
+        view.push_label_bound(
+            0,
+            LayoutRect::new(pad + 190.0, title_y + 6.0, 120.0, 18.0),
+            LabelText::Static("VIEW ONLY"),
+            layout_color(MUTED),
+            label_scale(16.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+    }
     if let Some(lease) = state.soft_lease {
         let lk_x = w - pad - 240.0;
         view.push_label_bound(
@@ -113,15 +123,20 @@ pub fn build_lens_view(
             0,
         );
     }
-    // Close panel `×` button on top-right.
+    // Close panel `×` button on top-right (non-interactive in view-only mode · s-887).
     let close_x = w - pad - 26.0;
-    let close_fill = if state.hovered_binding == INSPECT_ACTION_CLOSE_PANEL {
+    let close_binding = if state.read_only {
+        0
+    } else {
+        INSPECT_ACTION_CLOSE_PANEL
+    };
+    let close_fill = if !state.read_only && state.hovered_binding == INSPECT_ACTION_CLOSE_PANEL {
         CONTROL_HOT
     } else {
         CONTROL_IDLE
     };
     view.push_rect_bound(
-        INSPECT_ACTION_CLOSE_PANEL,
+        close_binding,
         LayoutRect::new(close_x, title_y + 3.0, 22.0, 24.0),
         layout_color(close_fill),
         Some(control_payload()),
@@ -131,7 +146,7 @@ pub fn build_lens_view(
         0,
         LayoutRect::new(close_x + 4.0, title_y + 8.0, 14.0, 14.0),
         "close",
-        layout_color(TEXT),
+        layout_color(if state.read_only { MUTED } else { TEXT }),
     );
 
     // --- 2-pane geometry ---

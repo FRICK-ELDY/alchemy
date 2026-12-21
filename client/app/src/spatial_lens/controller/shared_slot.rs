@@ -1,26 +1,32 @@
-//! Shared room `SceneInspector` Slot lifecycle methods on [`SpatialLensController`] (s-886).
+//! Shared room `SceneInspector` Slot lifecycle & multi-Slot sync on [`SpatialLensController`]
+//! (s-886 / s-887).
 //!
 //! Guarantees:
-//! - Opening while connected emits `SpawnSharedInspector` (world-space pose via
-//!   `space_transform.inverse()`) unless a live `SceneInspector` Slot already exists.
-//! - Closing emits `DespawnSharedInspector` and marks `closing_slot_entity_id` to prevent
-//!   RTT re-binding flicker.
-//! - Per-frame `sync_shared_slot_from_scene` binds live room `SceneInspector` Slots, tracks
-//!   live Grab/DisplayFrame transforms with zero lag, and closes immediately on external Despawn.
+//! - Room-wide live `SceneInspector` Slots (up to [`MAX_SHARED_INSPECTOR_SLOTS`]) are bound
+//!   deterministically (`EntityId` ascending) with independent per-Slot [`SpatialLensState`],
+//!   isolating volatile UI state (hover, scrub drafts, filter text, inline edits, scroll).
+//! - Each bound Slot syncs `RootEntity` and `SelectedEntity` from `SceneStore` +
+//!   `PendingEditOverlay` every frame so remote peer changes reflect immediately.
+//! - Permission gate ([`can_operate_shared_inspector`]) enforces view-only mode fail-closed
+//!   when connected without `OPERATE_INSPECTOR` (suppressing Spawn/Despawn and edits).
+//! - Closing a shared Slot emits `DespawnSharedInspector` and tracks `closing_slot_entity_ids`
+//!   to prevent RTT re-binding flicker; if other shared Slots remain, one promotes cleanly.
 //!
 //! Non-guarantees:
-//! - Multi-panel management or permission gates (see s-887).
+//! - Concurrent same-field edit consensus beyond existing SoftLease / CAS contracts.
 
 use std::time::{Duration, Instant};
 
-use glam::{Mat4, Vec3};
+use alchemy_client_core::pending_edits::PendingEditOverlay;
+use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::SharedState;
-use crate::spatial_lens::extract::SharedSpawnPending;
+use crate::spatial_lens::extract::{SharedSpawnPending, SpatialLensState};
 use crate::spatial_lens::frame_view::FrameViewPair;
 use crate::spatial_lens::shared_slot::{
-    can_spawn_shared_inspector, compute_spawn_pose_in_front_of_ray, find_live_scene_inspector_slot,
-    resolve_scene_inspector_slot_pose, ResolvedInspectorSlotPose,
+    can_operate_shared_inspector, can_spawn_shared_inspector, compute_spawn_pose_in_front_of_ray,
+    list_live_scene_inspector_slots, read_scene_inspector_refs, resolve_scene_inspector_cid,
+    resolve_scene_inspector_slot_pose, ResolvedInspectorSlotPose, MAX_SHARED_INSPECTOR_SLOTS,
 };
 use crate::world_hit::Ray;
 
@@ -30,6 +36,89 @@ use super::session::{SpatialLensCommand, SpatialLensController};
 /// publish cannot soft-lock future inspector toggles (s-886).
 const SHARED_SPAWN_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn compute_world_spawn_pose(
+    eye: Vec3,
+    look: Vec3,
+    distance_m: f32,
+    space_transform: Mat4,
+) -> Option<(Vec3, Quat)> {
+    let det = space_transform.determinant();
+    if !det.is_finite() || det.abs() <= 1e-8 {
+        return None;
+    }
+    let (pos_space, rot_space) = compute_spawn_pose_in_front_of_ray(eye, look, distance_m);
+    let world_mat =
+        space_transform.inverse() * Mat4::from_rotation_translation(rot_space, pos_space);
+    if !world_mat.is_finite() {
+        return None;
+    }
+    let (_, rot_world, pos_world) = world_mat.to_scale_rotation_translation();
+    if !pos_world.is_finite() {
+        return None;
+    }
+    let rot_world = if rot_world.is_finite() && rot_world.length_squared() > 1e-8 {
+        rot_world.normalize()
+    } else {
+        rot_space
+    };
+    Some((pos_world, rot_world))
+}
+
+fn apply_resolved_slot_pose_to(slot: &mut SpatialLensState, resolved: ResolvedInspectorSlotPose) {
+    slot.world_matrix = resolved.world_matrix;
+    slot.width_m = resolved.width_m;
+    slot.height_m = resolved.height_m;
+    slot.width_px = resolved.width_px;
+    slot.height_px = resolved.height_px;
+}
+
+fn sync_slot_refs_and_mode(
+    slot: &mut SpatialLensState,
+    shared: &SharedState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
+    read_only: bool,
+) {
+    slot.read_only = read_only;
+    if read_only {
+        if let Some(prev) = slot.scrub.take() {
+            shared.pending_local.clear(prev.entity_id);
+        }
+        slot.reset_transient_ui();
+    }
+    let Some(slot_eid) = slot.shared_slot_entity_id else {
+        return;
+    };
+    let Some(cid) = resolve_scene_inspector_cid(&frame.scene, slot_eid) else {
+        return;
+    };
+    let (root_eid, selected_eid) = read_scene_inspector_refs(&frame.scene, pending, slot_eid, cid);
+    slot.set_root_entity_id(root_eid);
+    if root_eid.is_some() {
+        slot.hierarchy_root_open = true;
+    }
+    if slot.selected_entity_id != selected_eid {
+        slot.selected_entity_id = selected_eid;
+        slot.multi_selected.clear();
+        if selected_eid.is_some() {
+            slot.hierarchy_root_open = true;
+        }
+        // Clear stale volatile edits aimed at a different entity without disturbing
+        // unrelated local state (e.g. hierarchy search filter or scroll).
+        if let Some(prev) = slot.scrub.as_ref() {
+            if Some(prev.entity_id) != selected_eid {
+                if let Some(dropped) = slot.scrub.take() {
+                    shared.pending_local.clear(dropped.entity_id);
+                }
+            }
+        }
+        slot.scalar_scrub = None;
+        slot.draft = None;
+        slot.name_editing = false;
+        slot.close_attach_browser();
+    }
+}
+
 impl SpatialLensController {
     /// Clear any in-flight `SpawnSharedInspector` pending latch after a local publish failure
     /// so subsequent toggles can retry immediately without waiting for timeout (s-886).
@@ -38,11 +127,68 @@ impl SpatialLensController {
         self.state.shared_spawn_pending = SharedSpawnPending::None;
     }
 
-    /// Toggle visibility with shared `SceneInspector` Slot Spawn/Despawn command emission (s-886).
+    pub(super) fn record_closing_slot(&mut self, entity_id: u32) {
+        self.state.closing_slot_entity_id = Some(entity_id);
+        if !self.closing_slot_entity_ids.contains(&entity_id) {
+            self.closing_slot_entity_ids.push(entity_id);
+        }
+    }
+
+    pub(super) fn promote_next_extra_or_close(&mut self, shared: &SharedState) {
+        if !self.extra_slots.is_empty() {
+            let next = self.extra_slots.remove(0);
+            if let Some(prev) = self.state.scrub.take() {
+                shared.pending_local.clear(prev.entity_id);
+            }
+            self.state = next;
+            self.state.visible = true;
+            self.primary_was_down = false;
+            self.last_scrub_put = None;
+            self.fresh_pack = false;
+        } else {
+            self.close(shared);
+        }
+    }
+
+    /// Spawn an additional shared `SceneInspector` Slot in front of `(eye, look)` (s-887).
     ///
-    /// When connected to a room (`can_spawn_shared_inspector`), opening spawns a shared
-    /// `SceneInspector` Slot in world space (derived via `space_transform.inverse()`) and closing
-    /// emits `DespawnSharedInspector`. When offline, preserves the local SpatialLens fallback.
+    /// Fail-closed returns `None` when offline, view-only (`!can_operate_shared_inspector`),
+    /// at [`MAX_SHARED_INSPECTOR_SLOTS`], or when the pose transform is degenerate.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_additional_shared(
+        &mut self,
+        eye: Vec3,
+        look: Vec3,
+        distance_m: f32,
+        space_transform: Mat4,
+        shared: &SharedState,
+    ) -> Option<SpatialLensCommand> {
+        if !can_spawn_shared_inspector(shared) || !can_operate_shared_inspector(shared) {
+            return None;
+        }
+        if self.visible_panel_count() >= MAX_SHARED_INSPECTOR_SLOTS {
+            return None;
+        }
+        let (pos_world, rot_world) =
+            compute_world_spawn_pose(eye, look, distance_m, space_transform)?;
+        Some(SpatialLensCommand::SpawnSharedInspector {
+            pos: pos_world,
+            rot: rot_world,
+            width_m: crate::spatial_lens::extract::DEFAULT_PANEL_WIDTH_M,
+            height_m: crate::spatial_lens::extract::DEFAULT_PANEL_HEIGHT_M,
+            res_x: crate::spatial_lens::extract::DEFAULT_PANEL_WIDTH_PX,
+            res_y: crate::spatial_lens::extract::DEFAULT_PANEL_HEIGHT_PX,
+        })
+    }
+
+    /// Toggle visibility with shared `SceneInspector` Slot Spawn/Despawn command emission (s-886 / s-887).
+    ///
+    /// When connected with `OPERATE_INSPECTOR`, opening spawns a shared `SceneInspector` Slot
+    /// in world space (unless a live Slot already exists) and closing emits `DespawnSharedInspector`
+    /// for the active panel (promoting any remaining shared panel). When connected without
+    /// `OPERATE_INSPECTOR`, fail-closed suppresses Spawn/Despawn (view-only). When offline,
+    /// preserves the local SpatialLens fallback.
     #[allow(clippy::too_many_arguments)]
     pub fn toggle_shared(
         &mut self,
@@ -54,10 +200,15 @@ impl SpatialLensController {
         shared: &SharedState,
         frame: &FrameViewPair,
     ) -> (bool, Option<SpatialLensCommand>) {
+        let can_operate = can_operate_shared_inspector(shared);
+        if can_spawn_shared_inspector(shared) && !can_operate {
+            self.state.read_only = true;
+            return (self.state.visible, None);
+        }
         if self.state.visible {
             let cmd = match self.state.shared_slot_entity_id.take() {
                 Some(entity_id) => {
-                    self.state.closing_slot_entity_id = Some(entity_id);
+                    self.record_closing_slot(entity_id);
                     self.state.shared_spawn_pending = SharedSpawnPending::None;
                     Some(SpatialLensCommand::DespawnSharedInspector { entity_id })
                 }
@@ -71,9 +222,11 @@ impl SpatialLensController {
                     None
                 }
             };
-            self.close(shared);
-            return (false, cmd);
+            self.promote_next_extra_or_close(shared);
+            return (self.state.visible, cmd);
         }
+        self.closing_slot_entity_ids
+            .retain(|&eid| frame.scene.is_live(eid));
         if let Some(closing_eid) = self.state.closing_slot_entity_id {
             if !frame.scene.is_live(closing_eid) {
                 self.state.closing_slot_entity_id = None;
@@ -85,11 +238,16 @@ impl SpatialLensController {
             self.state.shared_slot_entity_id = None;
             self.state.shared_spawn_pending = SharedSpawnPending::None;
             self.state.closing_slot_entity_id = None;
+            self.closing_slot_entity_ids.clear();
+            self.state.read_only = !can_operate;
             return (true, None);
         }
-        if let Some(existing) =
-            find_live_scene_inspector_slot(&frame.scene, None, self.state.closing_slot_entity_id)
-        {
+        let live_ids = list_live_scene_inspector_slots(
+            &frame.scene,
+            &self.closing_slot_entity_ids,
+            MAX_SHARED_INSPECTOR_SLOTS,
+        );
+        if let Some(&existing) = live_ids.first() {
             self.state.shared_slot_entity_id = Some(existing);
             self.state.shared_spawn_pending = SharedSpawnPending::None;
             if let Some(resolved) = resolve_scene_inspector_slot_pose(
@@ -116,24 +274,10 @@ impl SpatialLensController {
             }
             SharedSpawnPending::None => {}
         }
-        let det = space_transform.determinant();
-        if !det.is_finite() || det.abs() <= 1e-8 {
+        let Some((pos_world, rot_world)) =
+            compute_world_spawn_pose(eye, look, distance_m, space_transform)
+        else {
             return (true, None);
-        }
-        let (pos_space, rot_space) = compute_spawn_pose_in_front_of_ray(eye, look, distance_m);
-        let world_mat =
-            space_transform.inverse() * Mat4::from_rotation_translation(rot_space, pos_space);
-        if !world_mat.is_finite() {
-            return (true, None);
-        }
-        let (_, rot_world, pos_world) = world_mat.to_scale_rotation_translation();
-        if !pos_world.is_finite() {
-            return (true, None);
-        }
-        let rot_world = if rot_world.is_finite() && rot_world.length_squared() > 1e-8 {
-            rot_world.normalize()
-        } else {
-            rot_space
         };
         self.state.shared_spawn_pending = SharedSpawnPending::AwaitingBind(Instant::now());
         (
@@ -149,8 +293,8 @@ impl SpatialLensController {
         )
     }
 
-    /// Synchronize local `SpatialLensState` binding and world/stage pose from room `SceneStore`
-    /// `SceneInspector` Slots (s-886).
+    /// Synchronize all live room `SceneInspector` Slots, poses, `RootEntity` / `SelectedEntity`
+    /// refs, and permission-gate read-only mode from `SceneStore` (s-886 / s-887).
     ///
     /// Returns `Some(DespawnSharedInspector)` when a locally cancelled in-flight Spawn arrives
     /// after the user already closed the panel, suppressing re-appearance and cleaning up the Slot.
@@ -160,6 +304,7 @@ impl SpatialLensController {
         frame: &FrameViewPair,
         space_transform: Mat4,
     ) -> Option<SpatialLensCommand> {
+        let read_only = !can_operate_shared_inspector(shared);
         if !can_spawn_shared_inspector(shared) {
             self.state.shared_spawn_pending = SharedSpawnPending::None;
         } else if let SharedSpawnPending::AwaitingBind(started_at)
@@ -170,66 +315,139 @@ impl SpatialLensController {
             }
         }
         if let Some(closing_eid) = self.state.closing_slot_entity_id {
-            if !frame.scene.is_live(closing_eid) {
+            if frame.scene.is_live(closing_eid) {
+                if !self.closing_slot_entity_ids.contains(&closing_eid) {
+                    self.closing_slot_entity_ids.push(closing_eid);
+                }
+            } else {
                 self.state.closing_slot_entity_id = None;
             }
         }
+        self.closing_slot_entity_ids
+            .retain(|&eid| frame.scene.is_live(eid));
+
+        let live_ids = list_live_scene_inspector_slots(
+            &frame.scene,
+            &self.closing_slot_entity_ids,
+            MAX_SHARED_INSPECTOR_SLOTS,
+        );
+
+        // Cancel-on-bind race: user closed while local Spawn was in flight.
+        if self.state.shared_slot_entity_id.is_none()
+            && self.extra_slots.is_empty()
+            && matches!(
+                self.state.shared_spawn_pending,
+                SharedSpawnPending::CancelOnBind(_)
+            )
+        {
+            if let Some(&found) = live_ids.first() {
+                self.state.shared_spawn_pending = SharedSpawnPending::None;
+                if !read_only {
+                    self.record_closing_slot(found);
+                    return Some(SpatialLensCommand::DespawnSharedInspector { entity_id: found });
+                }
+            }
+        }
+
+        // Remove despawned extra Slots first so promotion only sees live Slots.
+        self.extra_slots.retain(|slot| {
+            slot.shared_slot_entity_id
+                .is_some_and(|eid| live_ids.contains(&eid))
+        });
+
+        // If the active bound Slot vanished externally, promote the next live Slot or close.
         if let Some(bound_eid) = self.state.shared_slot_entity_id {
-            if find_live_scene_inspector_slot(
-                &frame.scene,
-                Some(bound_eid),
-                self.state.closing_slot_entity_id,
-            ) == Some(bound_eid)
+            if !live_ids.contains(&bound_eid) {
+                self.state.shared_slot_entity_id = None;
+                self.state.shared_spawn_pending = SharedSpawnPending::None;
+                self.promote_next_extra_or_close(shared);
+            }
+        }
+
+        // Pass 1 (unlocked): resolve display poses and bind any newly discovered live Slots.
+        // Kept outside `pending_edits` lock because `resolve_scene_inspector_slot_pose` reads
+        // `pending_edits` internally.
+        for &eid in &live_ids {
+            if self.state.shared_slot_entity_id == Some(eid) {
+                if let Some(resolved) = resolve_scene_inspector_slot_pose(
+                    &frame.scene,
+                    shared,
+                    frame.display.as_deref(),
+                    eid,
+                    space_transform,
+                ) {
+                    self.apply_resolved_slot_pose(resolved);
+                }
+                continue;
+            }
+            if let Some(extra) = self
+                .extra_slots
+                .iter_mut()
+                .find(|s| s.shared_slot_entity_id == Some(eid))
             {
                 if let Some(resolved) = resolve_scene_inspector_slot_pose(
                     &frame.scene,
                     shared,
                     frame.display.as_deref(),
-                    bound_eid,
+                    eid,
                     space_transform,
                 ) {
-                    self.apply_resolved_slot_pose(resolved);
+                    apply_resolved_slot_pose_to(extra, resolved);
+                    self.fresh_pack = false;
                 }
-            } else {
-                self.state.shared_slot_entity_id = None;
-                self.state.shared_spawn_pending = SharedSpawnPending::None;
-                self.close(shared);
+                continue;
             }
-            return None;
-        }
-        if let Some(found) =
-            find_live_scene_inspector_slot(&frame.scene, None, self.state.closing_slot_entity_id)
-        {
-            if matches!(
-                self.state.shared_spawn_pending,
-                SharedSpawnPending::CancelOnBind(_)
-            ) {
-                self.state.shared_spawn_pending = SharedSpawnPending::None;
-                self.state.closing_slot_entity_id = Some(found);
-                return Some(SpatialLensCommand::DespawnSharedInspector { entity_id: found });
-            }
-            let resolved = resolve_scene_inspector_slot_pose(
+            // Newly discovered live Slot: wait until a valid pose is available to avoid flashing.
+            let Some(resolved) = resolve_scene_inspector_slot_pose(
                 &frame.scene,
                 shared,
                 frame.display.as_deref(),
-                found,
+                eid,
                 space_transform,
-            )?;
-            self.state.shared_slot_entity_id = Some(found);
-            self.state.shared_spawn_pending = SharedSpawnPending::None;
-            self.state.visible = true;
-            self.apply_resolved_slot_pose(resolved);
+            ) else {
+                continue;
+            };
+            if self.state.shared_slot_entity_id.is_none() {
+                self.state.shared_slot_entity_id = Some(eid);
+                self.state.shared_spawn_pending = SharedSpawnPending::None;
+                self.state.visible = true;
+                self.apply_resolved_slot_pose(resolved);
+            } else {
+                let mut new_slot = SpatialLensState::default();
+                new_slot.visible = true;
+                new_slot.shared_slot_entity_id = Some(eid);
+                new_slot.read_only = read_only;
+                new_slot.set_local_actor_id(shared.local_actor_id());
+                apply_resolved_slot_pose_to(&mut new_slot, resolved);
+                self.extra_slots.push(new_slot);
+                self.fresh_pack = false;
+            }
+        }
+
+        // Pass 2 (single lock, zero clone): sync `RootEntity` / `SelectedEntity` and `read_only`.
+        {
+            let pending = shared
+                .pending_edits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if self.state.shared_slot_entity_id.is_some() {
+                sync_slot_refs_and_mode(&mut self.state, shared, frame, &pending, read_only);
+            }
+            for extra in &mut self.extra_slots {
+                sync_slot_refs_and_mode(extra, shared, frame, &pending, read_only);
+            }
+        }
+
+        // Offline local fallback panel also respects `read_only` (false when disconnected).
+        if self.state.shared_slot_entity_id.is_none() {
+            self.state.read_only = read_only;
         }
         None
     }
 
     #[inline]
     fn apply_resolved_slot_pose(&mut self, resolved: ResolvedInspectorSlotPose) {
-        self.state.world_matrix = resolved.world_matrix;
-        self.state.width_m = resolved.width_m;
-        self.state.height_m = resolved.height_m;
-        self.state.width_px = resolved.width_px;
-        self.state.height_px = resolved.height_px;
+        apply_resolved_slot_pose_to(&mut self.state, resolved);
         self.fresh_pack = false;
     }
 }

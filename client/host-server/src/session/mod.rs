@@ -15,7 +15,10 @@
 
 use std::collections::HashMap;
 
-use alchemy_protocol::sim_capability::intent_caps_for_role;
+use alchemy_protocol::sim_capability::{
+    edit_caps_for_context, intent_caps_for_role, resolve_edit_auth_tier, EditAuthTier,
+    RoomEditContext,
+};
 use alchemy_protocol::wire_crypto::{self, PUBLIC_KEY_LENGTH};
 use alchemy_protocol::InputEvent;
 use anyhow::{anyhow, bail, Context, Result};
@@ -295,8 +298,41 @@ impl SessionTable {
         self.co_editor_subs.remove(sub)
     }
 
-    /// Evaluate Edit-lane RBAC without advancing `last_control_seq` (S9).
+    /// Build the protocol [`RoomEditContext`] for a bound `session_pub` (single permission gate · s-887).
+    fn edit_context_for_binding<'a>(
+        &self,
+        binding: &'a SessionBinding,
+        expected_host_sub: &'a str,
+        owner_sub: Option<&'a str>,
+    ) -> RoomEditContext<'a> {
+        RoomEditContext {
+            role: binding.role.as_str(),
+            sub: binding.sub.as_str(),
+            expected_host_sub: Some(expected_host_sub),
+            owner_sub,
+            is_co_editor: self.co_editor_subs.contains(&binding.sub),
+        }
+    }
+
+    /// Resolve room edit & inspector capability bits (`EDIT_SCENE` / `OPERATE_INSPECTOR`) for
+    /// a bound `session_pub` via the single protocol permission gate (fail-closed · s-887).
+    pub fn edit_caps_for_session(
+        &self,
+        session_pub: &[u8],
+        expected_host_sub: &str,
+        owner_sub: Option<&str>,
+    ) -> u32 {
+        let Some(binding) = self.by_pub.get(session_pub) else {
+            return 0;
+        };
+        let ctx = self.edit_context_for_binding(binding, expected_host_sub, owner_sub);
+        edit_caps_for_context(&ctx)
+    }
+
+    /// Evaluate Edit-lane RBAC without advancing `last_control_seq` (S9 / s-887).
     ///
+    /// Delegates to [`alchemy_protocol::sim_capability::resolve_edit_auth_tier`] so role checks
+    /// stay centralized in one permission gate:
     /// - Host (`role == "host" && sub == expected_host_sub`) or room owner → `Privileged`
     /// - `role == "editor"` or `sub` in `co_editor_subs` → `CoEditor`
     /// - View-only `guest` or unknown `session_pub` → fail-closed `Err`
@@ -317,22 +353,16 @@ impl SessionTable {
                 binding.last_control_seq
             );
         }
-        let host_ok = binding.role == "host" && binding.sub == expected_host_sub;
-        let owner_ok = owner_sub
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_some_and(|owner| binding.sub == owner);
-        if host_ok || owner_ok {
-            return Ok(EditAuthLevel::Privileged);
+        let ctx = self.edit_context_for_binding(binding, expected_host_sub, owner_sub);
+        match resolve_edit_auth_tier(&ctx) {
+            Some(EditAuthTier::Privileged) => Ok(EditAuthLevel::Privileged),
+            Some(EditAuthTier::CoEditor) => Ok(EditAuthLevel::CoEditor),
+            None => bail!(
+                "edit lane forbidden for role={} sub={} (view-only guest)",
+                binding.role,
+                binding.sub
+            ),
         }
-        if binding.role == "editor" || self.co_editor_subs.contains(&binding.sub) {
-            return Ok(EditAuthLevel::CoEditor);
-        }
-        bail!(
-            "edit lane forbidden for role={} sub={} (view-only guest)",
-            binding.role,
-            binding.sub
-        );
     }
 
     /// Advance `last_control_seq` after rate allow for Edit-lane proposals (S9).

@@ -252,6 +252,21 @@ fn apply_auth_outcome(
                         .into_iter()
                         .map(|r| (r.room_id, r.visibility, r.role_hint, r.owner_sub))
                         .collect();
+                    if ui.state.room.worlds_in_room {
+                        let cur_room = shared.get_room_id();
+                        if let Some(owner_sub) = ui
+                            .state
+                            .room
+                            .worlds_rooms
+                            .iter()
+                            .find(|(id, ..)| id.as_str() == cur_room.as_ref())
+                            .map(|(_, _, _, owner)| owner.trim())
+                            .filter(|s| !s.is_empty())
+                        {
+                            let mut auth = shared.auth.lock().unwrap_or_else(|e| e.into_inner());
+                            auth.set_room_owner_sub(Some(owner_sub.to_string()));
+                        }
+                    }
                     if let Some(sel) = ui.state.room.worlds_selected.as_ref() {
                         if !ui.state.room.worlds_rooms.iter().any(|(id, ..)| id == sel) {
                             ui.state.room.worlds_selected = None;

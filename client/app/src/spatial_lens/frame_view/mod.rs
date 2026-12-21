@@ -49,6 +49,40 @@ pub struct HierarchyTreeRow {
     pub has_children: bool,
 }
 
+/// Flatten the subtree rooted at `root_entity_id` into deterministic DFS order (`EntityId` ascending · s-887).
+///
+/// Falls back to an empty list when `root_entity_id` is not live in `scene`.
+/// Cycle-safe via a visited set.
+pub fn flatten_scene_hierarchy_from(
+    scene: &SceneStore,
+    root_entity_id: EntityId,
+) -> Vec<HierarchyTreeRow> {
+    if root_entity_id == 0 || !scene.is_live(root_entity_id) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack: Vec<(EntityId, u16)> = vec![(root_entity_id, 0)];
+    while let Some((eid, depth)) = stack.pop() {
+        if !visited.insert(eid) || !scene.is_live(eid) {
+            continue;
+        }
+        let kids = scene.children_of(Some(eid));
+        let has_children = kids.iter().any(|&c| c != eid && scene.is_live(c));
+        out.push(HierarchyTreeRow {
+            entity_id: eid,
+            depth,
+            has_children,
+        });
+        for &child in kids.iter().rev() {
+            if child != eid && scene.is_live(child) && !visited.contains(&child) {
+                stack.push((child, depth.saturating_add(1)));
+            }
+        }
+    }
+    out
+}
+
 /// Flatten `scene` parent/child tree into deterministic DFS order (`EntityId` ascending).
 ///
 /// Uses `SceneStore::children_of` (already sorted, O(1) lookup · S16) so normal scenes

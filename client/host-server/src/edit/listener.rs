@@ -7,8 +7,8 @@
 //! Non-guarantees: physics barrier confirmation (deferred to HostLoop).
 
 use super::acl::{
-    op_blocked_by_context_radial_acl_locked, op_blocked_by_protection_lock_locked,
-    op_blocked_by_subtree_acl_locked,
+    edit_caps_allow_op_locked, op_blocked_by_context_radial_acl_locked,
+    op_blocked_by_protection_lock_locked, op_blocked_by_subtree_acl_locked,
 };
 use super::batch::apply_batch;
 use super::commit::{classify_ops, publish_commit, reject_commit, OpKind, ReadyEdit};
@@ -331,7 +331,7 @@ pub(super) fn process_proposal(
             ));
         }
     }
-    let (actor_id, editor_sub, auth_level) = {
+    let (actor_id, editor_sub, auth_level, edit_caps) = {
         let mut table = sessions
             .lock()
             .map_err(|_| anyhow!("SessionTable poisoned"))?;
@@ -356,11 +356,14 @@ pub(super) fn process_proposal(
                 None,
             ));
         };
-        (actor_id_from_sub(sub), sub.to_string(), level)
+        let caps =
+            table.edit_caps_for_session(&proposal.session_pub, &auth.sub, owner_sub.as_deref());
+        (actor_id_from_sub(sub), sub.to_string(), level, caps)
     };
 
-    // S9 / S22 / s-888: Enforce protection lock (`SCENE_FLAG_LOCKED`), subtree partial ACL
-    // (`EDIT_SCOPE_OWNER_SUB`), and `ContextRadialRoot` owner-only ACL under a single ledger lock.
+    // S9 / S22 / s-887 / s-888: Enforce room capability gate (`EDIT_SCENE` / `OPERATE_INSPECTOR`),
+    // protection lock (`SCENE_FLAG_LOCKED`), subtree partial ACL (`EDIT_SCOPE_OWNER_SUB`), and
+    // `ContextRadialRoot` owner-only ACL under a single ledger lock.
     // `Privileged` overrides regular S22 zones, but is fail-closed blocked from operating on
     // another user's `ContextRadialRoot` subtree (only `Despawn` is permitted for moderation).
     let is_privileged = auth_level == crate::session::EditAuthLevel::Privileged;
@@ -368,7 +371,9 @@ pub(super) fn process_proposal(
         let led = live_edit
             .lock()
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
-        if is_privileged {
+        if !edit_caps_allow_op_locked(edit_caps, &op, &led) {
+            true
+        } else if is_privileged {
             op_blocked_by_context_radial_acl_locked(&op, &led, &editor_sub, true)
         } else {
             op_blocked_by_protection_lock_locked(&op, &led)

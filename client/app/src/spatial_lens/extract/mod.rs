@@ -36,9 +36,15 @@ pub use state::{
     is_inspector_scalar_binding, InspectorAction, InspectorScalarScrub, InspectorScrub,
     SoftLeaseChrome, SpatialLensState,
 };
+#[cfg(test)]
+pub(crate) use state::{
+    DEFAULT_PANEL_HEIGHT_M, DEFAULT_PANEL_HEIGHT_PX, DEFAULT_PANEL_WIDTH_M, DEFAULT_PANEL_WIDTH_PX,
+};
 
 #[cfg(test)]
-pub use bindings::{INSPECT_ACTION_CLOSE_PANEL, INSPECT_FIELD_POS_X};
+pub use bindings::{
+    INSPECT_ACTION_CLEAR_SELECTION, INSPECT_ACTION_CLOSE_PANEL, INSPECT_FIELD_POS_X,
+};
 
 #[cfg(test)]
 mod tests;

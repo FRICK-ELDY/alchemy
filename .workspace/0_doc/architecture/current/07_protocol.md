@@ -124,5 +124,6 @@ flowchart TB
 | `wt_lease` + `testdata/wt_lease/` | リース更新 PoP（`alchemy/wt-lease/v1|…`）・`KIND_LEASE_RENEW` / `_ACK`・`ClaimTimeMode::WithinRenewable` と連携（x015d・pin 非バンプ） |
 | `space_transport` + `testdata/space_transport/`（`vectors.json`） | D11 kind→carriage・Echo・狭い join キー（`input` / `frame` / `snapshot` / `manifest`）と共有ベクタ。s-692 の制御 Stream は `KIND_JOIN_READY`（Relay 接続・購読後の空 ACK）、`KIND_MANIFEST_QUERY`（同 kind の応答）、`KIND_INPUT_BIND`（Room Token を含む AEAD 入力）。連続 `KIND_INPUT` は Datagram のまま。Frame は MTU に応じて Datagram / uni Stream。ヘッダは `u16 BE kind` + `u32 BE len`（6 B）。Gateway / `client-core` / `web-guest` 間の共通契約で、ブラウザの対応 kind も共有ベクタに照合する |
 | `host_ipc` | 親 client ↔ host-server IPC |
+| `sim_capability` | ロール→能力ビット表（`INTENT_*` / `HTTP_*`）および **s-887:** 共有インスペクター／編集レーン共通の単一権限ゲート境界（`EDIT_SCENE = 1 << 16` / `OPERATE_INSPECTOR = 1 << 17`、`RoomEditContext`・`EditAuthTier`・`resolve_edit_auth_tier`・`edit_caps_for_context`・`can_edit_scene`・`can_operate_inspector`；既存の `caps_for_role("guest" | "host")` 既定割り当ては不変、空 `sub`・未知ロール・未一致 host/owner は fail-closed、pin 非バンプ） |
 | `vcs_object*` | Spatial VCS CBOR（content-addressed） |
 | `src/bin/` | Elixir Port エントリ |
