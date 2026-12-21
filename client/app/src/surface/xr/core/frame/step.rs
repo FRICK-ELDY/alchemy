@@ -57,8 +57,9 @@ impl XrFrameCore {
                 .reduce(f32::min)
                 .map(|t_stage| t_stage * user_scale)
         });
-        crate::spatial_lens::shared_slot::inspector_allows_grab_hit(
-            self.lens.state.shared_slot_entity_id,
+        let (inspector_slot_ids, inspector_slot_len) = self.lens.shared_slot_entity_ids();
+        crate::spatial_lens::shared_slot::inspector_allows_grab_hit_multi(
+            &inspector_slot_ids[..inspector_slot_len],
             lens_hit_t_world,
             state.entity_id,
             hit.t,

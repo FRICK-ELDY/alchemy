@@ -20,8 +20,6 @@ use crate::spatial_lens::laser::{HandLaserState, LaserCursorKind};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::world_hit::Ray;
 
-use super::rebase::append_rebased_panels;
-
 /// Pure commands produced by [`SpatialLensController::tick`] for the transport layer to dispatch.
 #[derive(Clone, Debug)]
 pub enum SpatialLensCommand {
@@ -77,15 +75,23 @@ pub struct SpatialLensPointerInput {
     pub active_grab_entity: Option<u32>,
 }
 
-/// Device-agnostic Spatial Lens state machine + GPU prim buffer owner (S10).
+/// Device-agnostic Spatial Lens state machine + GPU prim buffer owner (S10 / s-887).
 #[derive(Debug)]
 pub struct SpatialLensController {
+    /// Active (focused) inspector panel state, or offline local panel state.
     pub state: SpatialLensState,
+    /// Additional live room-shared `SceneInspector` panel states (volatile state isolated per Slot · s-887).
+    pub(super) extra_slots: Vec<SpatialLensState>,
+    /// Shared `SceneInspector` Slot entity IDs currently pending Despawn RTT (s-887).
+    pub(super) closing_slot_entity_ids: Vec<u32>,
     pub laser: HandLaserState,
     /// 3D Gizmo & OpenXR two-hand direct manipulation runtime (S14).
     pub gizmo: alchemy_client_core::gizmo::GizmoRuntime,
     pub headers: Vec<GpuPanelHeader>,
     pub prims: Vec<GpuUiPrim>,
+    /// Reusable per-panel pack scratch buffers (zero steady-state alloc across multi-panel packs).
+    pub(super) scratch_headers: Vec<GpuPanelHeader>,
+    pub(super) scratch_prims: Vec<GpuUiPrim>,
     pub(super) hit_t: Option<f32>,
     pub(super) last_tick: Option<Instant>,
     pub(super) fresh_pack: bool,
@@ -103,10 +109,14 @@ impl SpatialLensController {
     pub fn new() -> Self {
         Self {
             state: SpatialLensState::default(),
+            extra_slots: Vec::new(),
+            closing_slot_entity_ids: Vec::new(),
             laser: HandLaserState::default(),
             gizmo: alchemy_client_core::gizmo::GizmoRuntime::default(),
             headers: Vec::new(),
             prims: Vec::new(),
+            scratch_headers: Vec::new(),
+            scratch_prims: Vec::new(),
             hit_t: None,
             last_tick: None,
             fresh_pack: false,
@@ -218,32 +228,6 @@ impl SpatialLensController {
         self.last_scrub_put = None;
     }
 
-    /// Repack the visible Spatial Lens using the Tier-2 CJK dynamic atlas so non-ASCII
-    /// entity names and live IME edits render with real glyphs (S24).
-    pub fn repack_with_tier2(
-        &mut self,
-        shared: &SharedState,
-        frame: &FrameViewPair,
-        tier2_boards: &mut alchemy_ui_text::Tier2Atlas,
-    ) {
-        if !self.state.visible {
-            return;
-        }
-        let pending = shared
-            .pending_edits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2(
-            &mut self.state,
-            frame,
-            &pending,
-            &shared.epoch,
-            &mut self.headers,
-            &mut self.prims,
-            Some((tier2_boards, crate::spatial_lens::Tier2GpuSlot::Boards)),
-        );
-    }
-
     /// Suspend active pointer interaction while keeping the Lens open (e.g. when Dash or Context
     /// Radial temporarily takes focus in XR), clearing in-flight scrubs and local preview poses.
     pub fn suspend_interaction(&mut self, shared: &SharedState) {
@@ -263,6 +247,10 @@ impl SpatialLensController {
         }
         self.state.hovered_binding = 0;
         self.state.last_hover_uv = None;
+        for extra in &mut self.extra_slots {
+            extra.hovered_binding = 0;
+            extra.last_hover_uv = None;
+        }
         self.hit_t = None;
         self.last_tick = None;
         self.primary_was_down = false;
@@ -278,6 +266,11 @@ impl SpatialLensController {
         self.state.soft_lease = None;
         self.state.reset_transient_ui();
         self.state.reset_panel_dimensions();
+        for mut extra in self.extra_slots.drain(..) {
+            if let Some(prev) = extra.scrub.take() {
+                shared.pending_local.clear(prev.entity_id);
+            }
+        }
         self.primary_was_down = false;
         self.last_scrub_put = None;
         self.headers.clear();
@@ -296,6 +289,9 @@ impl SpatialLensController {
 
     /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
     pub fn on_text_input(&mut self, text: &str) {
+        if self.state.read_only {
+            return;
+        }
         if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_text_input(text);
         } else {
@@ -306,6 +302,9 @@ impl SpatialLensController {
 
     /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
     pub fn on_backspace(&mut self) {
+        if self.state.read_only {
+            return;
+        }
         if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_backspace();
         } else {
@@ -317,6 +316,9 @@ impl SpatialLensController {
     /// Finish inline Name editing (Desktop Enter or XR Virtual Keyboard Enter/Hide) and return
     /// any pending `SetNodeField(NODE_NAME)` action (S13).
     pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
+        if self.state.read_only {
+            return None;
+        }
         let act = self.state.finish_name_edit();
         self.fresh_pack = false;
         act
@@ -341,11 +343,15 @@ impl SpatialLensController {
     }
 
     /// Select the hierarchy row under the current sticky hovered binding (e.g. `F` key on Desktop).
+    /// Returns `(selected_entity_id, optional_shared_slot_sync_action)`.
     pub fn select_hovered_binding(
         &mut self,
         shared: &SharedState,
         frame: &FrameViewPair,
-    ) -> Option<u32> {
+    ) -> Option<(u32, Option<InspectorAction>)> {
+        if self.state.read_only {
+            return None;
+        }
         if let Some(eid) = scrub_selected_entity(&mut self.state, frame) {
             shared.pending_local.clear(eid);
         }
@@ -360,7 +366,12 @@ impl SpatialLensController {
             shared.pending_local.clear(prev.entity_id);
         }
         self.state.select_entity(target, &shared.epoch);
-        Some(target)
+        let sync_act = self.state.shared_inspector_ref_action(
+            frame,
+            alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+            Some(target),
+        );
+        Some((target, sync_act))
     }
 
     /// Refresh SoftLease chrome (`LK` badge + holder) for the selected entity (x00f3 / S10).
@@ -385,15 +396,5 @@ impl SpatialLensController {
             holder_actor_id,
             is_mine,
         });
-    }
-
-    /// Append this controller's packed panels into a shared GPU upload buffer, rebasing
-    /// `prim_start_index` and `GpuUiPrim::panel_and_kind` panel indices cleanly.
-    pub fn append_panels_to(
-        &self,
-        dst_headers: &mut Vec<GpuPanelHeader>,
-        dst_prims: &mut Vec<GpuUiPrim>,
-    ) {
-        append_rebased_panels(&self.headers, &self.prims, dst_headers, dst_prims);
     }
 }

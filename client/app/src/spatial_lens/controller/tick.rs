@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{
-    decode_inspector_pos_binding, inspector_pos_axis, inspector_secondary_axis,
-    pack_personal_lens_with_frame, row_id_for_entity, scrub_selected_entity, world_pos_xyz,
-    InspectorScalarScrub, InspectorScrub, INSPECTOR_SCRUB_M_PER_PX,
-    INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
+    decode_inspector_pos_binding, inspector_pos_axis, inspector_secondary_axis, row_id_for_entity,
+    scrub_selected_entity, world_pos_xyz, InspectorScalarScrub, InspectorScrub,
+    INSPECTOR_SCRUB_M_PER_PX, INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
 };
 use crate::spatial_lens::frame_view::FrameViewPair;
 use crate::spatial_lens::hit::pick_panel;
@@ -66,7 +65,11 @@ impl SpatialLensController {
         laser_cfg: &InteractionLaserConfig,
     ) -> Vec<SpatialLensCommand> {
         let mut commands = Vec::new();
-        self.state.set_local_actor_id(shared.local_actor_id());
+        let actor_id = shared.local_actor_id();
+        self.state.set_local_actor_id(actor_id);
+        for extra in &mut self.extra_slots {
+            extra.set_local_actor_id(actor_id);
+        }
         if !self.state.visible {
             if let Some(prev) = self.state.scrub.take() {
                 shared.pending_local.clear(prev.entity_id);
@@ -93,6 +96,11 @@ impl SpatialLensController {
         if let Some(eid) = scrub_selected_entity(&mut self.state, frame) {
             shared.pending_local.clear(eid);
         }
+        for extra in &mut self.extra_slots {
+            if let Some(eid) = scrub_selected_entity(extra, frame) {
+                shared.pending_local.clear(eid);
+            }
+        }
         crate::sync::epoch_view::scrub_xray_row(&shared.epoch);
         // Intentional: while Lens holds a live selection, it owns Tape X-Ray
         // (Settings Hierarchy click also writes xray_row; Lens wins each tick when selected).
@@ -114,22 +122,14 @@ impl SpatialLensController {
 
         // Pack unless `open_in_front` already packed this frame. Hover fill uses prior
         // `hovered_binding` (1-frame lag by design — avoids a second hierarchy walk).
-        let skip_pack = self.fresh_pack;
+        let skip_pack = self.fresh_pack && self.extra_slots.is_empty();
         self.fresh_pack = false;
         if !skip_pack {
             self.state.refresh_lod(input.eye_pos);
-            let pending = shared
-                .pending_edits
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let _ = pack_personal_lens_with_frame(
-                &mut self.state,
-                frame,
-                &pending,
-                &shared.epoch,
-                &mut self.headers,
-                &mut self.prims,
-            );
+            for extra in &mut self.extra_slots {
+                extra.refresh_lod(input.eye_pos);
+            }
+            self.pack_all_panels(shared, frame, None);
         }
 
         let hit = input.ray.and_then(|ray| {
@@ -149,8 +149,31 @@ impl SpatialLensController {
             };
             pick_panel(pick_ray, &self.headers, &self.prims)
         });
+        // Multi-panel focus routing (s-887): when the ray hits an extra shared Slot and no
+        // scrub is actively held on the current panel, promote the hit Slot to `self.state`
+        // without disturbing the previously active panel's selection or local filters.
+        let scrub_active = self.state.scrub.is_some() || self.state.scalar_scrub.is_some();
+        if !scrub_active {
+            if let Some(ref h) = hit {
+                if h.panel_index > 0 {
+                    let extra_idx = (h.panel_index - 1) as usize;
+                    if extra_idx < self.extra_slots.len() {
+                        self.state.hovered_binding = 0;
+                        self.state.last_hover_uv = None;
+                        std::mem::swap(&mut self.state, &mut self.extra_slots[extra_idx]);
+                        // Keep controller-wide spawn pending tracking on `self.state`.
+                        std::mem::swap(
+                            &mut self.state.shared_spawn_pending,
+                            &mut self.extra_slots[extra_idx].shared_spawn_pending,
+                        );
+                        self.refresh_soft_lease_chrome(shared);
+                    }
+                }
+            }
+        }
         self.hit_t = hit.as_ref().map(|h| h.t);
-        let (raw_uv, hovered, rect) = match hit {
+        let hit_for_active = hit.filter(|h| !scrub_active || h.panel_index == 0);
+        let (raw_uv, hovered, rect) = match hit_for_active {
             Some(h) => (h.uv_px, h.binding_id, h.rect_px),
             None => ([0.0, 0.0], 0, [0.0; 4]),
         };
@@ -162,29 +185,45 @@ impl SpatialLensController {
             laser_cfg,
             dt,
         );
-        self.state.hovered_binding = binding;
-        self.state.last_hover_uv = hit.as_ref().map(|h| h.uv_px);
+        self.state.hovered_binding = if self.state.read_only { 0 } else { binding };
+        self.state.last_hover_uv = hit_for_active.as_ref().map(|h| h.uv_px);
 
         // Scrub UV is independent of stickiness/press-lock: panel hit → live UV;
         // miss while primary held → last-good UV (never miss sentinel `[0,0]`).
-        let panel_hit = hit.as_ref().map(|h| (h.uv_px, h.binding_id));
-        self.tick_interaction(
-            input.primary_down,
-            input.active_grab_entity,
-            shared,
-            frame,
-            panel_hit,
-            &mut commands,
-        );
-        if !self.state.visible {
+        let panel_hit = hit_for_active.as_ref().map(|h| (h.uv_px, h.binding_id));
+        if self.state.read_only {
+            self.primary_was_down = input.primary_down;
             if let Some(prev) = self.state.scrub.take() {
                 shared.pending_local.clear(prev.entity_id);
             }
-            self.headers.clear();
-            self.prims.clear();
-            self.state.hovered_binding = 0;
-            self.hit_t = None;
-            self.fresh_pack = false;
+            self.state.reset_transient_ui();
+        } else {
+            self.tick_interaction(
+                input.primary_down,
+                input.active_grab_entity,
+                shared,
+                frame,
+                panel_hit,
+                &mut commands,
+            );
+        }
+        if !self.state.visible {
+            if let Some(closing_eid) = self.state.closing_slot_entity_id {
+                self.record_closing_slot(closing_eid);
+            }
+            if !self.extra_slots.is_empty() {
+                self.promote_next_extra_or_close(shared);
+                self.pack_all_panels(shared, frame, None);
+            } else {
+                if let Some(prev) = self.state.scrub.take() {
+                    shared.pending_local.clear(prev.entity_id);
+                }
+                self.headers.clear();
+                self.prims.clear();
+                self.state.hovered_binding = 0;
+                self.hit_t = None;
+                self.fresh_pack = false;
+            }
         }
         commands
     }

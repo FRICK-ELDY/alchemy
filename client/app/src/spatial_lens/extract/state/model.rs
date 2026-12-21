@@ -14,7 +14,8 @@ use super::super::super::binding::{
     decode_inspector_binding, InspectorSection, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::super::super::frame_view::{
-    flatten_scene_hierarchy, FrameViewPair, HierarchyTreeRow, InspectorDraft, NODE_PROP_NAME,
+    flatten_scene_hierarchy, flatten_scene_hierarchy_from, FrameViewPair, HierarchyTreeRow,
+    InspectorDraft, NODE_PROP_NAME,
 };
 use super::super::super::lod::update_panel_lod;
 use super::super::bindings::attach_browser_breadcrumb_text;
@@ -129,6 +130,11 @@ pub enum InspectorAction {
     CloseSharedInspector {
         entity_id: u32,
     },
+    /// Reset both `RootEntity` and `SelectedEntity` to `0` on a shared `SceneInspector` Slot (s-887).
+    ClearSharedInspectorRefs {
+        entity_id: u32,
+        component_id: u64,
+    },
 }
 
 #[inline]
@@ -209,6 +215,10 @@ pub struct SpatialLensState {
     pub visible: bool,
     /// Bound room-shared `SceneInspector` Slot entity ID (`None` = offline local panel or awaiting Spawn · s-886).
     pub shared_slot_entity_id: Option<u32>,
+    /// Optional subtree root entity for this panel's Hierarchy (`SceneInspector.RootEntity` · s-887).
+    pub root_entity_id: Option<u32>,
+    /// True when the room permission gate restricts this panel to view-only mode (s-887).
+    pub read_only: bool,
     /// In-flight shared `SceneInspector` `EditSpawnPrefab` RTT state (s-886).
     pub(crate) shared_spawn_pending: SharedSpawnPending,
     /// Entity ID of a shared `SceneInspector` Slot currently pending Despawn after local close (s-886).
@@ -277,8 +287,8 @@ pub struct SpatialLensState {
     pub soft_lease: Option<SoftLeaseChrome>,
     /// Distance LOD hysteresis (x0104). Dash / head-lock boards do not use this.
     pub lod_level: u32,
-    /// Cached flattened Hierarchy rows (`(scene_ptr, max_lamport, len)` invalidation · S7).
-    pub(in super::super) hierarchy_cache_key: (usize, u64, usize),
+    /// Cached flattened Hierarchy rows (`(scene_ptr, max_lamport, len, root_entity_id)` invalidation · S7 / s-887).
+    pub(in super::super) hierarchy_cache_key: (usize, u64, usize, Option<u32>),
     pub(in super::super) hierarchy_cache: Vec<HierarchyTreeRow>,
     /// Local peer actor id used to partition `ComponentId` space (S19).
     pub(in super::super) local_actor_id: u64,
@@ -311,6 +321,8 @@ impl Default for SpatialLensState {
         Self {
             visible: false,
             shared_slot_entity_id: None,
+            root_entity_id: None,
+            read_only: false,
             shared_spawn_pending: SharedSpawnPending::None,
             closing_slot_entity_id: None,
             world_matrix: Mat4::from_translation(Vec3::new(0.0, 1.4, -1.5)),
@@ -348,7 +360,7 @@ impl Default for SpatialLensState {
             scalar_scrub: None,
             soft_lease: None,
             lod_level: 0,
-            hierarchy_cache_key: (0, 0, 0),
+            hierarchy_cache_key: (0, 0, 0, None),
             hierarchy_cache: Vec::new(),
             local_actor_id: 0,
             next_local_component_seq: 1,
@@ -396,21 +408,36 @@ impl SpatialLensState {
         &self.hierarchy_filter
     }
 
+    /// Update this panel's subtree root entity (`SceneInspector.RootEntity` · s-887).
+    pub fn set_root_entity_id(&mut self, root_entity_id: Option<u32>) {
+        if self.root_entity_id != root_entity_id {
+            self.root_entity_id = root_entity_id;
+            self.invalidate_hierarchy_cache();
+        }
+    }
+
     #[inline]
     pub(super) fn invalidate_hierarchy_cache(&mut self) {
-        self.hierarchy_cache_key = (0, 0, 0);
+        self.hierarchy_cache_key = (0, 0, 0, None);
         self.hierarchy_scroll = 0;
     }
 
-    /// Refresh flattened Hierarchy cache only when `frame.scene` generation changed (S7).
+    /// Refresh flattened Hierarchy cache only when `frame.scene` generation or `root_entity_id` changed (S7 / s-887).
     pub fn ensure_hierarchy_cache(&mut self, frame: &FrameViewPair) -> &[HierarchyTreeRow] {
+        let live_root = self
+            .root_entity_id
+            .filter(|&eid| eid != 0 && frame.scene.is_live(eid));
         let key = (
             Arc::as_ptr(&frame.scene) as usize,
             frame.scene.max_lamport(),
             frame.scene.len(),
+            live_root,
         );
         if self.hierarchy_cache_key != key {
-            let mut rows = flatten_scene_hierarchy(&frame.scene);
+            let mut rows = match live_root {
+                Some(root_eid) => flatten_scene_hierarchy_from(&frame.scene, root_eid),
+                None => flatten_scene_hierarchy(&frame.scene),
+            };
             let filter = self.hierarchy_filter.trim();
             if !filter.is_empty() {
                 let needle = filter.to_lowercase();

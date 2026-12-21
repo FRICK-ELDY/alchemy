@@ -1,16 +1,18 @@
-//! Shared `SceneInspector` Slot lookup, world/stage pose resolution, and Grab arbitration (s-886).
+//! Shared `SceneInspector` Slot lookup, multi-Slot enumeration, `RootEntity` / `SelectedEntity`
+//! sync helpers, world/stage pose resolution, and Grab arbitration (s-886 / s-887).
 //!
 //! Guarantees:
-//! - Deterministic live `SceneInspector` Slot selection (`preferred` first, then minimum live
-//!   `EntityId`), skipping any Slot currently pending Despawn (`closing`).
+//! - Deterministic live `SceneInspector` Slot enumeration (`EntityId` ascending, capped at
+//!   [`MAX_SHARED_INSPECTOR_SLOTS`]), skipping any Slot currently pending Despawn (`closing`).
 //! - Zero-lag pose resolution via [`SharedState::canvas_display_pose`] (live Grab prediction +
 //!   `pending_local` + `DisplayFrame`), sanitized fail-closed on non-finite TRS.
-//! - Grab × SpatialLens hit arbitration that allows grabbing the inspector's own driven
-//!   `BoxCollider` while blocking unintended grabs of world objects behind the panel.
+//! - Grab × SpatialLens hit arbitration that allows grabbing any live shared inspector's own
+//!   driven `BoxCollider` while blocking unintended grabs of world objects behind panels.
 //!
 //! Non-guarantees:
-//! - Multi-inspector panel selection or concurrent peer conflict control (see s-887).
+//! - Concurrent same-field edit arbitration beyond existing SoftLease / CAS contracts.
 
+use alchemy_client_core::pending_edits::PendingEditOverlay;
 use alchemy_protocol::edit_field_id as fid;
 use alchemy_shared_sim::{ComponentKind, EntityId, PropValue, SceneStore};
 use glam::{Mat4, Quat, Vec3};
@@ -18,6 +20,9 @@ use glam::{Mat4, Quat, Vec3};
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::SpatialLensState;
 use crate::sync::epoch_view::DisplayFrame;
+
+/// Safety cap on concurrently rendered shared `SceneInspector` Slots per room (s-887).
+pub const MAX_SHARED_INSPECTOR_SLOTS: usize = 8;
 
 const DEFAULT_INSPECTOR_WIDTH_M: f32 = 1.52;
 const DEFAULT_INSPECTOR_HEIGHT_M: f32 = 1.04;
@@ -65,6 +70,7 @@ fn is_live_inspector_slot(scene: &SceneStore, entity_id: EntityId) -> bool {
 ///
 /// Prefers `preferred` if still live and not equal to `closing`; otherwise picks the smallest
 /// live `EntityId` with an enabled `SceneInspector` component (skipping `closing`).
+#[cfg(test)]
 pub fn find_live_scene_inspector_slot(
     scene: &SceneStore,
     preferred: Option<EntityId>,
@@ -92,6 +98,87 @@ pub fn find_live_scene_inspector_slot(
         });
     }
     best
+}
+
+/// Enumerate all live, active, enabled `SceneInspector` Slots in deterministic ascending
+/// `EntityId` order, skipping any Slot listed in `closing` and capping at `max_slots` (s-887).
+pub fn list_live_scene_inspector_slots(
+    scene: &SceneStore,
+    closing: &[EntityId],
+    max_slots: usize,
+) -> Vec<EntityId> {
+    if max_slots == 0 {
+        return Vec::new();
+    }
+    let mut ids: Vec<EntityId> = Vec::new();
+    for &cid in scene.component_ids_of_kind(ComponentKind::SceneInspector) {
+        let Some(comp) = scene.component(cid) else {
+            continue;
+        };
+        if !comp.attached || !comp.enabled || closing.contains(&comp.owner) {
+            continue;
+        }
+        if !is_live_inspector_slot(scene, comp.owner) {
+            continue;
+        }
+        ids.push(comp.owner);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(max_slots);
+    ids
+}
+
+/// Resolve the primary (smallest `ComponentId`) attached & enabled `SceneInspector` component
+/// on `entity_id` (s-887).
+pub fn resolve_scene_inspector_cid(scene: &SceneStore, entity_id: EntityId) -> Option<u64> {
+    scene
+        .entity_components(entity_id)
+        .filter(|c| c.attached && c.enabled && c.kind == ComponentKind::SceneInspector)
+        .map(|c| c.id)
+        .min()
+}
+
+fn read_live_entity_ref_prop(
+    scene: &SceneStore,
+    pending: &PendingEditOverlay,
+    entity_id: EntityId,
+    cid: u64,
+    field_id: u32,
+) -> Option<EntityId> {
+    let val = pending
+        .component_field(entity_id, cid, field_id)
+        .or_else(|| scene.component_property(cid, field_id));
+    match val {
+        Some(PropValue::EntityRef(eid)) if *eid != 0 && scene.is_live(*eid) => Some(*eid),
+        _ => None,
+    }
+}
+
+/// Read `(root_entity_id, selected_entity_id)` for a `SceneInspector` component (`pending`
+/// overrides `scene`; non-live / `0` refs resolve to `None` · s-887).
+pub fn read_scene_inspector_refs(
+    scene: &SceneStore,
+    pending: &PendingEditOverlay,
+    entity_id: EntityId,
+    cid: u64,
+) -> (Option<EntityId>, Option<EntityId>) {
+    (
+        read_live_entity_ref_prop(
+            scene,
+            pending,
+            entity_id,
+            cid,
+            fid::SCENE_INSPECTOR_ROOT_ENTITY,
+        ),
+        read_live_entity_ref_prop(
+            scene,
+            pending,
+            entity_id,
+            cid,
+            fid::SCENE_INSPECTOR_SELECTED_ENTITY,
+        ),
+    )
 }
 
 fn resolve_primary_canvas_cid(scene: &SceneStore, entity_id: EntityId) -> Option<u64> {
@@ -237,8 +324,24 @@ pub fn inspector_suppresses_grab(state: &SpatialLensState) -> bool {
 ///   grabbing an object strictly in front of the panel (`hit_t < lens_t`) is allowed; grabbing
 ///   world objects behind the panel (or any object through a local offline panel) is blocked.
 #[inline]
+#[cfg(test)]
 pub fn inspector_allows_grab_hit(
     shared_slot_entity_id: Option<EntityId>,
+    lens_hit_t: Option<f32>,
+    hit_entity_id: EntityId,
+    hit_t: f32,
+) -> bool {
+    match shared_slot_entity_id {
+        Some(eid) => inspector_allows_grab_hit_multi(&[eid], lens_hit_t, hit_entity_id, hit_t),
+        None => inspector_allows_grab_hit_multi(&[], lens_hit_t, hit_entity_id, hit_t),
+    }
+}
+
+/// Multi-Slot variant of [`inspector_allows_grab_hit`] allowing Grab on any live shared
+/// `SceneInspector` Slot while still blocking grabs of world objects behind panels (s-887).
+#[inline]
+pub fn inspector_allows_grab_hit_multi(
+    slot_entity_ids: &[EntityId],
     lens_hit_t: Option<f32>,
     hit_entity_id: EntityId,
     hit_t: f32,
@@ -246,8 +349,8 @@ pub fn inspector_allows_grab_hit(
     let Some(lens_t) = lens_hit_t else {
         return true;
     };
-    if shared_slot_entity_id == Some(hit_entity_id) {
+    if slot_entity_ids.contains(&hit_entity_id) {
         return true;
     }
-    shared_slot_entity_id.is_some() && hit_t.is_finite() && lens_t.is_finite() && hit_t < lens_t
+    !slot_entity_ids.is_empty() && hit_t.is_finite() && lens_t.is_finite() && hit_t < lens_t
 }

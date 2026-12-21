@@ -38,6 +38,8 @@ pub struct AuthGate {
     /// (`guest` CN — WAN ACL).
     pub host_room_token: Option<String>,
     pub local_sub: Option<String>,
+    /// Known room owner `sub` (from worlds catalog / join metadata) for UI permission gate (s-887).
+    pub room_owner_sub: Option<String>,
     /// When `Instant::now() >= deadline`, refresh access (None = do not auto-refresh).
     pub access_deadline: Option<Instant>,
     /// Full access JWT expiry (x009f parent→host AUTH_PUSH remaining TTL).
@@ -74,6 +76,7 @@ impl AuthGate {
         self.allow_p2p = false;
         self.host_room_token = None;
         self.local_sub = None;
+        self.room_owner_sub = None;
         self.access_deadline = None;
         self.access_hard_expire = None;
         self.room_deadline = None;
@@ -122,6 +125,9 @@ impl AuthGate {
         self.room_token = Some(room_token);
         self.allow_p2p = allow_p2p;
         self.local_sub = Some(local_sub);
+        // Reset prior room's owner_sub fail-closed on room switch; `room_bind` / `WorldsList`
+        // repopulates it for the newly joined room (s-887).
+        self.room_owner_sub = None;
         self.room_deadline = refresh_deadline(expires_in);
         // Initial join declares liveliness explicitly; refresh sets rebind via `apply_room_refresh`.
         self.liveliness_rebind = false;
@@ -150,6 +156,7 @@ impl AuthGate {
         self.allow_p2p = false;
         self.host_room_token = None;
         self.local_sub = None;
+        self.room_owner_sub = None;
         self.room_deadline = None;
         self.liveliness_rebind = false;
         self.liveliness_retire_prev = false;
@@ -157,6 +164,10 @@ impl AuthGate {
 
     pub fn set_host_room_token(&mut self, token: Option<String>) {
         self.host_room_token = token;
+    }
+
+    pub fn set_room_owner_sub(&mut self, owner_sub: Option<String>) {
+        self.room_owner_sub = owner_sub.filter(|s| !s.trim().is_empty());
     }
 }
 

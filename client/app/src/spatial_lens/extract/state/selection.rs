@@ -4,8 +4,11 @@
 //! and consistent X-Ray row synchronization.
 //! Non-guarantees: click dispatch (see `click`) or reference bind completion (`ref_bind`).
 
+use alchemy_shared_sim::PropValue;
+
+use super::super::super::frame_view::FrameViewPair;
 use super::super::layout::{content_pad, row_id_for_entity};
-use super::model::{left_pane_width, SpatialLensState, PANE_GAP};
+use super::model::{left_pane_width, InspectorAction, SpatialLensState, PANE_GAP};
 use crate::sync::epoch_view::EpochViewState;
 
 impl SpatialLensState {
@@ -126,5 +129,27 @@ impl SpatialLensState {
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(None);
+    }
+
+    /// Build a `SetComponentField` action updating a `SceneInspector` EntityRef field on this
+    /// panel's bound shared Slot (returns `None` when offline / unbound / read-only · s-887).
+    pub(crate) fn shared_inspector_ref_action(
+        &self,
+        frame: &FrameViewPair,
+        field_id: u32,
+        target: Option<u32>,
+    ) -> Option<InspectorAction> {
+        if self.read_only {
+            return None;
+        }
+        let slot_eid = self.shared_slot_entity_id?;
+        let cid =
+            crate::spatial_lens::shared_slot::resolve_scene_inspector_cid(&frame.scene, slot_eid)?;
+        Some(InspectorAction::SetComponentField {
+            entity_id: slot_eid,
+            component_id: cid,
+            field_id,
+            value: PropValue::EntityRef(target.unwrap_or(0)),
+        })
     }
 }

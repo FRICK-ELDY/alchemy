@@ -39,7 +39,7 @@ pub(super) fn push_hierarchy_pane(
     row_start: usize,
     row_count: usize,
 ) {
-    // Target bar (`None` / `Root` + `×` clear button)
+    // Target bar (`None` / `Root` / custom `RootEntity` + `×` clear button)
     view.push_rect_bound(
         0,
         LayoutRect::new(left_x, pane_top, left_w, BAR_H),
@@ -47,19 +47,31 @@ pub(super) fn push_hierarchy_pane(
         Some(control_payload()),
         Some(border),
     );
+    let target_label = if let Some(root_eid) = state
+        .root_entity_id
+        .filter(|&eid| eid != 0 && frame.scene.is_live(eid))
+    {
+        if let Some(name) = resolve_node_name(&frame.scene, pending, None, root_eid) {
+            LabelText::Shared(Arc::from(name))
+        } else {
+            LabelText::Shared(Arc::from(format!("#{root_eid}")))
+        }
+    } else if state.hierarchy_root_open {
+        LabelText::Static("Root")
+    } else {
+        LabelText::Static("None")
+    };
     view.push_label_bound(
         0,
         LayoutRect::new(left_x + 8.0, pane_top + 5.0, left_w - 36.0, 16.0),
-        LabelText::Static(if state.hierarchy_root_open {
-            "Root"
-        } else {
-            "None"
-        }),
-        layout_color(if state.hierarchy_root_open {
-            TEXT
-        } else {
-            MUTED
-        }),
+        target_label,
+        layout_color(
+            if state.hierarchy_root_open || state.root_entity_id.is_some() {
+                TEXT
+            } else {
+                MUTED
+            },
+        ),
         label_scale(16.0),
         Some(MSDF_ADVANCE_SCALE),
     );

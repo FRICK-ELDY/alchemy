@@ -1,7 +1,7 @@
 ---
 id: s-887
 slug: shared-inspector-multi-user-and-permission-gate
-status: planned
+status: done
 area: [protocol, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-886]
@@ -27,12 +27,12 @@ depends_on: [s-886]
 
 ## 完了条件
 
-- [ ] 2 枚以上の `SceneInspector` Slot を同時に開いた状態で、それぞれ独立した `RootEntity` / `SelectedEntity` を持ち、片方の操作がもう片方の選択やスクラブ状態を壊さないユニットテストが緑
-- [ ] 他クライアントが `SceneInspector` の `SelectedEntity` を変更したとき、ローカル側の描画内容（選択行・プロパティ表示）が即座に同期反映されるテストが緑
-- [ ] 権限ゲート関数（`protocol/src/sim_capability.rs` の能力ビット、または同等の判定境界）が定義され、同モジュールの保証・非保証コメントを更新し、既存の `guest` / `host` への既定割り当てが変わらないことを既存テストで固定し、権限なしセッションに対してクライアント側はインスペクター上の操作入力を無効化（閲覧のみ）、`host-server` 側は `SceneInspector` 関連を含む編集 Op を fail-closed で拒否するテストが緑
-- [ ] 将来のルーム権限システム導入時に、権限ゲートの判定差し替えのみでインスペクター操作可否と実編集可否が連動する構造になっている（呼び出し側にロール文字列ハードコードを散らさない）
-- [ ] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md) · [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) · [`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)（共有インスペクターと権限ゲート境界）
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] 2 枚以上の `SceneInspector` Slot を同時に開いた状態で、それぞれ独立した `RootEntity` / `SelectedEntity` を持ち、片方の操作がもう片方の選択やスクラブ状態を壊さないユニットテストが緑
+- [x] 他クライアントが `SceneInspector` の `SelectedEntity` を変更したとき、ローカル側の描画内容（選択行・プロパティ表示）が即座に同期反映されるテストが緑
+- [x] 権限ゲート関数（`protocol/src/sim_capability.rs` の能力ビット、または同等の判定境界）が定義され、同モジュールの保証・非保証コメントを更新し、既存の `guest` / `host` への既定割り当てが変わらないことを既存テストで固定し、権限なしセッションに対してクライアント側はインスペクター上の操作入力を無効化（閲覧のみ）、`host-server` 側は `SceneInspector` 関連を含む編集 Op を fail-closed で拒否するテストが緑
+- [x] 将来のルーム権限システム導入時に、権限ゲートの判定差し替えのみでインスペクター操作可否と実編集可否が連動する構造になっている（呼び出し側にロール文字列ハードコードを散らさない）
+- [x] `architecture/current` を同一 PR で更新する: [`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md) · [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) · [`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)（共有インスペクターと権限ゲート境界）
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

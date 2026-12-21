@@ -282,6 +282,30 @@ impl App {
                     entity_id,
                 )
             }
+            InspectorAction::ClearSharedInspectorRefs {
+                entity_id,
+                component_id,
+            } => {
+                let clear_root = crate::spatial_lens::inspector_edit::publish_set_component_field(
+                    &self.shared,
+                    zenoh,
+                    entity_id,
+                    component_id,
+                    alchemy_protocol::edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY,
+                    alchemy_shared_sim::PropValue::EntityRef(0),
+                    vec![],
+                );
+                let clear_sel = crate::spatial_lens::inspector_edit::publish_set_component_field(
+                    &self.shared,
+                    zenoh,
+                    entity_id,
+                    component_id,
+                    alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                    alchemy_shared_sim::PropValue::EntityRef(0),
+                    vec![],
+                );
+                clear_root.and(clear_sel)
+            }
             InspectorAction::SaveSubtreePrefab { .. } => unreachable!(),
         };
         if let Err(err) = res {

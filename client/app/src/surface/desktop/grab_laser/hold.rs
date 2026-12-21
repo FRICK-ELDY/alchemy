@@ -95,9 +95,10 @@ impl App {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
+                let (inspector_slot_ids, inspector_slot_len) = self.lens.shared_slot_entity_ids();
                 if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs).filter(|h| {
-                    crate::spatial_lens::shared_slot::inspector_allows_grab_hit(
-                        self.lens.state.shared_slot_entity_id,
+                    crate::spatial_lens::shared_slot::inspector_allows_grab_hit_multi(
+                        &inspector_slot_ids[..inspector_slot_len],
                         self.lens.hit_t(),
                         h.entity_id,
                         h.t,

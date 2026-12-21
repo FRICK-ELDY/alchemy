@@ -5,33 +5,33 @@
 //! Non-guarantees: transport dispatch or continuous pointer drag scrubbing (see `scalar_scrub`).
 
 use alchemy_client_core::pending_edits::PendingEditOverlay;
-use alchemy_shared_sim::{ComponentKind, PropValue};
+use alchemy_shared_sim::PropValue;
 
-use super::super::super::binding::{decode_attach_category_slot, decode_attach_kind_disc};
 use super::super::super::frame_view::{
     resolve_node_active, resolve_node_name, FrameViewPair, InspectorDraft, NODE_PROP_ACTIVE,
     NODE_PROP_NAME,
 };
 use super::super::bindings::{
-    attach_browser_subcategories_capped, decode_hierarchy_binding, is_attach_browser_binding,
-    INSPECT_ACTION_ATTACH_BROWSER_BACK, INSPECT_ACTION_ATTACH_MENU_BG,
-    INSPECT_ACTION_CLEAR_HIERARCHY, INSPECT_ACTION_CLEAR_SELECTION, INSPECT_ACTION_CLOSE_PANEL,
-    INSPECT_ACTION_CREATE_BOX, INSPECT_ACTION_CREATE_CHILD_ENTITY, INSPECT_ACTION_CREATE_EMPTY,
-    INSPECT_ACTION_CREATE_LIGHT, INSPECT_ACTION_CREATE_PARENT_ENTITY, INSPECT_ACTION_CREATE_SPHERE,
-    INSPECT_ACTION_DELETE_NODE, INSPECT_ACTION_GIZMO_ROTATE, INSPECT_ACTION_GIZMO_SCALE,
-    INSPECT_ACTION_GIZMO_SNAP, INSPECT_ACTION_GIZMO_SPACE, INSPECT_ACTION_GIZMO_TRANSLATE,
-    INSPECT_ACTION_HIERARCHY_FILTER, INSPECT_ACTION_MULTI_DELETE, INSPECT_ACTION_MULTI_DUPLICATE,
-    INSPECT_ACTION_MULTI_SELECT_TOGGLE, INSPECT_ACTION_OPEN_ROOT, INSPECT_ACTION_REPARENT_MODE,
-    INSPECT_ACTION_REPARENT_ROOT, INSPECT_ACTION_SAVE_PREFAB, INSPECT_ACTION_TOGGLE_ATTACH_MENU,
-    INSPECT_FIELD_ACTIVE, INSPECT_FIELD_NAME,
+    decode_hierarchy_binding, is_attach_browser_binding, INSPECT_ACTION_ATTACH_BROWSER_BACK,
+    INSPECT_ACTION_ATTACH_MENU_BG, INSPECT_ACTION_CLEAR_HIERARCHY, INSPECT_ACTION_CLEAR_SELECTION,
+    INSPECT_ACTION_CLOSE_PANEL, INSPECT_ACTION_CREATE_BOX, INSPECT_ACTION_CREATE_CHILD_ENTITY,
+    INSPECT_ACTION_CREATE_EMPTY, INSPECT_ACTION_CREATE_LIGHT, INSPECT_ACTION_CREATE_PARENT_ENTITY,
+    INSPECT_ACTION_CREATE_SPHERE, INSPECT_ACTION_DELETE_NODE, INSPECT_ACTION_GIZMO_ROTATE,
+    INSPECT_ACTION_GIZMO_SCALE, INSPECT_ACTION_GIZMO_SNAP, INSPECT_ACTION_GIZMO_SPACE,
+    INSPECT_ACTION_GIZMO_TRANSLATE, INSPECT_ACTION_HIERARCHY_FILTER, INSPECT_ACTION_MULTI_DELETE,
+    INSPECT_ACTION_MULTI_DUPLICATE, INSPECT_ACTION_MULTI_SELECT_TOGGLE, INSPECT_ACTION_OPEN_ROOT,
+    INSPECT_ACTION_REPARENT_MODE, INSPECT_ACTION_REPARENT_ROOT, INSPECT_ACTION_SAVE_PREFAB,
+    INSPECT_ACTION_TOGGLE_ATTACH_MENU, INSPECT_FIELD_ACTIVE, INSPECT_FIELD_NAME,
 };
 use super::model::{InspectorAction, SpatialLensState};
 use crate::sync::epoch_view::EpochViewState;
 
 impl SpatialLensState {
-    /// Handle a primary click on a Lens binding using the frozen [`FrameViewPair`] (S7 / S13).
+    /// Handle a primary click on a Lens binding using the frozen [`FrameViewPair`] (S7 / S13 / s-887).
     ///
     /// Returns `(consumed, optional_network_action)`.
+    /// When `self.read_only` is true (permission gate denied), all interactive mutations are
+    /// fail-closed disabled (view-only).
     pub fn handle_click_with_frame(
         &mut self,
         binding: u32,
@@ -39,6 +39,10 @@ impl SpatialLensState {
         pending: &PendingEditOverlay,
         epoch: &EpochViewState,
     ) -> (bool, Option<InspectorAction>) {
+        if self.read_only {
+            self.reset_transient_ui();
+            return (false, None);
+        }
         if binding == 0 {
             let name_act = self.finish_name_edit();
             self.finish_hierarchy_filter_edit();
@@ -79,7 +83,12 @@ impl SpatialLensState {
                         // preserving `ref_bind_pending` so any of its component `[Pick]` buttons
                         // (including 2nd+ components of the same kind) can be chosen explicitly.
                         self.select_entity(row.entity_id, epoch);
-                        return (true, None);
+                        let sync_act = self.shared_inspector_ref_action(
+                            frame,
+                            alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                            self.selected_entity_id,
+                        );
+                        return (true, sync_act);
                     }
                 }
                 if let Some(child) = self.reparent_pending_child.take() {
@@ -99,7 +108,12 @@ impl SpatialLensState {
                 } else {
                     self.select_entity(row.entity_id, epoch);
                 }
-                return (true, None);
+                let sync_act = self.shared_inspector_ref_action(
+                    frame,
+                    alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                    self.selected_entity_id,
+                );
+                return (true, sync_act);
             }
             return (false, None);
         }
@@ -130,17 +144,48 @@ impl SpatialLensState {
                 return (true, close_act);
             }
             INSPECT_ACTION_CLEAR_HIERARCHY => {
+                let had_custom_root = self.root_entity_id.is_some();
                 self.hierarchy_root_open = false;
+                self.set_root_entity_id(None);
                 self.hierarchy_scroll = 0;
                 self.hierarchy_filter_editing = false;
                 self.clear_hierarchy_filter();
                 self.clear_selection(epoch);
-                return (true, None);
+                let sync_act = if had_custom_root {
+                    self.shared_slot_entity_id.and_then(|slot_eid| {
+                        let cid = crate::spatial_lens::shared_slot::resolve_scene_inspector_cid(
+                            &frame.scene,
+                            slot_eid,
+                        )?;
+                        Some(InspectorAction::ClearSharedInspectorRefs {
+                            entity_id: slot_eid,
+                            component_id: cid,
+                        })
+                    })
+                } else {
+                    self.shared_inspector_ref_action(
+                        frame,
+                        alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                        None,
+                    )
+                };
+                return (true, sync_act);
             }
             INSPECT_ACTION_OPEN_ROOT => {
                 self.hierarchy_root_open = true;
+                let had_custom_root = self.root_entity_id.is_some();
+                self.set_root_entity_id(None);
                 self.hierarchy_scroll = 0;
-                return (true, None);
+                let sync_act = had_custom_root
+                    .then(|| {
+                        self.shared_inspector_ref_action(
+                            frame,
+                            alchemy_protocol::edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY,
+                            None,
+                        )
+                    })
+                    .flatten();
+                return (true, sync_act);
             }
             INSPECT_ACTION_HIERARCHY_FILTER => {
                 self.begin_hierarchy_filter_edit();
@@ -148,7 +193,12 @@ impl SpatialLensState {
             }
             INSPECT_ACTION_CLEAR_SELECTION => {
                 self.clear_selection(epoch);
-                return (true, None);
+                let sync_act = self.shared_inspector_ref_action(
+                    frame,
+                    alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                    None,
+                );
+                return (true, sync_act);
             }
             INSPECT_ACTION_ATTACH_MENU_BG => {
                 if self.attach_menu_open && selected_entity.is_some() {
@@ -426,40 +476,8 @@ impl SpatialLensState {
         }
 
         // s-716 / s-771: hierarchical category_path drill-down / kind Attach from registry-driven bindings.
-        if let Some(sub_slot) = decode_attach_category_slot(binding) {
-            if selected_entity.is_none() || !self.attach_menu_open {
-                return (false, None);
-            }
-            let idx = usize::from(sub_slot);
-            let next_seg = {
-                let (entries, _) = self.ensure_attach_browser_cache();
-                attach_browser_subcategories_capped(entries)
-                    .get(idx)
-                    .copied()
-            };
-            if let Some(seg) = next_seg {
-                self.attach_browser_path.push(seg);
-            }
-            return (true, None);
-        }
-        if let Some(disc) = decode_attach_kind_disc(binding) {
-            let Some(eid) = selected_entity.filter(|_| self.attach_menu_open) else {
-                return (false, None);
-            };
-            let Some(kind) = ComponentKind::from_u16(disc) else {
-                // Unknown discriminant: consume, keep browser open (fail-closed · matches category).
-                return (true, None);
-            };
-            self.close_attach_browser();
-            let cid = self.alloc_component_id(frame);
-            return (
-                true,
-                Some(InspectorAction::AttachComponent {
-                    entity_id: eid,
-                    component_id: cid,
-                    kind,
-                }),
-            );
+        if let Some(res) = self.handle_attach_browser_click(binding, selected_entity, frame) {
+            return res;
         }
 
         let Some(eid) = selected_entity else {

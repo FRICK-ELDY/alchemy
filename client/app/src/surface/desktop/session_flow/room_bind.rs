@@ -17,7 +17,9 @@ use super::worlds_catalog::{clear_worlds_catalog, start_worlds_catalog_refresh};
 use super::worlds_host::{apply_host_authority_conflict, is_host_authority_conflict};
 use crate::surface::desktop::inventory_flow::shared_has_host_inventory_token;
 use crate::surface::desktop::job::AuthJobOutcome;
-use crate::surface::desktop::support::{publish_inventory_mirror_from_ui, stop_supervised_host};
+use crate::surface::desktop::support::{
+    catalog_owner_sub_for_room, publish_inventory_mirror_from_ui, stop_supervised_host,
+};
 use crate::surface::desktop::tos_flow;
 
 /// Success UI after a deferred [`bind_room_after_join`] (one frame of enter overlay).
@@ -82,85 +84,92 @@ pub(in crate::surface::desktop) fn complete_pending_room_bind(
     pending: PendingRoomBind,
 ) {
     match bind_room_after_join(shared, zenoh) {
-        Ok(()) => match pending.success {
-            PendingBindSuccess::StartGuestNotOwner { wanted } => {
-                ui.state.room.home_create_open = false;
-                // Enter modal still up until first Frame — fold enter-time status (#330).
-                ui.state.set_enter_time_status(format!(
-                    "Joined as guest (not owner) — waiting for host (wanted {wanted})"
-                ));
-                ui.state.room.worlds_waiting_host = true;
-                ui.state.room.worlds_host_disconnect = false;
-                ui.state.room.worlds_can_host_rescue = false;
-                ui.state.room.worlds_can_takeover = false;
-                ui.state.room.worlds_nominated_host = false;
-                ui.state.room.worlds_seen_frame_tick = None;
-                ui.state.room.worlds_last_frame_at = None;
-                ui.state.room.worlds_in_room = true;
-                ui.state.mark_session_enter_bus_bound();
-                ui.state.push_session_enter_log(
-                    "Joined existing room as guest — waiting Manifest then Frame",
-                );
-                ui.state.open = true;
-                ui.state.tab = DashTab::Home;
-                ui.state.connection.shell = OnboardingShell::Dash;
-                log::info!("start session joined existing as guest (wanted {wanted})");
+        Ok(()) => {
+            let room_id = shared.get_room_id();
+            let owner_sub = catalog_owner_sub_for_room(ui, room_id.as_ref());
+            if let Ok(mut auth) = shared.auth.lock() {
+                auth.set_room_owner_sub(owner_sub);
             }
-            PendingBindSuccess::Host { name, wanted } => {
-                ui.state.room.home_create_open = false;
-                let mut status = if name.is_empty() {
-                    format!("Hosting — waiting for first frame ({wanted})")
-                } else {
-                    format!("Hosting: {name} — waiting for first frame ({wanted})")
-                };
-                // Soft-fail Host/Start only: install_host_inventory_token failed after join.
-                // Owner take-out still works via guest+session / owner_sub (x0098); host Token
-                // is only needed so a non-owner compute host can re-bind as role=host.
-                if !shared_has_host_inventory_token(shared) {
-                    status.push_str("; host Token missing (role=host Intent upgrade)");
-                    // Inventory is gated off during enter; leave raw (not #330 home/worlds).
-                    ui.state.inventory_status = "host Token missing — owner take-out OK (guest session); non-owner host edit needs re-Host".into();
-                    publish_inventory_mirror_from_ui(ui, shared);
+            match pending.success {
+                PendingBindSuccess::StartGuestNotOwner { wanted } => {
+                    ui.state.room.home_create_open = false;
+                    // Enter modal still up until first Frame — fold enter-time status (#330).
+                    ui.state.set_enter_time_status(format!(
+                        "Joined as guest (not owner) — waiting for host (wanted {wanted})"
+                    ));
+                    ui.state.room.worlds_waiting_host = true;
+                    ui.state.room.worlds_host_disconnect = false;
+                    ui.state.room.worlds_can_host_rescue = false;
+                    ui.state.room.worlds_can_takeover = false;
+                    ui.state.room.worlds_nominated_host = false;
+                    ui.state.room.worlds_seen_frame_tick = None;
+                    ui.state.room.worlds_last_frame_at = None;
+                    ui.state.room.worlds_in_room = true;
+                    ui.state.mark_session_enter_bus_bound();
+                    ui.state.push_session_enter_log(
+                        "Joined existing room as guest — waiting Manifest then Frame",
+                    );
+                    ui.state.open = true;
+                    ui.state.tab = DashTab::Home;
+                    ui.state.connection.shell = OnboardingShell::Dash;
+                    log::info!("start session joined existing as guest (wanted {wanted})");
                 }
-                ui.state.set_enter_time_status(status);
-                ui.state.room.worlds_waiting_host = true;
-                ui.state.room.worlds_host_disconnect = false;
-                ui.state.room.worlds_can_host_rescue = true;
-                ui.state.room.worlds_seen_frame_tick = None;
-                ui.state.room.worlds_last_frame_at = None;
-                ui.state.room.worlds_in_room = true;
-                ui.state.mark_session_enter_bus_bound();
-                ui.state.push_session_enter_log(
-                    "Local host joined — next: Manifest seal/publish, then Frame",
-                );
-                ui.state.open = true;
-                ui.state.tab = DashTab::Home;
-                ui.state.connection.shell = OnboardingShell::Dash;
-                log::info!("start/host session ok; local host up; wanted={wanted}");
+                PendingBindSuccess::Host { name, wanted } => {
+                    ui.state.room.home_create_open = false;
+                    let mut status = if name.is_empty() {
+                        format!("Hosting — waiting for first frame ({wanted})")
+                    } else {
+                        format!("Hosting: {name} — waiting for first frame ({wanted})")
+                    };
+                    // Soft-fail Host/Start only: install_host_inventory_token failed after join.
+                    // Owner take-out still works via guest+session / owner_sub (x0098); host Token
+                    // is only needed so a non-owner compute host can re-bind as role=host.
+                    if !shared_has_host_inventory_token(shared) {
+                        status.push_str("; host Token missing (role=host Intent upgrade)");
+                        // Inventory is gated off during enter; leave raw (not #330 home/worlds).
+                        ui.state.inventory_status = "host Token missing — owner take-out OK (guest session); non-owner host edit needs re-Host".into();
+                        publish_inventory_mirror_from_ui(ui, shared);
+                    }
+                    ui.state.set_enter_time_status(status);
+                    ui.state.room.worlds_waiting_host = true;
+                    ui.state.room.worlds_host_disconnect = false;
+                    ui.state.room.worlds_can_host_rescue = true;
+                    ui.state.room.worlds_seen_frame_tick = None;
+                    ui.state.room.worlds_last_frame_at = None;
+                    ui.state.room.worlds_in_room = true;
+                    ui.state.mark_session_enter_bus_bound();
+                    ui.state.push_session_enter_log(
+                        "Local host joined — next: Manifest seal/publish, then Frame",
+                    );
+                    ui.state.open = true;
+                    ui.state.tab = DashTab::Home;
+                    ui.state.connection.shell = OnboardingShell::Dash;
+                    log::info!("start/host session ok; local host up; wanted={wanted}");
+                }
+                PendingBindSuccess::Join {
+                    ok_status,
+                    ok_log,
+                    can_host_rescue,
+                    enter_log_detail,
+                } => {
+                    ui.state.room.home_create_open = false;
+                    ui.state.set_enter_time_status(ok_status);
+                    ui.state.room.worlds_host_disconnect = false;
+                    ui.state.room.worlds_seen_frame_tick = None;
+                    ui.state.room.worlds_last_frame_at = None;
+                    ui.state.room.worlds_can_host_rescue = can_host_rescue;
+                    ui.state.room.worlds_in_room = true;
+                    ui.state.room.home_room_id = shared.get_room_id().to_string();
+                    ui.state.room.worlds_waiting_host = true;
+                    ui.state.tab = DashTab::Home;
+                    ui.state.connection.shell = OnboardingShell::Dash;
+                    ui.state.open = true;
+                    ui.state.mark_session_enter_bus_bound();
+                    ui.state.push_session_enter_log(enter_log_detail);
+                    log::info!("{ok_log}");
+                }
             }
-            PendingBindSuccess::Join {
-                ok_status,
-                ok_log,
-                can_host_rescue,
-                enter_log_detail,
-            } => {
-                ui.state.room.home_create_open = false;
-                ui.state.set_enter_time_status(ok_status);
-                ui.state.room.worlds_host_disconnect = false;
-                ui.state.room.worlds_seen_frame_tick = None;
-                ui.state.room.worlds_last_frame_at = None;
-                ui.state.room.worlds_can_host_rescue = can_host_rescue;
-                ui.state.room.worlds_in_room = true;
-                ui.state.room.home_room_id = shared.get_room_id().to_string();
-                ui.state.room.worlds_waiting_host = true;
-                ui.state.tab = DashTab::Home;
-                ui.state.connection.shell = OnboardingShell::Dash;
-                ui.state.open = true;
-                ui.state.mark_session_enter_bus_bound();
-                ui.state.push_session_enter_log(enter_log_detail);
-                log::info!("{ok_log}");
-            }
-        },
+        }
         Err(err) => {
             if pending.stop_host_on_fail {
                 stop_supervised_host(shared);
