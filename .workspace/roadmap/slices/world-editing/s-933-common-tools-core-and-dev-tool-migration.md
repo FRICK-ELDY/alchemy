@@ -1,7 +1,7 @@
 ---
 id: s-933
 slug: common-tools-core-and-dev-tool-migration
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-701, s-720]
@@ -28,11 +28,11 @@ depends_on: [s-701, s-720]
 
 ## 完了条件
 
-- [ ] `client/app/src/tools/`（`mod.rs` は配線専用、`spec.rs` / `state.rs` / `dev_tool/` 等の保証・機能別分割）に `CommonToolKind`（初期要素 `DevTool`）・`CommonToolSpec`・`ToolEquipState` が実装されている
-- [ ] `ToolEquipState` の単体テストで、明示的 `equip(DevTool)` の冪等性、`unequip()` の no-op／選択クリア、`spawn_pending` タイムアウト、`SceneStore` 同期（エンティティ消滅・ルーム空化）、自己当たり判定除外（`IgnoredSelf`）がすべて固定されている
-- [ ] 既存の Desktop Dev Tool 経路（`s-701` 先端選択→Open Inspector・`s-720` New Entity）が `ToolEquipState` 経由で動作し、旧 `client/app/src/dev_tool/` の重複実装が残っていない
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/tools/`（`mod.rs` は配線専用、`spec.rs` / `state.rs` / `dev_tool/` 等の保証・機能別分割）に `CommonToolKind`（初期要素 `DevTool`）・`CommonToolSpec`・`ToolEquipState` が実装されている
+- [x] `ToolEquipState` の単体テストで、明示的 `equip(DevTool)` の冪等性、`unequip()` の no-op／選択クリア、`spawn_pending` タイムアウト、`SceneStore` 同期（エンティティ消滅・ルーム空化）、自己当たり判定除外（`IgnoredSelf`）がすべて固定されている
+- [x] 既存の Desktop Dev Tool 経路（`s-701` 先端選択→Open Inspector・`s-720` New Entity）が `ToolEquipState` 経由で動作し、旧 `client/app/src/dev_tool/` の重複実装が残っていない
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

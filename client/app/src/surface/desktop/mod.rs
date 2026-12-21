@@ -183,8 +183,8 @@ struct App {
     /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with OpenXR).
     /// Toggle with `I` or Context Radial `Inspector`; activate row with `F`.
     lens: SpatialLensController,
-    /// Dev Tool tooltip equip & tip-selection state machine (s-701).
-    dev_tool: crate::dev_tool::DevToolState,
+    /// Common Tools equip & per-tool state machine (s-933 · Dev Tool s-701 / s-720).
+    tools: crate::tools::ToolEquipState,
     /// Whether the 3D Gizmo cached in `lens.gizmo` should be drawn this frame (S14).
     gizmo_mesh_visible: bool,
     /// Optional frame pacing interval from `ALCHEMY_MAX_FPS` (default `None` = Poll · #574).

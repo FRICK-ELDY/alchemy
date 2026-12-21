@@ -1,18 +1,21 @@
-//! Unit tests for Dev Tool yellow-cone prefab projection and equip / tip-select state machine (s-701).
+//! Unit tests for Common Tools core (`CommonToolKind`, `CommonToolSpec`, `ToolEquipState`)
+//! and Dev Tool yellow-cone prefab projection / tip-selection behavior (s-701 / s-933).
 
 use alchemy_protocol::edit_field_id as fid;
 use alchemy_shared_sim::{
     apply_duplicate_plan_sparse, entity_collider_asset_view, entity_component_grabbable,
     entity_projected_draw_mesh, remap_subtree_with_fixed_map,
-    subtree_prefab_from_edit_spawn_prefab, ColliderAssetView, CrdtOp, ExternalRefPolicy,
-    MeshAssetView, OpTimestamp, PropValue, SceneStore, TRASH_ENTITY_ID,
+    subtree_prefab_from_edit_spawn_prefab, ColliderAssetView, ComponentKind, CrdtOp,
+    ExternalRefPolicy, MeshAssetView, OpTimestamp, PropValue, SceneStore, TRASH_ENTITY_ID,
 };
 use glam::{Quat, Vec3};
 
 use super::{
-    build_dev_tool_prefab, compute_dev_tool_spawn_pose, find_live_dev_tool_entity, DevToolState,
-    DevToolTipSelectResult, DevToolToggleOutcome, DEV_TOOL_COLOR_YELLOW, DEV_TOOL_CONE_HEIGHT_M,
-    DEV_TOOL_CONE_RADIUS_M, DEV_TOOL_SLOT_NAME,
+    build_dev_tool_prefab, compute_dev_tool_spawn_pose, find_live_common_tool_entity,
+    find_live_dev_tool_entity, identify_common_tool_entity, CommonToolKind, CommonToolSpec,
+    DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState, DEV_TOOL_COLOR_YELLOW,
+    DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M, DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME,
+    TOOL_SPAWN_PENDING_TIMEOUT,
 };
 
 fn materialize_dev_tool_into_scene(store: &mut SceneStore, eid: u32, cid_base: u64) {
@@ -46,6 +49,120 @@ fn materialize_dev_tool_into_scene(store: &mut SceneStore, eid: u32, cid_base: u
         panic!("remap_subtree_with_fixed_map must succeed");
     };
     assert!(apply_duplicate_plan_sparse(store, &plan));
+}
+
+#[test]
+fn common_tool_spec_and_entity_identification_match_dev_tool_prefab() {
+    let spec: &CommonToolSpec = CommonToolKind::DevTool.spec();
+    assert_eq!(spec.kind, CommonToolKind::DevTool);
+    assert_eq!(spec.slot_name, DEV_TOOL_SLOT_NAME);
+    assert_eq!(spec.display_name, "Dev Tool");
+    assert_eq!(CommonToolKind::DevTool.display_name(), "Dev Tool");
+    assert_eq!(spec.color_rgba, DEV_TOOL_COLOR_YELLOW);
+    assert_eq!(spec.emissive_rgba, DEV_TOOL_EMISSIVE_YELLOW);
+
+    let mut store = SceneStore::default();
+    assert!(store.seed_node(10, None));
+    materialize_dev_tool_into_scene(&mut store, 80, 1000);
+    materialize_dev_tool_into_scene(&mut store, 40, 2000);
+
+    assert_eq!(identify_common_tool_entity(&store, 10), None);
+    assert_eq!(
+        identify_common_tool_entity(&store, 80),
+        Some(CommonToolKind::DevTool)
+    );
+    assert_eq!(
+        identify_common_tool_entity(&store, 40),
+        Some(CommonToolKind::DevTool)
+    );
+    // Deterministic lowest-ID selection across multiple live tool entities.
+    assert_eq!(
+        find_live_common_tool_entity(&store, CommonToolKind::DevTool),
+        Some(40)
+    );
+
+    // Despawning the lower-ID tool makes identification fail-closed and falls back to 80.
+    assert!(store
+        .apply(CrdtOp::MoveNode {
+            ts: OpTimestamp::new(50, 0),
+            node: 40,
+            new_parent: Some(TRASH_ENTITY_ID),
+        })
+        .is_success());
+    assert_eq!(identify_common_tool_entity(&store, 40), None);
+    assert_eq!(
+        find_live_common_tool_entity(&store, CommonToolKind::DevTool),
+        Some(80)
+    );
+
+    // Disabling ConeCollider invalidates entity identification fail-closed.
+    let collider_cid = store
+        .entity_components(80)
+        .find(|c| c.kind == ComponentKind::ConeCollider)
+        .map(|c| c.id);
+    let Some(collider_cid) = collider_cid else {
+        panic!("expected ConeCollider on DevTool entity");
+    };
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(51, 0),
+            component_id: collider_cid,
+            enabled: false,
+        })
+        .is_success());
+    assert_eq!(identify_common_tool_entity(&store, 80), None);
+    assert_eq!(
+        find_live_common_tool_entity(&store, CommonToolKind::DevTool),
+        None
+    );
+}
+
+#[test]
+fn tool_equip_state_equip_is_idempotent_and_unequip_is_noop_when_unequipped() {
+    let mut store = SceneStore::default();
+    assert!(store.seed_node(10, None));
+    materialize_dev_tool_into_scene(&mut store, 50, 1000);
+
+    let mut state = ToolEquipState::new();
+    assert_eq!(state.equipped_kind(), None);
+    assert!(!state.is_equipped_kind(CommonToolKind::DevTool));
+    assert_eq!(state.unequip(), None);
+
+    assert_eq!(
+        state.equip(CommonToolKind::DevTool, &store, true),
+        ToolEquipOutcome::EquippedExisting {
+            kind: CommonToolKind::DevTool,
+            entity_id: 50,
+        }
+    );
+    assert_eq!(state.equipped_kind(), Some(CommonToolKind::DevTool));
+    assert!(state.is_equipped_kind(CommonToolKind::DevTool));
+    assert_eq!(state.tool_entity_id(), Some(50));
+
+    assert_eq!(
+        state.select_tip_hit(Some(10)),
+        DevToolTipSelectResult::Selected(10)
+    );
+    assert_eq!(state.inspector_target(), Some(10));
+
+    // Re-equipping the same tool is idempotent: stays equipped and keeps selection.
+    assert_eq!(
+        state.equip(CommonToolKind::DevTool, &store, true),
+        ToolEquipOutcome::AlreadyEquipped(CommonToolKind::DevTool)
+    );
+    assert_eq!(state.equipped_kind(), Some(CommonToolKind::DevTool));
+    assert_eq!(state.tool_entity_id(), Some(50));
+    assert_eq!(state.inspector_target(), Some(10));
+
+    // Unequip clears equipped kind, bound tool entity, and Dev Tool selection.
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
+    assert_eq!(state.equipped_kind(), None);
+    assert!(!state.is_equipped_kind(CommonToolKind::DevTool));
+    assert_eq!(state.tool_entity_id(), None);
+    assert_eq!(state.inspector_target(), None);
+
+    // Second unequip is a no-op.
+    assert_eq!(state.unequip(), None);
 }
 
 #[test]
@@ -119,8 +236,8 @@ fn dev_tool_equip_tip_select_and_root_fallback_state_machine() {
     assert!(store.seed_node(10, None));
     assert!(store.seed_node(20, None));
 
-    let mut state = DevToolState::new();
-    assert!(!state.is_equipped());
+    let mut state = ToolEquipState::new();
+    assert!(!state.is_equipped_kind(CommonToolKind::DevTool));
     assert_eq!(state.inspector_target(), None);
 
     // Tip select while unequipped is ignored.
@@ -131,10 +248,10 @@ fn dev_tool_equip_tip_select_and_root_fallback_state_machine() {
 
     // Equip in Live session without existing DevTool requests a spawn.
     assert_eq!(
-        state.toggle_equip(&store, true),
-        DevToolToggleOutcome::EquippedNeedsSpawn
+        state.equip(CommonToolKind::DevTool, &store, true),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
-    assert!(state.is_equipped());
+    assert!(state.is_equipped_kind(CommonToolKind::DevTool));
     assert_eq!(state.inspector_target(), None);
 
     // Once SceneStore receives the spawned DevTool, sync binds it automatically.
@@ -175,17 +292,47 @@ fn dev_tool_equip_tip_select_and_root_fallback_state_machine() {
     state.sync_from_scene(&store);
     assert_eq!(state.inspector_target(), None);
 
-    // Unequip clears state; re-equip reuses existing live DevTool entity without re-spawning.
+    // Despawning the bound DevTool entity clears tool_entity_id during sync.
+    assert!(store
+        .apply(CrdtOp::MoveNode {
+            ts: OpTimestamp::new(100, 0),
+            node: 50,
+            new_parent: Some(TRASH_ENTITY_ID),
+        })
+        .is_success());
+    state.sync_from_scene(&store);
+    assert_eq!(state.tool_entity_id(), None);
+
+    // Materialize a fresh DevTool, unequip, then re-equip -> reuses existing live entity.
+    materialize_dev_tool_into_scene(&mut store, 60, 3000);
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
+    assert!(!state.is_equipped_kind(CommonToolKind::DevTool));
     assert_eq!(
-        state.toggle_equip(&store, true),
-        DevToolToggleOutcome::Unequipped
+        state.equip(CommonToolKind::DevTool, &store, true),
+        ToolEquipOutcome::EquippedExisting {
+            kind: CommonToolKind::DevTool,
+            entity_id: 60,
+        }
     );
-    assert!(!state.is_equipped());
-    assert_eq!(
-        state.toggle_equip(&store, true),
-        DevToolToggleOutcome::EquippedExisting(50)
-    );
-    assert_eq!(state.tool_entity_id(), Some(50));
+    assert_eq!(state.tool_entity_id(), Some(60));
+
+    // Disabling a required component on the bound DevTool clears tool_entity_id during sync.
+    let collider_cid = store
+        .entity_components(60)
+        .find(|c| c.kind == ComponentKind::ConeCollider)
+        .map(|c| c.id);
+    let Some(collider_cid) = collider_cid else {
+        panic!("expected ConeCollider on bound DevTool entity 60");
+    };
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(101, 0),
+            component_id: collider_cid,
+            enabled: false,
+        })
+        .is_success());
+    state.sync_from_scene(&store);
+    assert_eq!(state.tool_entity_id(), None);
 }
 
 #[test]
@@ -204,10 +351,10 @@ fn dev_tool_open_inspector_opens_spatial_lens_for_selected_target_and_root_fallb
     let shared = SharedState::new_for_test();
     let frame = FrameViewPair::new(None, Arc::new(store));
 
-    let mut dev_tool = DevToolState::new();
-    let _ = dev_tool.toggle_equip(&frame.scene, false);
+    let mut tools = ToolEquipState::new();
+    let _ = tools.equip(CommonToolKind::DevTool, &frame.scene, false);
     assert_eq!(
-        dev_tool.select_tip_hit(Some(10)),
+        tools.select_tip_hit(Some(10)),
         DevToolTipSelectResult::Selected(10)
     );
 
@@ -217,7 +364,7 @@ fn dev_tool_open_inspector_opens_spatial_lens_for_selected_target_and_root_fallb
         dir: Vec3::NEG_Z,
     };
     let (visible, cmds) = lens.open_for_target(
-        dev_tool.inspector_target(),
+        tools.inspector_target(),
         ray.origin,
         ray.dir,
         Some(ray),
@@ -233,11 +380,11 @@ fn dev_tool_open_inspector_opens_spatial_lens_for_selected_target_and_root_fallb
 
     // Empty space selection -> Root fallback retargets open Lens without closing it.
     assert_eq!(
-        dev_tool.select_tip_hit(None),
+        tools.select_tip_hit(None),
         DevToolTipSelectResult::ClearedToRoot
     );
     let (visible_after, _) = lens.open_for_target(
-        dev_tool.inspector_target(),
+        tools.inspector_target(),
         ray.origin,
         ray.dir,
         Some(ray),
@@ -258,43 +405,42 @@ fn dev_tool_spawn_pending_expires_and_resets_on_empty_scene() {
     let mut store = SceneStore::default();
     assert!(store.seed_node(10, None));
     let t0 = Instant::now();
-    let mut state = DevToolState::new();
+    let mut state = ToolEquipState::new();
 
     assert_eq!(
-        state.toggle_equip_at(&store, true, t0),
-        DevToolToggleOutcome::EquippedNeedsSpawn
+        state.equip_at(CommonToolKind::DevTool, &store, true, t0),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
     // Unequip and re-equip before timeout -> does not spam a duplicate spawn.
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
     assert_eq!(
-        state.toggle_equip_at(&store, true, t0),
-        DevToolToggleOutcome::Unequipped
+        state.equip_at(CommonToolKind::DevTool, &store, true, t0),
+        ToolEquipOutcome::EquippedLocal(CommonToolKind::DevTool)
     );
+
+    // Local publish failure clearing spawn_pending allows immediate retry on next equip.
+    state.clear_spawn_pending();
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
     assert_eq!(
-        state.toggle_equip_at(&store, true, t0),
-        DevToolToggleOutcome::EquippedLocal
+        state.equip_at(CommonToolKind::DevTool, &store, true, t0),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
 
     // After timeout expires, re-equipping retries spawn.
-    let t_expired = t0 + super::DEV_TOOL_SPAWN_PENDING_TIMEOUT;
+    let t_expired = t0 + TOOL_SPAWN_PENDING_TIMEOUT;
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
     assert_eq!(
-        state.toggle_equip_at(&store, true, t_expired),
-        DevToolToggleOutcome::Unequipped
-    );
-    assert_eq!(
-        state.toggle_equip_at(&store, true, t_expired),
-        DevToolToggleOutcome::EquippedNeedsSpawn
+        state.equip_at(CommonToolKind::DevTool, &store, true, t_expired),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
 
     // Leaving room (empty SceneStore) clears spawn_pending immediately.
     let empty = SceneStore::default();
     state.sync_from_scene_at(&empty, t_expired);
+    assert_eq!(state.unequip(), Some(CommonToolKind::DevTool));
     assert_eq!(
-        state.toggle_equip_at(&store, true, t_expired),
-        DevToolToggleOutcome::Unequipped
-    );
-    assert_eq!(
-        state.toggle_equip_at(&store, true, t_expired),
-        DevToolToggleOutcome::EquippedNeedsSpawn
+        state.equip_at(CommonToolKind::DevTool, &store, true, t_expired),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
 }
 
