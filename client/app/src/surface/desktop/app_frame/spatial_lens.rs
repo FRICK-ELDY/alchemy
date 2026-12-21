@@ -251,6 +251,80 @@ impl App {
                 }
                 clear_sticky();
             }
+            SpatialLensCommand::DualEditor(cmd) => self.dispatch_dual_editor_command(cmd),
+        }
+    }
+
+    /// Dispatch a spatial Formula node editor command (`s-914`).
+    pub(in crate::surface::desktop) fn dispatch_dual_editor_command(
+        &mut self,
+        cmd: crate::dual_editor::DualEditorCommand,
+    ) {
+        use crate::dual_editor::{build_node_move_pos_batch_ops, DualEditorCommand};
+        match cmd {
+            DualEditorCommand::CommitNodeMove {
+                entity_id,
+                before_world_pos,
+                after_world_pos,
+            } => {
+                let Some(zenoh) = self.zenoh.as_ref() else {
+                    log::warn!("dual_editor node move commit skipped: no zenoh");
+                    return;
+                };
+                let ops =
+                    build_node_move_pos_batch_ops(entity_id, before_world_pos, after_world_pos);
+                if ops.is_empty() {
+                    return;
+                }
+                if let Err(err) = crate::spatial_lens::inspector_edit::publish_formula_batch(
+                    &self.shared,
+                    zenoh,
+                    ops,
+                ) {
+                    log::warn!("dual_editor node move commit failed: {err:#}");
+                    return;
+                }
+                let fields = [
+                    alchemy_protocol::edit_field_id::POS_X,
+                    alchemy_protocol::edit_field_id::POS_Y,
+                    alchemy_protocol::edit_field_id::POS_Z,
+                ];
+                let mut pairs = Vec::with_capacity(3);
+                for (axis, &field_id) in fields.iter().enumerate() {
+                    let b = before_world_pos[axis];
+                    let a = after_world_pos[axis];
+                    if b.is_finite() && a.is_finite() && (a - b).abs() > 1e-4 {
+                        pairs.push(alchemy_client_core::undo_stack::UndoTransformPair {
+                            entity_id,
+                            field_id,
+                            before: alchemy_client_core::undo_stack::UndoStepValue::PosF64(b),
+                            after: alchemy_client_core::undo_stack::UndoStepValue::PosF64(a),
+                            before_hash: alchemy_protocol::hash_f64(b),
+                            after_hash: alchemy_protocol::hash_f64(a),
+                        });
+                    }
+                }
+                if !pairs.is_empty() {
+                    if let Ok(mut stack) = self.shared.undo_stack.lock() {
+                        stack.record_transform_batch(pairs);
+                    }
+                }
+            }
+            DualEditorCommand::SetComponentField {
+                entity_id,
+                component_id,
+                field_id,
+                value,
+            } => {
+                self.dispatch_inspector_action(
+                    crate::spatial_lens::InspectorAction::SetComponentField {
+                        entity_id,
+                        component_id,
+                        field_id,
+                        value,
+                    },
+                );
+            }
         }
     }
 

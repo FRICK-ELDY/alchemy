@@ -270,7 +270,10 @@ impl XrFrameCore {
             select_laser_hand(
                 self.context_radial.open,
                 self.context_radial.owner,
-                self.held_grab.map(|g| g.hand).or(self.ref_grab_hand),
+                self.held_grab
+                    .map(|g| g.hand)
+                    .or(self.ref_grab_hand)
+                    .or_else(|| self.dual_editor.active_hand()),
                 smooth_left,
                 smooth_right,
                 input.trigger,
@@ -316,6 +319,16 @@ impl XrFrameCore {
             shared,
         );
 
+        let dual_editor_trigger_consumed = self.step_xr_dual_editor_trigger(
+            smooth_left,
+            smooth_right,
+            laser_hand,
+            input.trigger,
+            select_bool,
+            floor_model,
+            shared,
+        );
+
         let ui_out = self.pack_ui_and_world_panels(
             head_pos,
             head_orient,
@@ -328,6 +341,7 @@ impl XrFrameCore {
             world_hit_id,
             grab_out.grab_released_this_frame,
             select_down_for_ui,
+            dual_editor_trigger_consumed,
             &spatial_laser_cfg,
             dt,
             floor_model,

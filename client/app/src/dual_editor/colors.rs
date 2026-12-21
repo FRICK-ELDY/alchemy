@@ -216,8 +216,14 @@ pub const fn op_port_layout(op: FormulaOp) -> OpPortLayout {
             has_data_out: false,
             has_impulse_out: true,
         },
-        FormulaOp::DriveField | FormulaOp::DriveTransformDelta => OpPortLayout {
+        FormulaOp::DriveField => OpPortLayout {
             data_inputs: 1,
+            has_impulse_in: false,
+            has_data_out: false,
+            has_impulse_out: false,
+        },
+        FormulaOp::DriveTransformDelta => OpPortLayout {
+            data_inputs: 2,
             has_impulse_in: false,
             has_data_out: false,
             has_impulse_out: false,

@@ -34,12 +34,10 @@ pub use inspector_fields::{
     pack_personal_lens_with_frame, pack_personal_lens_with_frame_tier2_with_held_ref,
 };
 pub use layout::{place_in_front_of_ray, row_id_for_entity, scrub_selected_entity};
-#[cfg(test)]
-pub use state::GrabbedRefPayload;
 pub(crate) use state::SharedSpawnPending;
 pub use state::{
-    is_inspector_scalar_binding, HeldRefGrab, InspectorAction, InspectorScalarScrub,
-    InspectorScrub, SoftLeaseChrome, SpatialLensState,
+    is_inspector_scalar_binding, GrabbedRefPayload, HeldRefGrab, InspectorAction,
+    InspectorScalarScrub, InspectorScrub, SoftLeaseChrome, SpatialLensState,
 };
 #[cfg(test)]
 pub(crate) use state::{

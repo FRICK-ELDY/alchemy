@@ -186,6 +186,26 @@ impl App {
             if let (Some(eid), _) = self.aim_highlight_and_hit() {
                 self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
             }
+        } else if !pressed && self.dual_editor.drag_wire.is_some() {
+            // s-914: Release of local Formula port wire drag -> pre-validate and emit EditSetField.
+            if let Some(ray) = self.context_aim_ray() {
+                let display_snap = self.shared.epoch.display_frame_snapshot();
+                let scene = self.shared.scene_store.load();
+                let pose_source = crate::dual_editor::PoseSource::Shared {
+                    shared: &self.shared,
+                    display: display_snap.as_deref(),
+                };
+                let read_only = self.lens.state.read_only
+                    || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+                if let Some(cmd) =
+                    self.dual_editor
+                        .end_wire_drag(&scene, pose_source, ray, read_only)
+                {
+                    self.dispatch_dual_editor_command(cmd);
+                }
+            } else {
+                self.dual_editor.cancel();
+            }
         } else if !pressed && self.world_ui_volatile.is_dragging() {
             // Release of local volatile Slider / ScrollRect drag: emit at most 1 signed EditSetField.
             if let Some(commit) = self.world_ui_volatile.end_slider_drag() {
@@ -199,6 +219,13 @@ impl App {
             }
             self.world_ui_volatile.end_scroll_drag();
         } else if pressed
+            && self.owns_input()
+            && self.look_captured
+            && self.held_grab.is_none()
+            && self.try_handle_desktop_dual_editor_lmb()
+        {
+            // Consumed by Unpacked FormulaNode HeldRefGrab bind or output-port wire drag (s-914).
+        } else if pressed
             && crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
                 owns_input: self.owns_input(),
                 dash_open: self.ui.state.open,
@@ -206,7 +233,8 @@ impl App {
                 pointer_available: self.look_captured,
                 higher_priority_ui_active: self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
-                    || self.lens.is_holding_ref(),
+                    || self.lens.is_holding_ref()
+                    || self.dual_editor.is_active(),
                 held_grab_active: self.held_grab.is_some(),
             })
         {
@@ -285,6 +313,56 @@ impl App {
             }
         }
         self.rebuild_intent();
+    }
+
+    /// Handle Desktop LMB on Unpacked `FormulaNode` cards/ports (s-914):
+    /// applies a `s-905` `HeldRefGrab` or starts a local output-port wire drag.
+    fn try_handle_desktop_dual_editor_lmb(&mut self) -> bool {
+        let Some(ray) = self.context_aim_ray() else {
+            return false;
+        };
+        let display_snap = self.shared.epoch.display_frame_snapshot();
+        let scene = self.shared.scene_store.load();
+        let pose_source = crate::dual_editor::PoseSource::Shared {
+            shared: &self.shared,
+            display: display_snap.as_deref(),
+        };
+        let dual_hit = self.dual_editor.pick(&scene, pose_source, ray);
+        let hit_is_output_port = matches!(
+            dual_hit.map(|h| h.kind),
+            Some(crate::dual_editor::DualEditorHitKind::Port(p)) if p.as_output().is_some()
+        );
+        let read_only = self.lens.state.read_only
+            || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        match crate::dual_editor::arbitrate_desktop_lmb(
+            self.lens.hit_t().is_some(),
+            self.lens.gizmo.captures_pointer(),
+            self.lens.is_holding_ref(),
+            dual_hit.is_some(),
+            hit_is_output_port,
+        ) {
+            crate::dual_editor::DesktopLmbTarget::DualEditorApplyHeldRef => {
+                if let Some(held) = self.lens.held_ref() {
+                    if let Some(cmd) = self.dual_editor.try_apply_held_ref_at_ray(
+                        &scene,
+                        pose_source,
+                        ray,
+                        held,
+                        read_only,
+                    ) {
+                        self.dispatch_dual_editor_command(cmd);
+                    }
+                }
+                true
+            }
+            crate::dual_editor::DesktopLmbTarget::DualEditorWireDrag => {
+                let _ = self
+                    .dual_editor
+                    .begin_wire_drag(&scene, pose_source, ray, None, read_only);
+                true
+            }
+            crate::dual_editor::DesktopLmbTarget::PassThrough => false,
+        }
     }
 
     pub(super) fn handle_mouse_middle(&mut self, state: ElementState) {

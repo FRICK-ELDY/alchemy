@@ -8,6 +8,7 @@ mod context_input;
 mod context_radial_pack;
 mod context_step;
 mod dash_actions;
+mod dual_editor_step;
 mod grab_step;
 mod laser_beams;
 mod lens_step;

@@ -126,7 +126,7 @@ impl SpatialLensState {
             return (false, None);
         }
 
-        if let Some(res) = self.handle_formula_text_click(binding) {
+        if let Some(res) = self.handle_formula_text_click(binding, frame) {
             return res;
         }
 

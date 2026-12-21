@@ -39,6 +39,7 @@ impl XrFrameCore {
         world_hit_id: Option<u32>,
         grab_released_this_frame: bool,
         select_down_for_ui: bool,
+        dual_editor_trigger_consumed: bool,
         spatial_laser_cfg: &InteractionLaserConfig,
         dt: f32,
         floor_model: Mat4,
@@ -248,7 +249,9 @@ impl XrFrameCore {
                     || self.lens.hit_t().is_some()
                     || self.lens.gizmo.captures_pointer()
                     || self.lens_kb_hit_active
-                    || self.lens.is_holding_ref(),
+                    || self.lens.is_holding_ref()
+                    || self.dual_editor.is_active()
+                    || dual_editor_trigger_consumed,
                 held_grab_active: self.held_grab.is_some() || grab_released_this_frame,
             });
         let mut volatile_updated = false;

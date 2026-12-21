@@ -25,8 +25,7 @@ use crate::world_hit::Ray;
 use super::session::{SpatialLensCommand, SpatialLensController};
 
 impl SpatialLensController {
-    /// Currently held local reference grab token, if any (s-905).
-    #[cfg(test)]
+    /// Currently held local reference grab token, if any (s-905 / s-914).
     #[inline]
     pub fn held_ref(&self) -> Option<HeldRefGrab> {
         self.held_ref

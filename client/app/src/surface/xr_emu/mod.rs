@@ -284,7 +284,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         {
             let scene_snap = shared.scene_store.load();
             let display_snap = shared.epoch.display_frame_snapshot();
-            dual_editor.sync_and_upload(
+            dual_editor.sync_and_upload_with_interaction(
                 &offer.device,
                 &offer.queue,
                 &scene_snap,
@@ -292,6 +292,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
                     shared: &shared,
                     display: display_snap.as_deref(),
                 },
+                Some(&frame_core.dual_editor),
             );
         }
         let has_gizmo = draw

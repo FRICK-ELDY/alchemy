@@ -91,14 +91,26 @@ impl XrFrameCore {
             resuming_from_yield,
             shared,
         );
+        let pre_floor_model = make_floor_model(self.view_yaw);
+        let dual_editor_grip_consumed = self.step_xr_dual_editor_grip(
+            [next_grip_left, next_grip_right],
+            smooth_left,
+            smooth_right,
+            pre_floor_model,
+            resuming_from_yield,
+            shared,
+        );
         let both_grips_for_manip = self.lens.is_visible()
             && self.lens.state.selected_entity_id.is_some()
             && self.ref_grab_hand.is_none()
+            && !dual_editor_grip_consumed
             && next_grip_left
             && next_grip_right;
         let suppress_world_grab = (self.lens.is_visible()
             && (self.lens.gizmo.captures_pointer() || both_grips_for_manip))
             || self.ref_grab_hand.is_some()
+            || dual_editor_grip_consumed
+            || self.dual_editor.is_active()
             || crate::spatial_lens::shared_slot::inspector_suppresses_grab(&self.lens.state)
             || crate::world_ui::grab_suppressed_by_world_ui(self.world_ui_volatile.is_dragging());
         let grab_candidates = if suppress_world_grab {

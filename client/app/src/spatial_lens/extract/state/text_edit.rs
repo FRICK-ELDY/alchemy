@@ -238,14 +238,15 @@ impl SpatialLensState {
         }
     }
 
-    /// Handle Formula DSL text surface click actions (s-912).
+    /// Handle Formula DSL text surface click actions (s-912 / s-914).
     pub(super) fn handle_formula_text_click(
         &mut self,
         binding: u32,
+        frame: &super::super::super::frame_view::FrameViewPair,
     ) -> Option<(bool, Option<InspectorAction>)> {
         use super::super::bindings::{
             INSPECT_ACTION_FORMULA_APPLY, INSPECT_ACTION_FORMULA_REVERT,
-            INSPECT_ACTION_FORMULA_TEXT_FOCUS,
+            INSPECT_ACTION_FORMULA_TEXT_FOCUS, INSPECT_ACTION_FORMULA_TOGGLE_UNPACK,
         };
         match binding {
             INSPECT_ACTION_FORMULA_TEXT_FOCUS => {
@@ -261,6 +262,29 @@ impl SpatialLensState {
                     .formula_text
                     .root_entity_id
                     .map(|root_entity_id| InspectorAction::ApplyFormulaText { root_entity_id });
+                Some((true, act))
+            }
+            INSPECT_ACTION_FORMULA_TOGGLE_UNPACK => {
+                let act = self.formula_text.root_entity_id.and_then(|root_eid| {
+                    match crate::dual_editor::build_toggle_pack_unpack_command(
+                        &frame.scene,
+                        root_eid,
+                        self.read_only,
+                    ) {
+                        Some(crate::dual_editor::DualEditorCommand::SetComponentField {
+                            entity_id,
+                            component_id,
+                            field_id,
+                            value,
+                        }) => Some(InspectorAction::SetComponentField {
+                            entity_id,
+                            component_id,
+                            field_id,
+                            value,
+                        }),
+                        _ => None,
+                    }
+                });
                 Some((true, act))
             }
             _ => None,

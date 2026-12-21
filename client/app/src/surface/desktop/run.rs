@@ -170,6 +170,7 @@ pub fn run(
         world_ui: crate::world_ui::UixEngine::new(),
         world_ui_hover: crate::world_ui::WorldUiHoverState::default(),
         world_ui_volatile: crate::world_ui::WorldUiVolatileState::new(),
+        dual_editor: crate::dual_editor::DualEditorInteraction::new(),
         world_ui_hit: None,
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
