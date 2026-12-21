@@ -14,8 +14,7 @@
 //!
 //! Non-guarantees:
 //! - Additional Common Tools beyond `DevTool` (Shape / Material / Color / ProtoFlux).
-//! - Surface-specific hotkeys (s-934), Context Radial Equip/Unequip & Gizmo switching (s-935),
-//!   or XR per-hand wiring (s-936).
+//! - XR per-hand wiring (s-936).
 
 #![forbid(unsafe_code)]
 
@@ -32,9 +31,9 @@ pub use dev_tool::{
     DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M, DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME,
 };
 pub use dev_tool::{compute_dev_tool_spawn_pose, publish_spawn_dev_tool};
-pub use spec::CommonToolKind;
 #[cfg(test)]
-pub use spec::{find_live_common_tool_entity, identify_common_tool_entity, CommonToolSpec};
+pub use spec::{find_live_common_tool_entity, CommonToolSpec};
+pub use spec::{identify_common_tool_entity, CommonToolContextAction, CommonToolKind};
 #[cfg(test)]
 pub use state::TOOL_SPAWN_PENDING_TIMEOUT;
 pub use state::{DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState};

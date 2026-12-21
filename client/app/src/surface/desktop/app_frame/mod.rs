@@ -10,6 +10,8 @@ mod look_cursor;
 mod ownership_peers;
 mod spatial_lens;
 mod spatial_lens_actions;
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 pub(in crate::surface::desktop) use dev_tool::{

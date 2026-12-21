@@ -12,10 +12,10 @@ use glam::{Quat, Vec3};
 
 use super::{
     build_dev_tool_prefab, compute_dev_tool_spawn_pose, find_live_common_tool_entity,
-    find_live_dev_tool_entity, identify_common_tool_entity, CommonToolKind, CommonToolSpec,
-    DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState, DEV_TOOL_COLOR_YELLOW,
-    DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M, DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME,
-    TOOL_SPAWN_PENDING_TIMEOUT,
+    find_live_dev_tool_entity, identify_common_tool_entity, CommonToolContextAction,
+    CommonToolKind, CommonToolSpec, DevToolTipSelectResult, ToolEquipOutcome, ToolEquipState,
+    DEV_TOOL_COLOR_YELLOW, DEV_TOOL_CONE_HEIGHT_M, DEV_TOOL_CONE_RADIUS_M,
+    DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME, TOOL_SPAWN_PENDING_TIMEOUT,
 };
 
 fn materialize_dev_tool_into_scene(store: &mut SceneStore, eid: u32, cid_base: u64) {
@@ -60,6 +60,14 @@ fn common_tool_spec_and_entity_identification_match_dev_tool_prefab() {
     assert_eq!(CommonToolKind::DevTool.display_name(), "Dev Tool");
     assert_eq!(spec.color_rgba, DEV_TOOL_COLOR_YELLOW);
     assert_eq!(spec.emissive_rgba, DEV_TOOL_EMISSIVE_YELLOW);
+    assert_eq!(
+        CommonToolKind::DevTool.context_actions(),
+        &[
+            CommonToolContextAction::NewEntity,
+            CommonToolContextAction::OpenInspector,
+            CommonToolContextAction::GizmoMode,
+        ]
+    );
 
     let mut store = SceneStore::default();
     assert!(store.seed_node(10, None));
