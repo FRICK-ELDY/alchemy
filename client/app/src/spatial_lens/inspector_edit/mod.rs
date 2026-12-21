@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod component;
+mod formula;
 mod gizmo_commit;
 mod node_fields;
 mod node_lifecycle;
@@ -22,6 +23,7 @@ pub use component::{
     publish_attach_component, publish_detach_component, publish_set_component_enabled,
     publish_set_component_field,
 };
+pub use formula::{publish_formula_batch, publish_formula_spawn_prefab};
 pub use gizmo_commit::{
     filter_topmost_selected, publish_gizmo_commit, publish_inspector_transform_volatile,
 };

@@ -132,6 +132,10 @@ pub enum InspectorAction {
         entity_id: u32,
         component_id: u64,
     },
+    /// Apply the local Formula DSL text buffer onto `root_entity_id` via AST Diff (s-912).
+    ApplyFormulaText {
+        root_entity_id: u32,
+    },
 }
 
 #[inline]
@@ -252,6 +256,8 @@ pub struct SpatialLensState {
     pub gizmo_snap: alchemy_client_core::gizmo::SnapConfig,
     /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3 / S7).
     pub draft: Option<InspectorDraft>,
+    /// Local Formula DSL text editing surface and two-phase Apply state machine (s-912).
+    pub formula_text: crate::spatial_lens::formula_text::FormulaTextSurfaceState,
     /// UI-only collapsed component IDs (S3 / S7).
     pub collapsed_components: HashSet<u64>,
     /// UI-only collapsed Hierarchy entity IDs (panel-local, 0-byte sync · s-904).
@@ -343,6 +349,7 @@ impl Default for SpatialLensState {
             gizmo_space: alchemy_client_core::gizmo::GizmoSpace::World,
             gizmo_snap: alchemy_client_core::gizmo::SnapConfig::default(),
             draft: None,
+            formula_text: crate::spatial_lens::formula_text::FormulaTextSurfaceState::default(),
             collapsed_components: HashSet::new(),
             collapsed_entities: HashSet::new(),
             hovered_binding: 0,

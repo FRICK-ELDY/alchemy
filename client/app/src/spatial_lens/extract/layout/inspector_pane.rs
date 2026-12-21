@@ -44,6 +44,9 @@ pub(super) fn push_inspector_pane(
     let selected_entity = state
         .selected_entity_id
         .filter(|&eid| frame.scene.is_live(eid));
+    state
+        .formula_text
+        .sync_from_scene(&frame.scene, selected_entity);
     // Right target bar (`None` / selected entity + `×` clear selection)
     view.push_rect_bound(
         0,
@@ -310,6 +313,8 @@ pub(super) fn push_inspector_pane(
                 state.draft.as_ref(),
                 &state.collapsed_components,
                 state.ref_bind_pending,
+                &state.formula_text,
+                state.read_only,
             );
         });
     }

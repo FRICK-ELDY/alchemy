@@ -54,6 +54,8 @@ pub(in super::super) fn push_inspector_fields(
     draft: Option<&InspectorDraft>,
     collapsed_components: &HashSet<u64>,
     ref_bind_pending: Option<RefBindPending>,
+    formula_text: &crate::spatial_lens::formula_text::FormulaTextSurfaceState,
+    read_only: bool,
 ) -> f32 {
     if !frame.scene.is_live(entity_id) {
         return 0.0;
@@ -409,6 +411,20 @@ pub(in super::super) fn push_inspector_fields(
             y = m.start_y + 4.0;
         }
     }
+    // 5. Formula DSL text surface card when a `FormulaRoot` entity is selected (s-912).
+    y = crate::spatial_lens::formula_text::push_formula_text_section(
+        view,
+        formula_text,
+        entity_id,
+        read_only,
+        label_x,
+        pane_w - 2.0 * pad,
+        y,
+        clip_top,
+        clip_bottom,
+        hovered_binding,
+        border,
+    );
     // Content height independent of scroll (used for the scroll upper bound).
     y - (clip_top + 4.0 - scroll_y)
 }

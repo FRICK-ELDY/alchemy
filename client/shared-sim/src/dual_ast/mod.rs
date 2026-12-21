@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod diff;
 pub mod kernel;
 
 pub use ast::{
@@ -11,6 +12,10 @@ pub use ast::{
     FormulaGraphNode, FormulaGraphRoot, FormulaOp, FormulaValue, FormulaValueType, LogicCompareOp,
     LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1,
     MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH, MAX_LOGIC_NODES_PER_TICK,
+};
+pub use diff::{
+    extract_formula_root_graph, format_formula_root_dsl, plan_formula_create_new_root,
+    plan_formula_diff_for_existing_root, plan_formula_text_diff, FormulaDiffError, FormulaDiffPlan,
 };
 pub use kernel::{
     DualAstKernel, DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect,

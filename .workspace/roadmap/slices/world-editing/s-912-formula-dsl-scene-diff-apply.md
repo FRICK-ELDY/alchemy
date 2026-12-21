@@ -1,7 +1,7 @@
 ---
 id: s-912
 slug: formula-dsl-scene-diff-apply
-status: planned
+status: done
 area: [shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-910, s-911]

@@ -69,8 +69,10 @@ pub use topology::{
 };
 
 pub use dual_ast::{
-    format_formula_dsl, parse_dsl_text, parse_formula_dsl, DslParseError, DualAstKernel,
-    DualAstRuntimeState, DualAstStepOutput, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan,
+    extract_formula_root_graph, format_formula_dsl, format_formula_root_dsl, parse_dsl_text,
+    parse_formula_dsl, plan_formula_create_new_root, plan_formula_diff_for_existing_root,
+    plan_formula_text_diff, DslParseError, DualAstKernel, DualAstRuntimeState, DualAstStepOutput,
+    FormulaDiffError, FormulaDiffPlan, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan,
     FormulaFeedbackEdge, FormulaFieldChannel, FormulaGraph, FormulaGraphNode, FormulaGraphRoot,
     FormulaNodeRuntimeState, FormulaOp, FormulaValue, FormulaValueType, LogicCompareOp,
     LogicEffect, LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, NodeRuntimeState,
