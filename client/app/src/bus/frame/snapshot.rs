@@ -84,10 +84,9 @@ pub(super) fn fetch_snapshot_interest(
                                     continue;
                                 }
                                 let snap_scene_rev = frame.scene_rev;
-                                let snap_scene = frame.scene_snapshot.clone();
                                 if apply_frame(
                                     shared,
-                                    frame,
+                                    &frame,
                                     /* replace */ true,
                                     /* from_room */ true,
                                     interest_near,
@@ -99,7 +98,8 @@ pub(super) fn fetch_snapshot_interest(
                                     // S8 + S12 + S16: atomically apply sparse SceneStore + watermark
                                     // `(last_edit_scene_rev, last_op_chain_hash)` only if the snapshot
                                     // is not behind already-applied live `EditCommit`s.
-                                    let room_snap = snap_scene
+                                    let room_snap = frame
+                                        .scene_snapshot
                                         .as_ref()
                                         .map(alchemy_shared_sim::RoomSnapshot::from_proto);
                                     if shared.apply_snapshot_scene_and_watermark(

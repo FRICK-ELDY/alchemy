@@ -972,13 +972,16 @@ mod refresh_aead_tests {
         let mine = Some(alchemy_protocol::entity_holder_from_slot(0));
         // Before any Room ack: unset -> None.
         assert_eq!(
-            resolve_local_acked_intent_seq(&[], ACKED_INTENT_SEQ_UNSET, mine),
+            resolve_local_acked_intent_seq(std::iter::empty(), ACKED_INTENT_SEQ_UNSET, mine),
             None
         );
-        // After Room ack == 0: Cell frame (&[]) carries over Some(0).
-        assert_eq!(resolve_local_acked_intent_seq(&[], 0, mine), Some(0));
+        // After Room ack == 0: Cell frame (empty) carries over Some(0).
+        assert_eq!(
+            resolve_local_acked_intent_seq(std::iter::empty(), 0, mine),
+            Some(0)
+        );
         // Without local_holder: always None even if cached.
-        assert_eq!(resolve_local_acked_intent_seq(&[5], 5, None), None);
+        assert_eq!(resolve_local_acked_intent_seq([5], 5, None), None);
     }
 
     #[test]

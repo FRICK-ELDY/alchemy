@@ -9,7 +9,7 @@
 
 use super::{
     lru_evicts_before_insert, pick_lru_victim, plan_cell_roster_diff, put_soft, CellPublisherEntry,
-    CellSoftPut, SoftPutCtx,
+    CellSoftPut, FrameWireScratch, SoftPutCtx,
 };
 use crate::network_worker::{to_entity, Pose, PublishStats, WorkerState};
 use alchemy_protocol::frame_lod_key;
@@ -194,6 +194,7 @@ pub fn apply_last_lod_ids(
 fn soft_put_lod_frame(
     lod_pubs: &mut LodPublisherCache,
     ctx: &SoftPutCtx<'_>,
+    scratch: &mut FrameWireScratch,
     lod_cell: [i32; 3],
     lod_upserts: Vec<Entity>,
     lod_removes: Vec<u32>,
@@ -204,7 +205,7 @@ fn soft_put_lod_frame(
     let Some(lod_pub) = lod_pubs.publisher_for(lod_cell, ctx.stats) else {
         return false;
     };
-    let Some(lod_env) = ctx.seal_frame(lod_upserts, lod_removes) else {
+    let Some(lod_env) = ctx.seal_frame_into(lod_upserts, lod_removes, scratch) else {
         ctx.stats
             .lod_publish_failures
             .fetch_add(1, Ordering::Relaxed);
@@ -240,7 +241,14 @@ impl WorkerState {
         let mut any_ok = false;
         for (lod_cell, lod_upserts, lod_removes) in lod_puts {
             let upsert_ids: Vec<u32> = lod_upserts.iter().map(|e| e.id).collect();
-            if soft_put_lod_frame(lod_pubs, ctx, lod_cell, lod_upserts, lod_removes) {
+            if soft_put_lod_frame(
+                lod_pubs,
+                ctx,
+                &mut self.frame_scratch,
+                lod_cell,
+                lod_upserts,
+                lod_removes,
+            ) {
                 apply_last_lod_ids(&mut self.last_lod_ids, lod_cell, &upsert_ids);
                 any_ok = true;
             }

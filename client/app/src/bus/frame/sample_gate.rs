@@ -10,7 +10,7 @@ use zenoh::bytes::ZBytes;
 
 use super::apply::{apply_frame, ApplyFrameOutcome};
 use super::snapshot::{fetch_snapshot_interest, SNAPSHOT_GAP_RESYNC_COOLDOWN};
-use crate::bus::wire::open_zenoh_payload;
+use crate::bus::wire::open_zenoh_payload_into;
 use crate::bus::GATE_LOG_INTERVAL;
 use crate::scene::SharedState;
 
@@ -42,6 +42,7 @@ pub(super) fn handle_frame_sample(
     session: &zenoh::Session,
     bytes: &ZBytes,
     opts: FrameSampleOpts<'_>,
+    plaintext_buf: &mut Vec<u8>,
     resync_cooldown_until: &mut Instant,
     gates: &mut FrameGateCounters,
 ) {
@@ -52,20 +53,17 @@ pub(super) fn handle_frame_sample(
         interest_lod,
         enter_snapshot_pending,
     } = opts;
-    let payload = match open_zenoh_payload(shared, AeadKind::Frame, bytes) {
-        Ok((pt, _)) => pt,
-        Err(err) => {
-            gates.dropped_aead += 1;
-            log::warn!("drop RenderFrame: AEAD: {err}");
-            return;
-        }
-    };
-    if let Err(err) = check_payload_bytes(WireClass::Frame, payload.len()) {
+    if let Err(err) = open_zenoh_payload_into(shared, AeadKind::Frame, bytes, plaintext_buf) {
+        gates.dropped_aead += 1;
+        log::warn!("drop RenderFrame: AEAD: {err}");
+        return;
+    }
+    if let Err(err) = check_payload_bytes(WireClass::Frame, plaintext_buf.len()) {
         gates.dropped_limits += 1;
         log::warn!("drop RenderFrame: {err}");
         return;
     }
-    match RenderFrame::decode(payload.as_ref()) {
+    match RenderFrame::decode(plaintext_buf.as_slice()) {
         Ok(frame) => {
             if let Err(err) = check_frame(&frame) {
                 gates.dropped_limits += 1;
@@ -73,7 +71,7 @@ pub(super) fn handle_frame_sample(
                 return;
             }
             match apply_frame(
-                shared, frame, /* replace */ false, from_room, /* interest_near */ None,
+                shared, &frame, /* replace */ false, from_room, /* interest_near */ None,
                 /* interest_lod */ None,
             ) {
                 ApplyFrameOutcome::Applied => {

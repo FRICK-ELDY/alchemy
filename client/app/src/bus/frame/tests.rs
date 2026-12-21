@@ -1049,3 +1049,45 @@ fn entity_holders_respect_same_tick_cell_merge_and_lod_sync() {
     assert!(!lod_world.entities.contains_key(&mid_id));
     assert!(!lod_world.entity_holders.contains_key(&mid_id));
 }
+
+#[test]
+fn lod_plaintext_pool_reuses_slots_across_drains_and_failures() {
+    use super::lod::LodPlaintextPool;
+
+    let mut pool = LodPlaintextPool::default();
+    {
+        let b0 = pool.acquire();
+        b0.extend_from_slice(&[1u8; 64]);
+    }
+    {
+        let b1 = pool.acquire();
+        b1.extend_from_slice(&[2u8; 32]);
+    }
+    assert_eq!(pool.slot_count(), 2);
+    assert_eq!(pool.used_count(), 2);
+
+    // Failed sample releases its slot immediately so the next sample reuses slot 1.
+    pool.release_last();
+    assert_eq!(pool.used_count(), 1);
+    {
+        let reused = pool.acquire();
+        assert!(reused.is_empty());
+        assert!(reused.capacity() >= 32);
+        reused.extend_from_slice(&[3u8; 16]);
+    }
+    assert_eq!(pool.slot_count(), 2);
+    assert_eq!(pool.used_count(), 2);
+    let slices: Vec<&[u8]> = pool.active_slices().collect();
+    assert_eq!(slices.len(), 2);
+    assert_eq!(slices[0], &[1u8; 64]);
+    assert_eq!(slices[1], &[3u8; 16]);
+
+    // Reset keeps backing capacities for the next drain.
+    pool.reset();
+    assert_eq!(pool.used_count(), 0);
+    assert_eq!(pool.active_slices().count(), 0);
+    let b0_next = pool.acquire();
+    assert!(b0_next.is_empty());
+    assert!(b0_next.capacity() >= 64);
+    assert_eq!(pool.slot_count(), 2);
+}
