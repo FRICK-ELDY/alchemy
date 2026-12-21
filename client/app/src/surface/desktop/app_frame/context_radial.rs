@@ -1,26 +1,57 @@
 //! Desktop Context Radial board lifecycle, pointer ray classification, and radial actions.
 //!
 //! Guarantees: freezes the world Context board on open, tracks Inside/Edge/Miss leave frames,
-//! and dispatches Save / Duplicate / CreateEntity / Undo / Redo / Inspector / Scale actions.
+//! and dispatches Save / Duplicate / ToolEquip / ToolUnequip / CreateEntity / GizmoMode / Undo /
+//! Redo / Inspector / Scale actions.
 //! Non-guarantees: Dash UI layout or wgpu rendering.
 
-use crate::context_radial::{self, ContextEvent, ContextItemId};
+use alchemy_client_core::gizmo::GizmoMode;
+use alchemy_shared_sim::SceneStore;
+
+use crate::context_radial::{
+    self, cycle_gizmo_mode, gizmo_mode_radial_label, ContextEvent, ContextItemId,
+    ContextRadialItemsInput, ContextRadialState,
+};
 use crate::scene::SceneGpu;
+use crate::spatial_lens::SpatialLensState;
 use crate::surface::xr::input::{
     classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
 };
 use crate::system_ui::UiAction;
+use crate::tools::{identify_common_tool_entity, CommonToolKind};
 use crate::world_hit::{desktop_look_orient, desktop_look_ray, screen_cursor_ray, Ray};
 
 use crate::surface::desktop::{inventory_flow, App, UI_CANVAS_H, UI_CANVAS_W};
+
+/// Resolve the [`CommonToolKind`] of the currently grabbed entity, if any (s-935).
+pub(in crate::surface::desktop) fn resolve_grabbed_common_tool(
+    scene: &SceneStore,
+    held_entity_id: Option<u32>,
+) -> Option<CommonToolKind> {
+    let eid = held_entity_id?;
+    identify_common_tool_entity(scene, eid)
+}
+
+/// Cycle `lens_state.gizmo_mode` (`Translate -> Rotate -> Scale -> Translate`) and update the
+/// Context Radial status line (s-935).
+pub(in crate::surface::desktop) fn apply_context_gizmo_mode_cycle(
+    lens_state: &mut SpatialLensState,
+    context_radial: &mut ContextRadialState,
+) -> GizmoMode {
+    let next = cycle_gizmo_mode(lens_state.gizmo_mode);
+    lens_state.gizmo_mode = next;
+    context_radial.set_status(gizmo_mode_radial_label(next));
+    next
+}
 
 impl App {
     pub(in crate::surface::desktop) fn sync_context_radial_items(&mut self) {
         // `None` = not grabbing (Save / Duplicate hidden, #408 / S11);
         // `Some(ok)` = grabbing, `ok` = item enabled.
+        let scene = self.shared.scene_store.load();
         let grab_save = self.held_grab.map(|g| {
             !self.ui.state.inventory_blocked()
-                && (self.shared.scene_store.load().is_live(g.entity_id)
+                && (scene.is_live(g.entity_id)
                     || self
                         .shared
                         .scene_meshes()
@@ -28,6 +59,7 @@ impl App {
                         .any(|(id, b)| *id == g.entity_id && b.len() == 64))
         });
         let grab_duplicate = self.held_grab.map(|_| self.ui.state.room_save_live());
+        let grabbed_tool = resolve_grabbed_common_tool(&scene, self.held_grab.map(|g| g.entity_id));
         let (can_undo, can_redo) = self
             .shared
             .undo_stack
@@ -43,16 +75,17 @@ impl App {
             && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
         self.context_radial
             .set_items(context_radial::build_items_with_history(
-                grab_save,
-                grab_duplicate,
-                can_undo,
-                can_redo,
-                scale_mode,
-                create_entity_enabled,
-                Some(
-                    self.tools
-                        .is_equipped_kind(crate::tools::CommonToolKind::DevTool),
-                ),
+                ContextRadialItemsInput {
+                    grab_save_enabled: grab_save,
+                    grab_duplicate_enabled: grab_duplicate,
+                    can_undo,
+                    can_redo,
+                    scale_mode,
+                    create_entity_enabled,
+                    equipped_tool: self.tools.equipped_kind(),
+                    grabbed_tool,
+                    gizmo_mode: self.lens.state.gizmo_mode,
+                },
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -228,8 +261,28 @@ impl App {
                 }
                 None
             }
-            ContextEvent::Fired(ContextItemId::DevTool) => {
-                self.toggle_dev_tool();
+            ContextEvent::Fired(ContextItemId::ToolEquip) => {
+                let scene = self.shared.scene_store.load();
+                if let Some(kind) =
+                    resolve_grabbed_common_tool(&scene, self.held_grab.map(|g| g.entity_id))
+                {
+                    self.equip_common_tool(kind);
+                    self.clear_grab_attach(true);
+                    self.sync_context_radial_items();
+                }
+                None
+            }
+            ContextEvent::Fired(ContextItemId::ToolUnequip) => {
+                self.unequip_common_tool();
+                self.sync_context_radial_items();
+                None
+            }
+            ContextEvent::Fired(ContextItemId::GizmoMode) => {
+                if self.tools.is_equipped_kind(CommonToolKind::DevTool) {
+                    apply_context_gizmo_mode_cycle(&mut self.lens.state, &mut self.context_radial);
+                    // Same-frame Gizmo mode label update (sync_items ran before tick_interaction).
+                    self.sync_context_radial_items();
+                }
                 None
             }
             ContextEvent::Fired(ContextItemId::Scale) => {

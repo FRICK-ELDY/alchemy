@@ -30,8 +30,9 @@ pub use shared::{
 };
 pub use shared_publish::{apply_shared_context_radial_command, despawn_owned_context_radials};
 pub use state::{
-    build_items_with_history, context_board_size, ContextEvent, ContextItemId, ContextRadialState,
-    HandSide, CONTEXT_FORWARD_M, LEAVE_MISS_FRAMES, MENU_LEAVE_PAD,
+    build_items_with_history, context_board_size, cycle_gizmo_mode, gizmo_mode_radial_label,
+    ContextEvent, ContextItemId, ContextRadialItemsInput, ContextRadialState, HandSide,
+    CONTEXT_FORWARD_M, LEAVE_MISS_FRAMES, MENU_LEAVE_PAD,
 };
 pub use uix::ContextRadialUix;
 

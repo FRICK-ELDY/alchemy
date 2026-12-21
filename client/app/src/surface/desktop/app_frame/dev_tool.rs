@@ -170,19 +170,16 @@ impl App {
                 self.tools.clear_spawn_pending();
             }
         }
+        if self.context_radial.open {
+            self.sync_context_radial_items();
+        }
     }
 
     /// Explicitly unequip the active Common Tool (silent no-op if already unequipped · s-934).
     pub(in crate::surface::desktop) fn unequip_common_tool(&mut self) {
         let _ = apply_unequip_common_tool(&mut self.tools, &mut self.hud_toast, Instant::now());
-    }
-
-    /// Toggle Dev Tool equip for legacy Context Radial button until s-935 replaces it.
-    pub(in crate::surface::desktop) fn toggle_dev_tool(&mut self) {
-        if self.tools.is_equipped_kind(CommonToolKind::DevTool) {
-            self.unequip_common_tool();
-        } else {
-            self.equip_common_tool(CommonToolKind::DevTool);
+        if self.context_radial.open {
+            self.sync_context_radial_items();
         }
     }
 

@@ -24,6 +24,17 @@ pub enum CommonToolKind {
     DevTool,
 }
 
+/// Tool-specific Context Radial actions offered while a [`CommonToolKind`] is equipped (s-935).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommonToolContextAction {
+    /// Create a root Empty entity (`CreateNode` parent=0 · s-720).
+    NewEntity,
+    /// Open Spatial Lens for the tool's selected target or Root (s-701).
+    OpenInspector,
+    /// Cycle 3D Gizmo manipulation mode (`Translate -> Rotate -> Scale` · s-935).
+    GizmoMode,
+}
+
 /// Static specification for a [`CommonToolKind`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CommonToolSpec {
@@ -37,7 +48,15 @@ pub struct CommonToolSpec {
     pub color_rgba: [f32; 4],
     /// Emissive RGBA tint for legibility in dark rooms.
     pub emissive_rgba: [f32; 4],
+    /// Tool-specific Context Radial actions exposed while this tool is equipped (s-935).
+    pub context_actions: &'static [CommonToolContextAction],
 }
+
+const DEV_TOOL_CONTEXT_ACTIONS: &[CommonToolContextAction] = &[
+    CommonToolContextAction::NewEntity,
+    CommonToolContextAction::OpenInspector,
+    CommonToolContextAction::GizmoMode,
+];
 
 const DEV_TOOL_SPEC: CommonToolSpec = CommonToolSpec {
     kind: CommonToolKind::DevTool,
@@ -45,6 +64,7 @@ const DEV_TOOL_SPEC: CommonToolSpec = CommonToolSpec {
     display_name: "Dev Tool",
     color_rgba: DEV_TOOL_COLOR_YELLOW,
     emissive_rgba: DEV_TOOL_EMISSIVE_YELLOW,
+    context_actions: DEV_TOOL_CONTEXT_ACTIONS,
 };
 
 impl CommonToolKind {
@@ -60,6 +80,12 @@ impl CommonToolKind {
     #[inline]
     pub const fn display_name(self) -> &'static str {
         self.spec().display_name
+    }
+
+    /// Tool-specific Context Radial actions exposed while this tool is equipped (s-935).
+    #[inline]
+    pub const fn context_actions(self) -> &'static [CommonToolContextAction] {
+        self.spec().context_actions
     }
 }
 
