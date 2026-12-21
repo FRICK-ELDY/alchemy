@@ -4,7 +4,7 @@ use flatbuffers::VerifierOptions;
 use crate::decode_limits::{DecodeLimitError, MAX_FRAME_BYTES};
 use crate::wire_crypto::{WireCryptoError, SIGNATURE_LENGTH};
 
-/// Fixed 8-byte ASCII domain separation tag for 60Hz FlatBuffers `FrameDelta`.
+/// Fixed 8-byte ASCII domain separation tag for 30Hz FlatBuffers `FrameDelta`.
 ///
 /// Bound inside the Ed25519 signature input (`domain_hdr || fb_payload`) so host-signed
 /// plaintexts of other wire kinds cannot be replayed as `FrameDelta`.

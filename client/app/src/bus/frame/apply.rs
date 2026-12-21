@@ -386,7 +386,7 @@ where
     outcome
 }
 
-/// Apply an already-verified FlatBuffers [`FrameDelta`] (60Hz `…/frame*` delta path · s-899).
+/// Apply an already-verified FlatBuffers [`FrameDelta`] (30Hz `…/frame*` delta path · s-899 / s-941).
 pub(super) fn apply_frame_delta(
     shared: &SharedState,
     delta: &FrameDelta<'_>,
