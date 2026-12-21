@@ -3,8 +3,16 @@
 use super::super::HostLoop;
 
 impl HostLoop {
-    /// Evaluate sandboxed Dual-AST reactive Logic and apply Ring 1 / Ring 2 effects (S15/S24).
+    /// Evaluate sandboxed Dual-AST reactive Logic & Formula graphs and apply Ring 1 / Ring 2 effects (S15/S24/s-910).
     pub(super) fn step_dual_ast(&mut self) {
+        self.grabbed_entities_scratch.clear();
+        for slot in 0..self.slot_grab_leases.len() {
+            if let Some(eid) = self.physics.grab_entity_id(slot) {
+                if !self.grabbed_entities_scratch.contains(&eid) {
+                    self.grabbed_entities_scratch.push(eid);
+                }
+            }
+        }
         self.logic_r1_scratch.clear();
         self.logic_r2_scratch.clear();
         self.logic_visual_overrides_scratch.clear();
@@ -18,7 +26,11 @@ impl HostLoop {
                     std::process::exit(78);
                 }
             };
-            let split = self.dual_ast.step_split(led.store(), self.dt);
+            let split = self.dual_ast.step_split_with_grabbed(
+                led.store(),
+                self.dt,
+                &self.grabbed_entities_scratch,
+            );
             for eff in split.ring2 {
                 match eff {
                     alchemy_shared_sim::VolatileRing2Effect::SetEntityTransformDelta {

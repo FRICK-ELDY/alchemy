@@ -200,8 +200,8 @@ impl LiveEditLedger {
     ) -> Option<alchemy_protocol::EditOp> {
         use alchemy_protocol::{
             edit_field_id, edit_op::Op, encode_bool_u8, encode_color_rgba, encode_component_ref,
-            encode_entity_ref, encode_f32, encode_flags, EditOp, EditSetComponentEnabled,
-            EditSetField,
+            encode_entity_ref, encode_f32, encode_f32x3, encode_flags, EditOp,
+            EditSetComponentEnabled, EditSetField,
         };
         use alchemy_shared_sim::{LogicEffect, PropValue};
 
@@ -245,11 +245,12 @@ impl LiveEditLedger {
                     PropValue::Bool(b) => encode_bool_u8(*b).to_vec(),
                     PropValue::U32(u) => encode_flags(*u).to_vec(),
                     PropValue::F32(f) => encode_f32(*f).to_vec(),
+                    PropValue::F32x3(v) => encode_f32x3(*v).to_vec(),
                     PropValue::F32x4(c) => encode_color_rgba(*c).to_vec(),
                     PropValue::EntityRef(id) => encode_entity_ref(*id).to_vec(),
                     PropValue::ComponentRef(id) => encode_component_ref(*id).to_vec(),
                     PropValue::Bytes(b) => b.clone(),
-                    PropValue::F32x3(_) | PropValue::Blake3(_) => return None,
+                    PropValue::Blake3(_) => return None,
                 };
                 if self
                     .apply_set_component_field(*component_id, *field_id, value.clone())

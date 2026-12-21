@@ -9,12 +9,13 @@ use crate::{
 use super::ceilings::{
     check_bytes, check_count, check_exact_bytes, check_payload_bytes, check_str,
     CheckedDecodeError, DecodeLimitError, WireClass, MAX_BLAKE3_HEX_BYTES, MAX_DUAL_AST_STATES,
-    MAX_FRAME_REMOVES, MAX_FRAME_UPSERTS, MAX_INTENT_SIG_BYTES, MAX_JWT_STRING_BYTES,
-    MAX_MANIFEST_ENTRIES, MAX_PRESENCE_ASSIGNMENTS, MAX_PRESENCE_SUB_BYTES, MAX_PROTOCOL_PIN_BYTES,
-    MAX_SCENE_SNAPSHOT_BLAKE3_BYTES, MAX_SCENE_SNAPSHOT_COMPONENTS, MAX_SCENE_SNAPSHOT_NODES,
-    MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES, MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM,
-    MAX_SCENE_SNAPSHOT_PROP_BYTES, MAX_SCENE_SNAPSHOT_TOTAL_PROPS, MAX_SESSION_PUB_BYTES,
-    MAX_SIM_STATE_ENTITIES, MAX_VISUAL_OVERRIDES,
+    MAX_FORMULA_VALUE_TYPE, MAX_FRAME_REMOVES, MAX_FRAME_UPSERTS, MAX_INTENT_SIG_BYTES,
+    MAX_JWT_STRING_BYTES, MAX_MANIFEST_ENTRIES, MAX_PRESENCE_ASSIGNMENTS, MAX_PRESENCE_SUB_BYTES,
+    MAX_PROTOCOL_PIN_BYTES, MAX_SCENE_SNAPSHOT_BLAKE3_BYTES, MAX_SCENE_SNAPSHOT_COMPONENTS,
+    MAX_SCENE_SNAPSHOT_NODES, MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES,
+    MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM, MAX_SCENE_SNAPSHOT_PROP_BYTES,
+    MAX_SCENE_SNAPSHOT_TOTAL_PROPS, MAX_SESSION_PUB_BYTES, MAX_SIM_STATE_ENTITIES,
+    MAX_VISUAL_OVERRIDES,
 };
 
 /// Post-decode Manifest structural limits (entries + strings).
@@ -159,6 +160,24 @@ pub fn check_sim_state(state: &SimState) -> Result<(), DecodeLimitError> {
         state.dual_ast_states.len(),
         MAX_DUAL_AST_STATES,
     )?;
+    for st in &state.dual_ast_states {
+        if st.has_formula_value && st.formula_value_type > MAX_FORMULA_VALUE_TYPE {
+            return Err(DecodeLimitError::ValueOutOfRange {
+                field: "dual_ast_state.formula_value_type",
+                value: u64::from(st.formula_value_type),
+                max: u64::from(MAX_FORMULA_VALUE_TYPE),
+            });
+        }
+        if st.has_last_applied_formula_value
+            && st.last_applied_formula_value_type > MAX_FORMULA_VALUE_TYPE
+        {
+            return Err(DecodeLimitError::ValueOutOfRange {
+                field: "dual_ast_state.last_applied_formula_value_type",
+                value: u64::from(st.last_applied_formula_value_type),
+                max: u64::from(MAX_FORMULA_VALUE_TYPE),
+            });
+        }
+    }
     if let Some(ref snap) = state.scene_snapshot {
         check_scene_snapshot(snap)?;
     }

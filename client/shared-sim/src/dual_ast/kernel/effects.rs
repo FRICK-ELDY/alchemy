@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use super::super::ast::FormulaValue;
 use crate::scene_store::{ComponentId, EntityId, PropValue};
 
 /// Hard ceiling on node evaluations per tick.
 pub const MAX_LOGIC_OPS_PER_TICK: usize = 4096;
+/// Hard ceiling on discrete Impulse propagation steps per tick (s-910).
+pub const MAX_IMPULSE_STEPS_PER_TICK: usize = 256;
 /// Hard ceiling on emitted [`LogicEffect`] records per tick.
 pub const MAX_LOGIC_EFFECTS_PER_TICK: usize = 256;
 /// Host-side rate limit for Ring 1 discrete writes per target component per second (S20).
@@ -138,8 +141,28 @@ pub struct NodeRuntimeState {
     pub last_applied_output: Option<f32>,
 }
 
+/// Per-FormulaNode deterministic typed runtime & edge-detection state (exportable for handover · s-910).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FormulaNodeRuntimeState {
+    /// Current typed value (used by `StateVar` and cached node output diagnostics).
+    pub value: Option<FormulaValue>,
+    /// Last observed `FORMULA_NODE_CONST_U32` counter for `OnPulse` rising-edge detection.
+    pub prev_pulse: u32,
+    /// Last observed `UI_BUTTON_PULSE` counter for `OnButtonPress` rising-edge detection.
+    pub prev_button_pulse: Option<u32>,
+    /// Last observed grab state for `OnGrabStart` / `OnGrabEnd` edge detection.
+    pub prev_grabbed: bool,
+    /// Accumulated timer seconds for `OnTimer`.
+    pub timer_accum_sec: f32,
+    /// True after first initialization from `SceneStore`.
+    pub initialized: bool,
+    /// Last applied Dataflow sink value (deduplicates unchanged Ring 1 writes).
+    pub last_applied_value: Option<FormulaValue>,
+}
+
 /// Deterministic snapshot of all live [`super::DualAstKernel`] node states.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DualAstRuntimeState {
     pub states: BTreeMap<ComponentId, NodeRuntimeState>,
+    pub formula_states: BTreeMap<ComponentId, FormulaNodeRuntimeState>,
 }

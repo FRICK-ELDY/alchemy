@@ -38,6 +38,33 @@ message DualAstNodeState {
   bool initialized = 5;
   bool has_last_applied_output = 6;
   float last_applied_output = 7;
+  // s-910: Typed FormulaValue runtime state & discrete edge-detection state (backward compatible).
+  // `is_formula_node == false` means legacy scalar-only `ComponentKind::Logic` state.
+  bool is_formula_node = 8;
+  bool has_formula_value = 9;
+  // Discriminant matching `FormulaValueType` (`0=Bool..=6=ComponentRef`).
+  uint32 formula_value_type = 10;
+  bool formula_bool = 11;
+  sint32 formula_i32 = 12;
+  float formula_f0 = 13;
+  float formula_f1 = 14;
+  float formula_f2 = 15;
+  float formula_f3 = 16;
+  uint32 formula_entity_ref = 17;
+  uint64 formula_component_ref = 18;
+  bool has_prev_button_pulse = 19;
+  uint32 prev_button_pulse = 20;
+  bool prev_grabbed = 21;
+  bool has_last_applied_formula_value = 22;
+  uint32 last_applied_formula_value_type = 23;
+  bool last_applied_formula_bool = 24;
+  sint32 last_applied_formula_i32 = 25;
+  float last_applied_formula_f0 = 26;
+  float last_applied_formula_f1 = 27;
+  float last_applied_formula_f2 = 28;
+  float last_applied_formula_f3 = 29;
+  uint32 last_applied_formula_entity_ref = 30;
+  uint64 last_applied_formula_component_ref = 31;
 }
 
 message SimEntity {

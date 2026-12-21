@@ -1,23 +1,37 @@
-//! Deterministic sandboxed Dual-AST reactive logic kernel (S15).
+//! Deterministic sandboxed Dual-AST reactive logic & Formula kernel (S15 / s-910).
 //!
 //! Guarantees:
 //! - Pure Rust, `#![forbid(unsafe_code)]`, zero network / GPU / I/O dependencies.
-//! - Bounded execution budget per tick ([`MAX_LOGIC_OPS_PER_TICK`], [`MAX_LOGIC_EFFECTS_PER_TICK`]).
-//! - Rebuilds [`super::ast::LogicGraph`] only when `SceneStore` mutates (`max_lamport` / `len` / `component_count`);
-//!   steady ticks reuse `effects_scratch` with zero heap allocations when idle.
-//! - Emits pure [`LogicEffect`] outputs so Ring 1 (`SceneStore`) and Ring 2 (`SimArena`/`PhysicsWorld`)
-//!   boundaries stay strictly separated; host applies effects authoritatively.
-//! - Serializable runtime snapshot ([`DualAstRuntimeState`]) for future 0-second host handover.
+//! - Bounded execution budget per tick: shared [`MAX_LOGIC_OPS_PER_TICK`] across legacy `LogicGraph`
+//!   and `FormulaGraph` Dataflow evaluation, [`MAX_IMPULSE_STEPS_PER_TICK`] for Formula Impulse
+//!   propagation, and [`MAX_LOGIC_EFFECTS_PER_TICK`] for combined Ring 1 / Ring 2 outputs.
+//! - Rebuilds [`super::ast::LogicGraph`] and compiles [`super::ast::FormulaGraph`] into a flat
+//!   SoA IR (`CompiledFormulaProgram`) only when `SceneStore` structural logic mutates
+//!   (`logic_mutation_rev` / `len`); steady 60Hz ticks perform zero heap allocations.
+//! - Evaluates Formula graphs in two deterministic lanes (continuous Dataflow + discrete Impulse)
+//!   with fail-closed type/NaN/quarantine checks and [`crate::scene_store::ComponentRole::Logic`]
+//!   self-rewrite refusal.
+//! - Emits type-separated Ring 1 discrete effects (rate-limited by
+//!   [`MAX_RING1_WRITES_PER_SEC_PER_COMPONENT`]) and Ring 2 volatile continuous overrides; host
+//!   applies effects authoritatively.
+//! - Serializable runtime snapshot ([`DualAstRuntimeState`]) for 0-second host handover.
+//!
+//! Non-guarantees:
+//! - Does not execute arbitrary bytecode or perform I/O; does not mutate `SceneStore` directly.
 
 #![forbid(unsafe_code)]
 
 mod effects;
 mod emit;
 mod engine;
+mod formula_eval;
+mod formula_impulse;
+mod formula_ir;
+mod formula_registry;
 
 pub use effects::{
-    DualAstRuntimeState, DualAstStepOutput, LogicEffect, NodeRuntimeState, Ring1DiscreteEffect,
-    VolatileRing2Effect, MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
-    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState,
+    Ring1DiscreteEffect, VolatileRing2Effect, MAX_IMPULSE_STEPS_PER_TICK,
+    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 pub use engine::DualAstKernel;
