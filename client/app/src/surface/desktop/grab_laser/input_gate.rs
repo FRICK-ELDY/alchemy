@@ -101,6 +101,26 @@ pub(in crate::surface::desktop) fn is_shortcut_chord(
     ctrl_or_super && !alt
 }
 
+/// True if any modifier key (Ctrl / Alt / Super / Shift) is active via `ModifiersChanged`
+/// or `keys_down` (s-934 · gates unmodified Desktop tool and Gizmo hotkeys).
+pub(in crate::surface::desktop) fn has_any_modifier(
+    modifiers: ModifiersState,
+    keys_down: &HashSet<KeyCode>,
+) -> bool {
+    modifiers.control_key()
+        || modifiers.alt_key()
+        || modifiers.super_key()
+        || modifiers.shift_key()
+        || keys_down.contains(&KeyCode::ControlLeft)
+        || keys_down.contains(&KeyCode::ControlRight)
+        || keys_down.contains(&KeyCode::AltLeft)
+        || keys_down.contains(&KeyCode::AltRight)
+        || keys_down.contains(&KeyCode::SuperLeft)
+        || keys_down.contains(&KeyCode::SuperRight)
+        || keys_down.contains(&KeyCode::ShiftLeft)
+        || keys_down.contains(&KeyCode::ShiftRight)
+}
+
 /// Desktop UI latch (x00ab): after reject, block new Grab until the button is released.
 ///
 /// Kept on the surface layer (not prediction core) so XR can diverge later.

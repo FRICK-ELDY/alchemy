@@ -1,9 +1,9 @@
 //! Lightweight Desktop screen-space idle controls hint HUD (issue #361 / s-700).
 //!
 //! Guarantees:
-//! - Shows compact top-left keycap badges (`[Esc] Menu` · `[F5] POV`) only when `eligible`
-//!   is true (Dash closed, non-XR Desktop input ownership, Settings toggle ON, no keys held)
-//!   and at least [`IDLE_SHOW_DELAY`] (3 seconds) has elapsed since the last user input or
+//! - Shows compact top-left keycap badges (`[Esc] Menu` · `[F5] POV` · `[1/2] Tool`) only when
+//!   `eligible` is true (Dash closed, non-XR Desktop input ownership, Settings toggle ON, no keys
+//!   held) and at least [`IDLE_SHOW_DELAY`] (3 seconds) has elapsed since the last user input or
 //!   eligibility transition.
 //! - Any user activity (`note_activity`) immediately hides the hint and restarts the
 //!   3-second idle timer.
@@ -138,22 +138,26 @@ fn build_help_layout_into(layout: &mut AdaptedLayout, canvas_w: f32, canvas_h: f
     // badge_w = 8 + key_w + 10 + ACTION_W + 8
     let esc_key_w = 42.0_f32;
     let f5_key_w = 36.0_f32;
+    let tool_key_w = 42.0_f32;
     let esc_badge_w = 8.0 + esc_key_w + 10.0 + ACTION_W + 8.0;
     let f5_badge_w = 8.0 + f5_key_w + 10.0 + ACTION_W + 8.0;
-    let row_w = esc_badge_w + GAP + f5_badge_w;
+    let tool_badge_w = 8.0 + tool_key_w + 10.0 + ACTION_W + 8.0;
+    let row_w = esc_badge_w + GAP + f5_badge_w + GAP + tool_badge_w;
     if canvas_w < PAD_X * 2.0 + row_w || canvas_h < PAD_Y * 2.0 + BADGE_H {
         return;
     }
 
     let mut p = AdaptedViewBuilder::new(layout);
     push_key_badge(&mut p, PAD_X, PAD_Y, "Esc", "Menu", esc_key_w);
+    let f5_x = PAD_X + esc_badge_w + GAP;
+    push_key_badge(&mut p, f5_x, PAD_Y, "F5", "POV", f5_key_w);
     push_key_badge(
         &mut p,
-        PAD_X + esc_badge_w + GAP,
+        f5_x + f5_badge_w + GAP,
         PAD_Y,
-        "F5",
-        "POV",
-        f5_key_w,
+        "1/2",
+        "Tool",
+        tool_key_w,
     );
 }
 
@@ -172,11 +176,12 @@ mod tests {
             .layout_at(true, t0 + Duration::from_millis(2999), 960.0, 540.0)
             .is_none());
 
-        let shown = help
-            .layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0)
-            .expect("hint must appear after 3s idle");
-        // Two badges × (bg + keycap + 2 labels) = 8 prims.
-        assert_eq!(shown.paint.prims.len(), 8);
+        let shown = match help.layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0) {
+            Some(layout) => layout,
+            None => panic!("hint must appear after 3s idle"),
+        };
+        // Three badges × (bg + keycap + 2 labels) = 12 prims.
+        assert_eq!(shown.paint.prims.len(), 12);
 
         // Any input immediately hides the hint and restarts the 3s timer.
         let t_act = t0 + Duration::from_secs(4);
@@ -239,20 +244,28 @@ mod tests {
     }
 
     #[test]
-    fn idle_hint_includes_f5_pov_badge() {
+    fn idle_hint_includes_f5_pov_and_tool_hotkey_badges() {
         let t0 = Instant::now();
         let mut help = HudHelpState::default();
         assert!(help.layout_at(true, t0, 960.0, 540.0).is_none());
-        let layout = help
-            .layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0)
-            .expect("badge layout");
-        assert_eq!(layout.paint.prims.len(), 8);
+        let layout = match help.layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0) {
+            Some(layout) => layout,
+            None => panic!("badge layout"),
+        };
+        assert_eq!(layout.paint.prims.len(), 12);
         // Esc badge_w = 8+42+10+52+8 = 120; F5 starts at 16+120+8 = 144.
         let second_bg = layout.paint.prims[4].rect;
         assert!(
             (second_bg[0] - 144.0).abs() < 1.0,
             "F5 badge x={}",
             second_bg[0]
+        );
+        // F5 badge_w = 8+36+10+52+8 = 114; 1/2 Tool starts at 144+114+8 = 266.
+        let third_bg = layout.paint.prims[8].rect;
+        assert!(
+            (third_bg[0] - 266.0).abs() < 1.0,
+            "1/2 Tool badge x={}",
+            third_bg[0]
         );
     }
 }

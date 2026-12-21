@@ -12,8 +12,14 @@ use crate::scene::DesktopPov;
 use crate::surface::hotswitch::DesktopRole;
 use crate::system_ui::UiAction;
 
+use super::hotkeys::{
+    apply_desktop_gizmo_shortcut, resolve_desktop_gizmo_shortcut, resolve_desktop_tool_hotkey,
+    DesktopGizmoShortcutContext, DesktopToolHotkeyAction, DesktopToolHotkeyContext,
+};
 use super::ui_action::handle_ui_action;
-use crate::surface::desktop::grab_laser::{escape_toggles_dash, is_shortcut_chord};
+use crate::surface::desktop::grab_laser::{
+    escape_toggles_dash, has_any_modifier, is_shortcut_chord,
+};
 use crate::surface::desktop::session_flow::RoomBindDefer;
 use crate::surface::desktop::App;
 
@@ -224,18 +230,28 @@ impl App {
                     self.toggle_spatial_lens();
                 }
             }
-            // Dev Tool equip toggle (U) & quick Open Inspector (R while equipped · s-701).
-            if pressed
-                && !event.repeat
-                && !is_synthetic
-                && code == KeyCode::KeyU
-                && self.owns_input()
-                && !shortcut_chord
-                && !self.ui.state.open
-                && !self.lens.is_editing_text()
-            {
-                self.toggle_dev_tool();
+            // Common Tools hotkeys (s-934): 2 = equip Dev Tool, 1 = unequip (always prioritized
+            // over Spatial Lens; legacy U toggle and 1/2/3 Gizmo shortcuts removed).
+            let any_modifier = has_any_modifier(self.modifiers, &self.keys_down);
+            if let Some(action) = resolve_desktop_tool_hotkey(
+                code,
+                DesktopToolHotkeyContext {
+                    pressed,
+                    repeat: event.repeat,
+                    is_synthetic,
+                    owns_input: self.owns_input(),
+                    dash_open: self.ui.state.open,
+                    dash_accepts_text: self.ui.accepts_text_input(),
+                    lens_editing_text: self.lens.is_editing_text(),
+                    any_modifier,
+                },
+            ) {
+                match action {
+                    DesktopToolHotkeyAction::Unequip => self.unequip_common_tool(),
+                    DesktopToolHotkeyAction::Equip(kind) => self.equip_common_tool(kind),
+                }
             }
+            // Quick Open Inspector (R while Dev Tool equipped · s-701).
             if pressed
                 && !event.repeat
                 && !is_synthetic
@@ -258,38 +274,22 @@ impl App {
             {
                 self.activate_spatial_lens_binding();
             }
-            // S14: Desktop 3D Gizmo shortcuts (1=Move, 2=Rotate, 3=Scale, X=World/Local, G=Snap).
-            if pressed
-                && !event.repeat
-                && self.lens.is_visible()
-                && !self.ui.state.open
-                && !self.context_radial.open
-                && !self.lens.is_editing_text()
-                && !self.modifiers.control_key()
-                && !self.modifiers.alt_key()
-                && !self.modifiers.super_key()
-                && !self.modifiers.shift_key()
-            {
-                match code {
-                    KeyCode::Digit1 => {
-                        self.lens.state.gizmo_mode =
-                            alchemy_client_core::gizmo::GizmoMode::Translate;
-                    }
-                    KeyCode::Digit2 => {
-                        self.lens.state.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Rotate;
-                    }
-                    KeyCode::Digit3 => {
-                        self.lens.state.gizmo_mode = alchemy_client_core::gizmo::GizmoMode::Scale;
-                    }
-                    KeyCode::KeyX => {
-                        self.lens.state.gizmo_space = self.lens.state.gizmo_space.toggle();
-                    }
-                    KeyCode::KeyG => {
-                        let mode = self.lens.state.gizmo_mode;
-                        self.lens.state.gizmo_snap.cycle_for_mode(mode);
-                    }
-                    _ => {}
-                }
+            // S14 / s-934: Desktop 3D Gizmo shortcuts (X=World/Local, G=Snap; 1/2/3 removed).
+            if let Some(action) = resolve_desktop_gizmo_shortcut(
+                code,
+                DesktopGizmoShortcutContext {
+                    pressed,
+                    repeat: event.repeat,
+                    is_synthetic,
+                    owns_input: self.owns_input(),
+                    lens_visible: self.lens.is_visible(),
+                    dash_open: self.ui.state.open,
+                    context_radial_open: self.context_radial.open,
+                    lens_editing_text: self.lens.is_editing_text(),
+                    any_modifier,
+                },
+            ) {
+                apply_desktop_gizmo_shortcut(&mut self.lens.state, action);
             }
             if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
                 if self.lens.release_held_ref() {
