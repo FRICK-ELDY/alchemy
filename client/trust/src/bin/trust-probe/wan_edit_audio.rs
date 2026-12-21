@@ -18,6 +18,7 @@ use zenoh::Wait;
 
 use crate::auth::{fetch_room_token, login, RoomBundle, TempPemPair};
 use crate::wan_acl::{is_acl_deny_err, WanProbeEnv};
+use crate::wan_edit_log::run_edit_log_catchup_probe;
 
 /// x014d: `payload` put by `publisher` on `pub_key` must arrive at `subscriber` declared on
 /// `sub_key` (ACL audio family). Declares both ends first, then re-puts until observed because
@@ -412,5 +413,16 @@ pub(crate) fn run_lod_edit_audio_suite(
          (tip unchanged; x0113)"
     );
     drop(client_edit_sub);
+
+    // 4i) Incremental `…/edit_log` catchup after simulated EditCommit gap (s-942).
+    run_edit_log_catchup_probe(
+        env,
+        session,
+        obs_session,
+        key_a,
+        bundle_a,
+        snapshot,
+        observe_secs,
+    )?;
     Ok(())
 }

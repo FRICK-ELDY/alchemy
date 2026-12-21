@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# x0108 / x0113: ACL key_exprs in config.wan.e2e.json5 must have matching E2E coverage tags.
-# Guarantees: fails if frame/cell, frame/lod, edit, sim_state, or audio lack a documented probe tag
-# (including lod/edit runtime tags). x014d: exact `audio/*` key_expr, no `audio/**`, and
-# `audio-peer` wired to host+guest policies in BOTH e2e and production configs (comments ignored).
+# x0108 / x0113 / s-942: ACL key_exprs in config.wan.e2e.json5 must have matching E2E coverage tags.
+# Guarantees: fails if frame/cell, frame/lod, edit, edit_log, sim_state, or audio lack a documented
+# probe tag (including lod/edit/edit_log runtime tags). x014d: exact `audio/*` key_expr, no `audio/**`,
+# and `audio-peer` wired to host+guest policies in BOTH e2e and production configs; s-942: exact 4
+# `edit_log` ACL entries in BOTH configs (comments ignored).
 # Intended to run from e2e workflow + smoke (CI red if skipped).
-# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift beyond the audio
-# family (spot-check only; flows/messages equality is not compared);
+# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift beyond the audio and
+# edit_log families (spot-check only; flows/messages equality is not compared);
 # tag strings alone do not prove the assertion body still runs.
 set -euo pipefail
 
@@ -42,10 +43,12 @@ need_tag() {
 # Keys that must appear in WAN E2E ACL (explicit, not frame/**).
 need_acl 'frame/cell/*'
 need_acl 'frame/lod/*'
-need_acl '/edit'
+need_acl '/edit"'
+need_acl '"alchemy/dev/room/\*/\*/edit_log"'
 need_acl 'sim_state'
 need_acl '"alchemy/dev/room/\*/\*/audio/\*"'
-# x014d: audio must stay the exact one-segment family (no audio/** widening), in both configs.
+# x014d / s-942: audio (exact one-segment family, no audio/**) and edit_log (4 rules:
+# host-put-sim + host-egress-input + guest-sub-sim + guest-egress-sim) in both configs.
 # Comment lines (`//`) are stripped first so prose cannot satisfy or trip the checks.
 # `audio-peer` must appear 3× (rule id + host policy + guest policy) in both configs.
 for cfg in "${ACL}" "${ROOT}/relay-server/config.wan.json5"; do
@@ -57,6 +60,8 @@ for cfg in "${ACL}" "${ROOT}/relay-server/config.wan.json5"; do
   fi
   peer_refs="$(grep -c '"audio-peer"' <<<"${code}" || true)"
   [[ "${peer_refs}" -ge 3 ]] || die "${cfg}: audio-peer must be a rule and in both host+guest policies (found ${peer_refs})"
+  edit_log_refs="$(grep -c '"alchemy/dev/room/\*/\*/edit_log"' <<<"${code}" || true)"
+  [[ "${edit_log_refs}" -eq 4 ]] || die "${cfg}: edit_log must appear in exactly 4 ACL rules (host-put-sim, host-egress-input, guest-sub-sim, guest-egress-sim; found ${edit_log_refs})"
 done
 
 # Coverage tags / patterns in probes (x0108 cell/sim_state · x0113 lod/edit).
@@ -75,6 +80,13 @@ need_tag "${PROBE_TRUST}" 'GUEST_EDIT_PROPOSAL_OP_ID' 'trust-probe guest EditPro
 need_tag "${PROBE_TRUST}" 'FAKE_EDIT_COMMIT_OP_ID' 'trust-probe fake EditCommit op_id filter'
 need_tag "${PROBE_TRUST}" 'verify_edit_commit' 'trust-probe fake EditCommit discard'
 need_tag "${PROBE_TRUST}" 'last_edit_scene_rev' 'trust-probe fake EditCommit tip watermark'
+
+# s-942 incremental edit_log catchup probe tags.
+need_tag "${PROBE_TRUST}" 'edit_log_key' 'trust-probe edit_log key'
+need_tag "${PROBE_TRUST}" 'run_edit_log_catchup_probe' 'trust-probe edit_log catchup probe'
+need_tag "${PROBE_TRUST}" 'EDIT_LOG_CATCHUP_OP_ID_2' 'trust-probe edit_log dropped commit recovery'
+need_tag "${PROBE_TRUST}" 'fold_edit_ops_chain' 'trust-probe edit_log op_chain_hash verification'
+need_tag "${PROBE_TRUST}" 'GUEST_EDIT_LOG_PUT_PROBE' 'trust-probe edit_log guest put deny'
 
 # x014d audio relay (guest↔guest / host↔guest) probe tags.
 need_tag "${PROBE_TRUST}" 'probe_audio_delivery' 'trust-probe audio relay helper'
@@ -111,4 +123,4 @@ SPAWN_SH="${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"
 [[ -f "${SPAWN_SH}" ]] || die "missing SpawnTicket hermetic helper ${SPAWN_SH}"
 need_tag "${SPAWN_SH}" 'spawn_ticket_invalid' 'SpawnTicket double-claim expect'
 
-echo "check-wan-acl-e2e-coverage: ok (cell/lod/edit/sim_state/audio ACL + probe tags + voice E2E + spawn helper)"
+echo "check-wan-acl-e2e-coverage: ok (cell/lod/edit/edit_log/sim_state/audio ACL + probe tags + voice E2E + spawn helper)"

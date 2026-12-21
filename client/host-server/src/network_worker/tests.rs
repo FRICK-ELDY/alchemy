@@ -638,6 +638,109 @@ fn wan_acl_lists_explicit_frame_cell_keys() {
     }
 }
 
+/// s-942: WAN ACL must allow `…/edit_log` on host queryable/egress-query and guest query/reply
+/// paths, without granting guest `put` ingress in `guest-put-input` or widening other rules.
+#[test]
+fn wan_acl_lists_explicit_edit_log_keys() {
+    let roots = [
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../relay-server/config.wan.json5"
+        ),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../relay-server/config.wan.e2e.json5"
+        ),
+    ];
+    let edit_log = "\"alchemy/dev/room/*/*/edit_log\"";
+    let required_rules = [
+        "host-put-sim",
+        "host-egress-input",
+        "guest-sub-sim",
+        "guest-egress-sim",
+    ];
+    for path in roots {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rules_start = code
+            .find("rules:")
+            .unwrap_or_else(|| panic!("{path}: missing rules: section"));
+        let subjects_start = code[rules_start..]
+            .find("subjects:")
+            .map(|off| rules_start + off)
+            .unwrap_or_else(|| panic!("{path}: missing subjects: section"));
+        let rules_section = &code[rules_start..subjects_start];
+
+        // Extract top-level `{ ... }` rule objects inside `rules: [...]` by brace depth.
+        let mut rule_blocks: Vec<(String, String)> = Vec::new();
+        let mut depth: usize = 0;
+        let mut block_start: Option<usize> = None;
+        for (idx, ch) in rules_section.char_indices() {
+            match ch {
+                '{' => {
+                    if depth == 0 {
+                        block_start = Some(idx);
+                    }
+                    depth += 1;
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        if let Some(start) = block_start.take() {
+                            let block = &rules_section[start..=idx];
+                            let id = block
+                                .find("id:")
+                                .and_then(|p| block[p..].split('"').nth(1))
+                                .unwrap_or_else(|| panic!("{path}: rule block missing id"))
+                                .to_string();
+                            rule_blocks.push((id, block.to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut matched_rules: Vec<String> = Vec::new();
+        for (id, block) in &rule_blocks {
+            let exact_count = block.matches(edit_log).count();
+            let any_edit_log = block.matches("edit_log").count();
+            if required_rules.contains(&id.as_str()) {
+                assert_eq!(
+                    exact_count, 1,
+                    "{path}: rule `{id}` must contain `{edit_log}` exactly once (got {exact_count})"
+                );
+                assert_eq!(
+                    any_edit_log, 1,
+                    "{path}: rule `{id}` must not widen `edit_log` beyond `{edit_log}` (got {any_edit_log} mentions)"
+                );
+                matched_rules.push(id.clone());
+            } else {
+                assert_eq!(
+                    any_edit_log, 0,
+                    "{path}: rule `{id}` must NOT mention `edit_log` (got {any_edit_log})"
+                );
+            }
+        }
+        assert_eq!(
+            code.matches("edit_log").count(),
+            required_rules.len(),
+            "{path}: total non-comment `edit_log` mentions must equal {} (no widening)",
+            required_rules.len()
+        );
+        assert_eq!(
+            matched_rules.len(),
+            required_rules.len(),
+            "{path}: expected all {} required rules for edit_log, found {matched_rules:?}",
+            required_rules.len()
+        );
+    }
+}
+
 #[test]
 fn catchup_synthesizes_removes_and_full_upserts() {
     let mut last_sent = HashMap::new();

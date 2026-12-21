@@ -11,11 +11,14 @@
 //! **guest `EditProposal` on `…/edit` reaches a host subscriber**; **guest-injected fake
 //! `EditCommit` is delivered on `…/edit` but discarded by the same open→decode→
 //! `host_pub`→`verify_edit_commit` sequence as GUI `bus/edit.rs` (tip watermark
-//! unchanged)**; **x014d `…/audio/{sub}` relays guest↔guest and host↔guest**;
+//! unchanged)**; **s-942 `…/edit_log` incremental catchup converges after a dropped
+//! `EditCommit` without `…/snapshot` (verifying `verify_edit_commit` + `op_chain_hash`
+//! folding) while guest `…/edit_log` put ingress stays denied**; **x014d `…/audio/{sub}`
+//! relays guest↔guest and host↔guest**;
 //! old `room_key_epoch` AEAD Discard (local); wildcard other-room
 //! ciphertext unreadable with own `room_key`.
 //! Non-guarantees: GUI leave / SharedState / snapshot gap resync; valid old-seal JWT
-//! matrix (unit); L7 room isolation; host-server accept of EditProposal ops;
+//! matrix (unit); L7 room isolation;
 //! `put.wait` / `declare_subscriber.wait` returning Err on ACL drop (Zenoh may return Ok).
 
 #[path = "trust-probe/auth.rs"]
@@ -28,6 +31,8 @@ mod wan;
 mod wan_acl;
 #[path = "trust-probe/wan_edit_audio.rs"]
 mod wan_edit_audio;
+#[path = "trust-probe/wan_edit_log.rs"]
+mod wan_edit_log;
 
 use std::env;
 

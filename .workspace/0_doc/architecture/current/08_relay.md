@@ -80,6 +80,8 @@ flowchart LR
 
 **音声（x014d）**: `relay-server/config.wan*.json5` の `audio-peer` ACL が `…/audio/{sender_sub}` 族（`…/audio/*`）の put / subscribe だけを host・guest 双方に許す（純中継・Storage なし）。ACL は証明書 CN 単位で、キー式の `{sender_sub}` 区間は偽装できる。送信者の真正性は ACL ではなく Ed25519 署名で決まる（[02_runtime_flows.md](02_runtime_flows.md#音声パスx0149x0154)）。
 
+**編集増分 catchup（s-942）**: `relay-server/config.wan*.json5` は `…/snapshot` と同型の 4 ルール（`host-put-sim` / `host-egress-input` / `guest-sub-sim` / `guest-egress-sim`）に `…/edit_log` を明示許可し、guest の `put` ingress は引き続き deny とする（`.scripts/check-wan-acl-e2e-coverage.sh` と WAN `trust-probe` で固定）。
+
 **保証**: Token / WT ticket 検証後にクライアント CSR へ短命証明書を返す（秘密鍵は返さない）。Web 経路は無 ticket CSR を署名しない；claim 正本は `protocol/testdata/wt_ticket/`（コピー禁止）。  
 **非保証**: CCU/QoS、L7 Zenoh プロキシ、マルチリレー発見、Kick/revoke。
 
