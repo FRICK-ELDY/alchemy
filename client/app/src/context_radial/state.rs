@@ -39,6 +39,8 @@ pub enum ContextItemId {
     Scale,
     /// Root Empty create (`CreateNode` parent=0 · s-717). Future Dev Tool handoff keeps this id.
     CreateEntity,
+    /// Equip / unequip yellow-cone Dev Tool tooltip (s-701).
+    DevTool,
 }
 
 #[derive(Clone, Debug)]
@@ -229,6 +231,7 @@ impl ContextRadialState {
                         ContextItemId::Inspector => "Inspector unavailable",
                         ContextItemId::Scale => "Scale mode unavailable",
                         ContextItemId::CreateEntity => "New Entity needs Live session",
+                        ContextItemId::DevTool => "Dev Tool equip is Desktop MVP (s-701)",
                     };
                     self.set_status(msg);
                 }
@@ -282,8 +285,10 @@ pub fn build_items_with_history(
     can_redo: bool,
     scale_mode: bool,
     create_entity_enabled: bool,
+    dev_tool: Option<bool>,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(7);
+    let dev_tool_equipped = dev_tool == Some(true);
+    let mut items = Vec::with_capacity(8);
     if let Some(save_enabled) = grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
@@ -321,7 +326,11 @@ pub fn build_items_with_history(
     });
     items.push(ContextItem {
         id: ContextItemId::Inspector,
-        label: "Inspector",
+        label: if dev_tool_equipped {
+            "Open Inspector"
+        } else {
+            "Inspector"
+        },
         enabled: true,
         close_on_press: true,
     });
@@ -330,6 +339,16 @@ pub fn build_items_with_history(
         label: if scale_mode { "Scale ON" } else { "Scale OFF" },
         enabled: true,
         close_on_press: false,
+    });
+    items.push(ContextItem {
+        id: ContextItemId::DevTool,
+        label: if dev_tool_equipped {
+            "Dev Tool ON"
+        } else {
+            "Dev Tool"
+        },
+        enabled: dev_tool.is_some(),
+        close_on_press: true,
     });
     items
 }

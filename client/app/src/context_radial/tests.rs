@@ -196,7 +196,13 @@ fn uix_sync_emits_outlined_arc_sectors_hub_status_and_crosshair() {
 fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
     let mut s = open_state(960.0, 540.0);
     s.set_items(build_items_with_history(
-        None, None, true, false, false, true,
+        None,
+        None,
+        true,
+        false,
+        false,
+        true,
+        Some(false),
     ));
     s.set_pointer(480.0, 270.0);
 
@@ -212,8 +218,8 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
         .filter(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::OutlinedArc)
         .map(|p| p.color_rgba)
         .collect();
-    // 1 backdrop + 5 sectors
-    assert_eq!(before_colors.len(), 6);
+    // 1 backdrop + 6 sectors
+    assert_eq!(before_colors.len(), 7);
 
     // Hover sector 0 without moving pointer -> pure O(1) hover patch, 0 layout rebuilds.
     s.hover = Some(0);
@@ -241,10 +247,16 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
 
 #[test]
 fn uix_arc_layout_sectors_align_with_hit_zone_for_multi_item_rings() {
-    for (grab_save, grab_dup, expected_n) in [(None, None, 5usize), (Some(true), Some(true), 7)] {
+    for (grab_save, grab_dup, expected_n) in [(None, None, 6usize), (Some(true), Some(true), 8)] {
         let mut s = open_state(960.0, 540.0);
         s.set_items(build_items_with_history(
-            grab_save, grab_dup, true, true, false, true,
+            grab_save,
+            grab_dup,
+            true,
+            true,
+            false,
+            true,
+            Some(false),
         ));
         assert_eq!(s.items.len(), expected_n);
 
@@ -339,11 +351,17 @@ fn hover_cleared_when_item_becomes_disabled_while_hovering() {
 #[test]
 fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
-    // Not grabbing: 5 sectors (Save/Duplicate hidden; New Entity, Undo, Redo, Inspector, Scale).
+    // Not grabbing: 6 sectors (Save/Duplicate hidden; New Entity, Undo, Redo, Inspector, Scale, Dev Tool).
     s.set_items(build_items_with_history(
-        None, None, true, false, false, true,
+        None,
+        None,
+        true,
+        false,
+        false,
+        true,
+        Some(false),
     ));
-    assert_eq!(s.items.len(), 5);
+    assert_eq!(s.items.len(), 6);
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
     assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
@@ -356,10 +374,12 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     assert!(s.items[3].enabled);
     assert_eq!(s.items[4].id, ContextItemId::Scale);
     assert_eq!(s.items[4].label, "Scale OFF");
+    assert_eq!(s.items[5].id, ContextItemId::DevTool);
+    assert_eq!(s.items[5].label, "Dev Tool");
 
     // Press & release on sector 1 (Undo) fires Undo and keeps radial open for repeated steps.
-    // With 5 items: sector i center ≈ -90° + i*72° + 36°.
-    let undo_angle = (-90.0_f32 + 1.0 * 72.0 + 36.0).to_radians();
+    // With 6 items: sector i center ≈ -90° + i*60° + 30°.
+    let undo_angle = (-90.0_f32 + 1.0 * 60.0 + 30.0).to_radians();
     s.set_pointer(
         480.0 + 120.0 * undo_angle.cos(),
         270.0 + 120.0 * undo_angle.sin(),
@@ -374,7 +394,7 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     assert!(s.open, "Undo must keep context radial open");
 
     // Press & release on sector 3 (Inspector) fires Inspector and closes radial.
-    let angle = (-90.0_f32 + 3.0 * 72.0 + 36.0).to_radians();
+    let angle = (-90.0_f32 + 3.0 * 60.0 + 30.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -388,24 +408,57 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
 
 #[test]
 fn radial_menu_scale_toggle_label_reflects_mode() {
-    let off = build_items_with_history(None, None, false, false, false, true);
-    let on = build_items_with_history(None, None, false, false, true, true);
-    let scale_off = off.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
-    let scale_on = on.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
+    let off = build_items_with_history(None, None, false, false, false, true, Some(false));
+    let on = build_items_with_history(None, None, false, false, true, true, Some(true));
+    let xr = build_items_with_history(None, None, false, false, false, true, None);
+    let Some(scale_off) = off.iter().find(|it| it.id == ContextItemId::Scale) else {
+        panic!("Scale item missing (off)");
+    };
+    let Some(scale_on) = on.iter().find(|it| it.id == ContextItemId::Scale) else {
+        panic!("Scale item missing (on)");
+    };
     assert_eq!(scale_off.label, "Scale OFF");
     assert_eq!(scale_on.label, "Scale ON");
     assert!(!scale_off.close_on_press);
+    let Some(dev_off) = off.iter().find(|it| it.id == ContextItemId::DevTool) else {
+        panic!("DevTool item missing (off)");
+    };
+    let Some(dev_on) = on.iter().find(|it| it.id == ContextItemId::DevTool) else {
+        panic!("DevTool item missing (on)");
+    };
+    let Some(dev_xr) = xr.iter().find(|it| it.id == ContextItemId::DevTool) else {
+        panic!("DevTool item missing (xr)");
+    };
+    assert_eq!(dev_off.label, "Dev Tool");
+    assert!(dev_off.enabled);
+    assert_eq!(dev_on.label, "Dev Tool ON");
+    assert!(dev_on.enabled);
+    assert!(!dev_xr.enabled);
+    let Some(insp_off) = off.iter().find(|it| it.id == ContextItemId::Inspector) else {
+        panic!("Inspector item missing (off)");
+    };
+    let Some(insp_on) = on.iter().find(|it| it.id == ContextItemId::Inspector) else {
+        panic!("Inspector item missing (on)");
+    };
+    assert_eq!(insp_off.label, "Inspector");
+    assert_eq!(insp_on.label, "Open Inspector");
 }
 
 #[test]
 fn radial_menu_create_entity_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
     s.set_items(build_items_with_history(
-        None, None, false, false, false, true,
+        None,
+        None,
+        false,
+        false,
+        false,
+        true,
+        Some(false),
     ));
     assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
-    // Sector 0 of 5: center ≈ -54°.
-    let angle = (-90.0_f32 + 36.0).to_radians();
+    // Sector 0 of 6: center ≈ -60°.
+    let angle = (-90.0_f32 + 30.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -419,11 +472,10 @@ fn radial_menu_create_entity_fires_when_enabled() {
 
 #[test]
 fn radial_menu_create_entity_disabled_when_not_live() {
-    let items = build_items_with_history(None, None, false, false, false, false);
-    let create = items
-        .iter()
-        .find(|it| it.id == ContextItemId::CreateEntity)
-        .expect("CreateEntity always listed");
+    let items = build_items_with_history(None, None, false, false, false, false, Some(false));
+    let Some(create) = items.iter().find(|it| it.id == ContextItemId::CreateEntity) else {
+        panic!("CreateEntity always listed");
+    };
     assert!(!create.enabled);
 }
 
@@ -431,11 +483,17 @@ fn radial_menu_create_entity_disabled_when_not_live() {
 fn radial_menu_scale_fires_toggle_and_stays_open() {
     let mut s = open_state(960.0, 540.0);
     s.set_items(build_items_with_history(
-        None, None, false, false, false, true,
+        None,
+        None,
+        false,
+        false,
+        false,
+        true,
+        Some(false),
     ));
     assert_eq!(s.items[4].id, ContextItemId::Scale);
-    // Sector 4 of 5: center ≈ -90 + 4*72 + 36 = 234°.
-    let angle = (-90.0_f32 + 4.0 * 72.0 + 36.0).to_radians();
+    // Sector 4 of 6: center ≈ -90 + 4*60 + 30 = 180°.
+    let angle = (-90.0_f32 + 4.0 * 60.0 + 30.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -451,7 +509,7 @@ fn radial_menu_scale_fires_toggle_and_stays_open() {
 fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
 
-    // While grabbing a box in Live: Save disabled, Duplicate enabled (+ New Entity · 7 sectors).
+    // While grabbing a box in Live: Save disabled, Duplicate enabled (+ New Entity + Dev Tool · 8 sectors).
     s.set_items(build_items_with_history(
         Some(false),
         Some(true),
@@ -459,16 +517,17 @@ fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
         false,
         false,
         true,
+        Some(false),
     ));
-    assert_eq!(s.items.len(), 7);
+    assert_eq!(s.items.len(), 8);
     assert_eq!(s.items[0].id, ContextItemId::Save);
     assert!(!s.items[0].enabled);
     assert_eq!(s.items[1].id, ContextItemId::Duplicate);
     assert!(s.items[1].enabled);
     assert_eq!(s.items[2].id, ContextItemId::CreateEntity);
 
-    // Sector 1 of 7: center ≈ -90 + step + half_step.
-    let step = 360.0_f32 / 7.0;
+    // Sector 1 of 8: center ≈ -90 + step + half_step.
+    let step = 360.0_f32 / 8.0;
     let angle = (-90.0 + step + step * 0.5).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
@@ -529,7 +588,15 @@ fn s888_shared_context_radial_prefab_renders_and_blocks_non_owner_pointer() {
     use alchemy_shared_sim::SceneStore;
     use glam::{Quat, Vec3};
 
-    let items = build_items_with_history(Some(true), Some(true), true, false, false, true);
+    let items = build_items_with_history(
+        Some(true),
+        Some(true),
+        true,
+        false,
+        false,
+        true,
+        Some(false),
+    );
     let center = Vec3::new(0.0, 1.5, -1.0);
     let orient = Quat::IDENTITY;
     let Some(prefab) =
@@ -622,7 +689,13 @@ fn s888_sync_tracker_and_leave_cleanup_leave_no_ghost_radials() {
     let mut tracker = ContextRadialSyncTracker::new();
     let mut state = open_state(960.0, 540.0);
     state.set_items(build_items_with_history(
-        None, None, false, false, false, true,
+        None,
+        None,
+        false,
+        false,
+        false,
+        true,
+        Some(false),
     ));
     let pose = (Vec3::new(0.0, 1.4, -0.8), Quat::IDENTITY);
 

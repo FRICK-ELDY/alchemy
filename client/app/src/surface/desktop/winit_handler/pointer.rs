@@ -253,6 +253,7 @@ impl App {
                 Some(cam_pos),
             );
             if let Some(ray) = self.context_aim_ray() {
+                let mut world_ui_consumed = false;
                 let (world_hit_entity, world_hit_t) = self.aim_highlight_and_hit();
                 let scene = self.shared.scene_store.load();
                 let local_sub = self
@@ -276,6 +277,7 @@ impl App {
                         world_hit_t,
                     )
                 }) {
+                    world_ui_consumed = true;
                     match hit.kind {
                         crate::world_ui::WorldUiWidgetKind::Button { .. }
                         | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {
@@ -309,6 +311,9 @@ impl App {
                         }
                         crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
                     }
+                }
+                if !world_ui_consumed && self.dev_tool.is_equipped() {
+                    self.select_dev_tool_tip(world_hit_entity);
                 }
             }
         }

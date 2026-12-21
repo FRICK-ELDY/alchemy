@@ -103,6 +103,7 @@ impl XrFrameCore {
                     can_redo,
                     scale_mode,
                     create_entity_enabled,
+                    None,
                 ));
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
@@ -225,7 +226,11 @@ impl XrFrameCore {
                                 can_redo,
                                 next,
                                 self.ui.state.room_save_live(),
+                                None,
                             ));
+                    }
+                    ContextEvent::Fired(ContextItemId::DevTool) => {
+                        // Disabled on XR (tick_interaction displays the Desktop MVP status).
                     }
                     ContextEvent::Fired(ContextItemId::Inspector) => {
                         let frame = FrameViewPair::new(

@@ -34,9 +34,9 @@ use super::session::{SpatialLensCommand, SpatialLensController};
 
 /// Fail-safe expiry for an in-flight `SpawnSharedInspector` RTT so a lost or failed
 /// publish cannot soft-lock future inspector toggles (s-886).
-const SHARED_SPAWN_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const SHARED_SPAWN_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn compute_world_spawn_pose(
+pub(super) fn compute_world_spawn_pose(
     eye: Vec3,
     look: Vec3,
     distance_m: f32,
@@ -125,6 +125,7 @@ impl SpatialLensController {
     #[inline]
     pub fn clear_pending_shared_spawn(&mut self) {
         self.state.shared_spawn_pending = SharedSpawnPending::None;
+        self.pending_selected_entity_on_bind = None;
     }
 
     pub(super) fn record_closing_slot(&mut self, entity_id: u32) {
@@ -297,7 +298,9 @@ impl SpatialLensController {
     /// refs, and permission-gate read-only mode from `SceneStore` (s-886 / s-887).
     ///
     /// Returns `Some(DespawnSharedInspector)` when a locally cancelled in-flight Spawn arrives
-    /// after the user already closed the panel, suppressing re-appearance and cleaning up the Slot.
+    /// after the user already closed the panel, or `Some(SpatialLensCommand::Action(..))` to
+    /// apply a deferred Dev Tool `SCENE_INSPECTOR_SELECTED_ENTITY` selection right after a newly
+    /// spawned shared Slot binds (s-886 / s-701).
     pub fn sync_shared_slot_from_scene(
         &mut self,
         shared: &SharedState,
@@ -307,11 +310,13 @@ impl SpatialLensController {
         let read_only = !can_operate_shared_inspector(shared);
         if !can_spawn_shared_inspector(shared) {
             self.state.shared_spawn_pending = SharedSpawnPending::None;
+            self.pending_selected_entity_on_bind = None;
         } else if let SharedSpawnPending::AwaitingBind(started_at)
         | SharedSpawnPending::CancelOnBind(started_at) = self.state.shared_spawn_pending
         {
             if started_at.elapsed() >= SHARED_SPAWN_PENDING_TIMEOUT {
                 self.state.shared_spawn_pending = SharedSpawnPending::None;
+                self.pending_selected_entity_on_bind = None;
             }
         }
         if let Some(closing_eid) = self.state.closing_slot_entity_id {
@@ -367,6 +372,7 @@ impl SpatialLensController {
         // Pass 1 (unlocked): resolve display poses and bind any newly discovered live Slots.
         // Kept outside `pending_edits` lock because `resolve_scene_inspector_slot_pose` reads
         // `pending_edits` internally.
+        let mut newly_bound_primary = false;
         for &eid in &live_ids {
             if self.state.shared_slot_entity_id == Some(eid) {
                 if let Some(resolved) = resolve_scene_inspector_slot_pose(
@@ -412,6 +418,7 @@ impl SpatialLensController {
                 self.state.shared_spawn_pending = SharedSpawnPending::None;
                 self.state.visible = true;
                 self.apply_resolved_slot_pose(resolved);
+                newly_bound_primary = true;
             } else {
                 let mut new_slot = SpatialLensState::default();
                 new_slot.visible = true;
@@ -442,11 +449,26 @@ impl SpatialLensController {
         if self.state.shared_slot_entity_id.is_none() {
             self.state.read_only = read_only;
         }
+        // Apply deferred Dev Tool target selection after newly spawned shared Slot binds (s-701).
+        if newly_bound_primary {
+            if let Some(target) = self.pending_selected_entity_on_bind.take() {
+                if !read_only && frame.scene.is_live(target) {
+                    self.state.select_entity(target, &shared.epoch);
+                    if let Some(act) = self.state.shared_inspector_ref_action(
+                        frame,
+                        alchemy_protocol::edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY,
+                        Some(target),
+                    ) {
+                        return Some(SpatialLensCommand::Action(act));
+                    }
+                }
+            }
+        }
         None
     }
 
     #[inline]
-    fn apply_resolved_slot_pose(&mut self, resolved: ResolvedInspectorSlotPose) {
+    pub(super) fn apply_resolved_slot_pose(&mut self, resolved: ResolvedInspectorSlotPose) {
         apply_resolved_slot_pose_to(&mut self.state, resolved);
         self.fresh_pack = false;
     }

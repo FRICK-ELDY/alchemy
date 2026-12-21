@@ -1,7 +1,7 @@
 ---
 id: s-701
 slug: dev-tool-tip-open-inspector
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: [s-926]
@@ -28,10 +28,10 @@ depends_on: [s-926]
 
 ## 完了条件
 
-- [ ] 前提 [s-926](s-926-cone-mesh-and-collider.md) の `ConeMesh` + `ConeCollider` と黄色 `Material` を用いて Dev Tool の見た目・当たり判定が構築されている
-- [ ] Dev Tool 装備と先端選択の状態機械がテストまたは再現手順で固定されている
-- [ ] Open Inspector が既存 Spatial Lens を開く
-- [ ] [feel_edit_experience.md](../../feel_edit_experience.md) または client 保証表に MVP 範囲を追記した
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] 前提 [s-926](s-926-cone-mesh-and-collider.md) の `ConeMesh` + `ConeCollider` と黄色 `Material` を用いて Dev Tool の見た目・当たり判定が構築されている
+- [x] Dev Tool 装備と先端選択の状態機械がテストまたは再現手順で固定されている
+- [x] Open Inspector が既存 Spatial Lens を開く
+- [x] [feel_edit_experience.md](../../feel_edit_experience.md) または client 保証表に MVP 範囲を追記した
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ← [分割計画](../../memo/desktop-vr-controls-slice-plan.md) · [s-926](s-926-cone-mesh-and-collider.md) · [Resonite Dev Tool](https://wiki.resonite.com/Dev_Tool)

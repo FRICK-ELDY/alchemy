@@ -4,6 +4,7 @@
 //! Non-guarantees: winit event-loop wiring (see `winit_handler`) or async worker HTTP I/O.
 
 mod context_radial;
+mod dev_tool;
 mod grab_scale;
 mod look_cursor;
 mod ownership_peers;

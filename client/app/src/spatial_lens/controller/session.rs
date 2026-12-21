@@ -87,6 +87,8 @@ pub struct SpatialLensController {
     pub(super) extra_slots: Vec<SpatialLensState>,
     /// Shared `SceneInspector` Slot entity IDs currently pending Despawn RTT (s-887).
     pub(super) closing_slot_entity_ids: Vec<u32>,
+    /// Deferred `SCENE_INSPECTOR_SELECTED_ENTITY` applied once a newly spawned shared Slot binds (s-701).
+    pub(super) pending_selected_entity_on_bind: Option<u32>,
     /// Controller-scoped local volatile reference grab token spanning all panels (s-905).
     pub(super) held_ref: Option<HeldRefGrab>,
     pub laser: HandLaserState,
@@ -116,6 +118,7 @@ impl SpatialLensController {
             state: SpatialLensState::default(),
             extra_slots: Vec::new(),
             closing_slot_entity_ids: Vec::new(),
+            pending_selected_entity_on_bind: None,
             held_ref: None,
             laser: HandLaserState::default(),
             gizmo: alchemy_client_core::gizmo::GizmoRuntime::default(),
@@ -295,6 +298,7 @@ impl SpatialLensController {
         self.primary_was_down = false;
         self.last_scrub_put = None;
         self.held_ref = None;
+        self.pending_selected_entity_on_bind = None;
         self.headers.clear();
         self.prims.clear();
         self.state.hovered_binding = 0;

@@ -48,6 +48,7 @@ impl App {
                 can_redo,
                 scale_mode,
                 create_entity_enabled,
+                Some(self.dev_tool.is_equipped()),
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -213,7 +214,15 @@ impl App {
                 None
             }
             ContextEvent::Fired(ContextItemId::Inspector) => {
-                self.toggle_spatial_lens();
+                if self.dev_tool.is_equipped() {
+                    self.open_inspector_for_dev_tool();
+                } else {
+                    self.toggle_spatial_lens();
+                }
+                None
+            }
+            ContextEvent::Fired(ContextItemId::DevTool) => {
+                self.toggle_dev_tool();
                 None
             }
             ContextEvent::Fired(ContextItemId::Scale) => {
