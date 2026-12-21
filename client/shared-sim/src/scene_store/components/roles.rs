@@ -13,7 +13,7 @@
 //! Non-guarantees:
 //! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
 
-use super::assets::sphere_preset_index_for_segments;
+use super::assets::{cone_preset_index_for_sides, sphere_preset_index_for_segments};
 use super::physics::RigidBodyMotionType;
 use crate::scene_store::ComponentId;
 use crate::tape::ColliderShape;
@@ -149,6 +149,12 @@ pub enum MeshAssetView {
     Quad { width: f32, depth: f32 },
     /// Content-addressed static mesh (`StaticMesh`; 32-byte BLAKE3 digest decoded from `alch://` URI).
     Static { blake3: [u8; 32] },
+    /// Procedural right circular cone (`ConeMesh`; apex `+Y` / base `-Y` centered on local origin).
+    Cone {
+        radius: f32,
+        height: f32,
+        sides: u32,
+    },
 }
 
 impl MeshAssetView {
@@ -169,6 +175,17 @@ impl MeshAssetView {
                 width.is_finite() && width > 0.0 && depth.is_finite() && depth > 0.0
             }
             Self::Static { .. } => true,
+            Self::Cone {
+                radius,
+                height,
+                sides,
+            } => {
+                radius.is_finite()
+                    && radius > 0.0
+                    && height.is_finite()
+                    && height > 0.0
+                    && cone_preset_index_for_sides(sides).is_some()
+            }
         }
     }
 
@@ -180,6 +197,7 @@ impl MeshAssetView {
             Self::Sphere { radius, .. } => [radius, radius, radius],
             Self::Quad { width, depth } => [width * 0.5, 0.0, depth * 0.5],
             Self::Static { .. } => [0.5, 0.5, 0.5],
+            Self::Cone { radius, height, .. } => [radius, height * 0.5, radius],
         }
     }
 
@@ -196,17 +214,17 @@ impl MeshAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/quads/static meshes, `radius` for spheres).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/quads/cones/static meshes, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
-            Self::Box { .. } | Self::Quad { .. } | Self::Static { .. } => 0.0,
+            Self::Box { .. } | Self::Quad { .. } | Self::Static { .. } | Self::Cone { .. } => 0.0,
             Self::Sphere { radius, .. } => radius,
         }
     }
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770 / s-772 / s-883).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770 / s-772 / s-883 / s-926).
 ///
 /// Intentionally distinct from [`ColliderShape`] (`#[repr(C, align(16))]` Pod Ring 2 tape).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -218,6 +236,12 @@ pub enum ColliderAssetView {
     },
     /// Sphere collider (`SphereCollider`).
     Sphere { radius: f32 },
+    /// Right circular cone collider (`ConeCollider`; apex `+Y` / base `-Y` + local center offset).
+    Cone {
+        radius: f32,
+        height: f32,
+        offset: [f32; 3],
+    },
 }
 
 impl ColliderAssetView {
@@ -230,6 +254,17 @@ impl ColliderAssetView {
                 offset,
             } => all_finite_positive_3(half_extents) && all_finite_3(offset),
             Self::Sphere { radius } => radius.is_finite() && radius > 0.0,
+            Self::Cone {
+                radius,
+                height,
+                offset,
+            } => {
+                radius.is_finite()
+                    && radius > 0.0
+                    && height.is_finite()
+                    && height > 0.0
+                    && all_finite_3(offset)
+            }
         }
     }
 
@@ -239,6 +274,7 @@ impl ColliderAssetView {
         match self {
             Self::Box { half_extents, .. } => half_extents,
             Self::Sphere { radius } => [radius, radius, radius],
+            Self::Cone { radius, height, .. } => [radius, height * 0.5, radius],
         }
     }
 
@@ -246,7 +282,7 @@ impl ColliderAssetView {
     #[inline]
     pub const fn local_offset(self) -> [f32; 3] {
         match self {
-            Self::Box { offset, .. } => offset,
+            Self::Box { offset, .. } | Self::Cone { offset, .. } => offset,
             Self::Sphere { .. } => [0.0, 0.0, 0.0],
         }
     }
@@ -263,11 +299,11 @@ impl ColliderAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes, `radius` for spheres).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes/cones, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
-            Self::Box { .. } => 0.0,
+            Self::Box { .. } | Self::Cone { .. } => 0.0,
             Self::Sphere { radius } => radius,
         }
     }
@@ -286,6 +322,11 @@ impl ColliderAssetView {
                 offset,
             } => ColliderShape::box_shape(half_extents, offset),
             Self::Sphere { radius } => ColliderShape::sphere(radius),
+            Self::Cone {
+                radius,
+                height,
+                offset,
+            } => ColliderShape::cone(radius, height, offset),
         }
     }
 
@@ -307,6 +348,11 @@ impl ColliderAssetView {
                 ColliderShape::box_shape([he, he, he], offset)
             }
             Self::Sphere { radius } => ColliderShape::sphere(radius),
+            Self::Cone {
+                radius,
+                height,
+                offset,
+            } => ColliderShape::cone(radius, height, offset),
         }
     }
 }

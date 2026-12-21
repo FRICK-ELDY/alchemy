@@ -67,6 +67,8 @@ use alchemy_shared_sim::{
 
 use crate::network_worker::Pose;
 
+#[cfg(test)]
+mod cone_tests;
 mod epoch;
 mod grab;
 mod lifecycle;

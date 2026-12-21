@@ -25,6 +25,8 @@ mod morton;
 mod query;
 
 #[cfg(test)]
+mod cone_tests;
+#[cfg(test)]
 mod tests;
 
 pub use aabb::{collider_world_aabb, Aabb, SceneBounds, StaticSdfAtomRef};

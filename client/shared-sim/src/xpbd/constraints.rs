@@ -304,8 +304,11 @@ fn row_emits_body_contact(sheet: &EpochSheet, row: u32) -> bool {
     if mask.is_ready(ReadinessMask::DYNAMIC) {
         return true;
     }
-    // Fixed world boxes (inv_mass typically 0, no DYNAMIC bit).
-    sheet.colliders[idx].shape_type == ColliderShape::BOX
+    // Fixed world boxes/cones (inv_mass typically 0, no DYNAMIC bit).
+    matches!(
+        sheet.colliders[idx].shape_type,
+        ColliderShape::BOX | ColliderShape::CONE
+    )
 }
 
 fn collider_radius_estimate(shape: &ColliderShape) -> f32 {
@@ -315,6 +318,11 @@ fn collider_radius_estimate(shape: &ColliderShape) -> f32 {
         ColliderShape::BOX => {
             let e = shape.extents;
             (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+        }
+        ColliderShape::CONE => {
+            let r = shape.extents[0];
+            let hh = shape.extents[1];
+            (r * r + hh * hh).sqrt()
         }
         _ => shape.extents[0],
     }

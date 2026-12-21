@@ -193,9 +193,24 @@ pub fn is_formula_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a procedural-cone component property (`ConeMesh` / `ConeCollider` · s-926).
+#[inline]
+pub fn is_procedural_cone_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::CONE_MESH_RADIUS
+            | edit_field_id::CONE_MESH_HEIGHT
+            | edit_field_id::CONE_MESH_SIDES
+            | edit_field_id::CONE_COLLIDER_RADIUS
+            | edit_field_id::CONE_COLLIDER_HEIGHT
+            | edit_field_id::CONE_COLLIDER_OFFSET
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
-/// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula).
+/// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula
+/// + s-926 procedural cone).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -220,4 +235,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_procedural_quad_field_id(field_id)
         || is_static_mesh_field_id(field_id)
         || is_formula_field_id(field_id)
+        || is_procedural_cone_field_id(field_id)
 }

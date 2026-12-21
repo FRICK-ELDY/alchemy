@@ -282,6 +282,95 @@ pub fn unit_sphere_cpu_mesh(segments: u32) -> CpuMesh {
     }
 }
 
+/// Right circular cone centered at origin (apex `(0, +0.5, 0)`, base `y = -0.5`, base radius `0.5`;
+/// scale by `(radius * 2.0, height, radius * 2.0)` to yield world `radius` and `height` · s-926).
+///
+/// Includes side wall and base cap with CCW outward winding, unit normals, orthogonal tangents,
+/// and UV0. `sides` is clamped to `3..=64`.
+pub fn unit_cone_cpu_mesh(sides: u32) -> CpuMesh {
+    let segs = sides.clamp(3, 64);
+    const RADIUS: f32 = 0.5;
+    const HALF_H: f32 = 0.5;
+    const HEIGHT: f32 = 1.0;
+
+    let slope_len = (HEIGHT * HEIGHT + RADIUS * RADIUS).sqrt();
+    let ny = RADIUS / slope_len;
+    let nr = HEIGHT / slope_len;
+
+    let side_verts = (segs * 3) as usize;
+    let cap_verts = (segs + 1) as usize;
+    let mut positions = Vec::with_capacity(side_verts + cap_verts);
+    let mut normals = Vec::with_capacity(side_verts + cap_verts);
+    let mut tangents = Vec::with_capacity(side_verts + cap_verts);
+    let mut uv0 = Vec::with_capacity(side_verts + cap_verts);
+    let mut indices = Vec::with_capacity((segs * 6) as usize);
+
+    // Side wall: one triangle per sector with smooth base normals and midpoint apex normal.
+    for seg in 0..segs {
+        let u0 = seg as f32 / segs as f32;
+        let u1 = (seg + 1) as f32 / segs as f32;
+        let u_mid = 0.5 * (u0 + u1);
+        let phi0 = u0 * std::f32::consts::TAU;
+        let phi1 = u1 * std::f32::consts::TAU;
+        let phi_mid = u_mid * std::f32::consts::TAU;
+
+        let (s0, c0) = phi0.sin_cos();
+        let (s1, c1) = phi1.sin_cos();
+        let (sm, cm) = phi_mid.sin_cos();
+
+        let base = positions.len() as u32;
+        // Apex
+        positions.push([0.0, HALF_H, 0.0]);
+        normals.push([nr * cm, ny, nr * sm]);
+        tangents.push([-sm, 0.0, cm, 1.0]);
+        uv0.push([u_mid, 0.0]);
+        // Base next (phi1)
+        positions.push([RADIUS * c1, -HALF_H, RADIUS * s1]);
+        normals.push([nr * c1, ny, nr * s1]);
+        tangents.push([-s1, 0.0, c1, 1.0]);
+        uv0.push([u1, 1.0]);
+        // Base curr (phi0)
+        positions.push([RADIUS * c0, -HALF_H, RADIUS * s0]);
+        normals.push([nr * c0, ny, nr * s0]);
+        tangents.push([-s0, 0.0, c0, 1.0]);
+        uv0.push([u0, 1.0]);
+
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    // Base cap disk at y = -HALF_H, outward normal -Y.
+    let center_idx = positions.len() as u32;
+    positions.push([0.0, -HALF_H, 0.0]);
+    normals.push([0.0, -1.0, 0.0]);
+    tangents.push([1.0, 0.0, 0.0, 1.0]);
+    uv0.push([0.5, 0.5]);
+
+    for seg in 0..segs {
+        let phi = (seg as f32 / segs as f32) * std::f32::consts::TAU;
+        let (s, c) = phi.sin_cos();
+        positions.push([RADIUS * c, -HALF_H, RADIUS * s]);
+        normals.push([0.0, -1.0, 0.0]);
+        tangents.push([1.0, 0.0, 0.0, 1.0]);
+        uv0.push([0.5 + 0.5 * c, 0.5 + 0.5 * s]);
+    }
+    for seg in 0..segs {
+        let curr = center_idx + 1 + seg;
+        let next = center_idx + 1 + ((seg + 1) % segs);
+        indices.extend_from_slice(&[center_idx, curr, next]);
+    }
+
+    let radius = (RADIUS * RADIUS + HALF_H * HALF_H).sqrt();
+    CpuMesh {
+        positions,
+        normals,
+        tangents,
+        uv0,
+        indices,
+        base_color: None,
+        radius,
+    }
+}
+
 /// Unit cube (half-extent 0.5) used when authenticated assets GET / blake3 fails (x0048).
 ///
 /// Guarantees: never the Coin fixture bytes — failure stays visually obvious.

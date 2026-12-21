@@ -88,7 +88,7 @@ pub(super) fn support_half_y(shape: &ColliderShape) -> f64 {
                 0.0
             }
         }
-        ColliderShape::BOX => {
+        ColliderShape::BOX | ColliderShape::CONE => {
             if shape.extents[1].is_finite() && shape.extents[1] > 0.0 && shape.offset[1].is_finite()
             {
                 (shape.extents[1] - shape.offset[1]) as f64

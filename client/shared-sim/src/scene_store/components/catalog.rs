@@ -11,14 +11,15 @@
 //! - Dynamic/runtime registration of untrusted third-party component kinds.
 
 use super::assets::{
-    BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC,
-    SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
+    BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC,
+    QUAD_MESH_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::GRABBABLE_COMPONENT_SPEC;
 use super::node_fields::NODE_FIELD_SPECS;
 use super::physics::{
-    BOX_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC,
+    BOX_COLLIDER_COMPONENT_SPEC, CONE_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC,
+    SPHERE_COLLIDER_COMPONENT_SPEC,
 };
 use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
@@ -192,6 +193,10 @@ define_component_registry! {
     FormulaRoot = 31 => FORMULA_ROOT_COMPONENT_SPEC,
     /// Typed multi-port Formula AST node component (1 node = 1 child Slot · s-909; band `3200..=3299`).
     FormulaNode = 32 => FORMULA_NODE_COMPONENT_SPEC,
+    /// Procedural cone mesh params (radius + height + sides preset · s-926; band `3300..=3399`).
+    ConeMesh = 33 => CONE_MESH_COMPONENT_SPEC,
+    /// Cone collider params (radius + height + offset; Ring 2 `ColliderShape::CONE` · s-926; band `3400..=3499`).
+    ConeCollider = 34 => CONE_COLLIDER_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

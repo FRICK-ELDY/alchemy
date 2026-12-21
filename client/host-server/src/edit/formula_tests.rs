@@ -60,11 +60,11 @@ fn formula_attach_set_field_fail_closed_and_room_snapshot_roundtrip() -> anyhow:
         assert_eq!(commit.map(|c| c.reject_reason), Some(edit_reject::NONE));
     }
 
-    // Unknown ComponentKind 33 fails closed with PAYLOAD.
+    // Unknown ComponentKind 35 fails closed with PAYLOAD.
     let bad_attach = EditAttachComponent {
         entity_id: 10,
         component_id: 102,
-        component_kind: 33,
+        component_kind: 35,
     };
     let (rej, _) = apply_attach_component(
         &make_proposal(3, vec![Op::AttachComponent(bad_attach)]),

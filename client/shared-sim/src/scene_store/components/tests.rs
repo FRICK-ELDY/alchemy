@@ -42,6 +42,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ContextRadialRoot,
         ComponentKind::FormulaRoot,
         ComponentKind::FormulaNode,
+        ComponentKind::ConeMesh,
+        ComponentKind::ConeCollider,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -89,7 +91,12 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(32),
         Some(ComponentKind::FormulaNode)
     );
-    assert_eq!(ComponentKind::from_u16(33), None);
+    assert_eq!(ComponentKind::from_u16(33), Some(ComponentKind::ConeMesh));
+    assert_eq!(
+        ComponentKind::from_u16(34),
+        Some(ComponentKind::ConeCollider)
+    );
+    assert_eq!(ComponentKind::from_u16(35), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -211,6 +218,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::SphereMesh, "SphereMesh"),
             (ComponentKind::QuadMesh, "QuadMesh"),
             (ComponentKind::StaticMesh, "StaticMesh"),
+            (ComponentKind::ConeMesh, "ConeMesh"),
         ]
     );
     assert_eq!(
@@ -235,6 +243,7 @@ fn category_lists_kinds_including_legacy() {
             ComponentKind::BoxCollider,
             ComponentKind::SphereCollider,
             ComponentKind::RigidBody,
+            ComponentKind::ConeCollider,
         ]
     );
     assert_eq!(
@@ -551,6 +560,8 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ContextRadialRoot, ComponentRole::Marker),
         (ComponentKind::FormulaRoot, ComponentRole::Logic),
         (ComponentKind::FormulaNode, ComponentRole::Logic),
+        (ComponentKind::ConeMesh, ComponentRole::Mesh),
+        (ComponentKind::ConeCollider, ComponentRole::Collider),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -875,16 +886,18 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
 
     let proc_meshes = category_path_children(&["Assets", "Procedural Meshes"]);
     assert!(proc_meshes.subcategories.is_empty());
-    assert_eq!(proc_meshes.components.len(), 3);
+    assert_eq!(proc_meshes.components.len(), 4);
     assert_eq!(proc_meshes.components[0].kind, ComponentKind::BoxMesh);
-    assert_eq!(proc_meshes.components[1].kind, ComponentKind::QuadMesh);
-    assert_eq!(proc_meshes.components[2].kind, ComponentKind::SphereMesh);
+    assert_eq!(proc_meshes.components[1].kind, ComponentKind::ConeMesh);
+    assert_eq!(proc_meshes.components[2].kind, ComponentKind::QuadMesh);
+    assert_eq!(proc_meshes.components[3].kind, ComponentKind::SphereMesh);
 
     let colliders = category_path_children(&["Physics", "Colliders"]);
     assert!(colliders.subcategories.is_empty());
-    assert_eq!(colliders.components.len(), 2);
+    assert_eq!(colliders.components.len(), 3);
     assert_eq!(colliders.components[0].kind, ComponentKind::BoxCollider);
-    assert_eq!(colliders.components[1].kind, ComponentKind::SphereCollider);
+    assert_eq!(colliders.components[1].kind, ComponentKind::ConeCollider);
+    assert_eq!(colliders.components[2].kind, ComponentKind::SphereCollider);
 
     let physics = category_path_children(&["Physics"]);
     assert_eq!(physics.subcategories, vec!["Colliders", "Dynamics"]);

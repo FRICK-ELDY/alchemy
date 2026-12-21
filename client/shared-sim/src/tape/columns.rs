@@ -53,11 +53,11 @@ impl ReadinessMask {
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ColliderShape {
-    /// 0: None, 1: Sphere, 2: Capsule, 3: Box, 4: StaticSdfAtom
+    /// 0: None, 1: Sphere, 2: Capsule, 3: Box, 4: StaticSdfAtom, 5: Cone
     pub shape_type: u32,
-    /// Sphere: [r,0,0], Capsule: [r, half_h, 0], Box: [hx, hy, hz]
+    /// Sphere: [r,0,0], Capsule: [r, half_h, 0], Box: [hx, hy, hz], Cone: [r, half_h, 0]
     pub extents: [f32; 3],
-    /// Local-space center offset `[ox, oy, oz]` in meters (used by `BOX`; `[0, 0, 0]` otherwise).
+    /// Local-space center offset `[ox, oy, oz]` in meters (used by `BOX` / `CONE`; `[0, 0, 0]` otherwise).
     pub offset: [f32; 3],
     /// Explicit trailing pad so size is 32 bytes with no implicit holes (`Pod`).
     pub _pad: u32,
@@ -69,6 +69,7 @@ impl ColliderShape {
     pub const CAPSULE: u32 = 2;
     pub const BOX: u32 = 3;
     pub const STATIC_SDF_ATOM: u32 = 4;
+    pub const CONE: u32 = 5;
 
     /// Construct a `BOX` collider shape with local half-extents and center offset.
     #[inline]
@@ -88,6 +89,17 @@ impl ColliderShape {
             shape_type: Self::SPHERE,
             extents: [radius, 0.0, 0.0],
             offset: [0.0, 0.0, 0.0],
+            _pad: 0,
+        }
+    }
+
+    /// Construct a `CONE` collider shape (apex `+Y` / base `-Y` centered on local `offset`).
+    #[inline]
+    pub const fn cone(radius: f32, height: f32, offset: [f32; 3]) -> Self {
+        Self {
+            shape_type: Self::CONE,
+            extents: [radius, height * 0.5, 0.0],
+            offset,
             _pad: 0,
         }
     }
