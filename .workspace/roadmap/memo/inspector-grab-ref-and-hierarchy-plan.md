@@ -11,7 +11,7 @@
 現行の `SpatialLens`（共有 `SceneInspector` を含む）では、参照付け・ヒエラルキー操作について以下の課題がある。
 
 1. **参照付けが「受け側 → 参照先（`[Pick]`）」の 2 ステップ方式**:
-   参照フィールドを押して `RefBindPending` 待機状態に入り、コンポーネントヘッダに出現する `[Pick]` ボタン等を押す仕組みになっている。状態がパネル 1 枚ごとの `SpatialLensState` に閉じており、s-887 で実現した複数枚共有インスペクタを跨いだ参照付けや Resonite 形式の直感的な参照操作と噛み合わない。
+   参照フィールドを押して `RefBindPending` 待機状態に入り、コンポーネントヘッダに出現する `[Pick]` ボタン等を押す仕組みになっている。状態がパネル 1 枚ごとの `SpatialLensState` に閉じており、s-887 で実現した複数枚共有インスペクターを跨いだ参照付けや Resonite 形式の直感的な参照操作と噛み合わない。
 2. **ヒエラルキーのオブジェクト（ノード）を折りたためない**:
    コンポーネントカードには折りたたみ（`collapsed_components`）がある一方、ヒエラルキー側は常に全階層が展開されており、深い階層や多数オブジェクト時に見通しが悪い。
 3. **ヒエラルキー上での直接 Reparent ができない**:
@@ -34,7 +34,7 @@
 | **通常時：コンポーネントヘッダ** | コンポーネント折りたたみ（既存） | **コンポーネント ID（`ComponentRef`）を掴む**（パネル Grab は開始しない） | — |
 | **通常時：ヒエラルキー行（シェブロン）** | **配下ツリーの折りたたみ／展開**（選択変更なし） | （シェブロン以外の行領域と同様、または対象外） | — |
 | **通常時：ヒエラルキー行（本体）** | Entity 選択（既存） | **Entity ID（`EntityRef`）を掴む**（パネル Grab は開始しない） | — |
-| **通常時：パネル余白・枠・他コントロール** | 通常の UI 操作（既存） | **共有インスペクタパネル本体を掴んで移動**（s-886 既存） | パネル移動の確定（既存） |
+| **通常時：パネル余白・枠・他コントロール** | 通常の UI 操作（既存） | **共有インスペクターパネル本体を掴んで移動**（s-886 既存） | パネル移動の確定（既存） |
 | **参照グラブ保持中：適合する参照フィールド** | **参照を適用**（`SetComponentField` 発行、掴み状態は維持し連続適用可） | — | **何もしない（保持解除のみ）** — 参照適用はインタラクトのみ |
 | **参照グラブ保持中（`Entity`）：他のヒエラルキー行 / `* Root`** | 通常の Entity 選択（別 Entity のフィールドを開く用途に使える） | — | **そのオブジェクト（または Root）の子へ `ReparentNode` 発行** |
 | **参照グラブ保持中：上記以外の場所・空間** | 通常のパネル操作（ヒエラルキー切替・スクロール等） | — | **保持解除のみ（キャンセル）** |
@@ -48,7 +48,7 @@
 
 | 状態 | 配置場所 | 共有範囲 | 備考 |
 |:---|:---|:---|:---|
-| `collapsed_entities: HashSet<u32>` | `SpatialLensState`（パネル単位） | クライアントローカル（0-Byte 同期なし） | 複数枚インスペクタ（s-887）間で独立。非 live Entity は自動 prune |
+| `collapsed_entities: HashSet<u32>` | `SpatialLensState`（パネル単位） | クライアントローカル（0-Byte 同期なし） | 複数枚インスペクター（s-887）間で独立。非 live Entity は自動 prune |
 | `held_ref: Option<HeldRefGrab>` | `SpatialLensController`（コントローラ／手単位） | クライアントローカル（0-Byte 同期なし） | パネル跨ぎ（パネル A → パネル B）の参照付け・ドロップ Reparent に対応 |
 | 参照適用（`SetComponentField`） | 既存 `InspectorAction` → `…/edit` | ルーム共有（署名付き 32B CAS + SoftLease + ACL） | 型・`ComponentRole`・`read_only`・Driven ロックを fail-closed 検証 |
 | 階層移動（`ReparentNode`） | 既存 `InspectorAction` → `…/edit` | ルーム共有（署名付き `expected_parent` CAS + Undo + ACL） | 自己・子孫（循環）・現親・非 live・`read_only` を fail-closed 拒否 |
@@ -60,7 +60,7 @@
   - `FieldValueKind::ComponentRef { accepts }` には `GrabbedRefPayload::Component { component_id, .. }` のみ受理し、`SceneStore` 上で `attached` かつ `accepts`（`Some(role)` なら `enabled && kind.role() == role`、`None` なら `attached`）を再検証して fail-closed 判定。
   - `read_only`（s-887 権限ゲート）および `is_box_collider_field_driven`（s-884 Driven ロック）は従来どおり拒否。
 - **ドロップ Reparent（Slice 3）**:
-  - `HeldRefGrab::Entity { entity_id: child }` のみドロップ Reparent 対象（`Component` をヒエラルキー行で離しても Reparent しない）。
+  - `GrabbedRefPayload::Entity { entity_id: child }` のみドロップ Reparent 対象（`Component` をヒエラルキー行で離しても Reparent しない）。
   - 自分自身・自分の子孫（visited ガード付き循環判定）・現在の親と同一・非 live・`read_only` パネルへのドロップはすべて fail-closed 拒否。
 
 ---
@@ -81,8 +81,8 @@ flowchart TB
 
 | 順 | スライス | Issue | 目的 | 主変更境界 | 依存 |
 |:---|:---|:---|:---|:---|:---|
-| 1 | [s-904](../slices/world-editing/s-904-hierarchy-node-collapse.md) | [#904](https://github.com/FRICK-ELDY/alchemy/issues/904) | ヒエラルキーで子を持つオブジェクトをコンポーネント同様に折りたたみ・展開可能にする | `client/app/src/spatial_lens/` · `architecture/current/10_client_app.md` | — |
-| 2 | [s-905](../slices/world-editing/s-905-inspector-grab-reference-bind.md) | [#905](https://github.com/FRICK-ELDY/alchemy/issues/905) | コンポーネント＆ヒエラルキー行を Grab して ID をローカル保持し、参照フィールドへの Primary インタラクトのみで参照適用（旧 `[Pick]` 完全置換、Desktop / XR 統合） | `client/app/src/spatial_lens/` · `client/app/src/surface/{desktop,xr}/` · `client/app/src/world_ui/arbitration.rs` · `architecture/current/10_client_app.md` | s-904 |
+| 1 | [s-904](../slices/world-editing/s-904-hierarchy-node-collapse.md) | [#904](https://github.com/FRICK-ELDY/alchemy/issues/904) | ヒエラルキーで子を持つオブジェクトをコンポーネント同様に折りたたみ・展開可能にする | `client/app/src/spatial_lens/` · `architecture/current/10_client_app.md` | s-887 |
+| 2 | [s-905](../slices/world-editing/s-905-inspector-grab-reference-bind.md) | [#905](https://github.com/FRICK-ELDY/alchemy/issues/905) | コンポーネント＆ヒエラルキー行を Grab して ID をローカル保持し、参照フィールドへの Primary インタラクトのみで参照適用（旧 `[Pick]` 完全置換、Desktop / XR 統合） | `client/app/src/spatial_lens/` · `client/app/src/surface/{desktop,xr}/` · `architecture/current/10_client_app.md` | s-904 |
 | 3 | [s-906](../slices/world-editing/s-906-hierarchy-grab-drop-reparent.md) | [#906](https://github.com/FRICK-ELDY/alchemy/issues/906) | 掴んだヒエラルキー行を他のヒエラルキー行 / `* Root` 上で離して Reparent（循環・不正ドロップの fail-closed 拒否＋ハイライト） | `client/app/src/spatial_lens/` · `client/app/src/surface/{desktop,xr}/` · `architecture/current/10_client_app.md` | s-905 |
 
 PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-feature`](../../../.cursor/skills/ship-feature/SKILL.md) に従う。進捗は各スライスの `status` のみ更新する。
