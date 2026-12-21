@@ -20,6 +20,7 @@ fn main() {
         "decode_frame",
         "decode_presence",
         "decode_input",
+        "decode_frame_delta",
     ] {
         fs::create_dir_all(root.join(dir)).expect("mkdir");
     }
@@ -85,6 +86,27 @@ fn main() {
         &root,
         "decode_manifest/seed_junk.bin",
         b"\x08\xff\xff\xff\xff\x0f",
+    );
+    let fd_minimal = alchemy_protocol::frame_delta::test_vector::encode_minimal_envelope()
+        .unwrap_or_else(|e| panic!("encode_minimal_envelope: {e}"));
+    let fd_full = alchemy_protocol::frame_delta::test_vector::encode_full_envelope()
+        .unwrap_or_else(|e| panic!("encode_full_envelope: {e}"));
+    let header_len = alchemy_protocol::frame_delta::FRAME_DELTA_HEADER_LEN;
+    write(
+        &root,
+        "decode_frame_delta/seed_envelope_minimal.bin",
+        &fd_minimal,
+    );
+    write(&root, "decode_frame_delta/seed_envelope_full.bin", &fd_full);
+    write(
+        &root,
+        "decode_frame_delta/seed_payload_full.fb",
+        &fd_full[header_len..],
+    );
+    write(
+        &root,
+        "decode_frame_delta/seed_junk.bin",
+        b"\x00\x00\x00\x10ALFD\xff\xff",
     );
     let shown = root.canonicalize().unwrap_or_else(|_| root.clone());
     eprintln!("wrote seeds under {}", shown.display());
