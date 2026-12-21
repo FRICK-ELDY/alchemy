@@ -7,11 +7,13 @@ name: Auto update PR branches
 #   - auto-merge が予約されている PR だけを対象にする（予約していない PR には触れない）
 #   - 更新は専用トークン（secrets.UPDATE_BRANCH_TOKEN）で行う。GITHUB_TOKEN で作った更新コミットは
 #     CI（pull_request）を起動しないため、required check が保留のまま止まるので使わない
-#   - トークン未設定時は fail-closed（何も更新せず、ジョブを失敗させて可視化する）
+#   - トークン未設定時は何も更新せず update ジョブを skip（neutral）とし、main push ごとに赤い ✗ を量産しない
+#     （未設定の検知は daily-deps-audit.yml の日次ジョブで 1 日 1 回警告する）
 #   - 1 件の更新に失敗しても他の PR は処理し、失敗は warning として残す
 # 保証しない:
 #   - 更新後の CI 通過（通過判定は ci-gate の責務）
 #   - 競合の自動解消（競合する PR は更新できないため、人が解消する）
+#   - トークン値の出力・Secrets 登録そのもの（登録は人の作業）
 
 on:
   push:
@@ -27,7 +29,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-token:
+    name: Check UPDATE_BRANCH_TOKEN
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      has_token: ${{ steps.check.outputs.has_token }}
+    steps:
+      - name: Check secret presence
+        id: check
+        shell: bash
+        env:
+          # トークン値そのものはログや GITHUB_OUTPUT に決して出さない
+          UPDATE_BRANCH_TOKEN: ${{ secrets.UPDATE_BRANCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${UPDATE_BRANCH_TOKEN:-}" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "secrets.UPDATE_BRANCH_TOKEN が未設定のため update ジョブを skip します（未設定の監視は daily-deps-audit.yml で日次警告）。"
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          fi
+
   update:
+    name: Update BEHIND auto-merge PRs
+    needs: check-token
+    if: needs.check-token.outputs.has_token == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Update BEHIND auto-merge PRs
@@ -38,6 +65,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          # 前段 check-token で確認済みだが、多層防御として空チェックを残す
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::secrets.UPDATE_BRANCH_TOKEN が未設定です（fail-closed: 何も更新しません）"
             exit 1
