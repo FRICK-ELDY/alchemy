@@ -195,15 +195,11 @@ fn uix_sync_emits_outlined_arc_sectors_hub_status_and_crosshair() {
 #[test]
 fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
     let mut s = open_state(960.0, 540.0);
-    s.set_items(build_items_with_history(
-        None,
-        None,
-        true,
-        false,
-        false,
-        true,
-        Some(false),
-    ));
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        can_undo: true,
+        create_entity_enabled: true,
+        ..Default::default()
+    }));
     s.set_pointer(480.0, 270.0);
 
     let mut uix = ContextRadialUix::new();
@@ -218,8 +214,8 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
         .filter(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::OutlinedArc)
         .map(|p| p.color_rgba)
         .collect();
-    // 1 backdrop + 5 sectors (Dev Tool unequipped)
-    assert_eq!(before_colors.len(), 6);
+    // 1 backdrop + 4 default sectors (Undo, Redo, Inspector, Scale; no fixed Dev Tool toggle).
+    assert_eq!(before_colors.len(), 5);
 
     // Hover sector 0 without moving pointer -> pure O(1) hover patch, 0 layout rebuilds.
     s.hover = Some(0);
@@ -247,17 +243,16 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
 
 #[test]
 fn uix_arc_layout_sectors_align_with_hit_zone_for_multi_item_rings() {
-    for (grab_save, grab_dup, expected_n) in [(None, None, 5usize), (Some(true), Some(true), 7)] {
+    for (grab_save, grab_dup, expected_n) in [(None, None, 4usize), (Some(true), Some(true), 6)] {
         let mut s = open_state(960.0, 540.0);
-        s.set_items(build_items_with_history(
-            grab_save,
-            grab_dup,
-            true,
-            true,
-            false,
-            true,
-            Some(false),
-        ));
+        s.set_items(build_items_with_history(ContextRadialItemsInput {
+            grab_save_enabled: grab_save,
+            grab_duplicate_enabled: grab_dup,
+            can_undo: true,
+            can_redo: true,
+            create_entity_enabled: true,
+            ..Default::default()
+        }));
         assert_eq!(s.items.len(), expected_n);
 
         let mut uix = ContextRadialUix::new();
@@ -351,37 +346,35 @@ fn hover_cleared_when_item_becomes_disabled_while_hovering() {
 #[test]
 fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
-    // Not grabbing, Dev Tool unequipped: 5 sectors (Save/Duplicate/New Entity hidden; Undo, Redo, Inspector, Scale, Dev Tool).
-    s.set_items(build_items_with_history(
-        None,
-        None,
-        true,
-        false,
-        false,
-        true,
-        Some(false),
-    ));
-    assert_eq!(s.items.len(), 5);
+    // Not grabbing, no tool equipped: 4 default sectors (Undo, Redo, Inspector, Scale).
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        can_undo: true,
+        create_entity_enabled: true,
+        ..Default::default()
+    }));
+    assert_eq!(s.items.len(), 4);
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
     assert!(s
         .items
         .iter()
         .all(|it| it.id != ContextItemId::CreateEntity));
+    assert!(s.items.iter().all(|it| it.id != ContextItemId::ToolEquip));
+    assert!(s.items.iter().all(|it| it.id != ContextItemId::ToolUnequip));
+    assert!(s.items.iter().all(|it| it.id != ContextItemId::GizmoMode));
     assert_eq!(s.items[0].id, ContextItemId::Undo);
     assert!(s.items[0].enabled);
     assert_eq!(s.items[1].id, ContextItemId::Redo);
     assert!(!s.items[1].enabled);
     assert_eq!(s.items[2].id, ContextItemId::Inspector);
+    assert_eq!(s.items[2].label, "Inspector");
     assert!(s.items[2].enabled);
     assert_eq!(s.items[3].id, ContextItemId::Scale);
     assert_eq!(s.items[3].label, "Scale OFF");
-    assert_eq!(s.items[4].id, ContextItemId::DevTool);
-    assert_eq!(s.items[4].label, "Dev Tool");
 
     // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
-    // With 5 items: sector i center ≈ -90° + i*72° + 36°.
-    let undo_angle = (-90.0_f32 + 36.0).to_radians();
+    // With 4 items: sector i center ≈ -90° + i*90° + 45°.
+    let undo_angle = (-90.0_f32 + 45.0).to_radians();
     s.set_pointer(
         480.0 + 120.0 * undo_angle.cos(),
         270.0 + 120.0 * undo_angle.sin(),
@@ -396,7 +389,7 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     assert!(s.open, "Undo must keep context radial open");
 
     // Press & release on sector 2 (Inspector) fires Inspector and closes radial.
-    let angle = (-90.0_f32 + 2.0 * 72.0 + 36.0).to_radians();
+    let angle = (-90.0_f32 + 2.0 * 90.0 + 45.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -409,66 +402,108 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
 }
 
 #[test]
-fn radial_menu_scale_toggle_label_reflects_mode() {
-    let off = build_items_with_history(None, None, false, false, false, true, Some(false));
-    let on = build_items_with_history(None, None, false, false, true, true, Some(true));
-    let xr = build_items_with_history(None, None, false, false, false, true, None);
-    let Some(scale_off) = off.iter().find(|it| it.id == ContextItemId::Scale) else {
-        panic!("Scale item missing (off)");
-    };
-    let Some(scale_on) = on.iter().find(|it| it.id == ContextItemId::Scale) else {
-        panic!("Scale item missing (on)");
-    };
-    assert_eq!(scale_off.label, "Scale OFF");
-    assert_eq!(scale_on.label, "Scale ON");
-    assert!(!scale_off.close_on_press);
-    let Some(dev_off) = off.iter().find(|it| it.id == ContextItemId::DevTool) else {
-        panic!("DevTool item missing (off)");
-    };
-    let Some(dev_on) = on.iter().find(|it| it.id == ContextItemId::DevTool) else {
-        panic!("DevTool item missing (on)");
-    };
-    let Some(dev_xr) = xr.iter().find(|it| it.id == ContextItemId::DevTool) else {
-        panic!("DevTool item missing (xr)");
-    };
-    assert_eq!(dev_off.label, "Dev Tool");
-    assert!(dev_off.enabled);
-    assert_eq!(dev_on.label, "Dev Tool ON");
-    assert!(dev_on.enabled);
-    assert!(!dev_xr.enabled);
-    let Some(insp_off) = off.iter().find(|it| it.id == ContextItemId::Inspector) else {
-        panic!("Inspector item missing (off)");
-    };
-    let Some(insp_on) = on.iter().find(|it| it.id == ContextItemId::Inspector) else {
-        panic!("Inspector item missing (on)");
-    };
-    assert_eq!(insp_off.label, "Inspector");
-    assert_eq!(insp_on.label, "Open Inspector");
+fn radial_menu_scale_toggle_and_tool_states_three_way_composition() {
+    use crate::tools::CommonToolKind;
+    use alchemy_client_core::gizmo::GizmoMode;
+
+    // 1. Unequipped normal: no ToolEquip / ToolUnequip / CreateEntity / GizmoMode; generic Inspector.
+    let normal = build_items_with_history(ContextRadialItemsInput {
+        scale_mode: false,
+        create_entity_enabled: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        normal.iter().map(|it| it.id).collect::<Vec<_>>(),
+        vec![
+            ContextItemId::Undo,
+            ContextItemId::Redo,
+            ContextItemId::Inspector,
+            ContextItemId::Scale,
+        ]
+    );
+    assert_eq!(normal[2].label, "Inspector");
+    assert_eq!(normal[3].label, "Scale OFF");
+    assert!(!normal[3].close_on_press);
+
+    // 2. Unequipped + grabbing a Common Tool entity: Save, Duplicate, ToolEquip ("Equip"), default items.
+    let grab_tool = build_items_with_history(ContextRadialItemsInput {
+        grab_save_enabled: Some(true),
+        grab_duplicate_enabled: Some(true),
+        grabbed_tool: Some(CommonToolKind::DevTool),
+        scale_mode: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        grab_tool.iter().map(|it| it.id).collect::<Vec<_>>(),
+        vec![
+            ContextItemId::Save,
+            ContextItemId::Duplicate,
+            ContextItemId::ToolEquip,
+            ContextItemId::Undo,
+            ContextItemId::Redo,
+            ContextItemId::Inspector,
+            ContextItemId::Scale,
+        ]
+    );
+    assert_eq!(grab_tool[2].label, "Equip");
+    assert!(grab_tool[2].enabled);
+    assert!(grab_tool[2].close_on_press);
+    assert_eq!(grab_tool[6].label, "Scale ON");
+
+    // 3. Dev Tool equipped: ToolUnequip ("Unequip") + Dev Tool actions (New Entity, Open Inspector, GizmoMode)
+    //    + Undo, Redo, Scale (no duplicate generic Inspector, no ToolEquip even if grabbing a tool).
+    let equipped = build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: true,
+        equipped_tool: Some(CommonToolKind::DevTool),
+        grabbed_tool: Some(CommonToolKind::DevTool),
+        gizmo_mode: GizmoMode::Rotate,
+        ..Default::default()
+    });
+    assert_eq!(
+        equipped.iter().map(|it| it.id).collect::<Vec<_>>(),
+        vec![
+            ContextItemId::ToolUnequip,
+            ContextItemId::CreateEntity,
+            ContextItemId::Inspector,
+            ContextItemId::GizmoMode,
+            ContextItemId::Undo,
+            ContextItemId::Redo,
+            ContextItemId::Scale,
+        ]
+    );
+    assert_eq!(equipped[0].label, "Unequip");
+    assert!(equipped[0].close_on_press);
+    assert_eq!(equipped[1].label, "New Entity");
+    assert!(equipped[1].enabled);
+    assert_eq!(equipped[2].label, "Open Inspector");
+    assert_eq!(equipped[3].label, "Gizmo: Rotate");
+    assert!(!equipped[3].close_on_press);
 }
 
 #[test]
 fn radial_menu_create_entity_hidden_without_dev_tool_and_fires_when_equipped() {
-    let unequipped = build_items_with_history(None, None, false, false, false, true, Some(false));
+    use crate::tools::CommonToolKind;
+
+    let unequipped = build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: true,
+        ..Default::default()
+    });
     assert!(unequipped
         .iter()
         .all(|it| it.id != ContextItemId::CreateEntity));
-    let xr = build_items_with_history(None, None, false, false, false, true, None);
-    assert!(xr.iter().all(|it| it.id != ContextItemId::CreateEntity));
 
     let mut s = open_state(960.0, 540.0);
-    s.set_items(build_items_with_history(
-        None,
-        None,
-        false,
-        false,
-        false,
-        true,
-        Some(true),
-    ));
-    assert_eq!(s.items.len(), 6);
-    assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
-    // Sector 0 of 6: center ≈ -60°.
-    let angle = (-90.0_f32 + 30.0).to_radians();
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: true,
+        equipped_tool: Some(CommonToolKind::DevTool),
+        ..Default::default()
+    }));
+    assert_eq!(s.items.len(), 7);
+    assert_eq!(s.items[0].id, ContextItemId::ToolUnequip);
+    assert_eq!(s.items[1].id, ContextItemId::CreateEntity);
+    // Sector 1 of 7: center ≈ -90 + step + half_step.
+    let step = 360.0_f32 / 7.0;
+    let angle = (-90.0_f32 + step + step * 0.5).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -482,7 +517,13 @@ fn radial_menu_create_entity_hidden_without_dev_tool_and_fires_when_equipped() {
 
 #[test]
 fn radial_menu_create_entity_disabled_when_not_live_while_dev_tool_equipped() {
-    let items = build_items_with_history(None, None, false, false, false, false, Some(true));
+    use crate::tools::CommonToolKind;
+
+    let items = build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: false,
+        equipped_tool: Some(CommonToolKind::DevTool),
+        ..Default::default()
+    });
     let Some(create) = items.iter().find(|it| it.id == ContextItemId::CreateEntity) else {
         panic!("CreateEntity listed when Dev Tool is equipped");
     };
@@ -490,20 +531,49 @@ fn radial_menu_create_entity_disabled_when_not_live_while_dev_tool_equipped() {
 }
 
 #[test]
+fn radial_menu_gizmo_mode_cycles_labels_and_stays_open() {
+    use crate::tools::CommonToolKind;
+    use alchemy_client_core::gizmo::GizmoMode;
+
+    assert_eq!(cycle_gizmo_mode(GizmoMode::Translate), GizmoMode::Rotate);
+    assert_eq!(cycle_gizmo_mode(GizmoMode::Rotate), GizmoMode::Scale);
+    assert_eq!(cycle_gizmo_mode(GizmoMode::Scale), GizmoMode::Translate);
+
+    assert_eq!(gizmo_mode_radial_label(GizmoMode::Translate), "Gizmo: Move");
+    assert_eq!(gizmo_mode_radial_label(GizmoMode::Rotate), "Gizmo: Rotate");
+    assert_eq!(gizmo_mode_radial_label(GizmoMode::Scale), "Gizmo: Scale");
+
+    let mut s = open_state(960.0, 540.0);
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        equipped_tool: Some(CommonToolKind::DevTool),
+        gizmo_mode: GizmoMode::Translate,
+        ..Default::default()
+    }));
+    assert_eq!(s.items[3].id, ContextItemId::GizmoMode);
+    assert_eq!(s.items[3].label, "Gizmo: Move");
+    let step = 360.0_f32 / (s.items.len() as f32);
+    let angle = (-90.0_f32 + 3.0 * step + step * 0.5).to_radians();
+    s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
+    s.primary_down = true;
+    assert_eq!(s.tick_interaction(), ContextEvent::None);
+    s.primary_down = false;
+    assert_eq!(
+        s.tick_interaction(),
+        ContextEvent::Fired(ContextItemId::GizmoMode)
+    );
+    assert!(s.open, "GizmoMode cycle must keep context radial open");
+}
+
+#[test]
 fn radial_menu_scale_fires_toggle_and_stays_open() {
     let mut s = open_state(960.0, 540.0);
-    s.set_items(build_items_with_history(
-        None,
-        None,
-        false,
-        false,
-        false,
-        true,
-        Some(false),
-    ));
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: true,
+        ..Default::default()
+    }));
     assert_eq!(s.items[3].id, ContextItemId::Scale);
-    // Sector 3 of 5: center ≈ -90 + 3*72 + 36 = 162°.
-    let angle = (-90.0_f32 + 3.0 * 72.0 + 36.0).to_radians();
+    // Sector 3 of 4: center ≈ -90 + 3*90 + 45 = 225°.
+    let angle = (-90.0_f32 + 3.0 * 90.0 + 45.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -519,25 +589,22 @@ fn radial_menu_scale_fires_toggle_and_stays_open() {
 fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
 
-    // While grabbing a box in Live without Dev Tool: Save disabled, Duplicate enabled (7 sectors).
-    s.set_items(build_items_with_history(
-        Some(false),
-        Some(true),
-        false,
-        false,
-        false,
-        true,
-        Some(false),
-    ));
-    assert_eq!(s.items.len(), 7);
+    // While grabbing a non-tool box in Live without a tool equipped: Save disabled, Duplicate enabled (6 sectors).
+    s.set_items(build_items_with_history(ContextRadialItemsInput {
+        grab_save_enabled: Some(false),
+        grab_duplicate_enabled: Some(true),
+        create_entity_enabled: true,
+        ..Default::default()
+    }));
+    assert_eq!(s.items.len(), 6);
     assert_eq!(s.items[0].id, ContextItemId::Save);
     assert!(!s.items[0].enabled);
     assert_eq!(s.items[1].id, ContextItemId::Duplicate);
     assert!(s.items[1].enabled);
     assert_eq!(s.items[2].id, ContextItemId::Undo);
 
-    // Sector 1 of 7: center ≈ -90 + step + half_step.
-    let step = 360.0_f32 / 7.0;
+    // Sector 1 of 6: center ≈ -90 + step + half_step.
+    let step = 360.0_f32 / 6.0;
     let angle = (-90.0 + step + step * 0.5).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
@@ -598,15 +665,13 @@ fn s888_shared_context_radial_prefab_renders_and_blocks_non_owner_pointer() {
     use alchemy_shared_sim::SceneStore;
     use glam::{Quat, Vec3};
 
-    let items = build_items_with_history(
-        Some(true),
-        Some(true),
-        true,
-        false,
-        false,
-        true,
-        Some(false),
-    );
+    let items = build_items_with_history(ContextRadialItemsInput {
+        grab_save_enabled: Some(true),
+        grab_duplicate_enabled: Some(true),
+        can_undo: true,
+        create_entity_enabled: true,
+        ..Default::default()
+    });
     let center = Vec3::new(0.0, 1.5, -1.0);
     let orient = Quat::IDENTITY;
     let Some(prefab) =
@@ -698,15 +763,10 @@ fn s888_sync_tracker_and_leave_cleanup_leave_no_ghost_radials() {
 
     let mut tracker = ContextRadialSyncTracker::new();
     let mut state = open_state(960.0, 540.0);
-    state.set_items(build_items_with_history(
-        None,
-        None,
-        false,
-        false,
-        false,
-        true,
-        Some(false),
-    ));
+    state.set_items(build_items_with_history(ContextRadialItemsInput {
+        create_entity_enabled: true,
+        ..Default::default()
+    }));
     let pose = (Vec3::new(0.0, 1.4, -0.8), Quat::IDENTITY);
 
     // Offline / disconnected -> no shared command emitted (local fallback).

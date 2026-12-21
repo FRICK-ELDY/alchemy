@@ -1,7 +1,7 @@
 ---
 id: s-935
 slug: common-tools-context-radial-equip-and-actions
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-933]
@@ -28,11 +28,11 @@ depends_on: [s-933]
 
 ## 完了条件
 
-- [ ] `context_radial/state.rs` の項目ビルダーが `equipped_tool: Option<CommonToolKind>`・`grabbed_tool: Option<CommonToolKind>`・現在の `GizmoMode` を受け取り、未装備通常／未装備ツール Grab 中（`Equip` 表示）／Dev Tool 装備中（`Unequip` + `Open Inspector` + `New Entity` + Gizmo モード切替表示）の 3 状態を正しく構築する単体テストが緑
-- [ ] Desktop の Context Radial から、掴んだ `DevTool` エンティティを `Equip` でき、装備中に `Unequip` で解除できる
-- [ ] Dev Tool 装備中の Context Radial から 3D Gizmo モード（`Translate` / `Rotate` / `Scale`）を切り替えられ、選択中モードが `SpatialLensState.gizmo_mode` と Context ラベルの両方に即反映されるテストが緑
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `context_radial/state.rs` の項目ビルダーが `equipped_tool: Option<CommonToolKind>`・`grabbed_tool: Option<CommonToolKind>`・現在の `GizmoMode` を受け取り、未装備通常／未装備ツール Grab 中（`Equip` 表示）／Dev Tool 装備中（`Unequip` + `Open Inspector` + `New Entity` + Gizmo モード切替表示）の 3 状態を正しく構築する単体テストが緑
+- [x] Desktop の Context Radial から、掴んだ `DevTool` エンティティを `Equip` でき、装備中に `Unequip` で解除できる
+- [x] Dev Tool 装備中の Context Radial から 3D Gizmo モード（`Translate` / `Rotate` / `Scale`）を切り替えられ、選択中モードが `SpatialLensState.gizmo_mode` と Context ラベルの両方に即反映されるテストが緑
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

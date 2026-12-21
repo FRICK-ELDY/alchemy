@@ -1,5 +1,9 @@
 //! Context radial menu state machine, polar hit-testing, and item composition.
 
+use alchemy_client_core::gizmo::GizmoMode;
+
+use crate::tools::{CommonToolContextAction, CommonToolKind};
+
 /// Meters along aim forward from laser origin (XR).
 pub const CONTEXT_FORWARD_M: f32 = 0.30;
 /// Board height in meters; width follows canvas aspect so the ring stays circular on-board.
@@ -39,8 +43,12 @@ pub enum ContextItemId {
     Scale,
     /// Root Empty create (`CreateNode` parent=0 · s-717, handed off to Dev Tool · s-720).
     CreateEntity,
-    /// Equip / unequip yellow-cone Dev Tool tooltip (s-701).
-    DevTool,
+    /// Equip the currently grabbed Common Tool entity while unequipped (s-935).
+    ToolEquip,
+    /// Unequip the currently equipped Common Tool (s-935).
+    ToolUnequip,
+    /// Cycle 3D Gizmo manipulation mode (`Translate -> Rotate -> Scale` · Dev Tool · s-935).
+    GizmoMode,
 }
 
 #[derive(Clone, Debug)]
@@ -233,7 +241,9 @@ impl ContextRadialState {
                         ContextItemId::CreateEntity => {
                             "New Entity needs Live session with edit permission"
                         }
-                        ContextItemId::DevTool => "Dev Tool equip is Desktop MVP (s-701)",
+                        ContextItemId::ToolEquip => "Grab a Common Tool entity to Equip",
+                        ContextItemId::ToolUnequip => "No Common Tool equipped",
+                        ContextItemId::GizmoMode => "Gizmo mode requires Dev Tool equipped",
                     };
                     self.set_status(msg);
                 }
@@ -272,27 +282,60 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11 / s-717 / s-720).
+/// Advance the 3D Gizmo manipulation mode in Resonite order (`Translate -> Rotate -> Scale`).
+#[must_use]
+pub const fn cycle_gizmo_mode(mode: GizmoMode) -> GizmoMode {
+    match mode {
+        GizmoMode::Translate => GizmoMode::Rotate,
+        GizmoMode::Rotate => GizmoMode::Scale,
+        GizmoMode::Scale => GizmoMode::Translate,
+    }
+}
+
+/// ASCII Tier-1 Context Radial label showing the active 3D Gizmo manipulation mode (s-935).
+#[must_use]
+pub const fn gizmo_mode_radial_label(mode: GizmoMode) -> &'static str {
+    match mode {
+        GizmoMode::Translate => "Gizmo: Move",
+        GizmoMode::Rotate => "Gizmo: Rotate",
+        GizmoMode::Scale => "Gizmo: Scale",
+    }
+}
+
+/// Inputs for building the Context Radial item list (s-935).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContextRadialItemsInput {
+    /// `Some(enabled)` while grabbing an entity; `None` hides `Save`.
+    pub grab_save_enabled: Option<bool>,
+    /// `Some(enabled)` while grabbing an entity; `None` hides `Duplicate`.
+    pub grab_duplicate_enabled: Option<bool>,
+    /// Whether collaborative Undo is available.
+    pub can_undo: bool,
+    /// Whether collaborative Redo is available.
+    pub can_redo: bool,
+    /// Whether Resonite-style user-scale mode is currently active.
+    pub scale_mode: bool,
+    /// Whether Dev Tool `New Entity` is allowed (Live + Zenoh + edit permission).
+    pub create_entity_enabled: bool,
+    /// Currently equipped Common Tool, if any.
+    pub equipped_tool: Option<CommonToolKind>,
+    /// Common Tool kind identified on the currently grabbed entity, if any.
+    pub grabbed_tool: Option<CommonToolKind>,
+    /// Active 3D Gizmo mode on `SpatialLensState`.
+    pub gizmo_mode: GizmoMode,
+}
+
+/// Build context radial items from grab state, collaborative Undo / Redo, and Common Tools state (s-935).
 ///
-/// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
-/// - `Inspector` toggles the device-agnostic Spatial Lens (`close_on_press: true` so the user
-///   immediately interacts with the floating Inspector board without an extra close click).
-/// - `CreateEntity` is shown only while Dev Tool is equipped (`dev_tool == Some(true)` · s-720);
-///   `enabled` follows Live + edit permission (`create_entity_enabled`).
-/// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
-/// - `Duplicate` is included only while grabbing (`Some(dup_enabled)` · S11), hidden when not grabbing.
-pub fn build_items_with_history(
-    grab_save_enabled: Option<bool>,
-    grab_duplicate_enabled: Option<bool>,
-    can_undo: bool,
-    can_redo: bool,
-    scale_mode: bool,
-    create_entity_enabled: bool,
-    dev_tool: Option<bool>,
-) -> Vec<ContextItem> {
-    let dev_tool_equipped = dev_tool == Some(true);
-    let mut items = Vec::with_capacity(8);
-    if let Some(save_enabled) = grab_save_enabled {
+/// - **Unequipped (normal)**: `Undo`, `Redo`, `Inspector`, `Scale` (+ `Save` / `Duplicate` if grabbing).
+/// - **Unequipped + grabbing a Common Tool entity**: adds `ToolEquip` (`"Equip"`).
+/// - **Common Tool equipped**: adds `ToolUnequip` (`"Unequip"`) plus each tool-specific action from
+///   [`CommonToolKind::context_actions`] (for `DevTool`: `New Entity`, `Open Inspector`, `GizmoMode`).
+///   When the equipped tool provides `OpenInspector`, the generic `Inspector` entry is omitted to
+///   avoid duplicate inspector sectors.
+pub fn build_items_with_history(input: ContextRadialItemsInput) -> Vec<ContextItem> {
+    let mut items = Vec::with_capacity(10);
+    if let Some(save_enabled) = input.grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
             label: "Save",
@@ -300,7 +343,7 @@ pub fn build_items_with_history(
             close_on_press: false,
         });
     }
-    if let Some(dup_enabled) = grab_duplicate_enabled {
+    if let Some(dup_enabled) = input.grab_duplicate_enabled {
         items.push(ContextItem {
             id: ContextItemId::Duplicate,
             label: "Duplicate",
@@ -308,52 +351,79 @@ pub fn build_items_with_history(
             close_on_press: true,
         });
     }
-    if dev_tool_equipped {
+
+    let mut has_tool_inspector = false;
+    if let Some(tool_kind) = input.equipped_tool {
         items.push(ContextItem {
-            id: ContextItemId::CreateEntity,
-            // ASCII radial Tier-1; Japanese copy lives on Inspector Shared labels (s-717 / s-720).
-            label: "New Entity",
-            enabled: create_entity_enabled,
+            id: ContextItemId::ToolUnequip,
+            label: "Unequip",
+            enabled: true,
+            close_on_press: true,
+        });
+        for &action in tool_kind.context_actions() {
+            match action {
+                CommonToolContextAction::NewEntity => items.push(ContextItem {
+                    id: ContextItemId::CreateEntity,
+                    // ASCII radial Tier-1; Japanese copy lives on Inspector Shared labels (s-717 / s-720).
+                    label: "New Entity",
+                    enabled: input.create_entity_enabled,
+                    close_on_press: true,
+                }),
+                CommonToolContextAction::OpenInspector => {
+                    has_tool_inspector = true;
+                    items.push(ContextItem {
+                        id: ContextItemId::Inspector,
+                        label: "Open Inspector",
+                        enabled: true,
+                        close_on_press: true,
+                    });
+                }
+                CommonToolContextAction::GizmoMode => items.push(ContextItem {
+                    id: ContextItemId::GizmoMode,
+                    label: gizmo_mode_radial_label(input.gizmo_mode),
+                    enabled: true,
+                    close_on_press: false,
+                }),
+            }
+        }
+    } else if input.grabbed_tool.is_some() {
+        items.push(ContextItem {
+            id: ContextItemId::ToolEquip,
+            label: "Equip",
+            enabled: true,
             close_on_press: true,
         });
     }
+
     items.push(ContextItem {
         id: ContextItemId::Undo,
         label: "Undo",
-        enabled: can_undo,
+        enabled: input.can_undo,
         close_on_press: false,
     });
     items.push(ContextItem {
         id: ContextItemId::Redo,
         label: "Redo",
-        enabled: can_redo,
+        enabled: input.can_redo,
         close_on_press: false,
     });
-    items.push(ContextItem {
-        id: ContextItemId::Inspector,
-        label: if dev_tool_equipped {
-            "Open Inspector"
-        } else {
-            "Inspector"
-        },
-        enabled: true,
-        close_on_press: true,
-    });
+    if !has_tool_inspector {
+        items.push(ContextItem {
+            id: ContextItemId::Inspector,
+            label: "Inspector",
+            enabled: true,
+            close_on_press: true,
+        });
+    }
     items.push(ContextItem {
         id: ContextItemId::Scale,
-        label: if scale_mode { "Scale ON" } else { "Scale OFF" },
+        label: if input.scale_mode {
+            "Scale ON"
+        } else {
+            "Scale OFF"
+        },
         enabled: true,
         close_on_press: false,
-    });
-    items.push(ContextItem {
-        id: ContextItemId::DevTool,
-        label: if dev_tool_equipped {
-            "Dev Tool ON"
-        } else {
-            "Dev Tool"
-        },
-        enabled: dev_tool.is_some(),
-        close_on_press: true,
     });
     items
 }

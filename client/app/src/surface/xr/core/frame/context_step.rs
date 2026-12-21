@@ -12,7 +12,7 @@ use super::super::super::input::{classify_context_board_ray, pose_to_ray, Contex
 use super::super::super::sample::XrInputSample;
 use super::super::laser::{select_laser_hand, snap_and_freeze_context, UiStickySurface};
 use super::super::{XrFrameCore, PRIMARY_TRIGGER_THRESHOLD, UI_CANVAS_H, UI_CANVAS_W};
-use crate::context_radial::{self, ContextEvent, ContextItemId, HandSide};
+use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialItemsInput, HandSide};
 use crate::scene::SharedState;
 use crate::spatial_lens::{FrameViewPair, InteractionLaserConfig};
 use crate::system_ui::InventoryPeerRequest;
@@ -97,13 +97,17 @@ impl XrFrameCore {
             let create_entity_enabled = false;
             self.context_radial
                 .set_items(context_radial::build_items_with_history(
-                    grab_save,
-                    grab_duplicate,
-                    can_undo,
-                    can_redo,
-                    scale_mode,
-                    create_entity_enabled,
-                    None,
+                    ContextRadialItemsInput {
+                        grab_save_enabled: grab_save,
+                        grab_duplicate_enabled: grab_duplicate,
+                        can_undo,
+                        can_redo,
+                        scale_mode,
+                        create_entity_enabled,
+                        equipped_tool: None,
+                        grabbed_tool: None,
+                        gizmo_mode: self.lens.state.gizmo_mode,
+                    },
                 ));
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
@@ -202,17 +206,25 @@ impl XrFrameCore {
                         // Same-frame ON/OFF label (set_items ran before tick_interaction).
                         self.context_radial
                             .set_items(context_radial::build_items_with_history(
-                                grab_save,
-                                grab_duplicate,
-                                can_undo,
-                                can_redo,
-                                next,
-                                false,
-                                None,
+                                ContextRadialItemsInput {
+                                    grab_save_enabled: grab_save,
+                                    grab_duplicate_enabled: grab_duplicate,
+                                    can_undo,
+                                    can_redo,
+                                    scale_mode: next,
+                                    create_entity_enabled: false,
+                                    equipped_tool: None,
+                                    grabbed_tool: None,
+                                    gizmo_mode: self.lens.state.gizmo_mode,
+                                },
                             ));
                     }
-                    ContextEvent::Fired(ContextItemId::DevTool) => {
-                        // Disabled on XR (tick_interaction displays the Desktop MVP status).
+                    ContextEvent::Fired(
+                        ContextItemId::ToolEquip
+                        | ContextItemId::ToolUnequip
+                        | ContextItemId::GizmoMode,
+                    ) => {
+                        // XR per-hand Common Tools wiring lands in s-936.
                     }
                     ContextEvent::Fired(ContextItemId::Inspector) => {
                         let frame = FrameViewPair::new(
