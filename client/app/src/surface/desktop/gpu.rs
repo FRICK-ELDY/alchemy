@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use winit::window::Window;
 
 use crate::context_radial;
+use crate::dual_editor::DualEditorRenderer;
 use crate::mesh::CpuMesh;
 use crate::scene::{
     create_depth_view, create_wgpu_for_window, desktop_camera_position, desktop_display_eye,
@@ -30,6 +31,8 @@ use super::{UI_CANVAS_H, UI_CANVAS_W};
 /// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
 pub(super) struct DesktopGpu {
     pub(super) surface: wgpu::Surface<'static>,
+    /// Zero-SubSlot 3D instanced FormulaNode cards & Bezier wires (s-913; drops before `spatial_lens`).
+    pub(super) dual_editor: DualEditorRenderer,
     /// Spatial Lens Uber-SDF pipeline (x00ba); personal panels only.
     pub(super) spatial_lens: SpatialLensGpu,
     /// Desktop ShowInDesktop laser beam + tip cursor overlay (#556).
@@ -104,10 +107,14 @@ impl DesktopGpu {
         let depth_view = create_depth_view(&device, config.width, config.height);
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
         let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
+        let (msdf_view, msdf_samp) = spatial_lens.msdf_atlas();
+        let dual_editor =
+            DualEditorRenderer::new(&scene.device, scene.surface_format, msdf_view, msdf_samp);
         let laser = LaserBeamOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         let gizmo = GizmoOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         Ok(Self {
             surface,
+            dual_editor,
             spatial_lens,
             laser,
             gizmo,
@@ -372,6 +379,17 @@ impl DesktopGpu {
                 a: 1.0,
             }),
             highlight_entity,
+        );
+
+        self.dual_editor.sync_and_draw_desktop(
+            &self.scene,
+            shared,
+            frame_pair,
+            &mut encoder,
+            &frame_view,
+            &self.depth_view,
+            view,
+            proj,
         );
 
         if let Some(mesh) = gizmo_mesh {

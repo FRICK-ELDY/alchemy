@@ -81,6 +81,11 @@ pub struct SpatialLensGpu {
 }
 
 impl SpatialLensGpu {
+    /// Borrow the shared Tier-1 static MSDF atlas texture view and sampler (s-913).
+    pub fn msdf_atlas(&self) -> (&wgpu::TextureView, &wgpu::Sampler) {
+        (&self.msdf_view, &self.msdf_samp)
+    }
+
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use glam::Mat4;
 
+use crate::dual_editor::{DualEditorRenderer, PoseSource};
 use crate::mesh::CpuMesh;
 use crate::scene::{SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
@@ -164,6 +165,9 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
     let mut mesh_epoch = 0u64;
     let mut overlays = XrOverlays::new(&offer.device, &offer.queue, offer.format)?;
     let mut spatial_lens_gpu = SpatialLensGpu::new(&offer.device, &offer.queue, offer.format)?;
+    let (msdf_view, msdf_samp) = spatial_lens_gpu.msdf_atlas();
+    let mut dual_editor =
+        DualEditorRenderer::new(&offer.device, offer.format, msdf_view, msdf_samp);
     let mut frame_core = XrFrameCore::new(&shared);
     let mut backend = EmuBackend::new(Arc::clone(&emu.input));
     backend.set_script_clock(script.is_some());
@@ -277,6 +281,19 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
 
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
+        {
+            let scene_snap = shared.scene_store.load();
+            let display_snap = shared.epoch.display_frame_snapshot();
+            dual_editor.sync_and_upload(
+                &offer.device,
+                &offer.queue,
+                &scene_snap,
+                PoseSource::Shared {
+                    shared: &shared,
+                    display: display_snap.as_deref(),
+                },
+            );
+        }
         let has_gizmo = draw
             .gizmo_mesh
             .as_ref()
@@ -306,6 +323,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
                 wgpu::LoadOp::Clear(WORLD_CLEAR),
                 highlight,
             );
+            dual_editor.draw(&mut encoder, &offer.queue, color, depth, view_world, proj);
             if has_gizmo {
                 overlays.draw_gizmo(&mut encoder, color, depth, proj * view_world);
             }
