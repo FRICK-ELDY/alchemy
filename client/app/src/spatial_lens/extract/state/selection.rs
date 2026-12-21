@@ -4,14 +4,142 @@
 //! and consistent X-Ray row synchronization.
 //! Non-guarantees: click dispatch (see `click`) or reference bind completion (`ref_bind`).
 
+use std::sync::Arc;
+
 use alchemy_shared_sim::PropValue;
 
-use super::super::super::frame_view::FrameViewPair;
+use super::super::super::frame_view::{
+    flatten_scene_hierarchy, flatten_scene_hierarchy_from,
+    flatten_scene_hierarchy_from_with_collapsed, flatten_scene_hierarchy_with_collapsed,
+    FrameViewPair, HierarchyTreeRow, NODE_PROP_NAME,
+};
 use super::super::layout::{content_pad, row_id_for_entity};
 use super::model::{left_pane_width, InspectorAction, SpatialLensState, PANE_GAP};
 use crate::sync::epoch_view::EpochViewState;
 
 impl SpatialLensState {
+    /// Borrow the panel-local set of collapsed Hierarchy entity IDs (s-904).
+    #[cfg(test)]
+    #[inline]
+    pub fn collapsed_entities(&self) -> &std::collections::HashSet<u32> {
+        &self.collapsed_entities
+    }
+
+    /// True when `entity_id` is currently collapsed in this panel's Hierarchy (s-904).
+    #[inline]
+    pub fn is_hierarchy_collapsed(&self, entity_id: u32) -> bool {
+        self.collapsed_entities.contains(&entity_id)
+    }
+
+    /// Remove non-live entity IDs from `collapsed_entities` (panel-local prune · s-904).
+    pub fn prune_dead_collapsed_entities(&mut self, scene: &alchemy_shared_sim::SceneStore) {
+        self.collapsed_entities.retain(|&id| scene.is_live(id));
+    }
+
+    /// Clamp `hierarchy_scroll` to the valid range for the current `hierarchy_cache` (s-904).
+    #[inline]
+    pub(super) fn clamp_hierarchy_scroll(&mut self) {
+        let total = self.hierarchy_cache.len();
+        if total == 0 {
+            self.hierarchy_scroll = 0;
+        } else {
+            let max_scroll = total.saturating_sub(1);
+            if self.hierarchy_scroll > max_scroll {
+                self.hierarchy_scroll = max_scroll;
+            }
+        }
+    }
+
+    /// Toggle collapse state for `entity_id` in this panel's Hierarchy without resetting scroll (s-904).
+    pub fn toggle_hierarchy_collapse(&mut self, entity_id: u32) {
+        if !self.collapsed_entities.remove(&entity_id) {
+            self.collapsed_entities.insert(entity_id);
+        }
+        self.hierarchy_cache_key = (0, 0, 0, None);
+    }
+
+    /// Handle a primary click on a Hierarchy collapse chevron toggle (s-904).
+    ///
+    /// Flips `collapsed_entities` without changing selection or emitting any network action.
+    pub(super) fn handle_hierarchy_collapse_click(
+        &mut self,
+        vis_idx: u32,
+        frame: &FrameViewPair,
+    ) -> (bool, Option<InspectorAction>) {
+        if !self.hierarchy_filter.trim().is_empty() {
+            return (false, None);
+        }
+        self.ensure_hierarchy_cache(frame);
+        let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() else {
+            return (false, None);
+        };
+        if !row.has_children {
+            return (false, None);
+        }
+        self.toggle_hierarchy_collapse(row.entity_id);
+        self.ensure_hierarchy_cache(frame);
+        (true, None)
+    }
+
+    /// Refresh flattened Hierarchy cache when `frame.scene` generation, `root_entity_id`,
+    /// filter, or `collapsed_entities` changed (S7 / s-887 / s-904).
+    pub fn ensure_hierarchy_cache(&mut self, frame: &FrameViewPair) -> &[HierarchyTreeRow] {
+        let live_root = self
+            .root_entity_id
+            .filter(|&eid| eid != 0 && frame.scene.is_live(eid));
+        let key = (
+            Arc::as_ptr(&frame.scene) as usize,
+            frame.scene.max_lamport(),
+            frame.scene.len(),
+            live_root,
+        );
+        if self.hierarchy_cache_key != key {
+            self.prune_dead_collapsed_entities(&frame.scene);
+            let filter = self.hierarchy_filter.trim();
+            let bypass_collapse = !filter.is_empty();
+            let mut rows = match (live_root, bypass_collapse) {
+                (Some(root_eid), true) => flatten_scene_hierarchy_from(&frame.scene, root_eid),
+                (Some(root_eid), false) => flatten_scene_hierarchy_from_with_collapsed(
+                    &frame.scene,
+                    root_eid,
+                    &self.collapsed_entities,
+                ),
+                (None, true) => flatten_scene_hierarchy(&frame.scene),
+                (None, false) => {
+                    flatten_scene_hierarchy_with_collapsed(&frame.scene, &self.collapsed_entities)
+                }
+            };
+            if !filter.is_empty() {
+                let needle = filter.to_lowercase();
+                let needle_is_digits = needle.bytes().all(|b| b.is_ascii_digit());
+                let mut id_buf = String::with_capacity(16);
+                rows.retain(|row| {
+                    let name_matches = match frame.scene.property(row.entity_id, NODE_PROP_NAME) {
+                        Some(PropValue::Bytes(b)) => {
+                            std::str::from_utf8(b).is_ok_and(|s| s.to_lowercase().contains(&needle))
+                        }
+                        _ => false,
+                    };
+                    if name_matches {
+                        return true;
+                    }
+                    if !needle_is_digits {
+                        return false;
+                    }
+                    id_buf.clear();
+                    let _ =
+                        std::fmt::Write::write_fmt(&mut id_buf, format_args!("{}", row.entity_id));
+                    id_buf.contains(&needle)
+                });
+            }
+            self.hierarchy_cache = rows;
+            self.hierarchy_cache_key = key;
+            self.clamp_hierarchy_scroll();
+            self.prune_dead_multi_selected(&frame.scene);
+        }
+        &self.hierarchy_cache
+    }
+
     /// Remove non-live entity IDs from `multi_selected` (and promote if primary died · S14).
     pub fn prune_dead_multi_selected(&mut self, scene: &alchemy_shared_sim::SceneStore) {
         self.multi_selected.retain(|&id| scene.is_live(id));

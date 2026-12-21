@@ -13,10 +13,7 @@ use glam::{Mat4, Vec3};
 use super::super::super::binding::{
     decode_inspector_binding, InspectorSection, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
-use super::super::super::frame_view::{
-    flatten_scene_hierarchy, flatten_scene_hierarchy_from, FrameViewPair, HierarchyTreeRow,
-    InspectorDraft, NODE_PROP_NAME,
-};
+use super::super::super::frame_view::{FrameViewPair, HierarchyTreeRow, InspectorDraft};
 use super::super::super::lod::update_panel_lod;
 use super::super::bindings::attach_browser_breadcrumb_text;
 use super::super::layout::content_pad;
@@ -257,6 +254,9 @@ pub struct SpatialLensState {
     pub draft: Option<InspectorDraft>,
     /// UI-only collapsed component IDs (S3 / S7).
     pub collapsed_components: HashSet<u64>,
+    /// UI-only collapsed Hierarchy entity IDs (panel-local, 0-byte sync · s-904).
+    /// Mutate via [`Self::toggle_hierarchy_collapse`] so `hierarchy_cache` stays consistent.
+    pub(in super::super) collapsed_entities: HashSet<u32>,
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
     pub last_hover_uv: Option<[f32; 2]>,
@@ -344,6 +344,7 @@ impl Default for SpatialLensState {
             gizmo_snap: alchemy_client_core::gizmo::SnapConfig::default(),
             draft: None,
             collapsed_components: HashSet::new(),
+            collapsed_entities: HashSet::new(),
             hovered_binding: 0,
             last_hover_uv: None,
             name_editing: false,
@@ -420,53 +421,6 @@ impl SpatialLensState {
     pub(super) fn invalidate_hierarchy_cache(&mut self) {
         self.hierarchy_cache_key = (0, 0, 0, None);
         self.hierarchy_scroll = 0;
-    }
-
-    /// Refresh flattened Hierarchy cache only when `frame.scene` generation or `root_entity_id` changed (S7 / s-887).
-    pub fn ensure_hierarchy_cache(&mut self, frame: &FrameViewPair) -> &[HierarchyTreeRow] {
-        let live_root = self
-            .root_entity_id
-            .filter(|&eid| eid != 0 && frame.scene.is_live(eid));
-        let key = (
-            Arc::as_ptr(&frame.scene) as usize,
-            frame.scene.max_lamport(),
-            frame.scene.len(),
-            live_root,
-        );
-        if self.hierarchy_cache_key != key {
-            let mut rows = match live_root {
-                Some(root_eid) => flatten_scene_hierarchy_from(&frame.scene, root_eid),
-                None => flatten_scene_hierarchy(&frame.scene),
-            };
-            let filter = self.hierarchy_filter.trim();
-            if !filter.is_empty() {
-                let needle = filter.to_lowercase();
-                let needle_is_digits = needle.bytes().all(|b| b.is_ascii_digit());
-                let mut id_buf = String::with_capacity(16);
-                rows.retain(|row| {
-                    let name_matches = match frame.scene.property(row.entity_id, NODE_PROP_NAME) {
-                        Some(PropValue::Bytes(b)) => {
-                            std::str::from_utf8(b).is_ok_and(|s| s.to_lowercase().contains(&needle))
-                        }
-                        _ => false,
-                    };
-                    if name_matches {
-                        return true;
-                    }
-                    if !needle_is_digits {
-                        return false;
-                    }
-                    id_buf.clear();
-                    let _ =
-                        std::fmt::Write::write_fmt(&mut id_buf, format_args!("{}", row.entity_id));
-                    id_buf.contains(&needle)
-                });
-            }
-            self.hierarchy_cache = rows;
-            self.hierarchy_cache_key = key;
-            self.prune_dead_multi_selected(&frame.scene);
-        }
-        &self.hierarchy_cache
     }
 
     /// Set the local peer actor id used for non-colliding `ComponentId` allocation (S19).

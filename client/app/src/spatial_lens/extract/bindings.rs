@@ -10,8 +10,8 @@ use alchemy_shared_sim::{CategoryPathChildren, MAX_CATEGORY_PATH_SUBCATEGORIES};
 
 use super::super::binding::{
     action_binding, comp_field_binding, comp_header_binding, decode_attach_category_slot,
-    decode_attach_kind_disc, encode_hierarchy_binding, slot_attr_binding,
-    ACTION_ATTACH_BROWSER_BACK, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY,
+    decode_attach_kind_disc, encode_hierarchy_binding, encode_hierarchy_collapse_binding,
+    slot_attr_binding, ACTION_ATTACH_BROWSER_BACK, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY,
     ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_CHILD_ENTITY,
     ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT, ACTION_CREATE_PARENT_ENTITY, ACTION_CREATE_SPHERE,
     ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP,
@@ -31,6 +31,16 @@ pub fn hierarchy_binding(row_id: u32) -> u32 {
 
 pub fn decode_hierarchy_binding(binding: u32) -> Option<u32> {
     super::super::binding::decode_hierarchy_binding(binding)
+}
+
+/// Binding id for a Hierarchy node collapse chevron toggle (s-904).
+pub fn hierarchy_collapse_binding(row_id: u32) -> u32 {
+    encode_hierarchy_collapse_binding(row_id)
+}
+
+/// Decode a Hierarchy node collapse chevron toggle `binding_id` back to its `0`-based visible row index (s-904).
+pub fn decode_hierarchy_collapse_binding(binding: u32) -> Option<u32> {
+    super::super::binding::decode_hierarchy_collapse_binding(binding)
 }
 
 pub const INSPECT_FIELD_POS_X: u32 = slot_attr_binding(SLOT_ATTR_POS, 0);
