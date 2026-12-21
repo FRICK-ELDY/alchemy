@@ -10,7 +10,7 @@
 |:---|:---|
 | **1. 外部決済・公開エッジ ＆ Open Zenoh Relay** | MoR/Stripe・Cloudflare（WAF/CDN/R2）・公式/サードパーティ relay-server・連合ノード |
 | **2. 運営側コアインフラ** | 拠点 Proxmox 上の auth / assets / world(+verifier) / billing / market・DB・貸し出し host プール・NAS |
-| **3. 共通契約層** | Protobuf ワイヤ契約・shared-sim / host-server・Dual Representation・Dual-AST Kernel（旧称 Formula VM） |
+| **3. 共通契約層** | Protobuf + FlatBuffers ワイヤ契約・shared-sim / host-server・Dual Representation・Dual-AST Kernel（旧称 Formula VM） |
 | **4. ホストユーザー端末** | client（親）・オンデマンド子プロセス host-server・OSC 受信・Dual Editor・LOD ビルド |
 | **5. 参加プレイヤー ＆ マルチプラットフォーム** | Trusted メンバーの 1対1 P2P・外部ゲストのリレー経由・展開ロードマップ |
 
@@ -20,7 +20,7 @@
 |:---|:---|:---|
 | **Formula** | 空間ギミック用の DSL／ノード表面（ノードグラフ ⇄ テキスト） | Dual Representation の言語面。実行器ではない |
 | **Dual Representation** | ノード＆テキスト両対応の共通規格（シェーダー＝WGSL 面、ギミック＝Formula 面） | どちらも単一の共通 AST へ変換 |
-| **Dual-AST Kernel** | 共通 AST を評価する Pure Rust 実行器（`alchemy-shared-sim` · S15/S20/S28 実装済み。`ComponentKind::Logic` sandbox・Ring1/Ring2・host tick 結線） | 旧称 **Formula VM**。旧 Elixir Formula NIF とは別物。接触/視線トリガーや VR ワイヤー可視化などは未保証（[client.md](client.md)） |
+| **Dual-AST Kernel** | 共通 AST を評価する Pure Rust 実行器（`alchemy-shared-sim` · S15/S20/S28 実装済み。`ComponentKind::Logic` sandbox・Ring1/Ring2・host tick 結線） | 旧称 **Formula VM**。旧 Elixir Formula NIF とは別物。Unpacked Formula グラフの 3D カード・ベジェワイヤー可視化とポート結線（Desktop/XR）は実装済み。接触/視線トリガーや 60Hz ランタイム値配信などは未保証（[client.md](client.md)） |
 | **`FormulaTest`** | v1 第一級コンテンツの歴史名・識別子 | コンテンツ ID として非置換 |
 
 通信フロー番号（①〜⑭）は図下部のエッジラベルに対応する。
@@ -72,7 +72,7 @@ flowchart TB
 
         subgraph OpenRelayNetwork["Open Zenoh Relay ネットワーク (マルチテナント相乗り ＆ サブスク 70:30 分配対象)"]
             direction LR
-            OfficialVPS["公式リレー: ConoHa VPS (Ubuntu / 4Core / 4GB)<br/>【relay-server (zenohd)；Relay Agent は互換】<br/>・【現状】TLS :7447 待受 + mTLS / role CN ACL（DB非搭載・ステートレス）；短命 mTLS は拠点 world が署名（x0066；Agent はフォールバック）；Room Token は host-server（zenohd は JWT を見ない）<br/>・【目標】QUIC / WebTransport 待受 ／ 名前空間隔離 alchemy/tenant/{運営者ID}/room/{room_id}/** ／ Token Bucket の CCU・帯域 QoS<br/>・$0 無料枠ユーザーおよびサードパーティリレー障害時の緊急フォールバック先"]:::vps
+            OfficialVPS["公式リレー: ConoHa VPS (Ubuntu / 4Core / 4GB)<br/>【relay-server (zenohd) ＋ 同居 wt-gateway；Relay Agent は Web 案 A′ / 互換】<br/>・【現状】TLS :7447 待受 + mTLS / role CN ACL（DB非搭載・ステートレス）；短命 mTLS は拠点 world が署名（Agent は Web allocate ＆ ネイティブ互換）；Web Guest は同居 wt-gateway（1 WT = 1 guest mTLS・loopback 接続）経由で暗号文を中継；Room Token は host-server（zenohd は JWT を見ない）<br/>・【目標】QUIC 待受 ／ 名前空間隔離 alchemy/tenant/{運営者ID}/room/{room_id}/** ／ Token Bucket の CCU・帯域 QoS<br/>・$0 無料枠ユーザーおよびサードパーティリレー障害時の緊急フォールバック先"]:::vps
 
             ThirdPartyRelay["サードパーティ『Zenoh リレー貸し屋』ノード群 (Open Zenoh Relay 規格)<br/>【インフラ提供者が自前VPSや10G回線で zenohd コンテナのみを起動 (DB不要)】<br/>・/.well-known/alchemy-relay-info.json 公開<br/>・個人運営者から指名されると、その運営者の月額サブスクの 30% を毎月獲得<br/>・market-server でイベント用の『VIP専用リレー貸切パス』も販売可能"]:::relay3rd
 
@@ -114,7 +114,7 @@ flowchart TB
  - 空間台帳 (Scene Manifest: 誰が何をスポーン・着用可能か) の署名発行<br/> - ※独自UDP (Network.UDP) と空間用Phoenix Channelは廃止し Zenoh に一本化<br/>・apps/contents:<br/> - 空間オーディオの『指揮者(Conductor)』として非同期コマンド発行<br/> - 旧v1第一級コンテンツ3本 (CanvasTest/BulletHell3D/FormulaTest) を検証用Manifestとして保持"]:::elixir
 
 
-                    VerifierApp["world-server: Verifier（波及検証フック ＆ スマート死活監視移譲）<br/>・【B案】ライブ Frame / XPBD の物理的正しさは保証しない（Frame Spot-Check は追わない）。host 署名は出所追跡まで<br/>・【波及】Save / RoomSnapshot / 所有権・付与などルーム外へ効く操作は world が schema・ManifestSeal・サイズ・op_chain 等で検証（RippleEngine 注入点）<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
+                    VerifierApp["world-server: Verifier（波及検証フック ＆ スマート死活監視移譲）<br/>・【B案】ライブ Frame / 物理（AVBD・XPBD）の正しさは保証しない（Frame Spot-Check は追わない）。host 署名は出所追跡まで<br/>・【波及】Save / RoomSnapshot / 所有権・付与などルーム外へ効く操作は world が schema・ManifestSeal・サイズ・op_chain 等で検証（RippleEngine 注入点）<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
                 end
 
                 subgraph OptionalProfile["【オプション拡張基盤 (Optional Profile — 個人運営ではOFF可能 / 外部サービスと連合可能)】"]
@@ -144,7 +144,7 @@ flowchart TB
             Cloudflared --> AuthServer & AssetsServer & WorldServer & MarketServer
             AuthServer & AssetsServer & WorldServer & MarketServer --> UnifiedDB
             WorldServer & VerifierApp <===>|"波及検証・死活監視・起動制御"| HomeZenoh
-            CloudHosts <===>|"30Hz(可変) RenderFrame"| HomeZenoh
+            CloudHosts <===>|"30Hz(可変) FrameDelta"| HomeZenoh
         end
 
         %% --- マシン②：拠点 NAS ---
@@ -159,9 +159,9 @@ flowchart TB
     subgraph SharedLayer["3. 共通契約・同一バイナリ基盤 (運営側・ホスト側・全クライアント環境で単一ソースを共有)"]
         direction LR
 
-        ProtocolCrate["protocol (alchemy-protocol)<br/>・Protobuf (.proto) ワイヤ契約 SSoT (PROTOCOL_PIN で厳密固定)<br/>・render_frame.proto: 描画ワイヤ空間量は binary64 (f64) + デルタ(差分)フラグ<br/>・input_events.proto: 移動・アクション・空間編集入力 (+ Room Token)<br/>・client_info.proto: ホスト引き受け可否(can_be_host) / CPU余裕度 / 空きRAM / Ping RTT<br/>・audio & tracking: Opus音声フレーム / 圧縮済フルトラ・BlendShape配列"]:::shared
+        ProtocolCrate["protocol (alchemy-protocol)<br/>・Protobuf (.proto) ＋ FlatBuffers (30Hz FrameDelta) ワイヤ契約 SSoT (PROTOCOL_PIN で厳密固定)<br/>・render_frame.proto / frame_delta.fbs: 描画ワイヤ空間量は binary64 (f64) + デルタ(差分)フラグ<br/>・input_events.proto: 移動・アクション・空間編集入力 (+ Room Token)<br/>・client_info.proto: ホスト引き受け可否(can_be_host) / CPU余裕度 / 空きRAM / Ping RTT<br/>・audio & tracking: Opus音声フレーム / 圧縮済フルトラ・BlendShape配列"]:::shared
 
-        SharedSimCrate["shared-sim / host-server (100% Pure Rust — Cargo Workspace 同居)<br/>・空間状態保持 (単精度 f32) + XPBD 物理（SoA / LBVH）+ Dual-AST Kernel (Pure Rust)<br/>・【3層デカップリング・ティック構造】:<br/> ① 内部物理・Dual-AST Kernel Tick: 常時 60Hz 固定 (16.6ms — 壁抜け防止・関節安定化・通信費0円)<br/> ② ネットワーク配信 Tick: 可変 20Hz(省エネ) / 30Hz(標準) / 60Hz(高速) ＋ 静止物スリープ差分送信<br/> ③ クライアント予測補間 Tick: ~60Hz–120Hz<br/>・実行形態: PCでは『独立裏プロセス(host-server)』、Web/Mobile/Questでは『インプロセス(Worker)』"]:::shared
+        SharedSimCrate["shared-sim / host-server (100% Pure Rust — Cargo Workspace 同居)<br/>・空間状態保持 (単精度 f32) + AVBD 既定の剛体物理（SoA / LBVH・XPBD 互換）+ Dual-AST Kernel (Pure Rust)<br/>・【3層デカップリング・ティック構造】:<br/> ① 内部物理・Dual-AST Kernel Tick: 常時 60Hz 固定 (16.6ms — 壁抜け防止・関節安定化・通信費0円)<br/> ② ネットワーク配信 Tick: 可変 20Hz(省エネ) / 30Hz(標準) / 60Hz(高速) ＋ 静止物スリープ差分送信<br/> ③ クライアント予測補間 Tick: ~60Hz–120Hz<br/>・実行形態: PCでは『独立裏プロセス(host-server)』、Web/Mobile/Questでは『インプロセス(Worker)』"]:::shared
 
         DualRepSpec["Dual Representation (ノード ＆ テキスト両対応共通規格)<br/>・役割: Formula＝ギミック DSL 表面 / Dual-AST Kernel＝共通 AST 実行器（旧称 Formula VM）・NIF とは別<br/>・シェーダー: 3D空間ノードグラフ(DAG) ⇄ WGSL テキスト関数<br/>・空間ギミック: Formula ノードグラフ ⇄ Formula スクリプト<br/>・どちらも単一の共通 AST に変換 → Naga / Dual-AST Kernel で実行"]:::shader
     end
@@ -198,7 +198,7 @@ flowchart TB
 
         %% --- 子プロセス：ローカル host-server（ホスト時のみ） ---
         subgraph LocalHostProcess["子プロセス：ローカル host-server (ホスト開始時のみ・Pure Rust ヘッドレス)"]
-            LocalHostEngine["ローカル空間計算ホスト (Untrusted — ライブ正しさは保証しない／B案)<br/>・Room Token / is_finite() / 60Hz 物理 / 30Hz 可変デルタ RenderFrame<br/>・署名は出所追跡まで。Frame Spot-Check は追わない<br/>・音声・フルトラ・アセット本体は通さない"]:::host
+            LocalHostEngine["ローカル空間計算ホスト (Untrusted — ライブ正しさは保証しない／B案)<br/>・Room Token / is_finite() / 60Hz 物理 / 30Hz 可変デルタ FrameDelta<br/>・署名は出所追跡まで。Frame Spot-Check は追わない<br/>・音声・フルトラ・アセット本体は通さない"]:::host
         end
 
         OSCDevices ===>|"標準 OSC (UDP)"| ClientBootAndOSC
@@ -218,7 +218,7 @@ flowchart TB
 
             TrustedMembers["自サーバー登録メンバー / 相互フレンド (Trusted Peers — 9人)<br/>・既定は client のみ。ホストを引き受けるときだけ子プロセス host-server を起動<br/>・【1対1 ダイレクトP2P (QUIC Hole Punching)】:<br/> 信頼関係がある仲間同士は、音声(Opus)・フルトラ表情・P2Pキャッシュを<br/> リレーを通さず1対1で直接送受信 (※他人の通信の中継＝サブリレー化は絶対しない)<br/>・【スマートホスト昇格待機】:<br/> client_info で『ホスト引き受けON』かつ高スペックなメンバーBは、<br/> ホストAの計画的退場時は sim_state を引き継いで新ホストへ昇格、<br/> 突然死時は lease 失効後に受信スナップショットから昇格 (いずれも world 証明後)<br/> 参加者は世界を表示したまま再入室・ローディングなしで継続"]:::member
 
-            ExternalGuests["外部ゲストアカウント (Untrusted / 非フレンド — 5人)<br/>・client (または Webブラウザ / Quest単体)<br/>・【IP秘匿リレー経由】:<br/> 見知らぬゲストに対してはお互いの拠点IPアドレスを隠すため、<br/> ダイレクトP2Pは使わず必ず『relay-server (ConoHa VPS / 公認リレー屋)』を経由<br/>・入室した瞬間に有料アバター含む全員の姿を R2 / リレーキャッシュから表示"]:::guest
+            ExternalGuests["外部ゲストアカウント (Untrusted / 非フレンド — 5人)<br/>・client (または Webブラウザ / Quest単体)<br/>・【IP秘匿リレー経由】:<br/> 見知らぬゲストに対してはお互いの拠点IPアドレスを隠すため、<br/> ダイレクトP2Pは使わず必ず『relay-server (ConoHa VPS / 公認リレー屋)』を経由<br/>・Web ブラウザ Guest は同居『wt-gateway』で WT ticket 検証 → relay-agent から短命 guest mTLS 取得 → 1 WT = 1 mTLS で zenohd へ中継（第2壁 AEAD/署名はブラウザ Wasm で検証）<br/>・入室した瞬間に有料アバター含む全員の姿を R2 / リレーキャッシュから表示"]:::guest
         end
 
         subgraph TargetPlatforms["単一 Pure Rust コードベースからのマルチプラットフォーム展開ロードマップ (Step 1〜5)"]
@@ -250,8 +250,8 @@ flowchart TB
     AssetsServer ===>|"⑥ S3互換APIで保存 (.env 1行でR2と拠点NASを切替)"| CFR2 & QNAPStorage
     CFR2 & QNAPStorage -.->|"⑦ 重い3D/画像バイナリはCDN/S3から直接高速DL (Egress 0円・ホスト負荷 0)"| ClientAssetAndCache & TrustedMembers & ExternalGuests
 
-    %% 4. Zenoh 空間物理同期 (60Hz内部計算 ➔ 30Hz可変デルタ RenderFrame 配信)
-    LocalHostEngine ===>|"⑧ 30Hz(20/30/60Hz可変) デルタ RenderFrame(binary64) を1回だけPublish"| HomeZenoh
+    %% 4. Zenoh 空間物理同期 (60Hz内部計算 ➔ 30Hz可変デルタ FrameDelta 配信)
+    LocalHostEngine ===>|"⑧ 30Hz(20/30/60Hz可変) デルタ FrameDelta(FlatBuffers) を1回だけPublish"| HomeZenoh
     HomeZenoh <===>|"⑨ ブリッジ接続 (拠点から外向き接続)"| OfficialVPS & ThirdPartyRelay
     OfficialVPS & ThirdPartyRelay ===>|"⑩ 全参加者へ一斉配信 (Fan-out)。ライブ正しさは host 信頼（verifier は Frame 抜き打ちしない）"| TrustedMembers & ExternalGuests & VerifierApp
 
@@ -288,8 +288,8 @@ flowchart TB
 ### Alchemy 側
 
 - [auth-server](auth-server.md) · [assets-server](assets-server.md) · [world-server](world-server.md)
-- [protocol](protocol.md) · [relay-server](relay-server.md)
-- [trust-boundary](trust-boundary.md)（脅威モデル / 防御責任・x0031）
+- [protocol](protocol.md) · [relay-server](relay-server.md) · [wt-gateway](wt-gateway.md)
+- [trust-boundary](trust-boundary.md)（脅威モデル / 防御責任）
 - [launcher](launcher.md)（**廃止**・HostSupervisor へ移譲）· [client](client.md)
 
 ### 転送と OSC
