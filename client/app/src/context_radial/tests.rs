@@ -218,8 +218,8 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
         .filter(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::OutlinedArc)
         .map(|p| p.color_rgba)
         .collect();
-    // 1 backdrop + 6 sectors
-    assert_eq!(before_colors.len(), 7);
+    // 1 backdrop + 5 sectors (Dev Tool unequipped)
+    assert_eq!(before_colors.len(), 6);
 
     // Hover sector 0 without moving pointer -> pure O(1) hover patch, 0 layout rebuilds.
     s.hover = Some(0);
@@ -247,7 +247,7 @@ fn uix_hover_patches_outlined_arc_color_without_layout_rebuild() {
 
 #[test]
 fn uix_arc_layout_sectors_align_with_hit_zone_for_multi_item_rings() {
-    for (grab_save, grab_dup, expected_n) in [(None, None, 6usize), (Some(true), Some(true), 8)] {
+    for (grab_save, grab_dup, expected_n) in [(None, None, 5usize), (Some(true), Some(true), 7)] {
         let mut s = open_state(960.0, 540.0);
         s.set_items(build_items_with_history(
             grab_save,
@@ -351,7 +351,7 @@ fn hover_cleared_when_item_becomes_disabled_while_hovering() {
 #[test]
 fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
-    // Not grabbing: 6 sectors (Save/Duplicate hidden; New Entity, Undo, Redo, Inspector, Scale, Dev Tool).
+    // Not grabbing, Dev Tool unequipped: 5 sectors (Save/Duplicate/New Entity hidden; Undo, Redo, Inspector, Scale, Dev Tool).
     s.set_items(build_items_with_history(
         None,
         None,
@@ -361,25 +361,27 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
         true,
         Some(false),
     ));
-    assert_eq!(s.items.len(), 6);
+    assert_eq!(s.items.len(), 5);
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
     assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
-    assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
+    assert!(s
+        .items
+        .iter()
+        .all(|it| it.id != ContextItemId::CreateEntity));
+    assert_eq!(s.items[0].id, ContextItemId::Undo);
     assert!(s.items[0].enabled);
-    assert_eq!(s.items[1].id, ContextItemId::Undo);
-    assert!(s.items[1].enabled);
-    assert_eq!(s.items[2].id, ContextItemId::Redo);
-    assert!(!s.items[2].enabled);
-    assert_eq!(s.items[3].id, ContextItemId::Inspector);
-    assert!(s.items[3].enabled);
-    assert_eq!(s.items[4].id, ContextItemId::Scale);
-    assert_eq!(s.items[4].label, "Scale OFF");
-    assert_eq!(s.items[5].id, ContextItemId::DevTool);
-    assert_eq!(s.items[5].label, "Dev Tool");
+    assert_eq!(s.items[1].id, ContextItemId::Redo);
+    assert!(!s.items[1].enabled);
+    assert_eq!(s.items[2].id, ContextItemId::Inspector);
+    assert!(s.items[2].enabled);
+    assert_eq!(s.items[3].id, ContextItemId::Scale);
+    assert_eq!(s.items[3].label, "Scale OFF");
+    assert_eq!(s.items[4].id, ContextItemId::DevTool);
+    assert_eq!(s.items[4].label, "Dev Tool");
 
-    // Press & release on sector 1 (Undo) fires Undo and keeps radial open for repeated steps.
-    // With 6 items: sector i center ≈ -90° + i*60° + 30°.
-    let undo_angle = (-90.0_f32 + 1.0 * 60.0 + 30.0).to_radians();
+    // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
+    // With 5 items: sector i center ≈ -90° + i*72° + 36°.
+    let undo_angle = (-90.0_f32 + 36.0).to_radians();
     s.set_pointer(
         480.0 + 120.0 * undo_angle.cos(),
         270.0 + 120.0 * undo_angle.sin(),
@@ -393,8 +395,8 @@ fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
     );
     assert!(s.open, "Undo must keep context radial open");
 
-    // Press & release on sector 3 (Inspector) fires Inspector and closes radial.
-    let angle = (-90.0_f32 + 3.0 * 60.0 + 30.0).to_radians();
+    // Press & release on sector 2 (Inspector) fires Inspector and closes radial.
+    let angle = (-90.0_f32 + 2.0 * 72.0 + 36.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -445,7 +447,14 @@ fn radial_menu_scale_toggle_label_reflects_mode() {
 }
 
 #[test]
-fn radial_menu_create_entity_fires_when_enabled() {
+fn radial_menu_create_entity_hidden_without_dev_tool_and_fires_when_equipped() {
+    let unequipped = build_items_with_history(None, None, false, false, false, true, Some(false));
+    assert!(unequipped
+        .iter()
+        .all(|it| it.id != ContextItemId::CreateEntity));
+    let xr = build_items_with_history(None, None, false, false, false, true, None);
+    assert!(xr.iter().all(|it| it.id != ContextItemId::CreateEntity));
+
     let mut s = open_state(960.0, 540.0);
     s.set_items(build_items_with_history(
         None,
@@ -454,8 +463,9 @@ fn radial_menu_create_entity_fires_when_enabled() {
         false,
         false,
         true,
-        Some(false),
+        Some(true),
     ));
+    assert_eq!(s.items.len(), 6);
     assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
     // Sector 0 of 6: center ≈ -60°.
     let angle = (-90.0_f32 + 30.0).to_radians();
@@ -471,10 +481,10 @@ fn radial_menu_create_entity_fires_when_enabled() {
 }
 
 #[test]
-fn radial_menu_create_entity_disabled_when_not_live() {
-    let items = build_items_with_history(None, None, false, false, false, false, Some(false));
+fn radial_menu_create_entity_disabled_when_not_live_while_dev_tool_equipped() {
+    let items = build_items_with_history(None, None, false, false, false, false, Some(true));
     let Some(create) = items.iter().find(|it| it.id == ContextItemId::CreateEntity) else {
-        panic!("CreateEntity always listed");
+        panic!("CreateEntity listed when Dev Tool is equipped");
     };
     assert!(!create.enabled);
 }
@@ -491,9 +501,9 @@ fn radial_menu_scale_fires_toggle_and_stays_open() {
         true,
         Some(false),
     ));
-    assert_eq!(s.items[4].id, ContextItemId::Scale);
-    // Sector 4 of 6: center ≈ -90 + 4*60 + 30 = 180°.
-    let angle = (-90.0_f32 + 4.0 * 60.0 + 30.0).to_radians();
+    assert_eq!(s.items[3].id, ContextItemId::Scale);
+    // Sector 3 of 5: center ≈ -90 + 3*72 + 36 = 162°.
+    let angle = (-90.0_f32 + 3.0 * 72.0 + 36.0).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;
     assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -509,7 +519,7 @@ fn radial_menu_scale_fires_toggle_and_stays_open() {
 fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
     let mut s = open_state(960.0, 540.0);
 
-    // While grabbing a box in Live: Save disabled, Duplicate enabled (+ New Entity + Dev Tool · 8 sectors).
+    // While grabbing a box in Live without Dev Tool: Save disabled, Duplicate enabled (7 sectors).
     s.set_items(build_items_with_history(
         Some(false),
         Some(true),
@@ -519,15 +529,15 @@ fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
         true,
         Some(false),
     ));
-    assert_eq!(s.items.len(), 8);
+    assert_eq!(s.items.len(), 7);
     assert_eq!(s.items[0].id, ContextItemId::Save);
     assert!(!s.items[0].enabled);
     assert_eq!(s.items[1].id, ContextItemId::Duplicate);
     assert!(s.items[1].enabled);
-    assert_eq!(s.items[2].id, ContextItemId::CreateEntity);
+    assert_eq!(s.items[2].id, ContextItemId::Undo);
 
-    // Sector 1 of 8: center ≈ -90 + step + half_step.
-    let step = 360.0_f32 / 8.0;
+    // Sector 1 of 7: center ≈ -90 + step + half_step.
+    let step = 360.0_f32 / 7.0;
     let angle = (-90.0 + step + step * 0.5).to_radians();
     s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
     s.primary_down = true;

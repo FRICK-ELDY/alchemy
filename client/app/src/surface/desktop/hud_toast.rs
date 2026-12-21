@@ -38,6 +38,9 @@ pub(super) const DEV_TOOL_SELECTED_MSG: &str =
     "Dev Tool target selected — press I / R or Context > Open Inspector";
 pub(super) const DEV_TOOL_ROOT_SELECTED_MSG: &str =
     "Dev Tool selection cleared (Root) — press I / R or Context > Open Inspector";
+pub(super) const DEV_TOOL_CREATE_ENTITY_REQUESTED_MSG: &str = "Dev Tool: New Entity requested";
+pub(super) const DEV_TOOL_CREATE_ENTITY_UNAVAILABLE_MSG: &str =
+    "Dev Tool: New Entity needs Live session with edit permission";
 pub(super) const DEV_TOOL_TOAST_DURATION: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
