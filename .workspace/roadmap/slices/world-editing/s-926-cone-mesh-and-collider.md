@@ -1,7 +1,7 @@
 ---
 id: s-926
 slug: cone-mesh-and-collider
-status: planned
+status: done
 area: [protocol, shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-772]
@@ -27,13 +27,13 @@ depends_on: [s-772]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs,tests.rs}` に `ConeMesh`（`3300..=3399`: `CONE_MESH_RADIUS`, `CONE_MESH_HEIGHT`, `CONE_MESH_SIDES`）および `ConeCollider`（`3400..=3499`: `CONE_COLLIDER_RADIUS`, `CONE_COLLIDER_HEIGHT`, `CONE_COLLIDER_OFFSET`）が番号帯規約どおり登録されている
-- [ ] `ConeMesh` と `ConeCollider` が `client/shared-sim/src/scene_store/components/{assets,physics}/` に個別ファイルで追加され、`define_component_registry!` 登録のみで Inspector 階層ブラウザおよびプロパティ編集が `spatial_lens` の UI コード変更なしで動作するテストが緑
-- [ ] `MeshAssetView::Cone` と `client/app/src/scene/` のプロシージャル円錐メッシュ生成が実装され、`MeshRenderer` からクロス Entity 明示 `ComponentRef` で参照し `Material`（黄色等）と組み合わせて描画されるテストがある（`BoxMesh` / `SphereMesh` との差し替えも確認）
-- [ ] `ColliderAssetView::Cone` と `ColliderShape::CONE`（`size_of == 32`, `align_of == 16` 維持）が `SceneStore` → `SimPatch` / `SimArena` / `spatial/{aabb,query}` / `rigid_solver` / `host-server` に投影され、寸法変更・Grab 移動・Detach 時の demote・Late Join が自動テストで緑
-- [ ] 非有限・`<= 0`・範囲外 `Sides` プリセットなど不正ワイヤ値が host 検疫および `AssetView::is_valid()` で fail-closed 拒否されるテストがある
-- [ ] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `cargo clippy -- -D warnings` / 全関連テストが緑
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs,tests.rs}` に `ConeMesh`（`3300..=3399`: `CONE_MESH_RADIUS`, `CONE_MESH_HEIGHT`, `CONE_MESH_SIDES`）および `ConeCollider`（`3400..=3499`: `CONE_COLLIDER_RADIUS`, `CONE_COLLIDER_HEIGHT`, `CONE_COLLIDER_OFFSET`）が番号帯規約どおり登録されている
+- [x] `ConeMesh` と `ConeCollider` が `client/shared-sim/src/scene_store/components/{assets,physics}/` に個別ファイルで追加され、`define_component_registry!` 登録のみで Inspector 階層ブラウザおよびプロパティ編集が `spatial_lens` の UI コード変更なしで動作するテストが緑
+- [x] `MeshAssetView::Cone` と `client/app/src/scene/` のプロシージャル円錐メッシュ生成が実装され、`MeshRenderer` からクロス Entity 明示 `ComponentRef` で参照し `Material`（黄色等）と組み合わせて描画されるテストがある（`BoxMesh` / `SphereMesh` との差し替えも確認）
+- [x] `ColliderAssetView::Cone` と `ColliderShape::CONE`（`size_of == 32`, `align_of == 16` 維持）が `SceneStore` → `SimPatch` / `SimArena` / `spatial/{aabb,query}` / `rigid_solver` / `host-server` に投影され、寸法変更・Grab 移動・Detach 時の demote・Late Join が自動テストで緑
+- [x] 非有限・`<= 0`・範囲外 `Sides` プリセットなど不正ワイヤ値が host 検疫および `AssetView::is_valid()` で fail-closed 拒否されるテストがある
+- [x] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同じ PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `cargo clippy -- -D warnings` / 全関連テストが緑
 
 ## 主変更境界
 
