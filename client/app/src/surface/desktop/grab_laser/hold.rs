@@ -230,8 +230,19 @@ impl App {
                 }
             }
         } else {
-            // s-905: releasing RMB cancels any held reference grab without applying it.
-            let _ = self.lens.release_held_ref();
+            // s-905 / s-906: releasing RMB over a valid Hierarchy row / `* Root` while holding
+            // an Entity reference emits ReparentNode; otherwise cancels without applying a ref bind.
+            if self.lens.is_holding_ref() {
+                let (eye, look) = self.eye_and_look();
+                let ray = desktop_look_ray(eye, look);
+                let frame = crate::spatial_lens::FrameViewPair::new(
+                    self.shared.epoch.display_frame_snapshot(),
+                    self.shared.scene_store.load(),
+                );
+                if let Some(cmd) = self.lens.release_held_ref_for_ray(Some(ray), &frame) {
+                    self.dispatch_spatial_lens_command(cmd);
+                }
+            }
             if self.held_grab.is_some() {
                 log::info!("desktop grab released");
                 self.clear_grab_attach(true);

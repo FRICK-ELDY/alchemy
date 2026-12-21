@@ -1,4 +1,5 @@
-//! Resonite-style reference grab payloads and fail-closed validation (`EntityRef` / `ComponentRef` · s-905).
+//! Resonite-style reference grab payloads, fail-closed validation, and Hierarchy drop-Reparent
+//! (`EntityRef` / `ComponentRef` · s-905 / s-906).
 //!
 //! Guarantees:
 //! - Strict type matching (`Entity` -> `EntityRef`, `Component` -> `ComponentRef`; no implicit
@@ -6,10 +7,14 @@
 //! - Fail-closed re-validation against [`SceneStore`] and [`lookup_field_spec`] for live status,
 //!   `attached`, `enabled` (when role-constrained), `ComponentRole`, `read_only`, and Canvas-driven
 //!   `BoxCollider` lock.
+//! - Drop-on-release Hierarchy Reparent (`GrabbedRefPayload::Entity` only) rejects self,
+//!   descendants (visited-guarded ancestor walk), current parent (no-op), non-live source/target,
+//!   and `read_only` panels fail-closed.
 //!
 //! Non-guarantees:
 //! - Network synchronization of held grab tokens (strictly client-local volatile state).
 //! - Drop-on-release reference application (application fires exclusively on Primary interact).
+//! - Sibling ordering or Component drag-and-drop relocation.
 
 use alchemy_shared_sim::{
     lookup_field_spec, ComponentKind, ComponentSpec, FieldValueKind, PropValue, SceneStore,
@@ -20,7 +25,11 @@ use super::super::super::binding::{
     COMP_HEADER_COLLAPSE,
 };
 use super::super::super::frame_view::FrameViewPair;
+use super::super::bindings::INSPECT_ACTION_REPARENT_ROOT;
 use super::model::{InspectorAction, SpatialLensState};
+
+/// Maximum ancestor hops inspected during drop-Reparent cycle checks (matches `SceneStore` bound).
+const MAX_REPARENT_HOPS: usize = 64;
 
 /// Payload carried by a locally grabbed Inspector reference token (s-905).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +104,53 @@ impl GrabbedRefPayload {
             Self::Entity { entity_id } => PropValue::EntityRef(entity_id),
             Self::Component { component_id, .. } => PropValue::ComponentRef(component_id),
         })
+    }
+
+    /// True iff dropping `self` onto `new_parent_entity_id` (`0` = Root) is a valid, non-cyclic,
+    /// non-noop Hierarchy Reparent on `scene` (fail-closed · s-906).
+    ///
+    /// Rejects:
+    /// - `Self::Component` (only `Self::Entity` can be reparented via Hierarchy drop).
+    /// - Non-live source (`child_id == 0 || !scene.is_live(child_id)`).
+    /// - Non-live target (`new_parent_entity_id != 0 && !scene.is_live(new_parent_entity_id)`).
+    /// - Self-parenting (`child_id == new_parent_entity_id`).
+    /// - Descendant target (cycle, checked via visited-guarded ancestor walk bounded by
+    ///   [`MAX_REPARENT_HOPS`]; corrupt cycles or overly deep chains also fail closed).
+    /// - No-op drop onto the entity's current parent (including root child onto `* Root`).
+    pub fn can_reparent_to(self, scene: &SceneStore, new_parent_entity_id: u32) -> bool {
+        let Self::Entity {
+            entity_id: child_id,
+        } = self
+        else {
+            return false;
+        };
+        if child_id == 0 || !scene.is_live(child_id) {
+            return false;
+        }
+        if new_parent_entity_id != 0 {
+            if !scene.is_live(new_parent_entity_id) || child_id == new_parent_entity_id {
+                return false;
+            }
+            let mut visited = [0u32; MAX_REPARENT_HOPS];
+            let mut visited_len = 0usize;
+            let mut cur = new_parent_entity_id;
+            loop {
+                if cur == child_id {
+                    return false;
+                }
+                if visited[..visited_len].contains(&cur) || visited_len >= MAX_REPARENT_HOPS {
+                    return false;
+                }
+                visited[visited_len] = cur;
+                visited_len += 1;
+                match scene.parent(cur) {
+                    Some(parent) if parent != 0 => cur = parent,
+                    _ => break,
+                }
+            }
+        }
+        let current_parent = scene.parent(child_id).unwrap_or(0);
+        current_parent != new_parent_entity_id
     }
 }
 
@@ -199,6 +255,46 @@ impl SpatialLensState {
             component_id: comp.id,
             field_id: spec.field_id,
             value,
+        })
+    }
+
+    /// Try to emit `InspectorAction::ReparentNode` when releasing `held` over a Hierarchy entity
+    /// row or `* Root` (`INSPECT_ACTION_REPARENT_ROOT`) on this panel (s-906).
+    ///
+    /// Fail-closed on `read_only`, `Component` payloads, non-Hierarchy bindings (such as reference
+    /// fields or margins), self/descendant cycles, current-parent no-ops, and non-live entities.
+    pub fn try_drop_reparent_at_binding(
+        &mut self,
+        binding: u32,
+        held: HeldRefGrab,
+        frame: &FrameViewPair,
+    ) -> Option<InspectorAction> {
+        if self.read_only || binding == 0 {
+            return None;
+        }
+        let GrabbedRefPayload::Entity {
+            entity_id: child_id,
+        } = held.payload
+        else {
+            return None;
+        };
+        let new_parent_entity_id = if binding == INSPECT_ACTION_REPARENT_ROOT {
+            0
+        } else {
+            let vis_idx = decode_hierarchy_binding(binding)?;
+            self.ensure_hierarchy_cache(frame)
+                .get(vis_idx as usize)?
+                .entity_id
+        };
+        if !held
+            .payload
+            .can_reparent_to(&frame.scene, new_parent_entity_id)
+        {
+            return None;
+        }
+        Some(InspectorAction::ReparentNode {
+            child_entity_id: child_id,
+            new_parent_entity_id,
         })
     }
 }

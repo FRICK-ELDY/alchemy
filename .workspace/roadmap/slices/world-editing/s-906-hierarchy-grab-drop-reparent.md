@@ -1,7 +1,7 @@
 ---
 id: s-906
 slug: hierarchy-grab-drop-reparent
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-905]
@@ -28,13 +28,13 @@ depends_on: [s-905]
 
 ## 完了条件
 
-- [ ] `GrabbedRefPayload::Entity` を保持して別の live ヒエラルキー行上で Grab を離したとき `InspectorAction::ReparentNode { child_entity_id, new_parent_entity_id }` が発行され、`* Root` 行上で離したとき `new_parent_entity_id = 0` が発行される単体テストが緑
-- [ ] 自分自身・自分の子孫（直下および 2 階層以上の深い子孫）・現在の親と同一・非 live エンティティ（移動元／移動先いずれか）・`read_only` パネルへのドロップがすべて fail-closed で拒否され、`ReparentNode` が発行されないテストが緑
-- [ ] 操作分離の回帰テストが緑：参照フィールド上で Grab を離しても参照適用・Reparent いずれも発火しないこと、`GrabbedRefPayload::Component` をヒエラルキー行や `* Root` 上で離しても Reparent が発火しないこと、パネル外の空間で離すと保持解除のみになること
-- [ ] 複数枚共有インスペクター（パネル A → パネル B）を跨いだドロップ Reparent、および Desktop（RMB リリース）・OpenXR（Grip リリース）両経路で `SpatialLensCommand::Action(InspectorAction::ReparentNode { .. })` が確実に発行されるテストが緑
-- [ ] `GrabbedRefPayload::Entity` 保持中にヒエラルキー行および `* Root` へホバーしたとき、有効なドロップ先のみハイライト描画され、無効ターゲット（自身・子孫・現親）は有効ハイライトされないことが描画プリミティブテストで緑
-- [ ] `architecture/current/10_client_app.md` の `spatial_lens/` 節を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `GrabbedRefPayload::Entity` を保持して別の live ヒエラルキー行上で Grab を離したとき `InspectorAction::ReparentNode { child_entity_id, new_parent_entity_id }` が発行され、`* Root` 行上で離したとき `new_parent_entity_id = 0` が発行される単体テストが緑
+- [x] 自分自身・自分の子孫（直下および 2 階層以上の深い子孫）・現在の親と同一・非 live エンティティ（移動元／移動先いずれか）・`read_only` パネルへのドロップがすべて fail-closed で拒否され、`ReparentNode` が発行されないテストが緑
+- [x] 操作分離の回帰テストが緑：参照フィールド上で Grab を離しても参照適用・Reparent いずれも発火しないこと、`GrabbedRefPayload::Component` をヒエラルキー行や `* Root` 上で離しても Reparent が発火しないこと、パネル外の空間で離すと保持解除のみになること
+- [x] 複数枚共有インスペクター（パネル A → パネル B）を跨いだドロップ Reparent、および Desktop（RMB リリース）・OpenXR（Grip リリース）両経路で `SpatialLensCommand::Action(InspectorAction::ReparentNode { .. })` が確実に発行されるテストが緑
+- [x] `GrabbedRefPayload::Entity` 保持中にヒエラルキー行および `* Root` へホバーしたとき、有効なドロップ先のみハイライト描画され、無効ターゲット（自身・子孫・現親）は有効ハイライトされないことが描画プリミティブテストで緑
+- [x] `architecture/current/10_client_app.md` の `spatial_lens/` 節を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

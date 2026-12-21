@@ -19,7 +19,7 @@ use super::super::bindings::{
     INSPECT_ACTION_CREATE_SPHERE, INSPECT_ACTION_HIERARCHY_FILTER, INSPECT_ACTION_OPEN_ROOT,
     INSPECT_ACTION_REPARENT_ROOT,
 };
-use super::super::state::SpatialLensState;
+use super::super::state::{GrabbedRefPayload, HeldRefGrab, SpatialLensState};
 use super::placement::{
     label_scale, layout_color, push_entity_label, BAR_H, ROW_H, SEARCH_H, TOOL_H,
 };
@@ -39,6 +39,7 @@ pub(super) fn push_hierarchy_pane(
     border: u32,
     row_start: usize,
     row_count: usize,
+    held_ref: Option<HeldRefGrab>,
 ) {
     // Target bar (`None` / `Root` / custom `RootEntity` + `×` clear button)
     view.push_rect_bound(
@@ -233,25 +234,40 @@ pub(super) fn push_hierarchy_pane(
         let clip = LayoutRect::new(left_x + 2.0, left_body_y, left_w - 4.0, left_body_h);
         view.with_clip(clip, |view| {
             let mut y = left_body_y + 2.0;
-            // Root header line (clickable drop target when reparent_pending_child is active · S13)
-            if state.reparent_pending_child.is_some() {
-                let root_fill = if state.hovered_binding == INSPECT_ACTION_REPARENT_ROOT {
-                    CONTROL_HOT
+            // Root header line (drop target for click Reparent mode · S13 and Entity grab-drop · s-906)
+            let pending_reparent = state.reparent_pending_child.is_some();
+            let drop_reparent_root_valid =
+                held_ref.is_some_and(|h| h.payload.can_reparent_to(&frame.scene, 0));
+            let root_hovered = state.hovered_binding == INSPECT_ACTION_REPARENT_ROOT;
+            let root_drop_highlight =
+                pending_reparent || (drop_reparent_root_valid && root_hovered);
+            if pending_reparent || drop_reparent_root_valid {
+                let (root_fill, root_border) = if pending_reparent {
+                    (
+                        if root_hovered {
+                            CONTROL_HOT
+                        } else {
+                            ROW_SELECT
+                        },
+                        ACCENT.packed(),
+                    )
+                } else if root_hovered {
+                    (CONTROL_HOT, ACCENT.packed())
                 } else {
-                    ROW_SELECT
+                    (CONTROL_IDLE, border)
                 };
                 view.push_rect_bound(
                     INSPECT_ACTION_REPARENT_ROOT,
                     LayoutRect::new(left_x + 6.0, y, left_w - 12.0, ROW_H - 2.0),
                     layout_color(root_fill),
                     Some(control_payload()),
-                    Some(ACCENT.packed()),
+                    Some(root_border),
                 );
             }
             view.push_label_bound(
                 INSPECT_ACTION_REPARENT_ROOT,
                 LayoutRect::new(left_x + 10.0, y + 4.0, left_w - 20.0, 16.0),
-                LabelText::Static(if state.reparent_pending_child.is_some() {
+                LabelText::Static(if root_drop_highlight {
                     "* Root (Drop)"
                 } else {
                     "* Root"
@@ -263,6 +279,8 @@ pub(super) fn push_hierarchy_pane(
             y += ROW_H;
 
             let filter_active = !state.hierarchy_filter().trim().is_empty();
+            let held_entity_reparent =
+                held_ref.is_some_and(|h| matches!(h.payload, GrabbedRefPayload::Entity { .. }));
             for (offset, row) in state.hierarchy_cache[row_start..row_start + row_count]
                 .iter()
                 .enumerate()
@@ -303,12 +321,25 @@ pub(super) fn push_hierarchy_pane(
                 } else {
                     indent
                 };
-                let fill = if state.is_entity_selected(row.entity_id) {
-                    ROW_SELECT
-                } else if state.hovered_binding == binding {
-                    CONTROL_HOT
+                let is_hovered = state.hovered_binding == binding;
+                let (fill, row_border) = if held_entity_reparent {
+                    let valid_drop_target = is_hovered
+                        && held_ref.is_some_and(|h| {
+                            h.payload.can_reparent_to(&frame.scene, row.entity_id)
+                        });
+                    if valid_drop_target {
+                        (CONTROL_HOT, ACCENT.packed())
+                    } else if state.is_entity_selected(row.entity_id) {
+                        (ROW_SELECT, border)
+                    } else {
+                        (CONTROL_IDLE, border)
+                    }
+                } else if state.is_entity_selected(row.entity_id) {
+                    (ROW_SELECT, border)
+                } else if is_hovered {
+                    (CONTROL_HOT, border)
                 } else {
-                    CONTROL_IDLE
+                    (CONTROL_IDLE, border)
                 };
                 let row_w = (left_x + left_w - row_x - 6.0).max(20.0);
                 view.push_rect_bound(
@@ -316,7 +347,7 @@ pub(super) fn push_hierarchy_pane(
                     LayoutRect::new(row_x, y, row_w, ROW_H - 2.0),
                     layout_color(fill),
                     Some(control_payload()),
-                    Some(border),
+                    Some(row_border),
                 );
                 let name =
                     resolve_node_name(&frame.scene, pending, state.draft.as_ref(), row.entity_id);

@@ -1,11 +1,13 @@
-//! XR Grip-driven Resonite-style reference grab step (`HeldRefGrab` · s-905).
+//! XR Grip-driven Resonite-style reference grab & Hierarchy drop-Reparent step
+//! (`HeldRefGrab` · s-905 / s-906).
 //!
 //! Guarantees:
 //! - Starts a local `HeldRefGrab` on Left or Right Grip rising edge when that hand's stage ray
 //!   hits a Hierarchy entity row or Component card header on any visible Spatial Lens panel,
 //!   suppressing world/panel Grab without blocking Trigger Primary interact.
-//! - Releases `HeldRefGrab` when the owning hand's Grip releases (without applying the reference)
-//!   or when Dash / Context Radial / VR yield interrupts.
+//! - On owning hand Grip release, drops a held `Entity` onto a valid Hierarchy row / `* Root`
+//!   to queue `SpatialLensCommand::Action(InspectorAction::ReparentNode { .. })` (never applying
+//!   a reference bind); Dash / Context Radial / VR yield interrupts cancel without reparenting.
 //!
 //! Non-guarantees: world physical Grab or bimanual scale (see [`super::grab_step`]).
 
@@ -19,7 +21,7 @@ use crate::scene::SharedState;
 use crate::spatial_lens::FrameViewPair;
 
 impl XrFrameCore {
-    /// Update XR Grip-driven local reference grab (`HeldRefGrab` · s-905).
+    /// Update XR Grip-driven local reference grab and drop-Reparent (`HeldRefGrab` · s-905 / s-906).
     pub(super) fn step_xr_ref_grab(
         &mut self,
         next_grip: [bool; 2],
@@ -33,8 +35,24 @@ impl XrFrameCore {
             || resuming_from_yield
             || !self.lens.is_visible();
         if let Some(hand) = self.ref_grab_hand {
-            if interrupted || !next_grip[hand_index(hand)] || !self.lens.is_holding_ref() {
+            if interrupted || !self.lens.is_holding_ref() {
                 self.lens.release_held_ref();
+                self.ref_grab_hand = None;
+            } else if !next_grip[hand_index(hand)] {
+                let pose_opt = match hand {
+                    HandSide::Left => smooth_left,
+                    HandSide::Right => smooth_right,
+                };
+                let stage_ray = pose_opt.map(|(pos, orient)| pose_to_ray(pos, orient));
+                let frame = FrameViewPair::new(
+                    shared.epoch.display_frame_snapshot(),
+                    shared.scene_store.load(),
+                );
+                if let Some(cmd) = self.lens.release_held_ref_for_ray(stage_ray, &frame) {
+                    if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                        q.push(cmd);
+                    }
+                }
                 self.ref_grab_hand = None;
             }
             return;
