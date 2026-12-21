@@ -171,8 +171,8 @@ pub(super) fn emit_target_effects(
             // while remaining exact in `f32`; s-789).
             // Fail closed on:
             // - non-Driver source node (prevents `value_b` operand/field-id collision with Math/Branch)
-            // - missing/detached/dead target or `ComponentKind::Logic` target (prevents self/cross-logic
-            //   rewrites bypassing `LogicGraph` cycle detection)
+            // - missing/detached/dead target or `ComponentRole::Logic` target (`Logic` / `FormulaRoot` /
+            //   `FormulaNode`; prevents self/cross-logic rewrites bypassing graph cycle detection)
             // - non-integer / out-of-range / unknown protocol field id, unregistered field on that
             //   ComponentKind, non-F32 field (e.g. `U32Enum`), or domain validation failure (S28 / s-789).
             if node.kind != LogicNodeKind::Driver
@@ -192,7 +192,10 @@ pub(super) fn emit_target_effects(
             let Some(comp) = store.component(node.target_component) else {
                 return;
             };
-            if !comp.attached || !store.is_live(comp.owner) || comp.kind == ComponentKind::Logic {
+            if !comp.attached
+                || !store.is_live(comp.owner)
+                || comp.kind.role() == crate::scene_store::ComponentRole::Logic
+            {
                 return;
             }
             let Some(spec) = ALL_COMPONENT_SPECS

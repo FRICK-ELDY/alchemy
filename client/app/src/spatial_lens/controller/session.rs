@@ -242,6 +242,7 @@ impl SpatialLensController {
             self.state.draft,
             Some(
                 InspectorDraft::Scalar { .. }
+                    | InspectorDraft::U32Scalar { .. }
                     | InspectorDraft::F32x3Element { .. }
                     | InspectorDraft::F32x4Element { .. }
             )

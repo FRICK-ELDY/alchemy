@@ -167,9 +167,35 @@ pub fn is_static_mesh_field_id(field_id: u32) -> bool {
     matches!(field_id, edit_field_id::STATIC_MESH_ASSET_URI)
 }
 
+/// True when `field_id` is a `FormulaRoot` or `FormulaNode` component property
+/// (bands `3100..=3199` and `3200..=3299` · s-909).
+#[inline]
+pub fn is_formula_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::FORMULA_ROOT_UNPACKED
+            | edit_field_id::FORMULA_ROOT_ENABLED
+            | edit_field_id::FORMULA_ROOT_SCHEMA_VERSION
+            | edit_field_id::FORMULA_NODE_OP
+            | edit_field_id::FORMULA_NODE_VALUE_TYPE
+            | edit_field_id::FORMULA_NODE_IN_A
+            | edit_field_id::FORMULA_NODE_IN_B
+            | edit_field_id::FORMULA_NODE_IN_C
+            | edit_field_id::FORMULA_NODE_IMPULSE_IN
+            | edit_field_id::FORMULA_NODE_SOURCE_ENTITY
+            | edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID
+            | edit_field_id::FORMULA_NODE_TARGET_ENTITY
+            | edit_field_id::FORMULA_NODE_TARGET_COMPONENT
+            | edit_field_id::FORMULA_NODE_TARGET_FIELD_ID
+            | edit_field_id::FORMULA_NODE_FIELD_CHANNEL
+            | edit_field_id::FORMULA_NODE_CONST_F32X4
+            | edit_field_id::FORMULA_NODE_CONST_U32
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
-/// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh).
+/// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -193,4 +219,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_rigid_body_field_id(field_id)
         || is_procedural_quad_field_id(field_id)
         || is_static_mesh_field_id(field_id)
+        || is_formula_field_id(field_id)
 }

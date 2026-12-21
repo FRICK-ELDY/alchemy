@@ -3331,3 +3331,151 @@ fn s904_hierarchy_collapse_chevron_render_toggle_filter_prune_and_scroll_clamp()
     assert!(!ro_consumed && ro_act.is_none());
     assert!(state.collapsed_entities.is_empty());
 }
+
+#[test]
+fn s909_u32_range_fields_render_and_scrub_with_bounds() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, ComponentSpec, CrdtOp, OpTimestamp, PropValue};
+
+    let mut store = SceneStore::new();
+    let ts = |l: u64| OpTimestamp::new(l, 1);
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 10,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(2),
+            component_id: 100,
+            owner: 10,
+            kind: ComponentKind::FormulaRoot,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(3),
+            component_id: 101,
+            owner: 10,
+            kind: ComponentKind::FormulaNode,
+        })
+        .is_success());
+
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+    state.selected_entity_id = Some(10);
+
+    // 1) Inspector view builds cleanly with FormulaRoot (U32Range 1..=1) & FormulaNode (U32Range 0..=100_000).
+    let mut layout = crate::system_ui::paint::AdaptedLayout::default();
+    let _ = build_lens_view(&mut layout, &mut state, &frame, &pending, &epoch);
+
+    // FormulaRoot field 2 is FORMULA_ROOT_SCHEMA_VERSION (min==max==1): drag must fail closed (false).
+    let root_spec = ComponentSpec::lookup(ComponentKind::FormulaRoot);
+    let Some(ver_idx) = root_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::FORMULA_ROOT_SCHEMA_VERSION)
+    else {
+        panic!("missing FORMULA_ROOT_SCHEMA_VERSION");
+    };
+    let ver_binding = comp_field_binding(0, ver_idx as u16, 0);
+    assert_eq!(
+        state.scalar_value_for_binding(ver_binding, &frame, &pending, &epoch),
+        Some(1.0)
+    );
+    assert!(!state.apply_scalar_drag_for_binding(ver_binding, &frame, &pending, 1.0, 0.0, 5.0));
+
+    // FormulaNode field FORMULA_NODE_SOURCE_FIELD_ID (0..=100_000): scrub updates draft and commits U32.
+    let node_spec = ComponentSpec::lookup(ComponentKind::FormulaNode);
+    let Some(src_fid_idx) = node_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID)
+    else {
+        panic!("missing FORMULA_NODE_SOURCE_FIELD_ID");
+    };
+    let src_fid_binding = comp_field_binding(1, src_fid_idx as u16, 0);
+    assert_eq!(
+        state.scalar_value_for_binding(src_fid_binding, &frame, &pending, &epoch),
+        Some(0.0)
+    );
+    assert!(state.apply_scalar_drag_for_binding(src_fid_binding, &frame, &pending, 0.0, 0.0, 24.4));
+    let act = state.finish_scalar_drag(&epoch);
+    assert_eq!(
+        act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID,
+            value: PropValue::U32(24),
+        })
+    );
+
+    // Non-finite du_px must fail closed.
+    assert!(!state.apply_scalar_drag_for_binding(
+        src_fid_binding,
+        &frame,
+        &pending,
+        0.0,
+        0.0,
+        f32::NAN
+    ));
+
+    // Values above 2^24 (near u32::MAX) must preserve exact ±1 integer steps without f32 precision loss.
+    let mut hi_store = SceneStore::new();
+    assert!(hi_store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 10,
+            parent: None,
+        })
+        .is_success());
+    assert!(hi_store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(2),
+            component_id: 101,
+            owner: 10,
+            kind: ComponentKind::FormulaNode,
+        })
+        .is_success());
+    assert!(hi_store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(3),
+            component_id: 101,
+            prop_key: edit_field_id::FORMULA_NODE_CONST_U32,
+            value: PropValue::U32(u32::MAX - 1),
+        })
+        .is_success());
+    let hi_frame = FrameViewPair::new(None, Arc::new(hi_store));
+    let Some(const_u32_idx) = node_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::FORMULA_NODE_CONST_U32)
+    else {
+        panic!("missing FORMULA_NODE_CONST_U32");
+    };
+    let const_u32_binding = comp_field_binding(0, const_u32_idx as u16, 0);
+    assert!(state.apply_scalar_drag_for_binding(
+        const_u32_binding,
+        &hi_frame,
+        &pending,
+        (u32::MAX - 1) as f32,
+        0.0,
+        1.0
+    ));
+    let hi_act = state.finish_scalar_drag(&epoch);
+    assert_eq!(
+        hi_act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 10,
+            component_id: 101,
+            field_id: edit_field_id::FORMULA_NODE_CONST_U32,
+            value: PropValue::U32(u32::MAX),
+        })
+    );
+}

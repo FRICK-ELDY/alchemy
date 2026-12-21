@@ -71,6 +71,25 @@ pub(super) fn field_spec_to_property_row(
                 PropertyValue::Enum(idx),
             ))
         }
+        FieldValueKind::U32Range { min, max } => {
+            let v = match *value {
+                PropValue::U32(u) => f64::from(u),
+                _ => f64::from(min),
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Float {
+                        min: f64::from(min),
+                        max: f64::from(max),
+                        decimals: 0,
+                    },
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Float(v),
+            ))
+        }
         FieldValueKind::Bool => {
             let b = match *value {
                 PropValue::Bool(v) => v,

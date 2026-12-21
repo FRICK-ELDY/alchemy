@@ -75,6 +75,11 @@ pub enum FieldValueKind {
     U32Enum {
         labels: &'static [&'static str],
     },
+    /// Bounded unsigned 32-bit integer (e.g. schema version, field ID, integer constant · s-909).
+    U32Range {
+        min: u32,
+        max: u32,
+    },
     F32Range {
         min: f32,
         max: f32,

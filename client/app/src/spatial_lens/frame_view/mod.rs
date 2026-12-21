@@ -312,6 +312,18 @@ pub enum InspectorDraft {
         base_value: f32,
         current_value: f32,
     },
+    /// Active horizontal integer drag on a `U32Range` component field (s-909).
+    /// Stores exact `u32` values so `> 2^24` fields never lose precision through `f32`.
+    U32Scalar {
+        entity_id: EntityId,
+        component_id: ComponentId,
+        field_id: u32,
+        sub_slot: u8,
+        binding: u32,
+        start_u: f32,
+        base_value: u32,
+        current_value: u32,
+    },
     /// Active horizontal scalar drag on one element (`sub_slot in 0..=2`) of an `F32x3` component field (s-884).
     F32x3Element {
         entity_id: EntityId,
@@ -358,6 +370,15 @@ pub fn resolve_component_field(
             ..
         }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
             return PropValue::F32(*current_value);
+        }
+        Some(InspectorDraft::U32Scalar {
+            entity_id: d_eid,
+            component_id: d_cid,
+            field_id: d_fid,
+            current_value,
+            ..
+        }) if *d_eid == entity_id && *d_cid == component_id && *d_fid == spec.field_id => {
+            return PropValue::U32(*current_value);
         }
         Some(InspectorDraft::F32x3Element {
             entity_id: d_eid,

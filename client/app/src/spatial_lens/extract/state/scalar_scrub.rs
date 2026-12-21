@@ -66,6 +66,17 @@ impl SpatialLensState {
                     _ => None,
                 }
             }
+            FieldValueKind::U32Range { .. } => match resolve_component_field(
+                &frame.scene,
+                pending,
+                self.draft.as_ref(),
+                eid,
+                comp.id,
+                spec,
+            ) {
+                PropValue::U32(v) => Some(v as f32),
+                _ => None,
+            },
             FieldValueKind::F32x3 => {
                 let axis = usize::from(dec.sub_slot);
                 if axis >= 3 {
@@ -191,6 +202,26 @@ impl SpatialLensState {
         let (step, min_v, max_v) = match spec.kind {
             FieldValueKind::F32Range { min, max } => (0.005_f32, min, max),
             FieldValueKind::F32Positive => (0.1_f32, 0.5_f32, 100.0_f32),
+            FieldValueKind::U32Range { min, max } => {
+                let Some(draft) = super::u32_scrub::next_u32_range_draft(
+                    self.draft.as_ref(),
+                    frame,
+                    pending,
+                    eid,
+                    comp.id,
+                    spec,
+                    dec.sub_slot,
+                    binding,
+                    start_u,
+                    du_px,
+                    min,
+                    max,
+                ) else {
+                    return false;
+                };
+                self.draft = Some(draft);
+                return true;
+            }
             FieldValueKind::F32x3 => {
                 let axis = usize::from(dec.sub_slot);
                 if axis >= 3 {
@@ -334,18 +365,15 @@ impl SpatialLensState {
                 ..
             } if current_vec
                 .iter()
-                .zip(base_vec.iter())
+                .zip(base_vec)
                 .any(|(a, b)| (a - b).abs() > 1e-6) =>
             {
-                let value = PropValue::F32x3(current_vec);
-                let valid = alchemy_shared_sim::lookup_field_spec(field_id)
-                    .is_some_and(|spec| (spec.validate)(&value));
-                valid.then_some(InspectorAction::SetComponentField {
+                super::u32_scrub::validated_component_field(
                     entity_id,
                     component_id,
                     field_id,
-                    value,
-                })
+                    PropValue::F32x3(current_vec),
+                )
             }
             InspectorDraft::F32x4Element {
                 entity_id,
@@ -356,19 +384,29 @@ impl SpatialLensState {
                 ..
             } if current_vec
                 .iter()
-                .zip(base_vec.iter())
+                .zip(base_vec)
                 .any(|(a, b)| (a - b).abs() > 1e-6) =>
             {
-                let value = PropValue::F32x4(current_vec);
-                let valid = alchemy_shared_sim::lookup_field_spec(field_id)
-                    .is_some_and(|spec| (spec.validate)(&value));
-                valid.then_some(InspectorAction::SetComponentField {
+                super::u32_scrub::validated_component_field(
                     entity_id,
                     component_id,
                     field_id,
-                    value,
-                })
+                    PropValue::F32x4(current_vec),
+                )
             }
+            InspectorDraft::U32Scalar {
+                entity_id,
+                component_id,
+                field_id,
+                base_value,
+                current_value,
+                ..
+            } if current_value != base_value => super::u32_scrub::validated_component_field(
+                entity_id,
+                component_id,
+                field_id,
+                PropValue::U32(current_value),
+            ),
             InspectorDraft::Scalar {
                 entity_id,
                 component_id: Some(component_id),

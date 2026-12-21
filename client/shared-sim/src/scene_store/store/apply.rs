@@ -49,11 +49,17 @@ impl SceneStore {
                 prop_key,
                 value,
                 ..
-            } => (
-                self.apply_set_property(ts, node, prop_key, value),
-                false,
-                false,
-            ),
+            } => {
+                let is_formula_name = prop_key == alchemy_protocol::edit_field_id::NODE_NAME
+                    && self
+                        .entity_components(node)
+                        .any(|c| c.kind == ComponentKind::FormulaNode);
+                (
+                    self.apply_set_property(ts, node, prop_key, value),
+                    is_formula_name,
+                    false,
+                )
+            }
             CrdtOp::AttachComponent {
                 component_id,
                 owner,
@@ -64,6 +70,8 @@ impl SceneStore {
                 matches!(
                     kind,
                     ComponentKind::Logic
+                        | ComponentKind::FormulaRoot
+                        | ComponentKind::FormulaNode
                         | ComponentKind::Button
                         | ComponentKind::Checkbox
                         | ComponentKind::Slider
@@ -78,6 +86,8 @@ impl SceneStore {
                         kind,
                         Some(
                             ComponentKind::Logic
+                                | ComponentKind::FormulaRoot
+                                | ComponentKind::FormulaNode
                                 | ComponentKind::Button
                                 | ComponentKind::Checkbox
                                 | ComponentKind::Slider
@@ -100,6 +110,8 @@ impl SceneStore {
                         kind,
                         Some(
                             ComponentKind::Logic
+                                | ComponentKind::FormulaRoot
+                                | ComponentKind::FormulaNode
                                 | ComponentKind::Button
                                 | ComponentKind::Checkbox
                                 | ComponentKind::Slider
@@ -125,9 +137,15 @@ impl SceneStore {
                         value,
                         enqueue_patches,
                     ),
-                    matches!(kind, Some(ComponentKind::Logic))
-                        || (matches!(kind, Some(ComponentKind::Button))
-                            && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE)
+                    matches!(
+                        kind,
+                        Some(
+                            ComponentKind::Logic
+                                | ComponentKind::FormulaRoot
+                                | ComponentKind::FormulaNode
+                        )
+                    ) || (matches!(kind, Some(ComponentKind::Button))
+                        && prop_key == alchemy_protocol::edit_field_id::UI_BUTTON_PULSE)
                         || (matches!(kind, Some(ComponentKind::Checkbox))
                             && prop_key == alchemy_protocol::edit_field_id::CHECKBOX_CHECKED)
                         || (matches!(kind, Some(ComponentKind::Slider))

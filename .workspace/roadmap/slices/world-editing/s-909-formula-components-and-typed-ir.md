@@ -1,7 +1,7 @@
 ---
 id: s-909
 slug: formula-components-and-typed-ir
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 ---
 

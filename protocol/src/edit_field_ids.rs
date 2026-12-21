@@ -365,6 +365,44 @@ pub mod edit_field_id {
     pub const SCENE_INSPECTOR_ROOT_ENTITY: u32 = 2900;
     /// SceneInspector selected entity reference (`u32` LE EntityRef; `0` = unset).
     pub const SCENE_INSPECTOR_SELECTED_ENTITY: u32 = 2901;
+
+    // --- FormulaRoot (ComponentKind = 31 → band 3100..=3199; s-909) ---
+    /// FormulaRoot unpacked spatial editor visibility toggle (`u8` bool; default `false` = Packed).
+    pub const FORMULA_ROOT_UNPACKED: u32 = 3100;
+    /// FormulaRoot evaluation enabled toggle (`u8` bool; default `true`).
+    pub const FORMULA_ROOT_ENABLED: u32 = 3101;
+    /// FormulaRoot schema version (`u32` LE; `1..=1`, default `1`; unknown versions fail closed).
+    pub const FORMULA_ROOT_SCHEMA_VERSION: u32 = 3102;
+
+    // --- FormulaNode (ComponentKind = 32 → band 3200..=3299; s-909) ---
+    /// FormulaNode operation discriminant (`u32` LE enum).
+    pub const FORMULA_NODE_OP: u32 = 3200;
+    /// FormulaNode output value type discriminant (`u32` LE enum).
+    pub const FORMULA_NODE_VALUE_TYPE: u32 = 3201;
+    /// FormulaNode Dataflow input port A (`u64` LE ComponentRef; `0` = unset).
+    pub const FORMULA_NODE_IN_A: u32 = 3202;
+    /// FormulaNode Dataflow input port B (`u64` LE ComponentRef; `0` = unset).
+    pub const FORMULA_NODE_IN_B: u32 = 3203;
+    /// FormulaNode Dataflow input port C (`u64` LE ComponentRef; `0` = unset).
+    pub const FORMULA_NODE_IN_C: u32 = 3204;
+    /// FormulaNode Impulse input port (`u64` LE ComponentRef; `0` = unset).
+    pub const FORMULA_NODE_IMPULSE_IN: u32 = 3205;
+    /// FormulaNode watched source entity reference (`u32` LE EntityRef; `0` = unset).
+    pub const FORMULA_NODE_SOURCE_ENTITY: u32 = 3206;
+    /// FormulaNode external source component field ID (`u32` LE `0..=100_000`; `0` = node output).
+    pub const FORMULA_NODE_SOURCE_FIELD_ID: u32 = 3207;
+    /// FormulaNode target entity reference (`u32` LE EntityRef; `0` = unset).
+    pub const FORMULA_NODE_TARGET_ENTITY: u32 = 3208;
+    /// FormulaNode target component reference (`u64` LE ComponentRef; `0` = unset).
+    pub const FORMULA_NODE_TARGET_COMPONENT: u32 = 3209;
+    /// FormulaNode target component field ID (`u32` LE `0..=100_000`; `0` = unset).
+    pub const FORMULA_NODE_TARGET_FIELD_ID: u32 = 3210;
+    /// FormulaNode multi-component field channel selector (`u32` LE enum: `0=Whole, 1=X/R, 2=Y/G, 3=Z/B, 4=W/A`).
+    pub const FORMULA_NODE_FIELD_CHANNEL: u32 = 3211;
+    /// FormulaNode constant float payload (`4×f32` LE, finite).
+    pub const FORMULA_NODE_CONST_F32X4: u32 = 3212;
+    /// FormulaNode constant unsigned integer / enum / flag payload (`u32` LE).
+    pub const FORMULA_NODE_CONST_U32: u32 = 3213;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

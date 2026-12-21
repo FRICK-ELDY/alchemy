@@ -35,6 +35,8 @@
 mod acl;
 mod batch;
 mod commit;
+#[cfg(test)]
+mod formula_tests;
 mod listener;
 mod ops;
 mod prefab;

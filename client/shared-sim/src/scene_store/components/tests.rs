@@ -40,6 +40,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ArcLayout,
         ComponentKind::SceneInspector,
         ComponentKind::ContextRadialRoot,
+        ComponentKind::FormulaRoot,
+        ComponentKind::FormulaNode,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -79,7 +81,15 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(30),
         Some(ComponentKind::ContextRadialRoot)
     );
-    assert_eq!(ComponentKind::from_u16(31), None);
+    assert_eq!(
+        ComponentKind::from_u16(31),
+        Some(ComponentKind::FormulaRoot)
+    );
+    assert_eq!(
+        ComponentKind::from_u16(32),
+        Some(ComponentKind::FormulaNode)
+    );
+    assert_eq!(ComponentKind::from_u16(33), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -114,6 +124,8 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::ArcLayout,
         ComponentKind::SceneInspector,
         ComponentKind::ContextRadialRoot,
+        ComponentKind::FormulaRoot,
+        ComponentKind::FormulaNode,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -537,6 +549,8 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ArcLayout, ComponentRole::Ui),
         (ComponentKind::SceneInspector, ComponentRole::Ui),
         (ComponentKind::ContextRadialRoot, ComponentRole::Marker),
+        (ComponentKind::FormulaRoot, ComponentRole::Logic),
+        (ComponentKind::FormulaNode, ComponentRole::Logic),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -1801,4 +1815,352 @@ fn scene_inspector_component_spec_fields_and_codec() {
         );
         assert_eq!((field.wire_decode)(&[0u8; 3]), None);
     }
+}
+
+#[test]
+fn s909_formula_root_and_node_specs_logic_rev_and_packed_zero_projection() {
+    use crate::dual_ast::{
+        FormulaFieldChannel, FormulaOp, FormulaValueType, FORMULA_ROOT_SCHEMA_VERSION_V1,
+    };
+    use crate::scene_store::{
+        entity_collider_asset_view, entity_component_grabbable, entity_projected_draw_mesh,
+        entity_rigid_body_view, CrdtOp, OpTimestamp, SceneStore, SimPatch,
+    };
+    use alchemy_protocol::{encode_bool_u8, encode_component_ref, encode_entity_ref};
+
+    // ComponentSpec metadata & category_path.
+    let root_spec = ComponentSpec::lookup(ComponentKind::FormulaRoot);
+    assert_eq!(root_spec.kind, ComponentKind::FormulaRoot);
+    assert_eq!(root_spec.title, "FormulaRoot");
+    assert_eq!(root_spec.role, ComponentRole::Logic);
+    assert_eq!(root_spec.category, ComponentCategory::Uncategorized);
+    assert_eq!(root_spec.category_path, &["Uncategorized", "Formula"]);
+    assert_eq!(
+        root_spec.arena_summary_bit,
+        Some(crate::sim_arena::COMP_LOGIC)
+    );
+    assert_eq!(root_spec.fields.len(), 3);
+
+    let node_spec = ComponentSpec::lookup(ComponentKind::FormulaNode);
+    assert_eq!(node_spec.kind, ComponentKind::FormulaNode);
+    assert_eq!(node_spec.title, "FormulaNode");
+    assert_eq!(node_spec.role, ComponentRole::Logic);
+    assert_eq!(node_spec.category, ComponentCategory::Uncategorized);
+    assert_eq!(node_spec.category_path, &["Uncategorized", "Formula"]);
+    assert_eq!(
+        node_spec.arena_summary_bit,
+        Some(crate::sim_arena::COMP_LOGIC)
+    );
+    assert_eq!(node_spec.fields.len(), 14);
+
+    // category_path_children exposes FormulaRoot and FormulaNode under ["Uncategorized", "Formula"].
+    let formula_cat = category_path_children(&["Uncategorized", "Formula"]);
+    assert!(formula_cat.subcategories.is_empty());
+    let kinds: Vec<ComponentKind> = formula_cat.components.iter().map(|s| s.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![ComponentKind::FormulaNode, ComponentKind::FormulaRoot]
+    );
+
+    // Roundtrip defaults for all 17 Formula fields.
+    for field in root_spec.fields.iter().chain(node_spec.fields.iter()) {
+        let Some(looked_up) = lookup_field_spec(field.field_id) else {
+            panic!("missing Formula FieldSpec {}", field.field_id);
+        };
+        assert_eq!(looked_up.field_id, field.field_id);
+        let def = looked_up.default_prop();
+        assert!(
+            (looked_up.validate)(&def),
+            "default failed validate for {}",
+            field.field_id
+        );
+        let Some(enc) = looked_up.encode(&def) else {
+            panic!("default encode failed for {}", field.field_id);
+        };
+        assert_eq!(looked_up.decode_and_validate(&enc), Some(def));
+    }
+
+    // Fail-closed validation checks.
+    let Some(schema_ver) = lookup_field_spec(edit_field_id::FORMULA_ROOT_SCHEMA_VERSION) else {
+        panic!("missing FORMULA_ROOT_SCHEMA_VERSION");
+    };
+    assert_eq!(
+        schema_ver.kind,
+        FieldValueKind::U32Range {
+            min: FORMULA_ROOT_SCHEMA_VERSION_V1,
+            max: FORMULA_ROOT_SCHEMA_VERSION_V1,
+        }
+    );
+    assert_eq!(
+        schema_ver.decode_and_validate(&encode_flags(1)),
+        Some(PropValue::U32(1))
+    );
+    assert!(schema_ver.decode_and_validate(&encode_flags(0)).is_none());
+    assert!(schema_ver.decode_and_validate(&encode_flags(2)).is_none());
+
+    let Some(op_spec) = lookup_field_spec(edit_field_id::FORMULA_NODE_OP) else {
+        panic!("missing FORMULA_NODE_OP");
+    };
+    assert_eq!(
+        op_spec.decode_and_validate(&encode_flags(FormulaOp::DriveTransformDelta as u32)),
+        Some(PropValue::U32(FormulaOp::DriveTransformDelta as u32))
+    );
+    assert!(op_spec
+        .decode_and_validate(&encode_flags(FormulaOp::LABELS.len() as u32))
+        .is_none());
+
+    let Some(vt_spec) = lookup_field_spec(edit_field_id::FORMULA_NODE_VALUE_TYPE) else {
+        panic!("missing FORMULA_NODE_VALUE_TYPE");
+    };
+    assert_eq!(
+        vt_spec.decode_and_validate(&encode_flags(FormulaValueType::ComponentRef as u32)),
+        Some(PropValue::U32(FormulaValueType::ComponentRef as u32))
+    );
+    assert!(vt_spec
+        .decode_and_validate(&encode_flags(FormulaValueType::LABELS.len() as u32))
+        .is_none());
+
+    let Some(ch_spec) = lookup_field_spec(edit_field_id::FORMULA_NODE_FIELD_CHANNEL) else {
+        panic!("missing FORMULA_NODE_FIELD_CHANNEL");
+    };
+    assert_eq!(
+        ch_spec.decode_and_validate(&encode_flags(FormulaFieldChannel::W as u32)),
+        Some(PropValue::U32(FormulaFieldChannel::W as u32))
+    );
+    assert!(ch_spec
+        .decode_and_validate(&encode_flags(FormulaFieldChannel::LABELS.len() as u32))
+        .is_none());
+
+    for fid in [
+        edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID,
+        edit_field_id::FORMULA_NODE_TARGET_FIELD_ID,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing field_id spec {fid}");
+        };
+        assert_eq!(
+            spec.decode_and_validate(&encode_flags(FORMULA_NODE_FIELD_ID_MAX)),
+            Some(PropValue::U32(FORMULA_NODE_FIELD_ID_MAX))
+        );
+        assert!(spec
+            .decode_and_validate(&encode_flags(FORMULA_NODE_FIELD_ID_MAX + 1))
+            .is_none());
+    }
+
+    let Some(const_f) = lookup_field_spec(edit_field_id::FORMULA_NODE_CONST_F32X4) else {
+        panic!("missing FORMULA_NODE_CONST_F32X4");
+    };
+    assert!(const_f
+        .decode_and_validate(&encode_color_rgba([1.0, -2.0, 3.0, 4.0]))
+        .is_some());
+    assert!(const_f
+        .decode_and_validate(&encode_color_rgba([f32::NAN, 0.0, 0.0, 0.0]))
+        .is_none());
+    assert!(const_f
+        .decode_and_validate(&encode_color_rgba([f32::INFINITY, 0.0, 0.0, 0.0]))
+        .is_none());
+    assert!(const_f
+        .decode_and_validate(&encode_color_rgba([
+            FORMULA_NODE_CONST_MAX + 1.0,
+            0.0,
+            0.0,
+            0.0
+        ]))
+        .is_none());
+
+    // Reference & bool codecs roundtrip.
+    let Some(in_a) = lookup_field_spec(edit_field_id::FORMULA_NODE_IN_A) else {
+        panic!("missing FORMULA_NODE_IN_A");
+    };
+    assert_eq!(
+        in_a.decode_and_validate(&encode_component_ref(42)),
+        Some(PropValue::ComponentRef(42))
+    );
+    let Some(src_e) = lookup_field_spec(edit_field_id::FORMULA_NODE_SOURCE_ENTITY) else {
+        panic!("missing FORMULA_NODE_SOURCE_ENTITY");
+    };
+    assert_eq!(
+        src_e.decode_and_validate(&encode_entity_ref(7)),
+        Some(PropValue::EntityRef(7))
+    );
+    let Some(unpacked) = lookup_field_spec(edit_field_id::FORMULA_ROOT_UNPACKED) else {
+        panic!("missing FORMULA_ROOT_UNPACKED");
+    };
+    assert_eq!(
+        unpacked.decode_and_validate(&encode_bool_u8(true)),
+        Some(PropValue::Bool(true))
+    );
+    assert!(unpacked.decode_and_validate(&[2]).is_none());
+
+    // SceneStore::apply advances logic_mutation_rev on FormulaRoot/FormulaNode lifecycle,
+    // property updates, NODE_NAME edits, and child Slot moves, while NEVER setting
+    // COMP_MESH_RENDER / COMP_COLLIDER / COMP_GRABBABLE / COMP_RIGID_BODY or projection rev.
+    let mut store = SceneStore::new();
+    let ts = |l: u64| OpTimestamp::new(l, 1);
+
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 10,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(2),
+            node: 11,
+            parent: Some(10),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(3),
+            node: 12,
+            parent: None,
+        })
+        .is_success());
+
+    let proj_rev_before = store.component_projection_rev();
+    let rev0 = store.logic_mutation_rev();
+
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(4),
+            component_id: 100,
+            owner: 10,
+            kind: ComponentKind::FormulaRoot,
+        })
+        .is_success());
+    let rev1 = store.logic_mutation_rev();
+    assert!(
+        rev1 > rev0,
+        "Attach FormulaRoot must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(5),
+            component_id: 101,
+            owner: 11,
+            kind: ComponentKind::FormulaNode,
+        })
+        .is_success());
+    let rev2 = store.logic_mutation_rev();
+    assert!(
+        rev2 > rev1,
+        "Attach FormulaNode must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(6),
+            component_id: 101,
+            prop_key: edit_field_id::FORMULA_NODE_OP,
+            value: PropValue::U32(FormulaOp::Add as u32),
+        })
+        .is_success());
+    let rev3 = store.logic_mutation_rev();
+    assert!(
+        rev3 > rev2,
+        "SetComponentProperty FormulaNode must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(7),
+            component_id: 100,
+            prop_key: edit_field_id::FORMULA_ROOT_UNPACKED,
+            value: PropValue::Bool(false),
+        })
+        .is_success());
+    let rev4 = store.logic_mutation_rev();
+    assert!(
+        rev4 > rev3,
+        "SetComponentProperty FormulaRoot must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::SetComponentEnabled {
+            ts: ts(8),
+            component_id: 101,
+            enabled: false,
+        })
+        .is_success());
+    let rev5 = store.logic_mutation_rev();
+    assert!(
+        rev5 > rev4,
+        "SetComponentEnabled FormulaNode must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::SetProperty {
+            ts: ts(9),
+            node: 11,
+            prop_key: edit_field_id::NODE_NAME,
+            value: PropValue::Bytes(b"adder".to_vec()),
+        })
+        .is_success());
+    let rev6 = store.logic_mutation_rev();
+    assert!(
+        rev6 > rev5,
+        "SetProperty NODE_NAME on FormulaNode slot must advance logic_mutation_rev"
+    );
+
+    // Check Packed zero-projection invariant: no draw mesh, collider, grabbable, or rigid body.
+    assert_eq!(store.component_projection_rev(), proj_rev_before);
+    for eid in [10u32, 11] {
+        assert!(entity_projected_draw_mesh(&store, eid).is_none());
+        assert!(entity_collider_asset_view(&store, eid).is_none());
+        assert!(!entity_component_grabbable(&store, eid));
+        assert!(entity_rigid_body_view(&store, eid).is_none());
+    }
+
+    // Drain SimPatches: only COMP_LOGIC summary bit is ever set; no MESH/COLLIDER/GRAB/RIGID_BODY.
+    let forbidden_bits = crate::sim_arena::COMP_MESH_RENDER
+        | crate::sim_arena::COMP_COLLIDER
+        | crate::sim_arena::COMP_GRABBABLE
+        | crate::sim_arena::COMP_RIGID_BODY;
+    let mut saw_logic_bit = false;
+    for patch in store.drain_patches() {
+        match patch {
+            SimPatch::SetAttachedBits { add, .. } | SimPatch::SetEnabledBits { add, .. } => {
+                assert_eq!(
+                    add & forbidden_bits,
+                    0,
+                    "Formula components must not raise draw/physics/grab summary bits"
+                );
+                if add & crate::sim_arena::COMP_LOGIC != 0 {
+                    saw_logic_bit = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_logic_bit, "Formula components must project COMP_LOGIC");
+
+    // Move child Slot and Detach FormulaNode both advance logic_mutation_rev.
+    assert!(store
+        .apply(CrdtOp::MoveNode {
+            ts: ts(10),
+            node: 11,
+            new_parent: Some(12),
+        })
+        .is_success());
+    let rev7 = store.logic_mutation_rev();
+    assert!(
+        rev7 > rev6,
+        "MoveNode of child Slot must advance logic_mutation_rev"
+    );
+
+    assert!(store
+        .apply(CrdtOp::DetachComponent {
+            ts: ts(11),
+            component_id: 101,
+        })
+        .is_success());
+    let rev8 = store.logic_mutation_rev();
+    assert!(
+        rev8 > rev7,
+        "Detach FormulaNode must advance logic_mutation_rev"
+    );
 }

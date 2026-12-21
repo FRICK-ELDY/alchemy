@@ -235,13 +235,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (800..=2999).
+    // component band (800..=3299).
     assert!(!known_field_id(0));
-    for id in 1..=3100 {
+    for id in 1..=3400 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (8u16..=29u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (8u16..=32u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -448,4 +448,63 @@ fn scene_inspector_field_ids_band_and_fail_closed() {
     assert_eq!(decode_entity_ref(&[]), None);
     assert_eq!(decode_entity_ref(&[0u8; 3]), None);
     assert_eq!(decode_entity_ref(&[0u8; 5]), None);
+}
+
+#[test]
+fn formula_root_and_node_field_ids_band_and_fail_closed() {
+    let root_fields = [
+        (0u32, edit_field_id::FORMULA_ROOT_UNPACKED),
+        (1, edit_field_id::FORMULA_ROOT_ENABLED),
+        (2, edit_field_id::FORMULA_ROOT_SCHEMA_VERSION),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for (local_idx, id) in root_fields {
+        assert!(seen.insert(id), "duplicate FormulaRoot field_id {id}");
+        assert_eq!(edit_field_id::component_field_id(31, local_idx), Some(id));
+        assert!(edit_field_id::is_in_component_band(31, id));
+        assert!(!edit_field_id::is_legacy_frozen(id));
+        assert!(is_formula_field_id(id));
+        assert!(known_field_id(id));
+        assert!(!is_logic_field_id(id));
+        assert!(!is_ui_field_id(id));
+    }
+
+    let node_fields = [
+        (0u32, edit_field_id::FORMULA_NODE_OP),
+        (1, edit_field_id::FORMULA_NODE_VALUE_TYPE),
+        (2, edit_field_id::FORMULA_NODE_IN_A),
+        (3, edit_field_id::FORMULA_NODE_IN_B),
+        (4, edit_field_id::FORMULA_NODE_IN_C),
+        (5, edit_field_id::FORMULA_NODE_IMPULSE_IN),
+        (6, edit_field_id::FORMULA_NODE_SOURCE_ENTITY),
+        (7, edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID),
+        (8, edit_field_id::FORMULA_NODE_TARGET_ENTITY),
+        (9, edit_field_id::FORMULA_NODE_TARGET_COMPONENT),
+        (10, edit_field_id::FORMULA_NODE_TARGET_FIELD_ID),
+        (11, edit_field_id::FORMULA_NODE_FIELD_CHANNEL),
+        (12, edit_field_id::FORMULA_NODE_CONST_F32X4),
+        (13, edit_field_id::FORMULA_NODE_CONST_U32),
+    ];
+    for (local_idx, id) in node_fields {
+        assert!(seen.insert(id), "duplicate FormulaNode field_id {id}");
+        assert_eq!(edit_field_id::component_field_id(32, local_idx), Some(id));
+        assert!(edit_field_id::is_in_component_band(32, id));
+        assert!(!edit_field_id::is_legacy_frozen(id));
+        assert!(is_formula_field_id(id));
+        assert!(known_field_id(id));
+        assert!(!is_logic_field_id(id));
+        assert!(!is_ui_field_id(id));
+    }
+
+    // Unassigned offsets in bands 3000..=3099 (ContextRadialRoot), 3100..=3199, 3200..=3299, and 3300+ fail closed.
+    for unknown in [3000u32, 3099, 3103, 3199, 3214, 3299, 3300] {
+        assert!(
+            !is_formula_field_id(unknown),
+            "unknown id {unknown} must not match is_formula_field_id"
+        );
+        assert!(
+            !known_field_id(unknown),
+            "unknown id {unknown} must fail closed in known_field_id"
+        );
+    }
 }
