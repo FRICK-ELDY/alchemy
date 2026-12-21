@@ -1,7 +1,7 @@
 ---
 id: s-945
 slug: auto-update-branch-token-hygiene
-status: planned
+status: done
 area: [ci]
 ---
 
@@ -27,7 +27,7 @@ area: [ci]
 
 ## 完了条件
 
-- [ ] `UPDATE_BRANCH_TOKEN` 未設定環境で `main` push しても `Auto update PR branches` が failure を量産しない（skip/neutral）
-- [ ] トークン設定時は自動更新が従来どおり動作し、未設定は日次で観測可能である
+- [x] `UPDATE_BRANCH_TOKEN` 未設定環境で `main` push しても `Auto update PR branches` が failure を量産しない（skip/neutral）
+- [x] トークン設定時は自動更新が従来どおり動作し、未設定は日次で観測可能である
 - [ ] `.github/workflows/` の変更のため High Risk として人間レビューを経てマージする
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #945` を記載する
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #945` を記載する
