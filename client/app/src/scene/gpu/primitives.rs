@@ -23,6 +23,7 @@ pub(super) enum PrimitiveMeshSlot {
     Cube,
     Sphere(usize),
     Quad,
+    Cone(usize),
 }
 
 /// Axis-aligned unit cube centered at origin (half-extent 0.5 → scale by 2*half).
@@ -57,6 +58,23 @@ pub(in crate::scene) fn unit_sphere_mesh(segments: u32) -> (Vec<MeshVertex>, Vec
         })
         .collect();
     (vertices, sphere.indices)
+}
+
+/// Right circular cone centered at origin (radius 0.5, height 1.0 → scale by `(2*r, h, 2*r)`; s-926).
+pub(in crate::scene) fn unit_cone_mesh(sides: u32) -> (Vec<MeshVertex>, Vec<u32>) {
+    let cone = crate::mesh::unit_cone_cpu_mesh(sides);
+    let vertices = cone
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, &position)| MeshVertex {
+            position,
+            normal: cone.normals[i],
+            tangent: cone.tangents[i],
+            uv0: cone.uv0[i],
+        })
+        .collect();
+    (vertices, cone.indices)
 }
 
 pub(super) fn create_quad_buffers(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
@@ -139,6 +157,29 @@ pub(super) fn create_sphere_meshes(
         });
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sphere-indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        GpuPrimitiveMesh {
+            vertex_buffer,
+            index_buffer,
+            index_count: indices.len() as u32,
+        }
+    })
+}
+
+pub(super) fn create_cone_meshes(
+    device: &wgpu::Device,
+) -> [GpuPrimitiveMesh; alchemy_shared_sim::CONE_MESH_SIDES_COUNTS.len()] {
+    alchemy_shared_sim::CONE_MESH_SIDES_COUNTS.map(|sides| {
+        let (verts, indices) = unit_cone_mesh(sides);
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cone-vertices"),
+            contents: bytemuck::cast_slice(&verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cone-indices"),
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         });

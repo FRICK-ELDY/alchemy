@@ -53,4 +53,6 @@ use pose_uniforms::inherit_grab_prediction_under_parent;
 #[cfg(test)]
 pub use pose_uniforms::BOX_HALF_EXTENT;
 #[cfg(test)]
+mod cone_tests;
+#[cfg(test)]
 mod tests;

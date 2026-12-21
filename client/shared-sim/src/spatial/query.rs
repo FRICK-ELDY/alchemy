@@ -43,7 +43,7 @@ pub struct RayHit {
     pub point: [f32; 3],
 }
 
-/// Narrow-phase ray vs collider (Sphere / Capsule / Box). Returns hit t.
+/// Narrow-phase ray vs collider (Sphere / Capsule / Box / Cone). Returns hit t.
 pub fn ray_collider(
     origin: [f32; 3],
     dir: [f32; 3],
@@ -84,6 +84,31 @@ pub fn ray_collider(
             let aabb = Aabb::from_center_half([0.0, 0.0, 0.0], half.to_array());
             ray_aabb(local_origin.to_array(), local_dir.to_array(), &aabb)
         }
+        ColliderShape::CONE => {
+            let r = shape.extents[0];
+            let hh = shape.extents[1];
+            if !c.iter().all(|v| v.is_finite())
+                || !origin.iter().all(|v| v.is_finite())
+                || !dir.iter().all(|v| v.is_finite())
+                || !(r.is_finite() && r > 0.0 && hh.is_finite() && hh > 0.0)
+                || !shape.offset.iter().all(|v| v.is_finite())
+            {
+                return None;
+            }
+            let q = sanitize_quat(xf.rotation);
+            let s = sanitize_scale(xf.scale);
+            let local_off = Vec3::from_array(shape.offset) * s;
+            let world_c = Vec3::from_array(c) + q * local_off;
+            let inv_q = q.conjugate();
+            let local_origin = inv_q * (Vec3::from_array(origin) - world_c);
+            let local_dir = inv_q * Vec3::from_array(dir);
+            let sr = r * s.x.abs().max(s.z.abs());
+            let shh = hh * s.y.abs();
+            if !(sr.is_finite() && sr > 0.0 && shh.is_finite() && shh > 0.0) {
+                return None;
+            }
+            ray_cone(local_origin.to_array(), local_dir.to_array(), sr, shh)
+        }
         ColliderShape::STATIC_SDF_ATOM => {
             let aabb = Aabb::from_center_half(c, shape.extents);
             ray_aabb(origin, dir, &aabb)
@@ -115,6 +140,62 @@ fn ray_sphere(origin: [f32; 3], dir: [f32; 3], center: [f32; 3], radius: f32) ->
     } else {
         None
     }
+}
+
+/// Exact ray vs right circular cone centered at origin (apex `(0, +hh, 0)`, base `y = -hh`, radius `r`).
+fn ray_cone(origin: [f32; 3], dir: [f32; 3], radius: f32, half_height: f32) -> Option<f32> {
+    let height = 2.0 * half_height;
+    let k = radius / height;
+    let k2 = k * k;
+    let ox = origin[0];
+    let oy = origin[1];
+    let oz = origin[2];
+    let dx = dir[0];
+    let dy = dir[1];
+    let dz = dir[2];
+    let u0 = half_height - oy;
+
+    let a = dx * dx + dz * dz - k2 * dy * dy;
+    let b = 2.0 * (ox * dx + oz * dz + k2 * u0 * dy);
+    let c = ox * ox + oz * oz - k2 * u0 * u0;
+
+    let mut best: Option<f32> = None;
+    if a.abs() > 1e-12 {
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            for t in [(-b - s) / (2.0 * a), (-b + s) / (2.0 * a)] {
+                if t >= 0.0 {
+                    let y = oy + t * dy;
+                    if y >= -half_height && y <= half_height {
+                        best = min_hit(best, Some(t));
+                    }
+                }
+            }
+        }
+    } else if b.abs() > 1e-12 {
+        let t = -c / b;
+        if t >= 0.0 {
+            let y = oy + t * dy;
+            if y >= -half_height && y <= half_height {
+                best = min_hit(best, Some(t));
+            }
+        }
+    }
+
+    // Base cap disk at y = -half_height.
+    if dy.abs() > 1e-8 {
+        let t = (-half_height - oy) / dy;
+        if t >= 0.0 {
+            let x = ox + t * dx;
+            let z = oz + t * dz;
+            if x * x + z * z <= radius * radius {
+                best = min_hit(best, Some(t));
+            }
+        }
+    }
+
+    best
 }
 
 pub(super) fn ray_capsule(
@@ -273,9 +354,18 @@ pub fn extrude_capsule(sheet: &EpochSheet, capsule_row: u32, iterations: u32) ->
             let opos = sheet.world_transforms[oi].position;
             let shape = &sheet.colliders[oi];
             match shape.shape_type {
-                ColliderShape::BOX => {
+                ColliderShape::BOX | ColliderShape::CONE => {
+                    let is_cone = shape.shape_type == ColliderShape::CONE;
+                    let extents_ok = if is_cone {
+                        shape.extents[0].is_finite()
+                            && shape.extents[0] > 0.0
+                            && shape.extents[1].is_finite()
+                            && shape.extents[1] > 0.0
+                    } else {
+                        shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
+                    };
                     if !opos.iter().all(|v| v.is_finite())
-                        || !shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
+                        || !extents_ok
                         || !shape.offset.iter().all(|v| v.is_finite())
                     {
                         continue;
@@ -289,9 +379,17 @@ pub fn extrude_capsule(sheet: &EpochSheet, capsule_row: u32, iterations: u32) ->
                         opos[1] + f64::from(world_off.y),
                         opos[2] + f64::from(world_off.z),
                     ];
-                    let hx = (shape.extents[0] * s.x.abs()) as f64;
-                    let hy = (shape.extents[1] * s.y.abs()) as f64;
-                    let hz = (shape.extents[2] * s.z.abs()) as f64;
+                    let (hx, hy, hz) = if is_cone {
+                        let sr = (shape.extents[0] * s.x.abs().max(s.z.abs())) as f64;
+                        let shh = (shape.extents[1] * s.y.abs()) as f64;
+                        (sr, shh, sr)
+                    } else {
+                        (
+                            (shape.extents[0] * s.x.abs()) as f64,
+                            (shape.extents[1] * s.y.abs()) as f64,
+                            (shape.extents[2] * s.z.abs()) as f64,
+                        )
+                    };
                     // Transform capsule center into the box's rotated local frame so rotated
                     // anisotropic OBBs extrude along the true OBB face normals.
                     let rel = Vec3::new(

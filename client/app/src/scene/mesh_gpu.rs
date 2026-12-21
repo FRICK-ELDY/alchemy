@@ -263,6 +263,21 @@ pub(crate) fn project_render_defs_from_scene_store(
                     .draw_shapes
                     .insert(eid, ProceduralDrawShape::Quad { width, depth });
             }
+            Some(alchemy_shared_sim::MeshAssetView::Cone {
+                radius,
+                height,
+                sides,
+            }) => {
+                box_defs.static_meshes.remove(&eid);
+                box_defs.draw_shapes.insert(
+                    eid,
+                    ProceduralDrawShape::Cone {
+                        radius,
+                        height,
+                        sides,
+                    },
+                );
+            }
             Some(alchemy_shared_sim::MeshAssetView::Static { blake3 }) => {
                 // StaticMesh draws its GLB (or placeholder) directly via `static_meshes`
                 // rather than as a procedural box/sphere/quad (s-814).

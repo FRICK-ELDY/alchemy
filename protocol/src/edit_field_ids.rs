@@ -403,6 +403,22 @@ pub mod edit_field_id {
     pub const FORMULA_NODE_CONST_F32X4: u32 = 3212;
     /// FormulaNode constant unsigned integer / enum / flag payload (`u32` LE).
     pub const FORMULA_NODE_CONST_U32: u32 = 3213;
+
+    // --- ConeMesh (ComponentKind = 33 → band 3300..=3399; s-926) ---
+    /// ConeMesh base radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const CONE_MESH_RADIUS: u32 = 3300;
+    /// ConeMesh full height (`f32` LE meters, finite `> 0`; default `1.0`).
+    pub const CONE_MESH_HEIGHT: u32 = 3301;
+    /// ConeMesh tessellation preset (`u32` LE enum: `0 = Low (12)`, `1 = Medium (24)`, `2 = High (36)`).
+    pub const CONE_MESH_SIDES: u32 = 3302;
+
+    // --- ConeCollider (ComponentKind = 34 → band 3400..=3499; s-926) ---
+    /// ConeCollider base radius (`f32` LE meters, finite `> 0`; default `0.5`).
+    pub const CONE_COLLIDER_RADIUS: u32 = 3400;
+    /// ConeCollider full height (`f32` LE meters, finite `> 0`; default `1.0`).
+    pub const CONE_COLLIDER_HEIGHT: u32 = 3401;
+    /// ConeCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
+    pub const CONE_COLLIDER_OFFSET: u32 = 3402;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

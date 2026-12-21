@@ -160,6 +160,23 @@ pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shape>
             let r = s.extents[0];
             (r.is_finite() && r > 0.0).then_some(Shape::Sphere { r })
         }
+        ColliderShape::CONE => {
+            // Documented AVBD boundary contract (s-926): approximate cone with its enclosing OBB.
+            let r = s.extents[0];
+            let hh = s.extents[1];
+            let [ox, oy, oz] = s.offset;
+            (r.is_finite()
+                && r > 0.0
+                && hh.is_finite()
+                && hh > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite())
+            .then_some(Shape::Box {
+                h: Vec3::new(r, hh, r),
+                offset: Vec3::new(ox, oy, oz),
+            })
+        }
         _ => None,
     }
 }

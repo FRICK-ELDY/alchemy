@@ -136,6 +136,28 @@ pub fn collider_world_aabb(xf: &WorldTransformf64, shape: &ColliderShape) -> Aab
             let ext = m.x_axis.abs() * h.x + m.y_axis.abs() * h.y + m.z_axis.abs() * h.z;
             Aabb::from_center_half(world_c.to_array(), ext.to_array())
         }
+        ColliderShape::CONE => {
+            if !c.iter().all(|v| v.is_finite()) {
+                return Aabb::from_center_half([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+            }
+            let r = shape.extents[0];
+            let hh = shape.extents[1];
+            if !(r.is_finite() && r > 0.0 && hh.is_finite() && hh > 0.0)
+                || !shape.offset.iter().all(|v| v.is_finite())
+            {
+                return Aabb::from_center_half(c, [0.0, 0.0, 0.0]);
+            }
+            let q = sanitize_quat(xf.rotation);
+            let s = sanitize_scale(xf.scale);
+            let local_off = Vec3::from_array(shape.offset) * s;
+            let world_c = Vec3::from_array(c) + q * local_off;
+            let sr = r * s.x.abs().max(s.z.abs());
+            let shh = hh * s.y.abs();
+            let h = Vec3::new(sr, shh, sr);
+            let m = Mat3::from_quat(q);
+            let ext = m.x_axis.abs() * h.x + m.y_axis.abs() * h.y + m.z_axis.abs() * h.z;
+            Aabb::from_center_half(world_c.to_array(), ext.to_array())
+        }
         ColliderShape::STATIC_SDF_ATOM => {
             // Stub: treat as large static box until Atom SDF is hydrated.
             Aabb::from_center_half(c, [shape.extents[0], shape.extents[1], shape.extents[2]])

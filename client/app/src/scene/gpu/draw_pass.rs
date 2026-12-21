@@ -176,6 +176,7 @@ impl SceneGpu {
                 PrimitiveMeshSlot::Cube => self.box_index_count,
                 PrimitiveMeshSlot::Sphere(idx) => self.sphere_meshes[idx].index_count,
                 PrimitiveMeshSlot::Quad => self.quad_index_count,
+                PrimitiveMeshSlot::Cone(idx) => self.cone_meshes[idx].index_count,
             };
             if *bound != Some(slot) {
                 match slot {
@@ -198,6 +199,14 @@ impl SceneGpu {
                         pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
                         pass.set_index_buffer(
                             self.quad_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                    }
+                    PrimitiveMeshSlot::Cone(idx) => {
+                        let mesh = &self.cone_meshes[idx];
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            mesh.index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
                     }

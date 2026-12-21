@@ -23,6 +23,12 @@ pub enum ProceduralDrawShape {
     Sphere { radius: f32, segments: u32 },
     /// XZ plane quad scaled by `(width, 1.0, depth)` (`QuadMesh` · s-812).
     Quad { width: f32, depth: f32 },
+    /// Right circular cone scaled by `(radius * 2.0, height, radius * 2.0)` (`ConeMesh` · s-926).
+    Cone {
+        radius: f32,
+        height: f32,
+        sides: u32,
+    },
 }
 
 /// Local-space OBB hit volume (`half_extents`, `offset`) for Grab / client ray-pick (s-883).

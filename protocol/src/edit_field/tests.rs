@@ -235,13 +235,13 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (800..=3299).
+    // component band (800..=3499).
     assert!(!known_field_id(0));
-    for id in 1..=3400 {
+    for id in 1..=3600 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
-                    || (8u16..=32u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (8u16..=34u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -496,8 +496,8 @@ fn formula_root_and_node_field_ids_band_and_fail_closed() {
         assert!(!is_ui_field_id(id));
     }
 
-    // Unassigned offsets in bands 3000..=3099 (ContextRadialRoot), 3100..=3199, 3200..=3299, and 3300+ fail closed.
-    for unknown in [3000u32, 3099, 3103, 3199, 3214, 3299, 3300] {
+    // Unassigned offsets in bands 3000..=3099 (ContextRadialRoot), 3100..=3199, 3200..=3299, and 3500+ fail closed.
+    for unknown in [3000u32, 3099, 3103, 3199, 3214, 3299, 3500] {
         assert!(
             !is_formula_field_id(unknown),
             "unknown id {unknown} must not match is_formula_field_id"

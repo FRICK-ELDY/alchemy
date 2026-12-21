@@ -4,11 +4,14 @@ use alchemy_protocol::{asset_uri_blob_blake3_bytes, edit_field_id, parse_asset_u
 
 use super::super::op::PropValue;
 use super::super::registry::{
-    sphere_segment_count_for_preset, ColliderAssetView, ComponentKind, ComponentRole,
-    MaterialAssetView, MeshAssetView, RigidBodyMotionType, RigidBodyView, QUAD_MESH_DEFAULT_DEPTH,
-    QUAD_MESH_DEFAULT_WIDTH, RIGID_BODY_DEFAULT_GRAVITY_SCALE, RIGID_BODY_DEFAULT_LINEAR_DAMPING,
-    RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE, SPHERE_COLLIDER_DEFAULT_RADIUS,
-    SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
+    cone_sides_count_for_preset, sphere_segment_count_for_preset, ColliderAssetView, ComponentKind,
+    ComponentRole, MaterialAssetView, MeshAssetView, RigidBodyMotionType, RigidBodyView,
+    CONE_COLLIDER_DEFAULT_HEIGHT, CONE_COLLIDER_DEFAULT_OFFSET, CONE_COLLIDER_DEFAULT_RADIUS,
+    CONE_MESH_DEFAULT_HEIGHT, CONE_MESH_DEFAULT_RADIUS, CONE_MESH_DEFAULT_SIDES_PRESET,
+    QUAD_MESH_DEFAULT_DEPTH, QUAD_MESH_DEFAULT_WIDTH, RIGID_BODY_DEFAULT_GRAVITY_SCALE,
+    RIGID_BODY_DEFAULT_LINEAR_DAMPING, RIGID_BODY_DEFAULT_MASS, RIGID_BODY_DEFAULT_MOTION_TYPE,
+    SPHERE_COLLIDER_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_RADIUS,
+    SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
 };
 use super::super::store::SceneStore;
 use super::super::{ComponentId, EntityId};
@@ -99,6 +102,33 @@ pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<
             let uri = static_mesh_asset_uri(store, component_id)?;
             let blake3 = asset_uri_blob_blake3_bytes(uri)?;
             let view = MeshAssetView::Static { blake3 };
+            view.is_valid().then_some(view)
+        }
+        ComponentKind::ConeMesh => {
+            let radius =
+                match store.component_property(component_id, edit_field_id::CONE_MESH_RADIUS) {
+                    Some(PropValue::F32(r)) => *r,
+                    None => CONE_MESH_DEFAULT_RADIUS,
+                    Some(_) => return None,
+                };
+            let height =
+                match store.component_property(component_id, edit_field_id::CONE_MESH_HEIGHT) {
+                    Some(PropValue::F32(h)) => *h,
+                    None => CONE_MESH_DEFAULT_HEIGHT,
+                    Some(_) => return None,
+                };
+            let preset =
+                match store.component_property(component_id, edit_field_id::CONE_MESH_SIDES) {
+                    Some(PropValue::U32(p)) => *p,
+                    None => CONE_MESH_DEFAULT_SIDES_PRESET,
+                    Some(_) => return None,
+                };
+            let sides = cone_sides_count_for_preset(preset)?;
+            let view = MeshAssetView::Cone {
+                radius,
+                height,
+                sides,
+            };
             view.is_valid().then_some(view)
         }
         _ => None,
@@ -213,6 +243,30 @@ pub fn collider_asset_view(
                 Some(_) => return None,
             };
             let view = ColliderAssetView::Sphere { radius };
+            view.is_valid().then_some(view)
+        }
+        ComponentKind::ConeCollider => {
+            let radius =
+                match store.component_property(component_id, edit_field_id::CONE_COLLIDER_RADIUS) {
+                    Some(PropValue::F32(r)) => *r,
+                    None => CONE_COLLIDER_DEFAULT_RADIUS,
+                    Some(_) => return None,
+                };
+            let height =
+                match store.component_property(component_id, edit_field_id::CONE_COLLIDER_HEIGHT) {
+                    Some(PropValue::F32(h)) => *h,
+                    None => CONE_COLLIDER_DEFAULT_HEIGHT,
+                    Some(_) => return None,
+                };
+            let offset = f32x3_finite_or_default(
+                store.component_property(component_id, edit_field_id::CONE_COLLIDER_OFFSET),
+                CONE_COLLIDER_DEFAULT_OFFSET,
+            )?;
+            let view = ColliderAssetView::Cone {
+                radius,
+                height,
+                offset,
+            };
             view.is_valid().then_some(view)
         }
         _ => None,

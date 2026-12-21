@@ -227,6 +227,20 @@ impl SceneGpu {
                 ProceduralDrawShape::Quad { width, depth } => {
                     (Vec3::new(width, 1.0, depth), PrimitiveMeshSlot::Quad)
                 }
+                ProceduralDrawShape::Cone {
+                    radius,
+                    height,
+                    sides,
+                } => {
+                    let Some(preset_idx) = alchemy_shared_sim::cone_preset_index_for_sides(sides)
+                    else {
+                        continue;
+                    };
+                    (
+                        Vec3::new(radius * 2.0, height, radius * 2.0),
+                        PrimitiveMeshSlot::Cone(preset_idx),
+                    )
+                }
             };
             let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
             if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {

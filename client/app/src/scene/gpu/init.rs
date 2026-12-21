@@ -18,7 +18,8 @@ use crate::scene::{
 
 use super::draw_prepare::MeshLodCache;
 use super::primitives::{
-    create_box_buffers, create_quad_buffers, create_sphere_meshes, GpuPrimitiveMesh,
+    create_box_buffers, create_cone_meshes, create_quad_buffers, create_sphere_meshes,
+    GpuPrimitiveMesh,
 };
 use super::toon_pipeline::create_toon_pipelines;
 use super::uniform_pool::{DrawFrameCache, DrawUniformPool};
@@ -45,6 +46,8 @@ pub struct SceneGpu {
     /// Pre-uploaded unit UV spheres (`radius = 0.5`) indexed by `SPHERE_MESH_SEGMENT_COUNTS` preset (s-772).
     pub(super) sphere_meshes:
         [GpuPrimitiveMesh; alchemy_shared_sim::SPHERE_MESH_SEGMENT_COUNTS.len()],
+    /// Pre-uploaded unit cones (`radius = 0.5`, `height = 1.0`) indexed by `CONE_MESH_SIDES_COUNTS` preset (s-926).
+    pub(super) cone_meshes: [GpuPrimitiveMesh; alchemy_shared_sim::CONE_MESH_SIDES_COUNTS.len()],
     /// Dynamic-offset uniform slot pool shared by floor, meshes, boxes, and remotes (S23).
     pub(super) draw_uniforms: DrawUniformPool,
     /// Reusable per-frame pose & draw-list cache populated once per frame in `sync_epoch_gpu` (S23).
@@ -297,6 +300,7 @@ impl SceneGpu {
 
         let (box_vertex_buffer, box_index_buffer, box_index_count) = create_box_buffers(&device);
         let sphere_meshes = create_sphere_meshes(&device);
+        let cone_meshes = create_cone_meshes(&device);
 
         let draw_uniforms = DrawUniformPool::new(
             &device,
@@ -320,6 +324,7 @@ impl SceneGpu {
             box_index_buffer,
             box_index_count,
             sphere_meshes,
+            cone_meshes,
             draw_uniforms,
             draw_cache: DrawFrameCache::default(),
             shared,

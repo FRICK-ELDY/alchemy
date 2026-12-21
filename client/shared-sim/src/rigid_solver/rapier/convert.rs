@@ -28,6 +28,18 @@ pub(super) fn collider_is_valid(shape: Option<ColliderShape>) -> bool {
             let r = s.extents[0];
             r.is_finite() && r > 0.0
         }
+        ColliderShape::CONE => {
+            let r = s.extents[0];
+            let hh = s.extents[1];
+            let [ox, oy, oz] = s.offset;
+            r.is_finite()
+                && r > 0.0
+                && hh.is_finite()
+                && hh > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite()
+        }
         _ => false,
     }
 }
@@ -91,13 +103,30 @@ pub(super) fn shape_from_collider(shape: Option<ColliderShape>) -> Option<Shared
                 None
             }
         }
+        ColliderShape::CONE => {
+            let r = s.extents[0];
+            let hh = s.extents[1];
+            let [ox, oy, oz] = s.offset;
+            if r.is_finite()
+                && r > 0.0
+                && hh.is_finite()
+                && hh > 0.0
+                && ox.is_finite()
+                && oy.is_finite()
+                && oz.is_finite()
+            {
+                Some(SharedShape::cone(hh, r))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
 
 #[inline]
 pub(super) fn collider_local_offset(shape: ColliderShape) -> Isometry<f32> {
-    if shape.shape_type == ColliderShape::BOX {
+    if matches!(shape.shape_type, ColliderShape::BOX | ColliderShape::CONE) {
         let [ox, oy, oz] = shape.offset;
         if ox.is_finite() && oy.is_finite() && oz.is_finite() {
             return Isometry::translation(ox, oy, oz);
