@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;
 
-use super::lod::{drain_lod_samples, enter_snapshot_action, EnterSnapAction};
+use super::lod::{drain_lod_samples, enter_snapshot_action, EnterSnapAction, LodPlaintextPool};
 use super::sample_gate::{
     handle_frame_sample, maybe_log_frame_gate, FrameGateCounters, FrameSampleOpts,
 };
@@ -57,6 +57,7 @@ pub(crate) fn spawn_frame_subscriber(
                 dropped_lod_backpressure: 0,
             };
             let mut last_gate_log = Instant::now();
+            let mut plaintext_buf = Vec::new();
             while let Ok(sample) = subscriber.recv() {
                 let bytes: ZBytes = sample.payload().clone();
                 handle_frame_sample(
@@ -70,6 +71,7 @@ pub(crate) fn spawn_frame_subscriber(
                         interest_lod: None,
                         enter_snapshot_pending: None,
                     },
+                    &mut plaintext_buf,
                     &mut resync_cooldown_until,
                     &mut gates,
                 );
@@ -150,6 +152,8 @@ pub(crate) fn spawn_cell_interest_subscriber(
                 dropped_lod_backpressure: 0,
             };
             let mut last_gate_log = Instant::now();
+            let mut plaintext_buf = Vec::new();
+            let mut lod_plaintext_pool = LodPlaintextPool::default();
             // Deadline so busy cell traffic cannot starve interest follow (x00c1 / x00c6).
             let mut next_eval_at = Instant::now() + CELL_INTEREST_POLL;
             let mut primed_pose = false;
@@ -179,6 +183,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                 interest_lod: Some(&lod_cells),
                                 enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                             },
+                            &mut plaintext_buf,
                             &mut resync_cooldown_until,
                             &mut gates,
                         );
@@ -194,6 +199,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                     interest_lod: Some(&lod_cells),
                                     enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                                 },
+                                &mut plaintext_buf,
                                 &mut resync_cooldown_until,
                                 &mut gates,
                             );
@@ -202,7 +208,13 @@ pub(crate) fn spawn_cell_interest_subscriber(
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
-                drain_lod_samples(&shared, &lod_rx, &near_cells, &mut gates);
+                drain_lod_samples(
+                    &shared,
+                    &lod_rx,
+                    &near_cells,
+                    &mut lod_plaintext_pool,
+                    &mut gates,
+                );
                 gates.dropped_backpressure += dropped_backpressure.swap(0, Ordering::Relaxed);
                 gates.dropped_lod_backpressure +=
                     lod_dropped_backpressure.swap(0, Ordering::Relaxed);
@@ -268,11 +280,18 @@ pub(crate) fn spawn_cell_interest_subscriber(
                                     interest_lod: Some(&lod_cells),
                                     enter_snapshot_pending: Some(&mut enter_snapshot_pending),
                                 },
+                                &mut plaintext_buf,
                                 &mut resync_cooldown_until,
                                 &mut gates,
                             );
                         }
-                        drain_lod_samples(&shared, &lod_rx, &near_cells, &mut gates);
+                        drain_lod_samples(
+                            &shared,
+                            &lod_rx,
+                            &near_cells,
+                            &mut lod_plaintext_pool,
+                            &mut gates,
+                        );
                     }
                 }
 

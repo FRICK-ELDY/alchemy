@@ -1,6 +1,6 @@
 //! Room frame delta/gate/defer handling and fail-closed `put_signed_frame` dispatch.
 
-use super::control::{put_or_die, seal_or_die};
+use super::control::{put_or_die, seal_frame_or_die};
 use super::snapshot::{
     catchup_after_publish_gate, snapshot_roster_from_last_sent, warm_snapshot_upserts,
 };
@@ -15,9 +15,8 @@ use crate::network_worker::{
     pose_changed, to_entity, FrameSample, OutboundHub, Pose, PublishStats, WorkerState,
 };
 use crate::wire_tick;
-use alchemy_protocol::wire_aead::AeadKind;
-use alchemy_protocol::wire_crypto::{sign_frame, SigningKey};
-use alchemy_protocol::{Entity, Message, RenderFrame};
+use alchemy_protocol::wire_crypto::SigningKey;
+use alchemy_protocol::{Entity, RenderFrame};
 use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -114,8 +113,7 @@ impl WorkerState {
             scene_snapshot: None,
             visual_overrides,
         };
-        sign_frame(key, &mut frame);
-        let env = seal_or_die(AeadKind::Frame, room_id, room_aead, frame.encode_to_vec());
+        let env = seal_frame_or_die(key, room_id, room_aead, &mut frame, &mut self.frame_scratch);
         // Room frame is tick authority: fail-closed before cell soft-puts (x00be/x00c0).
         put_or_die("frame", frame_pub, env);
 

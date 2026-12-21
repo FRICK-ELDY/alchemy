@@ -109,17 +109,21 @@ pub(in crate::scene) fn drain_grab_release_commits_except_in(
     ready
 }
 
-pub(in crate::scene) fn resolve_local_acked_intent_seq(
-    acked_intent_seq: &[u64],
+pub(in crate::scene) fn resolve_local_acked_intent_seq<I>(
+    acked_intent_seq: I,
     cached_room_ack: u64,
     local_holder: Option<u32>,
-) -> Option<u64> {
+) -> Option<u64>
+where
+    I: IntoIterator<Item = u64>,
+{
     let holder = local_holder?;
     let slot = alchemy_protocol::entity_holder_slot(holder)?;
-    if acked_intent_seq.is_empty() {
+    let mut iter = acked_intent_seq.into_iter().peekable();
+    if iter.peek().is_none() {
         (cached_room_ack != ACKED_INTENT_SEQ_UNSET).then_some(cached_room_ack)
     } else {
-        acked_intent_seq.get(usize::from(slot)).copied()
+        iter.nth(usize::from(slot))
     }
 }
 

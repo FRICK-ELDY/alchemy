@@ -988,6 +988,7 @@ fn gated_defer_preserves_removes_and_catchup_for_next_allowed() {
         deferred_removes: Vec::new(),
         deferred_catchup: false,
         last_visual_overrides: Vec::new(),
+        frame_scratch: Default::default(),
     };
     state.defer_until_allowed(vec![3, 5], true);
     let mut removes = vec![7];

@@ -1,7 +1,7 @@
 ---
 id: s-898
 slug: frame-delta-snapshot-split-and-buffer-reuse
-status: planned
+status: done
 area: [client, host]
 surface: [desktop, vr, web]
 ---
@@ -28,12 +28,12 @@ surface: [desktop, vr, web]
 
 ## 完了条件
 
-- [ ] `client/app/src/bus/wire.rs` に `open_zenoh_payload_into` が実装され、現行の `open_zenoh_payload` と同一のセキュリティ契約（ciphertext 上限・dual-open pending→live・`bus_generation` 不一致拒否・失敗時バッファクリア＆リフレッシュ通知）を単体テストで検証し緑
-- [ ] `client/app/src/bus/frame/subscriber.rs` および `sample_gate.rs` で Room / cell デルタ購読ループが再利用バッファ（`&mut Vec<u8>`）を用いて `open_zenoh_payload_into` を呼び出し、`apply.rs` と `scene/`（`VolatileVisualOverrides::apply_wire`・`note_room_acked_intent_seq`・`reconcile_held_on_authority`）が借用／イテレータ入力で動作する（`snapshot.rs` の `SceneSnapshot` 適用経路は不変）
-- [ ] `client/app/src/bus/frame/lod.rs` が平文バッファ再利用と `tick` 昇順マージ契約（`x00c7c` / `x00c3`）を保ったまま既存ユニットテストすべて緑
-- [ ] `client/host-server/src/room_aead.rs` に再利用バッファ版 `seal_shared_into` が追加され、`network_worker/publish/{mod.rs,room/control.rs,room/frame.rs,cell.rs,lod.rs}` の Room / cell / lod `AeadKind::Frame` 送信が再利用スクラッチ経由の共通エンコード／封緘ヘルパへ集約される（`snapshot_cache`・`queryables.rs`・`boot_resume.rs` は不変）
-- [ ] `client/web-guest/src/guest_session.rs` で `open_frame_json`・`verified_frame_tick`（Frame デルタ経路）と `open_snapshot_json`（Snapshot 経路）の検証関数が分離され、`client/web-guest/tests/host_wire.rs` および `node --test client/web-guest/static/room-guest-wasm.test.mjs` を含む既存テストがすべて緑
-- [ ] ワイヤ形式・`PROTOCOL_PIN` は不変であり、既存ユニットテスト・`cargo fmt`・`clippy -D warnings`・`check-pr-hygiene.sh`（各変更ファイル 500 行以下）がすべて緑
+- [x] `client/app/src/bus/wire.rs` に `open_zenoh_payload_into` が実装され、現行の `open_zenoh_payload` と同一のセキュリティ契約（ciphertext 上限・dual-open pending→live・`bus_generation` 不一致拒否・失敗時バッファクリア＆リフレッシュ通知）を単体テストで検証し緑
+- [x] `client/app/src/bus/frame/subscriber.rs` および `sample_gate.rs` で Room / cell デルタ購読ループが再利用バッファ（`&mut Vec<u8>`）を用いて `open_zenoh_payload_into` を呼び出し、`apply.rs` と `scene/`（`VolatileVisualOverrides::apply_wire`・`note_room_acked_intent_seq`・`reconcile_held_on_authority`）が借用／イテレータ入力で動作する（`snapshot.rs` の `SceneSnapshot` 適用経路は不変）
+- [x] `client/app/src/bus/frame/lod.rs` が平文バッファ再利用と `tick` 昇順マージ契約（`x00c7c` / `x00c3`）を保ったまま既存ユニットテストすべて緑
+- [x] `client/host-server/src/room_aead.rs` に再利用バッファ版 `seal_shared_into` が追加され、`network_worker/publish/{mod.rs,room/control.rs,room/frame.rs,cell.rs,lod.rs}` の Room / cell / lod `AeadKind::Frame` 送信が再利用スクラッチ経由の共通エンコード／封緘ヘルパへ集約される（`snapshot_cache`・`queryables.rs`・`boot_resume.rs` は不変）
+- [x] `client/web-guest/src/guest_session.rs` で `open_frame_json`・`verified_frame_tick`（Frame デルタ経路）と `open_snapshot_json`（Snapshot 経路）の検証関数が分離され、`client/web-guest/tests/host_wire.rs` および `node --test client/web-guest/static/room-guest-wasm.test.mjs` を含む既存テストがすべて緑
+- [x] ワイヤ形式・`PROTOCOL_PIN` は不変であり、既存ユニットテスト・`cargo fmt`・`clippy -D warnings`・`check-pr-hygiene.sh`（各変更ファイル 500 行以下）がすべて緑
 
 ## 主変更境界
 

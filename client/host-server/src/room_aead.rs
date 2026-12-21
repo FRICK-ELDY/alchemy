@@ -184,6 +184,24 @@ pub fn seal_shared(
     wire_aead::seal(&key, room_id, epoch, kind, plaintext)
 }
 
+/// Seal into a caller-owned buffer under a short read lock (copy key material out first).
+///
+/// `out` is cleared on every path (including errors).
+pub fn seal_shared_into(
+    keys: &SharedRoomAead,
+    room_id: &str,
+    kind: AeadKind,
+    plaintext: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), WireAeadError> {
+    out.clear();
+    let (key, epoch) = keys
+        .read()
+        .map_err(|_| WireAeadError::CryptographicFailure)?
+        .seal_material();
+    wire_aead::seal_into(&key, room_id, epoch, kind, plaintext, out)
+}
+
 /// Open with current→prev grace under a **read** lock (no write contention with seal).
 pub fn open_shared(
     keys: &SharedRoomAead,
@@ -262,5 +280,38 @@ mod tests {
             Some(([1u8; ROOM_KEY_LEN], 0)),
         ));
         assert_eq!(keys.open("r", AeadKind::Input, &env).unwrap(), b"old");
+    }
+
+    #[test]
+    fn seal_shared_into_reuses_buffer_and_clears_on_error() -> Result<(), WireAeadError> {
+        let shared = shared_room_aead([5u8; ROOM_KEY_LEN], 2);
+        let mut out = Vec::with_capacity(128);
+        seal_shared_into(&shared, "r-into", AeadKind::Frame, b"first-frame", &mut out)?;
+        assert_eq!(
+            open_shared(&shared, "r-into", AeadKind::Frame, &out)?,
+            b"first-frame"
+        );
+
+        let cap_before = out.capacity();
+        seal_shared_into(&shared, "r-into", AeadKind::Frame, b"second", &mut out)?;
+        assert_eq!(
+            open_shared(&shared, "r-into", AeadKind::Frame, &out)?,
+            b"second"
+        );
+        assert!(out.capacity() >= cap_before);
+
+        let oversize = vec![
+            0u8;
+            alchemy_protocol::decode_limits::max_payload_bytes(
+                AeadKind::Frame.wire_class()
+            ) + 1
+        ];
+        let err = seal_shared_into(&shared, "r-into", AeadKind::Frame, &oversize, &mut out);
+        assert!(err.is_err());
+        assert!(
+            out.is_empty(),
+            "output buffer must be cleared on seal error"
+        );
+        Ok(())
     }
 }
