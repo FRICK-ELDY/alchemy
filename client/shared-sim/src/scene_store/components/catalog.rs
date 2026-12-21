@@ -15,7 +15,7 @@ use super::assets::{
     QUAD_MESH_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
-use super::interaction::GRABBABLE_COMPONENT_SPEC;
+use super::interaction::{DEV_TOOL_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC};
 use super::node_fields::NODE_FIELD_SPECS;
 use super::physics::{
     BOX_COLLIDER_COMPONENT_SPEC, CONE_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC,
@@ -197,6 +197,8 @@ define_component_registry! {
     ConeMesh = 33 => CONE_MESH_COMPONENT_SPEC,
     /// Cone collider params (radius + height + offset; Ring 2 `ColliderShape::CONE` · s-926; band `3400..=3499`).
     ConeCollider = 34 => CONE_COLLIDER_COMPONENT_SPEC,
+    /// Common Tool (`DevTool`) marker component (s-936; band `3500..=3599` reserved).
+    DevTool = 35 => DEV_TOOL_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

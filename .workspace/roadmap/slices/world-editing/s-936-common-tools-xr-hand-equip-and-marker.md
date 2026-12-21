@@ -1,7 +1,7 @@
 ---
 id: s-936
 slug: common-tools-xr-hand-equip-and-marker
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-933, s-935]
@@ -27,12 +27,12 @@ depends_on: [s-933, s-935]
 
 ## 完了条件
 
-- [ ] XR `XrFrameCore` が左右手別の `ToolEquipState` を保持し、片手の装備・解除・先端選択がもう片手の状態に干渉しないことが単体テストで固定されている
-- [ ] XR の `step_context_radial` でオーナー手の `equipped_tool` / `grabbed_tool` が `ContextRadial` へ渡され、`Equip` / `Unequip` / `Open Inspector` / `New Entity` / 3D Gizmo モード切替が動作する
-- [ ] XR で Dev Tool 装備中の先端ヒット選択 → `Open Inspector` の経路と、非 live エンティティ／ルーム退出時の状態クリアがテストで固定されている
-- [ ] ツール種別識別（`identify_common_tool` 相当）が単一ヘルパーに集約され、Desktop / XR で同一ロジックを共有している
-- [ ] `architecture/current/10_client_app.md`（コンポーネント追加がある場合は `shared-sim` 該当文書も）を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] XR `XrFrameCore` が左右手別の `ToolEquipState` を保持し、片手の装備・解除・先端選択がもう片手の状態に干渉しないことが単体テストで固定されている
+- [x] XR の `step_context_radial` でオーナー手の `equipped_tool` / `grabbed_tool` が `ContextRadial` へ渡され、`Equip` / `Unequip` / `Open Inspector` / `New Entity` / 3D Gizmo モード切替が動作する
+- [x] XR で Dev Tool 装備中の先端ヒット選択 → `Open Inspector` の経路と、非 live エンティティ／ルーム退出時の状態クリアがテストで固定されている
+- [x] ツール種別識別（`identify_common_tool` 相当）が単一ヘルパーに集約され、Desktop / XR で同一ロジックを共有している
+- [x] `architecture/current/10_client_app.md`（コンポーネント追加がある場合は `shared-sim` 該当文書も）を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

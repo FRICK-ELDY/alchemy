@@ -184,6 +184,32 @@ impl ToolEquipState {
         }
     }
 
+    /// Explicitly equip a specific grabbed tool entity (`entity_id`) if it still identifies as
+    /// `kind` in `scene`; otherwise falls back to [`Self::equip`] (s-936).
+    ///
+    /// Guarantees that equipping a grabbed tool binds to that exact live entity (so self-hit
+    /// exclusion matches the grabbed instance even when multiple tool entities exist in the room).
+    pub fn equip_grabbed(
+        &mut self,
+        kind: CommonToolKind,
+        entity_id: u32,
+        scene: &SceneStore,
+        can_spawn_live: bool,
+    ) -> ToolEquipOutcome {
+        if self.is_equipped_kind(kind) {
+            return ToolEquipOutcome::AlreadyEquipped(kind);
+        }
+        if identify_common_tool_entity(scene, entity_id) == Some(kind) {
+            self.equipped = Some(EquippedTool::new(kind));
+            self.tool_entity_id = Some(entity_id);
+            if matches!(self.spawn_pending, Some((pending_kind, _)) if pending_kind == kind) {
+                self.spawn_pending = None;
+            }
+            return ToolEquipOutcome::EquippedExisting { kind, entity_id };
+        }
+        self.equip(kind, scene, can_spawn_live)
+    }
+
     /// Explicitly unequip the active tool (no-op returning `None` if already unequipped).
     ///
     /// Clears tool-specific state and live entity binding; retains an in-flight `spawn_pending`
@@ -192,6 +218,13 @@ impl ToolEquipState {
         let prev = self.equipped.take().map(|tool| tool.kind());
         self.tool_entity_id = None;
         prev
+    }
+
+    /// Fully reset equip state, bound entity, and pending spawn latch (e.g. on room leave/switch · s-936).
+    pub fn reset(&mut self) {
+        self.equipped = None;
+        self.tool_entity_id = None;
+        self.spawn_pending = None;
     }
 
     /// Clear `spawn_pending` if publishing `EditSpawnPrefab` failed locally so a later

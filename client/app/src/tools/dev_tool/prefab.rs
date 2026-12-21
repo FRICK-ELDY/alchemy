@@ -5,8 +5,8 @@
 //!   `Material` + explicit `MeshRenderer` `ComponentRef`s + `ObjectRoot` + `Grabbable`.
 //! - Orients cone local `+Y` (apex / tip) toward the caller's forward direction.
 //! - Rejects non-finite or degenerate poses fail-closed (`None`).
-//! - Provides a single source of truth (`is_live_dev_tool_entity`) shared by entity
-//!   identification and lowest-ID live `DevTool` lookup.
+//! - Provides backward-compatibility lookup (`is_legacy_dev_tool_entity`) for markerless
+//!   legacy `DevTool` prefabs (s-701 / s-936).
 //!
 //! Non-guarantees:
 //! - Persistence across room saves or multi-slot child hierarchies.
@@ -44,6 +44,7 @@ const LOCAL_CID_CONE_MESH: u64 = 3;
 const LOCAL_CID_MATERIAL: u64 = 4;
 const LOCAL_CID_MESH_RENDERER: u64 = 5;
 const LOCAL_CID_CONE_COLLIDER: u64 = 6;
+const LOCAL_CID_DEV_TOOL: u64 = 7;
 
 /// Compute a world-space spawn `(position, rotation)` in front of `(origin, forward)` with
 /// the cone's `+Y` tip pointing along `forward` (s-701).
@@ -181,6 +182,13 @@ pub fn build_dev_tool_prefab(pos: Vec3, rot: Quat) -> Option<EditSpawnPrefab> {
                 prop(fid::CONE_COLLIDER_OFFSET, PropValue::F32x3([0.0, 0.0, 0.0])),
             ],
         },
+        PrefabSpawnComponent {
+            local_component_id: LOCAL_CID_DEV_TOOL,
+            owner_local_id: LOCAL_EID_ROOT,
+            component_kind: ComponentKind::DevTool.as_u16() as u32,
+            enabled: true,
+            props: Vec::new(),
+        },
     ];
 
     Some(EditSpawnPrefab {
@@ -198,9 +206,13 @@ pub fn build_dev_tool_prefab(pos: Vec3, rot: Quat) -> Option<EditSpawnPrefab> {
     })
 }
 
-/// Return `true` when `entity_id` is a live `DevTool` Slot carrying attached & enabled
-/// `ConeMesh` + `ConeCollider` + `MeshRenderer`.
-pub fn is_live_dev_tool_entity(scene: &SceneStore, entity_id: u32) -> bool {
+/// Backward-compatibility matcher for legacy `DevTool` prefabs spawned before the
+/// [`ComponentKind::DevTool`] marker component was introduced (s-701 / s-936).
+///
+/// Requires a live Slot named `"DevTool"` carrying attached & enabled `ConeMesh` +
+/// `ConeCollider` + `MeshRenderer`. Callers should prefer [`crate::tools::identify_common_tool_entity`]
+/// which checks the marker component first and falls back here only when no marker is attached.
+pub fn is_legacy_dev_tool_entity(scene: &SceneStore, entity_id: u32) -> bool {
     if !scene.is_live(entity_id) {
         return false;
     }
@@ -228,10 +240,15 @@ pub fn is_live_dev_tool_entity(scene: &SceneStore, entity_id: u32) -> bool {
     has_cone_mesh && has_cone_collider && has_renderer
 }
 
-/// Find the lowest-ID live `DevTool` entity in `scene` that carries `ConeMesh` + `ConeCollider`
-/// + `MeshRenderer` (deterministic bind after `EditSpawnPrefab` commit).
-pub fn find_live_dev_tool_entity(scene: &SceneStore) -> Option<u32> {
-    let mut best: Option<u32> = None;
+/// Find the lowest-ID live markerless legacy `DevTool` entity in `scene` strictly below
+/// `upper_bound` (s-701 / s-936 fallback; skips entities carrying a [`ComponentKind::DevTool`]
+/// marker so marker-backed entities are never double-scanned).
+pub fn find_live_legacy_dev_tool_entity(
+    scene: &SceneStore,
+    upper_bound: Option<u32>,
+) -> Option<u32> {
+    let mut best = upper_bound;
+    let mut found: Option<u32> = None;
     for &cid in scene.component_ids_of_kind(ComponentKind::ConeMesh) {
         let Some(comp) = scene.component(cid) else {
             continue;
@@ -243,11 +260,18 @@ pub fn find_live_dev_tool_entity(scene: &SceneStore) -> Option<u32> {
         if best.is_some_and(|prev| eid >= prev) {
             continue;
         }
-        if is_live_dev_tool_entity(scene, eid) {
+        let has_marker = scene
+            .entity_components(eid)
+            .any(|c| c.attached && c.kind == ComponentKind::DevTool);
+        if has_marker {
+            continue;
+        }
+        if is_legacy_dev_tool_entity(scene, eid) {
             best = Some(eid);
+            found = Some(eid);
         }
     }
-    best
+    found
 }
 
 /// Sign and publish an [`EditSpawnPrefab`] for the yellow-cone Dev Tool on `…/edit` (s-701).

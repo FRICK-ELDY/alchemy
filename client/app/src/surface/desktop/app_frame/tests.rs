@@ -16,9 +16,12 @@ use crate::context_radial::{
 };
 use crate::spatial_lens::SpatialLensState;
 use crate::surface::desktop::hud_toast::HudToastState;
-use crate::tools::{build_dev_tool_prefab, CommonToolKind, ToolEquipOutcome, ToolEquipState};
+use crate::tools::{
+    build_dev_tool_prefab, resolve_grabbed_common_tool, CommonToolKind, ToolEquipOutcome,
+    ToolEquipState,
+};
 
-use super::context_radial::{apply_context_gizmo_mode_cycle, resolve_grabbed_common_tool};
+use super::context_radial::apply_context_gizmo_mode_cycle;
 use super::dev_tool::{apply_equip_common_tool, apply_unequip_common_tool};
 
 fn spawn_live_dev_tool(scene: &mut SceneStore, base_eid: u32, base_cid: u64) -> u32 {

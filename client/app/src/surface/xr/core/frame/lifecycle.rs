@@ -66,6 +66,8 @@ impl XrFrameCore {
         context_radial.canvas_w = UI_CANVAS_W as f32;
         context_radial.canvas_h = UI_CANVAS_H as f32;
 
+        let initial_room_id = shared.get_room_id().to_string();
+        let initial_room_save_live = ui.state.room_save_live();
         Self {
             ui,
             dash_pack: DashPanelPack::default(),
@@ -95,6 +97,10 @@ impl XrFrameCore {
             dual_editor: crate::dual_editor::DualEditorInteraction::new(),
             dual_editor_trigger_was_down: [false; 2],
             grip_held: [false; 2],
+            tools: crate::tools::PerHandToolEquipState::new(),
+            tool_trigger_was_down: [false; 2],
+            last_room_id: initial_room_id,
+            was_room_save_live: initial_room_save_live,
             view_yaw: 0.0,
             snap_armed: true,
             was_vr_active: true,
@@ -193,6 +199,20 @@ impl XrFrameCore {
             }
         }
         sync_xr_hotswitch_ui(&mut self.ui, shared);
+        let cur_room_id = shared.get_room_id();
+        let cur_room_save_live = self.ui.state.room_save_live();
+        if cur_room_id.as_ref() != self.last_room_id.as_str()
+            || (self.was_room_save_live && !cur_room_save_live)
+        {
+            self.tools.reset_all();
+            self.tool_trigger_was_down = [false; 2];
+        }
+        if cur_room_id.as_ref() != self.last_room_id.as_str() {
+            self.last_room_id.clear();
+            self.last_room_id.push_str(cur_room_id.as_ref());
+        }
+        self.was_room_save_live = cur_room_save_live;
+        self.tools.sync_from_scene(&shared.scene_store.load());
     }
 
     pub fn push_dash_logic(&mut self, shared: &SharedState) {
@@ -207,6 +227,7 @@ impl XrFrameCore {
             self.ref_grab_hand = None;
             self.lens.release_held_ref();
             self.grip_held = [false; 2];
+            self.tool_trigger_was_down = [false; 2];
             self.last_grab_scale_scrub = None;
             shared.clear_held_grab_prediction();
             shared.clear_move_intent();
