@@ -1,7 +1,7 @@
 ---
 id: s-904
 slug: hierarchy-node-collapse
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-887]
@@ -28,12 +28,12 @@ depends_on: [s-887]
 
 ## 完了条件
 
-- [ ] `client/app/src/spatial_lens/binding.rs`（および `extract/bindings.rs`）に `encode_hierarchy_collapse_binding` / `decode_hierarchy_collapse_binding` が追加され、既存のヒエラルキー行バインディング・Inspector バインディングと衝突しないラウンドトリップ単体テストが緑
-- [ ] `client/app/src/spatial_lens/frame_view/mod.rs` が折りたたみ集合を受け取り（既存互換ラッパ維持または呼び出し統一）、折りたたまれたエンティティの配下をスキップし再展開で元の DFS 順序どおり復帰するテスト、および検索フィルタ中は子孫がマッチ表示されるテストと既存 5,000 ノード性能テストが緑
-- [ ] `client/app/src/spatial_lens/extract/layout/hierarchy_pane.rs` で `has_children` 行のみ `chevron_right` / `chevron_down` トグルボタンが描画され、子を持たない行には余計なトグルが出ないこと、トグルクリックで選択エンティティを変えずに折りたたみ状態のみ反転することがテストで緑
-- [ ] 複数枚共有インスペクター（s-887）でパネル A の折りたたみがパネル B に波及しないこと、削除（非 live 化）されたエンティティ ID が `collapsed_entities` から prune されること、折りたたみ後にスクロールオフセットが範囲外にならないことのテストが緑
-- [ ] `architecture/current/10_client_app.md` の `spatial_lens/` 節を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/spatial_lens/binding.rs`（および `extract/bindings.rs`）に `encode_hierarchy_collapse_binding` / `decode_hierarchy_collapse_binding` が追加され、既存のヒエラルキー行バインディング・Inspector バインディングと衝突しないラウンドトリップ単体テストが緑
+- [x] `client/app/src/spatial_lens/frame_view/mod.rs` が折りたたみ集合を受け取り（既存互換ラッパ維持または呼び出し統一）、折りたたまれたエンティティの配下をスキップし再展開で元の DFS 順序どおり復帰するテスト、および検索フィルタ中は子孫がマッチ表示されるテストと既存 5,000 ノード性能テストが緑
+- [x] `client/app/src/spatial_lens/extract/layout/hierarchy_pane.rs` で `has_children` 行のみ `chevron_right` / `chevron_down` トグルボタンが描画され、子を持たない行には余計なトグルが出ないこと、トグルクリックで選択エンティティを変えずに折りたたみ状態のみ反転することがテストで緑
+- [x] 複数枚共有インスペクター（s-887）でパネル A の折りたたみがパネル B に波及しないこと、削除（非 live 化）されたエンティティ ID が `collapsed_entities` から prune されること、折りたたみ後にスクロールオフセットが範囲外にならないことのテストが緑
+- [x] `architecture/current/10_client_app.md` の `spatial_lens/` 節を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
