@@ -3171,3 +3171,163 @@ fn s884_inspector_canvas_collider_ref_picker_and_driven_box_collider_lock() {
         assert_eq!(state.finish_scalar_drag(&epoch), None);
     }
 }
+
+#[test]
+fn s904_hierarchy_collapse_chevron_render_toggle_filter_prune_and_scroll_clamp() {
+    use crate::system_ui::paint::AdaptedLayout;
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    // Root 10 ("ParentA") -> children 11 ("ChildOne"), 12 ("ChildTwo"), 13 ("ChildThree")
+    // Root 20 ("LeafB") (no children)
+    assert!(store.seed_node(10, None));
+    assert!(store.seed_node(11, Some(10)));
+    assert!(store.seed_node(12, Some(10)));
+    assert!(store.seed_node(13, Some(10)));
+    assert!(store.seed_node(20, None));
+    for (nid, name) in [
+        (10u32, "ParentA"),
+        (11, "ChildOne"),
+        (12, "ChildTwo"),
+        (13, "ChildThree"),
+        (20, "LeafB"),
+    ] {
+        store.apply(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(1, nid as u64),
+            node: nid,
+            prop_key: NODE_PROP_NAME,
+            value: PropValue::Bytes(name.as_bytes().to_vec()),
+        });
+    }
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+    state.select_entity(20, &epoch);
+
+    // 1) Initial expanded view: row 0 (ParentA, has_children=true) has collapse toggle + chevron_down;
+    //    rows 1..=4 (children & LeafB, has_children=false) must NOT emit collapse toggles.
+    let mut layout = AdaptedLayout::default();
+    let count = build_lens_view(&mut layout, &mut state, &frame, &pending, &epoch);
+    assert_eq!(count, 5);
+    assert!(
+        layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == hierarchy_collapse_binding(0)),
+        "parent row 0 must render collapse toggle binding"
+    );
+    for leaf_idx in 1u32..5u32 {
+        assert!(
+            !layout
+                .paint
+                .prims
+                .iter()
+                .any(|p| p.key.0 == hierarchy_collapse_binding(leaf_idx)),
+            "leaf row {leaf_idx} must not render collapse toggle"
+        );
+    }
+    assert!(
+        layout.meta.iter().any(|m| m.icon == Some("chevron_down")),
+        "expanded parent row must show chevron_down icon"
+    );
+
+    // 2) Scroll down to row 4, then click row 0 collapse toggle:
+    //    must collapse ParentA, keep selection=20 unchanged, emit no network action,
+    //    and clamp hierarchy_scroll within the new 2-row range (0..=1).
+    state.hierarchy_scroll = 4;
+    let (consumed, act) =
+        state.handle_click_with_frame(hierarchy_collapse_binding(0), &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert_eq!(
+        state.selected_entity_id,
+        Some(20),
+        "collapse toggle must not change selected_entity_id"
+    );
+    assert!(state.collapsed_entities.contains(&10));
+    assert!(
+        state.hierarchy_scroll <= 1,
+        "hierarchy_scroll ({}) must clamp to new row range after collapse",
+        state.hierarchy_scroll
+    );
+
+    // Reset scroll to 0 and verify collapsed row shows chevron_right and only 2 rows remain.
+    state.hierarchy_scroll = 0;
+    let mut collapsed_layout = AdaptedLayout::default();
+    let collapsed_count =
+        build_lens_view(&mut collapsed_layout, &mut state, &frame, &pending, &epoch);
+    assert_eq!(collapsed_count, 2);
+    assert!(
+        collapsed_layout
+            .meta
+            .iter()
+            .any(|m| m.icon == Some("chevron_right")),
+        "collapsed parent row must show chevron_right icon"
+    );
+
+    // 3) Search filter bypasses collapse so matching descendants are visible,
+    //    and hides/disables collapse toggles fail-closed while active.
+    state.set_hierarchy_filter("ParentA");
+    let mut filtered_parent_layout = AdaptedLayout::default();
+    let _ = build_lens_view(
+        &mut filtered_parent_layout,
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(
+        !filtered_parent_layout
+            .paint
+            .prims
+            .iter()
+            .any(|p| p.key.0 == hierarchy_collapse_binding(0)),
+        "collapse toggle must not render while search filter is active"
+    );
+    assert_eq!(
+        state.handle_click_with_frame(hierarchy_collapse_binding(0), &frame, &pending, &epoch),
+        (false, None),
+        "collapse toggle click must fail closed while search filter is active"
+    );
+    assert!(
+        state.collapsed_entities.contains(&10),
+        "collapsed_entities must stay unchanged while search filter is active"
+    );
+
+    state.set_hierarchy_filter("ChildTwo");
+    let filtered_ids: Vec<u32> = state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .map(|r| r.entity_id)
+        .collect();
+    assert_eq!(filtered_ids, vec![12]);
+    state.clear_hierarchy_filter();
+    let after_clear_ids: Vec<u32> = state
+        .ensure_hierarchy_cache(&frame)
+        .iter()
+        .map(|r| r.entity_id)
+        .collect();
+    assert_eq!(after_clear_ids, vec![10, 20]);
+
+    // 4) Non-live (deleted) entity IDs are pruned from collapsed_entities on cache refresh.
+    let mut store_deleted = SceneStore::new();
+    assert!(store_deleted.seed_node(20, None));
+    let frame_deleted = FrameViewPair::new(None, Arc::new(store_deleted));
+    let _ = state.ensure_hierarchy_cache(&frame_deleted);
+    assert!(
+        !state.collapsed_entities.contains(&10),
+        "non-live entity 10 must be pruned from collapsed_entities"
+    );
+
+    // 5) Read-only panel rejects collapse toggle fail-closed.
+    state.read_only = true;
+    let (ro_consumed, ro_act) =
+        state.handle_click_with_frame(hierarchy_collapse_binding(0), &frame, &pending, &epoch);
+    assert!(!ro_consumed && ro_act.is_none());
+    assert!(state.collapsed_entities.is_empty());
+}

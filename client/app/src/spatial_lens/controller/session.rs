@@ -10,9 +10,9 @@ use glam::{Quat, Vec3};
 
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens_with_frame, place_in_front_of_ray, scrub_selected_entity, InspectorAction,
-    InspectorScrub, SoftLeaseChrome, SpatialLensState,
+    decode_hierarchy_binding, decode_hierarchy_collapse_binding, decode_inspector_pos_binding,
+    is_inspector_scalar_binding, pack_personal_lens_with_frame, place_in_front_of_ray,
+    scrub_selected_entity, InspectorAction, InspectorScrub, SoftLeaseChrome, SpatialLensState,
 };
 use crate::spatial_lens::frame_view::{FrameViewPair, InspectorDraft};
 use crate::spatial_lens::hit::pick_panel;
@@ -170,7 +170,10 @@ impl SpatialLensController {
                 LaserCursorKind::Slider
             }
         } else if self.state.hovered_binding != 0 {
-            if peer_locked && decode_hierarchy_binding(self.state.hovered_binding).is_none() {
+            if peer_locked
+                && decode_hierarchy_binding(self.state.hovered_binding).is_none()
+                && decode_hierarchy_collapse_binding(self.state.hovered_binding).is_none()
+            {
                 LaserCursorKind::PeerLocked
             } else {
                 LaserCursorKind::Interaction

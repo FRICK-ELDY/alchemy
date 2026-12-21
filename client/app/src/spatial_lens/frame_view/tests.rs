@@ -342,3 +342,118 @@ fn utf8_text_draft_overrides_pending_and_scene_without_affecting_node_name() {
         Some("PanelNode")
     );
 }
+
+#[test]
+fn s904_flatten_hierarchy_skips_collapsed_descendants_and_restores_on_expand() {
+    let mut store = SceneStore::new();
+    // 1 -> 2 -> 3, 1 -> 4, and sibling root 5
+    for (node, parent) in [
+        (1u32, None),
+        (2, Some(1)),
+        (3, Some(2)),
+        (4, Some(1)),
+        (5, None),
+    ] {
+        assert!(store.seed_node(node, parent));
+    }
+
+    let expanded = flatten_scene_hierarchy(&store);
+    let expanded_ids: Vec<u32> = expanded.iter().map(|r| r.entity_id).collect();
+    assert_eq!(expanded_ids, vec![1, 2, 3, 4, 5]);
+
+    // Collapse node 2: hides 3 while preserving has_children=true on 2.
+    let mut collapsed = HashSet::from([2u32]);
+    let rows_c2 = flatten_scene_hierarchy_with_collapsed(&store, &collapsed);
+    assert_eq!(
+        rows_c2,
+        vec![
+            HierarchyTreeRow {
+                entity_id: 1,
+                depth: 0,
+                has_children: true,
+            },
+            HierarchyTreeRow {
+                entity_id: 2,
+                depth: 1,
+                has_children: true,
+            },
+            HierarchyTreeRow {
+                entity_id: 4,
+                depth: 1,
+                has_children: false,
+            },
+            HierarchyTreeRow {
+                entity_id: 5,
+                depth: 0,
+                has_children: false,
+            },
+        ]
+    );
+
+    // Collapse root 1: hides 2, 3, 4 while preserving 1(has_children=true) and 5.
+    collapsed.insert(1);
+    let rows_c1 = flatten_scene_hierarchy_with_collapsed(&store, &collapsed);
+    assert_eq!(
+        rows_c1,
+        vec![
+            HierarchyTreeRow {
+                entity_id: 1,
+                depth: 0,
+                has_children: true,
+            },
+            HierarchyTreeRow {
+                entity_id: 5,
+                depth: 0,
+                has_children: false,
+            },
+        ]
+    );
+
+    // Subtree flatten from 1 also respects collapsed set.
+    let sub_c1 = flatten_scene_hierarchy_from_with_collapsed(&store, 1, &collapsed);
+    assert_eq!(
+        sub_c1,
+        vec![HierarchyTreeRow {
+            entity_id: 1,
+            depth: 0,
+            has_children: true,
+        }]
+    );
+
+    // Expand all -> exact original DFS order restored.
+    collapsed.clear();
+    assert_eq!(
+        flatten_scene_hierarchy_with_collapsed(&store, &collapsed),
+        expanded
+    );
+}
+
+#[test]
+fn s904_flatten_hierarchy_with_collapsed_does_not_leak_descendants_on_slow_path() {
+    let mut store = SceneStore::new();
+    // Normal tree: 1 -> 2 -> 3
+    assert!(store.seed_node(1, None));
+    assert!(store.seed_node(2, Some(1)));
+    assert!(store.seed_node(3, Some(2)));
+    // Spawn orphan under missing parent (999) or cycle to trigger slow path.
+    assert!(store.seed_node(50, Some(999)));
+    assert!(store.contains(50));
+
+    let collapsed = HashSet::from([1u32]);
+    let rows = flatten_scene_hierarchy_with_collapsed(&store, &collapsed);
+    assert_eq!(
+        rows,
+        vec![
+            HierarchyTreeRow {
+                entity_id: 1,
+                depth: 0,
+                has_children: true,
+            },
+            HierarchyTreeRow {
+                entity_id: 50,
+                depth: 0,
+                has_children: false,
+            },
+        ]
+    );
+}
