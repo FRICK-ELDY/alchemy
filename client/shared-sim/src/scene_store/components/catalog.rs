@@ -31,7 +31,10 @@ use super::ui::{
     UI_BUTTON_COMPONENT_SPEC, UI_CANVAS_COMPONENT_SPEC, UI_IMAGE_COMPONENT_SPEC,
     UI_RECT_COMPONENT_SPEC, UI_TEXT_COMPONENT_SPEC, VERTICAL_LAYOUT_COMPONENT_SPEC,
 };
-use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
+use super::world::{
+    FORMULA_NODE_COMPONENT_SPEC, FORMULA_ROOT_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC,
+    LOGIC_COMPONENT_SPEC,
+};
 
 macro_rules! define_component_registry {
     (
@@ -185,6 +188,10 @@ define_component_registry! {
     SceneInspector = 29 => SCENE_INSPECTOR_COMPONENT_SPEC,
     /// Shared Context Radial menu root marker (s-888; band `3000..=3099` reserved).
     ContextRadialRoot = 30 => CONTEXT_RADIAL_ROOT_COMPONENT_SPEC,
+    /// Formula graph boundary root component (1 graph = 1 FormulaRoot parent Slot · s-909; band `3100..=3199`).
+    FormulaRoot = 31 => FORMULA_ROOT_COMPONENT_SPEC,
+    /// Typed multi-port Formula AST node component (1 node = 1 child Slot · s-909; band `3200..=3299`).
+    FormulaNode = 32 => FORMULA_NODE_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

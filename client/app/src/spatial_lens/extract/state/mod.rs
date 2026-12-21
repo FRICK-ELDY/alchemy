@@ -11,6 +11,7 @@ mod ref_bind;
 mod scalar_scrub;
 mod selection;
 mod text_edit;
+mod u32_scrub;
 
 pub(crate) use model::SharedSpawnPending;
 pub(super) use model::{
