@@ -20,12 +20,16 @@
 /// s24: `RenderFrame.visual_overrides` (field 11) enters `frame_signing_bytes`. Peers that drop
 ///      unknown fields when re-encoding for verify reject non-empty overrides; pin must differ
 ///      so Manifest/Presence mismatch fails closed at join instead of silent Frame discard.
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.29.0-s24";
+/// s-899: 60Hz `…/frame*` deltas (`AeadKind::Frame`) cut over from Protobuf `RenderFrame` to
+///        FlatBuffers `FrameDelta` with domain-separated outer Ed25519 envelope
+///        (`[host_sig(64B) || "ALCHFD01" || fb_payload]`); `…/snapshot` stays Protobuf `RenderFrame`.
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.30.0-s899";
 
-/// Pin string that remained after S24 added `visual_overrides` until this crate bumped to
-/// [`PROTOCOL_PIN`] (`0.29.0-s24`). Compat tests assert [`protocol_pin_matches`] rejects it —
-/// the same predicate used by Manifest/Presence entry gates (`alchemy-client-trust`).
-pub const PREVIOUS_PROTOCOL_PIN: &str = "alchemy-protocol/0.28.0-s562";
+/// Pin string that remained after S24 added `visual_overrides` until s-899 cut over 60Hz
+/// `…/frame*` deltas to FlatBuffers [`PROTOCOL_PIN`] (`0.30.0-s899`). Compat tests assert
+/// [`protocol_pin_matches`] rejects it — the same predicate used by Manifest/Presence entry
+/// gates (`alchemy-client-trust`).
+pub const PREVIOUS_PROTOCOL_PIN: &str = "alchemy-protocol/0.29.0-s24";
 
 /// True when wire `protocol_pin` matches this crate's [`PROTOCOL_PIN`].
 pub fn protocol_pin_matches(pin: &str) -> bool {

@@ -268,6 +268,19 @@ impl From<&alchemy_protocol::VolatileVisualOverride> for VisualOverrideEntry {
     }
 }
 
+impl From<&alchemy_protocol::frame_delta::VisualOverride> for VisualOverrideEntry {
+    #[inline]
+    fn from(ov: &alchemy_protocol::frame_delta::VisualOverride) -> Self {
+        Self {
+            component_id: ov.component_id(),
+            kind: ov.kind(),
+            v0: ov.v0(),
+            v1: ov.v1(),
+            v2: ov.v2(),
+        }
+    }
+}
+
 /// Dual-AST Ring 2 volatile visual overrides received via `RenderFrame.visual_overrides` (S24).
 ///
 /// Applied ephemerally in `FrameLightsPacker` and `MaterialTableGpu` without mutating Ring 1

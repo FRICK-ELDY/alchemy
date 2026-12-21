@@ -29,6 +29,19 @@ impl From<&Entity> for CanvasPoseUpsert {
     }
 }
 
+impl From<&alchemy_protocol::frame_delta::EntityPose> for CanvasPoseUpsert {
+    #[inline]
+    fn from(pose: &alchemy_protocol::frame_delta::EntityPose) -> Self {
+        let pos = pose.pos();
+        Self {
+            id: pose.id(),
+            x: pos.x(),
+            y: pos.y(),
+            z: pos.z(),
+        }
+    }
+}
+
 pub(super) fn manifest_json(
     accepted: GenRev,
     generation_changed: bool,

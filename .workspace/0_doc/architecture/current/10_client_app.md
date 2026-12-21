@@ -75,7 +75,7 @@ flowchart LR
     wire -->|"alchemy-protocol decode + AEAD"| proto["protocol"]
     manifest & presence -->|"trust gates"| trust["client/trust"]
     edit -->|"EditCommit + edit_log catchup<br/>op_chain_hash"| proto
-    frame -->|"SceneSnapshot · visual_overrides"| proto
+    frame -->|"FrameDelta (FlatBuffers · s-899)<br/>Snapshot (Protobuf SceneSnapshot)"| proto
 ```
 
 ---

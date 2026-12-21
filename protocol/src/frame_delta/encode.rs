@@ -1,14 +1,35 @@
 use alchemy_protocol_fb::{
-    finish_frame_delta_buffer, EntityPose, FrameDelta, FrameDeltaArgs, VisualOverride,
+    finish_frame_delta_buffer, EntityPose, FrameDelta, FrameDeltaArgs, Quatd, Rgba32, Vec3d,
+    VisualOverride,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use flatbuffers::FlatBufferBuilder;
 
 use crate::decode_limits::MAX_FRAME_BYTES;
+use crate::{Entity, VolatileVisualOverride};
 
 use super::envelope::{
     FrameDeltaError, FRAME_DELTA_DOMAIN, FRAME_DELTA_HEADER_LEN, FRAME_DELTA_SIG_LEN,
 };
+
+/// Convert a Protobuf [`Entity`] into a fixed-size FlatBuffers [`EntityPose`] (104B).
+#[inline]
+pub fn entity_to_pose(e: &Entity) -> EntityPose {
+    EntityPose::new(
+        e.id,
+        e.holder,
+        &Vec3d::new(e.x, e.y, e.z),
+        &Quatd::new(e.qx, e.qy, e.qz, e.qw),
+        &Vec3d::new(e.sx, e.sy, e.sz),
+        &Rgba32::new(e.r, e.g, e.b, e.a),
+    )
+}
+
+/// Convert a Protobuf [`VolatileVisualOverride`] into a fixed-size FlatBuffers [`VisualOverride`] (24B).
+#[inline]
+pub fn visual_override_from_proto(v: &VolatileVisualOverride) -> VisualOverride {
+    VisualOverride::new(v.component_id, v.kind, v.v0, v.v1, v.v2)
+}
 
 /// Borrowed input for building a `FrameDelta` FlatBuffers payload without owned allocations.
 #[derive(Debug, Clone, Copy, Default)]

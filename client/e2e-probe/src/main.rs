@@ -34,7 +34,10 @@ use zenoh::Wait;
 
 use adversarial::run_adversarial_suite;
 use auth_http::{fetch_room_token, health_get, login, open_zenoh};
-use wire::{frame_has_user_root, move_input, open_zenoh_sample, put_input};
+use wire::{
+    decode_frame_delta_envelope, frame_delta_has_user_root, move_input, open_zenoh_sample,
+    put_input,
+};
 
 /// Defaults match `docker-compose.e2e.yml` host ports (offset from day-to-day :4002 stack).
 const DEFAULT_AUTH_URL: &str = "http://127.0.0.1:4102";
@@ -173,22 +176,22 @@ fn main() -> Result<()> {
         if let Ok(Some(sample)) = subscriber.try_recv() {
             let bytes: ZBytes = sample.payload().clone();
             match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
-                Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
-                    Ok(frame) => {
+                Ok(payload) => match decode_frame_delta_envelope(payload.as_ref()) {
+                    Ok(delta) => {
                         frames += 1;
-                        if frame.host_sig.len() == 64 {
+                        if payload[..64].iter().any(|&b| b != 0) {
                             saw_host_sig = true;
                         }
-                        if !frame.upserts.is_empty() {
+                        if delta.upserts().is_some_and(|u| !u.is_empty()) {
                             saw_upserts = true;
                         }
-                        if frame_has_user_root(&frame) {
+                        if frame_delta_has_user_root(&delta) {
                             saw_user_root = true;
                         }
                     }
-                    Err(err) => log::warn!("RenderFrame decode failed: {err}"),
+                    Err(err) => log::warn!("FrameDelta decode failed: {err}"),
                 },
-                Err(err) => log::warn!("RenderFrame AEAD open failed: {err}"),
+                Err(err) => log::warn!("FrameDelta AEAD open failed: {err}"),
             }
         }
 
@@ -196,21 +199,22 @@ fn main() -> Result<()> {
             if let Ok(Some(sample)) = cell_sub.try_recv() {
                 let bytes: ZBytes = sample.payload().clone();
                 match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
-                    Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
-                        Ok(frame) => {
+                    Ok(payload) => match decode_frame_delta_envelope(payload.as_ref()) {
+                        Ok(delta) => {
                             cell_frames += 1;
                             // Require a non-empty cell payload: host dirty/keyframe
                             // cell frames always carry upserts and/or removes. Empty
                             // sig-only samples are not treated as mainline delivery.
-                            if frame.host_sig.len() == 64
-                                && (!frame.upserts.is_empty() || !frame.removes.is_empty())
+                            let has_upserts = delta.upserts().is_some_and(|u| !u.is_empty());
+                            let has_removes = delta.removes().is_some_and(|r| !r.is_empty());
+                            if payload[..64].iter().any(|&b| b != 0) && (has_upserts || has_removes)
                             {
                                 saw_cell_frame = true;
                             }
                         }
-                        Err(err) => log::warn!("cell RenderFrame decode failed: {err}"),
+                        Err(err) => log::warn!("cell FrameDelta decode failed: {err}"),
                     },
-                    Err(err) => log::warn!("cell RenderFrame AEAD open failed: {err}"),
+                    Err(err) => log::warn!("cell FrameDelta AEAD open failed: {err}"),
                 }
             }
         }
@@ -236,15 +240,15 @@ fn main() -> Result<()> {
 
     if !saw_upserts {
         bail!(
-            "timeout waiting for RenderFrame with upserts (frames_seen={frames}; is host-server publishing?)"
+            "timeout waiting for FrameDelta with upserts (frames_seen={frames}; is host-server publishing?)"
         );
     }
-    log::info!("RenderFrame with upserts ok (frames_seen={frames})");
+    log::info!("FrameDelta with upserts ok (frames_seen={frames})");
 
     if !saw_host_sig {
-        bail!("timeout waiting for RenderFrame.host_sig (64 bytes; x0023)");
+        bail!("timeout waiting for FrameDelta host_sig (64 bytes; s-899)");
     }
-    log::info!("RenderFrame.host_sig present ok");
+    log::info!("FrameDelta host_sig present ok");
 
     if !saw_user_root {
         bail!(

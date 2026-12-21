@@ -97,7 +97,7 @@ flowchart TB
     lod["lod.rs"]
 
     mod --> room & cell & lod
-    room & cell -->|"RenderFrame AEAD"| protocol["alchemy-protocol"]
+    room & cell & lod -->|"FrameDelta (FlatBuffers AEAD · s-899)<br/>Snapshot (Protobuf RenderFrame)"| protocol["alchemy-protocol"]
 ```
 
 ---

@@ -196,8 +196,8 @@ fn soft_put_lod_frame(
     ctx: &SoftPutCtx<'_>,
     scratch: &mut FrameWireScratch,
     lod_cell: [i32; 3],
-    lod_upserts: Vec<Entity>,
-    lod_removes: Vec<u32>,
+    lod_upserts: &[Entity],
+    lod_removes: &[u32],
 ) -> bool {
     if lod_upserts.is_empty() && lod_removes.is_empty() {
         return false;
@@ -246,8 +246,8 @@ impl WorkerState {
                 ctx,
                 &mut self.frame_scratch,
                 lod_cell,
-                lod_upserts,
-                lod_removes,
+                &lod_upserts,
+                &lod_removes,
             ) {
                 apply_last_lod_ids(&mut self.last_lod_ids, lod_cell, &upsert_ids);
                 any_ok = true;

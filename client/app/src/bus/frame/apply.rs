@@ -4,6 +4,7 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
+use alchemy_protocol::frame_delta::{EntityPose as FbEntityPose, FrameDelta};
 use alchemy_protocol::wire_crypto::{frame_entities_finite, verify_frame};
 use alchemy_protocol::{
     decide_cell_frame_tick, decide_room_frame_tick, FrameTickDecision, RenderFrame,
@@ -64,6 +65,34 @@ impl From<alchemy_protocol::Entity> for WireEntityPose {
     #[inline]
     fn from(e: alchemy_protocol::Entity) -> Self {
         Self::from(&e)
+    }
+}
+
+impl WireEntityPose {
+    #[inline]
+    pub(super) fn from_fb_pose(e: &FbEntityPose) -> Self {
+        let pos = e.pos();
+        let rot = e.rot();
+        let scale = e.scale();
+        let color = e.color();
+        Self {
+            id: e.id(),
+            holder: e.holder(),
+            x: pos.x(),
+            y: pos.y(),
+            z: pos.z(),
+            qx: rot.x(),
+            qy: rot.y(),
+            qz: rot.z(),
+            qw: rot.w(),
+            sx: scale.x(),
+            sy: scale.y(),
+            sz: scale.z(),
+            r: color.r(),
+            g: color.g(),
+            b: color.b(),
+            a: color.a(),
+        }
     }
 }
 
@@ -355,6 +384,40 @@ where
         _ => {}
     }
     outcome
+}
+
+/// Apply an already-verified FlatBuffers [`FrameDelta`] (60Hz `…/frame*` delta path · s-899).
+pub(super) fn apply_frame_delta(
+    shared: &SharedState,
+    delta: &FrameDelta<'_>,
+    from_room: bool,
+) -> ApplyFrameOutcome {
+    apply_verified_frame(
+        shared,
+        VerifiedFrameMeta {
+            tick: delta.tick(),
+            host_time_ms: delta.host_time_ms(),
+            scene_rev: delta.scene_rev(),
+        },
+        delta
+            .upserts()
+            .into_iter()
+            .flatten()
+            .map(WireEntityPose::from_fb_pose),
+        delta.removes().into_iter().flatten(),
+        delta.acked_intent_seq().into_iter().flatten(),
+        delta
+            .visual_overrides()
+            .into_iter()
+            .flatten()
+            .map(VisualOverrideEntry::from),
+        ApplyFrameOpts {
+            replace_entities: false,
+            from_room,
+            interest_near: None,
+            interest_lod: None,
+        },
+    )
 }
 
 /// Verify and apply a Protobuf [`RenderFrame`]. `replace_entities` clears the map first

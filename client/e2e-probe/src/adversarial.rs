@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use alchemy_protocol::decode_limits::check_manifest;
 use alchemy_protocol::wire_aead::{self, AeadKind};
-use alchemy_protocol::{
-    manifest_key, InputEvent, Message, RenderFrame, SceneManifest, PROTOCOL_PIN,
-};
+use alchemy_protocol::{manifest_key, InputEvent, Message, SceneManifest, PROTOCOL_PIN};
 use anyhow::{anyhow, bail, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::handlers::FifoChannelHandler;
@@ -16,8 +14,8 @@ use zenoh::sample::Sample;
 use zenoh::Wait;
 
 use crate::wire::{
-    client_time_ms, open_zenoh_sample, put_input, put_manifest_aead, put_manifest_aead_bytes,
-    put_manifest_plaintext, put_raw,
+    client_time_ms, decode_frame_delta_envelope, open_zenoh_sample, put_input, put_manifest_aead,
+    put_manifest_aead_bytes, put_manifest_plaintext, put_raw,
 };
 
 /// Per adversarial put: independent of happy-path `deadline` so a slow login/frame
@@ -33,7 +31,7 @@ fn drain_pending_samples(try_recv: &mut impl FnMut() -> Option<ZBytes>) {
     while try_recv().is_some() {}
 }
 
-/// Wait for an AEAD-openable, decodable RenderFrame after a prior drain + put (x0069).
+/// Wait for an AEAD-openable, decodable FlatBuffers `FrameDelta` after a prior drain + put (x0069 / s-899).
 fn expect_new_frame(
     try_recv: &mut impl FnMut() -> Option<ZBytes>,
     room_id: &str,
@@ -44,7 +42,7 @@ fn expect_new_frame(
     while Instant::now() < post_deadline {
         if let Some(bytes) = try_recv() {
             if let Ok(payload) = open_zenoh_sample(room_id, room_key, AeadKind::Frame, &bytes) {
-                if RenderFrame::decode(payload.as_ref()).is_ok() {
+                if decode_frame_delta_envelope(payload.as_ref()).is_ok() {
                     return Ok(());
                 }
             }

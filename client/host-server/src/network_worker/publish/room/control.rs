@@ -1,10 +1,12 @@
 //! Fail-closed Room `put` / AEAD seal helpers and Manifest / Presence publishers.
 
-use crate::network_worker::publish::{encode_and_seal_frame_delta, FrameWireScratch};
+use crate::network_worker::publish::{
+    encode_and_seal_frame_delta, FrameDeltaBatch, FrameWireScratch,
+};
 use crate::network_worker::{ManifestJob, ManifestReason, PresenceJob, WorkerState};
 use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::{sign_presence, SigningKey};
-use alchemy_protocol::{Message, RenderFrame};
+use alchemy_protocol::Message;
 use zenoh::Wait;
 
 pub(super) fn put_or_die(
@@ -33,15 +35,15 @@ pub(super) fn seal_or_die(
     }
 }
 
-/// Fail-closed 60Hz Room frame sign + encode + AEAD seal via reusable `scratch` (s-898).
+/// Fail-closed 60Hz Room frame sign + encode + AEAD seal via reusable `scratch` (s-898 / s-899).
 pub(super) fn seal_frame_or_die<'a>(
     key: &SigningKey,
     room_id: &str,
     room_aead: &host_server::room_aead::SharedRoomAead,
-    frame: &mut RenderFrame,
+    batch: &FrameDeltaBatch<'_>,
     scratch: &'a mut FrameWireScratch,
 ) -> &'a [u8] {
-    match encode_and_seal_frame_delta(key, room_id, room_aead, frame, scratch) {
+    match encode_and_seal_frame_delta(key, room_id, room_aead, batch, scratch) {
         Ok(env) => env,
         Err(e) => {
             log::error!("AEAD seal {:?} failed: {e}", AeadKind::Frame);

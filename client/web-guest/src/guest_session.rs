@@ -5,6 +5,7 @@ use std::fmt;
 use alchemy_protocol::decode_limits::{
     check_input, decode_frame_checked, decode_manifest_checked, MAX_JWT_STRING_BYTES,
 };
+use alchemy_protocol::frame_delta::{verify_and_decode_frame_delta_with_key, FrameDeltaError};
 use alchemy_protocol::wire_aead::{self, AeadKind, ROOM_KEY_LEN};
 use alchemy_protocol::wire_crypto::{
     frame_entities_finite, input_signing_bytes, verify_frame, verify_input, VerifyingKey,
@@ -213,7 +214,11 @@ impl GuestWireSession {
     /// # Errors
     /// Rejects the same invalid envelope, signature or pose as [`Self::open_frame_json`].
     pub fn verified_frame_tick(&mut self, envelope: &[u8]) -> Result<u64, GuestWireError> {
-        Ok(self.open_verified_frame_delta(envelope)?.tick)
+        let host = self.host.ok_or(GuestWireError("manifest_required"))?;
+        self.open(AeadKind::Frame, envelope)?;
+        let delta = verify_and_decode_frame_delta_with_key(&host.verifying_key, &self.plaintext)
+            .map_err(map_frame_delta_error)?;
+        Ok(delta.tick())
     }
 
     /// Open a signed Room delta and return checked, Canvas-ready pose JSON.
@@ -225,12 +230,29 @@ impl GuestWireSession {
     /// Rejects invalid samples or stale/duplicate ticks (`frame_stale`).
     /// `snapshot_required` signals a missing baseline or a verified tick gap.
     pub fn open_frame_json(&mut self, envelope: &[u8]) -> Result<String, GuestWireError> {
-        let frame = self.open_verified_frame_delta(envelope)?;
+        let host = self.host.ok_or(GuestWireError("manifest_required"))?;
+        self.open(AeadKind::Frame, envelope)?;
+        let delta = verify_and_decode_frame_delta_with_key(&host.verifying_key, &self.plaintext)
+            .map_err(map_frame_delta_error)?;
+        let tick = delta.tick();
         let last = self
             .last_frame_tick
             .ok_or(GuestWireError("snapshot_required"))?;
-        match decide_frame_tick(Some(last), frame.tick, FRAME_TICK_GAP_RESYNC) {
-            FrameTickDecision::Apply => self.commit_frame_delta(&frame),
+        match decide_frame_tick(Some(last), tick, FRAME_TICK_GAP_RESYNC) {
+            FrameTickDecision::Apply => {
+                let json = canvas_pose_json::frame_delta_json(
+                    tick,
+                    delta.acked_intent_seq().into_iter().flatten(),
+                    delta
+                        .upserts()
+                        .into_iter()
+                        .flatten()
+                        .map(canvas_pose_json::CanvasPoseUpsert::from),
+                    delta.removes().into_iter().flatten(),
+                )?;
+                self.last_frame_tick = Some(tick);
+                Ok(json)
+            }
             FrameTickDecision::DropStale => Err(GuestWireError("frame_stale")),
             FrameTickDecision::ResyncSnapshot => Err(GuestWireError("snapshot_required")),
         }
@@ -278,22 +300,6 @@ impl GuestWireSession {
         Ok(event)
     }
 
-    /// Frame delta (`AeadKind::Frame`) verification path — single cutover point for s-899.
-    fn open_verified_frame_delta(
-        &mut self,
-        envelope: &[u8],
-    ) -> Result<RenderFrame, GuestWireError> {
-        let host = self.host.ok_or(GuestWireError("manifest_required"))?;
-        self.open(AeadKind::Frame, envelope)?;
-        let frame =
-            decode_frame_checked(&self.plaintext).map_err(|_| GuestWireError("frame_decode"))?;
-        verify_frame(&host.pubkey, &frame).map_err(|_| GuestWireError("frame_signature"))?;
-        if !frame_entities_finite(&frame) {
-            return Err(GuestWireError("frame_pose"));
-        }
-        Ok(frame)
-    }
-
     /// Snapshot (`AeadKind::Snapshot`) verification path — stays on Protobuf `RenderFrame`.
     fn open_verified_snapshot(&mut self, envelope: &[u8]) -> Result<RenderFrame, GuestWireError> {
         let host = self.host.ok_or(GuestWireError("manifest_required"))?;
@@ -305,20 +311,6 @@ impl GuestWireSession {
             return Err(GuestWireError("frame_pose"));
         }
         Ok(frame)
-    }
-
-    fn commit_frame_delta(&mut self, frame: &RenderFrame) -> Result<String, GuestWireError> {
-        let json = canvas_pose_json::frame_delta_json(
-            frame.tick,
-            frame.acked_intent_seq.iter().copied(),
-            frame
-                .upserts
-                .iter()
-                .map(canvas_pose_json::CanvasPoseUpsert::from),
-            frame.removes.iter().copied(),
-        )?;
-        self.last_frame_tick = Some(frame.tick);
-        Ok(json)
     }
 
     fn commit_snapshot(&mut self, frame: &RenderFrame) -> Result<String, GuestWireError> {
@@ -351,5 +343,20 @@ impl GuestWireSession {
         )
         .map_err(|_| GuestWireError("room_aead_seal"))?;
         Ok(out)
+    }
+}
+
+fn map_frame_delta_error(err: FrameDeltaError) -> GuestWireError {
+    match err {
+        FrameDeltaError::Crypto(_) => GuestWireError("frame_signature"),
+        FrameDeltaError::NonFiniteEntity { .. }
+        | FrameDeltaError::ZeroQuaternion { .. }
+        | FrameDeltaError::NonFiniteVisualOverride { .. } => GuestWireError("frame_pose"),
+        FrameDeltaError::EnvelopeTooShort { .. }
+        | FrameDeltaError::PayloadTooLarge { .. }
+        | FrameDeltaError::InvalidDomainHeader(_)
+        | FrameDeltaError::MissingFileIdentifier
+        | FrameDeltaError::InvalidFlatBuffer(_)
+        | FrameDeltaError::Limit(_) => GuestWireError("frame_decode"),
     }
 }

@@ -10,7 +10,7 @@ use crate::network_worker::publish::cell::{
     plan_cell_frame_buckets, CellPublisherCache,
 };
 use crate::network_worker::publish::lod::{collect_lod_user_root_entities, LodPublisherCache};
-use crate::network_worker::publish::SoftPutCtx;
+use crate::network_worker::publish::{FrameDeltaBatch, SoftPutCtx};
 use crate::network_worker::{
     pose_changed, to_entity, FrameSample, OutboundHub, Pose, PublishStats, WorkerState,
 };
@@ -100,20 +100,18 @@ impl WorkerState {
         // Lod uses last_sent (updated before this call) minus Room removes (x00c7).
         let lod_entities = collect_lod_user_root_entities(&self.last_sent, &removes);
         let tick = self.net_tick;
-        let mut frame = RenderFrame {
+        let batch = FrameDeltaBatch {
             tick,
             host_time_ms,
-            upserts,
-            removes,
-            host_sig: vec![],
             sim_tick,
-            redundancy: 0,
-            acked_intent_seq,
             scene_rev,
-            scene_snapshot: None,
-            visual_overrides,
+            redundancy: 0,
+            upserts: &upserts,
+            removes: &removes,
+            acked_intent_seq: &acked_intent_seq,
+            visual_overrides: &visual_overrides,
         };
-        let env = seal_frame_or_die(key, room_id, room_aead, &mut frame, &mut self.frame_scratch);
+        let env = seal_frame_or_die(key, room_id, room_aead, &batch, &mut self.frame_scratch);
         // Room frame is tick authority: fail-closed before cell soft-puts (x00be/x00c0).
         put_or_die("frame", frame_pub, env);
 
@@ -133,14 +131,14 @@ impl WorkerState {
         self.put_cell_keyframe_after_room(
             cell_pubs,
             &ctx,
-            frame.upserts.is_empty(),
-            &frame.removes,
+            upserts.is_empty(),
+            &removes,
             &dirty_cells,
             now,
         );
         self.put_lod_after_room(lod_pubs, &ctx, &lod_entities, now);
 
-        apply_last_wire_cell(&mut self.last_wire_cell, &frame.upserts, &frame.removes);
+        apply_last_wire_cell(&mut self.last_wire_cell, &upserts, &removes);
 
         stats
             .upsert_entities

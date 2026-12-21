@@ -356,8 +356,8 @@ fn soft_put_cell_frame(
     ctx: &SoftPutCtx<'_>,
     scratch: &mut FrameWireScratch,
     cell: [i32; 3],
-    cell_upserts: Vec<Entity>,
-    cell_removes: Vec<u32>,
+    cell_upserts: &[Entity],
+    cell_removes: &[u32],
 ) -> bool {
     if cell_upserts.is_empty() && cell_removes.is_empty() {
         return false;
@@ -394,14 +394,13 @@ impl WorkerState {
         let mut dirty_cells: HashSet<[i32; 3]> = HashSet::new();
         for (cell, cell_upserts, cell_removes) in cell_soft_puts {
             dirty_cells.insert(cell);
-            // Clone: soft_put consumes the vecs; merge still needs the dirty delta.
             if soft_put_cell_frame(
                 cell_pubs,
                 ctx,
                 &mut self.frame_scratch,
                 cell,
-                cell_upserts.clone(),
-                cell_removes.clone(),
+                &cell_upserts,
+                &cell_removes,
             ) {
                 // Keep exit-remove / empty-cell roster coherent after dirty success
                 // (full-roster keyframe upserts still re-emit on the next attempt).
@@ -461,8 +460,8 @@ impl WorkerState {
                 ctx,
                 &mut self.frame_scratch,
                 cell,
-                cell_upserts,
-                cell_removes,
+                &cell_upserts,
+                &cell_removes,
             ) {
                 apply_last_keyframe_ids(&mut self.last_keyframe_ids, cell, &upsert_ids);
                 any_ok = true;

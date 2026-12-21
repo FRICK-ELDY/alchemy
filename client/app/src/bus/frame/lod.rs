@@ -5,10 +5,15 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use alchemy_protocol::decode_limits::{check_frame, check_payload_bytes, WireClass};
+use alchemy_protocol::decode_limits::{check_payload_bytes, WireClass};
+use alchemy_protocol::frame_delta::{
+    parse_host_pub, verify_and_decode_frame_delta_with_key, FrameDelta, FrameDeltaError,
+};
+use alchemy_protocol::scene_entry_is_user_root;
 use alchemy_protocol::wire_aead::AeadKind;
-use alchemy_protocol::wire_crypto::{frame_entities_finite, verify_frame};
-use alchemy_protocol::{scene_entry_is_user_root, Message, RenderFrame};
+use alchemy_protocol::wire_crypto::VerifyingKey;
+#[cfg(test)]
+use alchemy_protocol::RenderFrame;
 use alchemy_shared_sim::sim_pages::CellId;
 use zenoh::bytes::ZBytes;
 
@@ -77,9 +82,7 @@ impl LodPlaintextPool {
     }
 }
 
-/// Borrowed view contract for a verified LOD frame inside [`apply_lod_drain_frames`] (s-898).
-///
-/// Implemented for [`RenderFrame`] today and ready for zero-copy FlatBuffers views in s-899.
+/// Borrowed view contract for a verified LOD frame inside [`apply_lod_drain_frames`] (s-898 / s-899).
 pub(super) trait LodDeltaView {
     fn tick(&self) -> u64;
 
@@ -92,6 +95,34 @@ pub(super) trait LodDeltaView {
     ) -> usize;
 }
 
+impl LodDeltaView for FrameDelta<'_> {
+    fn tick(&self) -> u64 {
+        FrameDelta::tick(self)
+    }
+
+    fn apply_to_world(
+        &self,
+        world: &mut scene::WorldView,
+        near: &HashSet<[i32; 3]>,
+        keep_id: u32,
+        upsert_guard: &mut HashSet<u32>,
+    ) -> usize {
+        apply_lod_delta_entities(
+            world,
+            self.upserts()
+                .into_iter()
+                .flatten()
+                .map(WireEntityPose::from_fb_pose),
+            self.removes().into_iter().flatten(),
+            near,
+            keep_id,
+            true,
+            upsert_guard,
+        )
+    }
+}
+
+#[cfg(test)]
 impl LodDeltaView for RenderFrame {
     fn tick(&self) -> u64 {
         self.tick
@@ -330,47 +361,36 @@ fn open_lod_plaintext_into(
 ) -> bool {
     if let Err(err) = open_zenoh_payload_into(shared, AeadKind::Frame, bytes, plaintext_buf) {
         gates.dropped_aead += 1;
-        log::warn!("drop RenderFrame lod: AEAD: {err}");
+        log::warn!("drop FrameDelta lod: AEAD: {err}");
         return false;
     }
     if let Err(err) = check_payload_bytes(WireClass::Frame, plaintext_buf.len()) {
         gates.dropped_limits += 1;
-        log::warn!("drop RenderFrame lod: {err}");
+        log::warn!("drop FrameDelta lod: {err}");
         return false;
     }
     true
 }
 
-/// Phase 2: decode + verify one opened lod plaintext slice (no world mutation · x00c7c).
-fn decode_verified_lod_frame(
-    host_pub: &[u8],
-    plaintext: &[u8],
+/// Phase 2: verify + zero-copy decode one opened lod plaintext slice (no world mutation · s-899).
+fn decode_verified_lod_frame<'a>(
+    vk: &VerifyingKey,
+    plaintext: &'a [u8],
     gates: &mut FrameGateCounters,
-) -> Option<RenderFrame> {
-    let frame = match RenderFrame::decode(plaintext) {
-        Ok(f) => f,
+) -> Option<FrameDelta<'a>> {
+    match verify_and_decode_frame_delta_with_key(vk, plaintext) {
+        Ok(delta) => Some(delta),
         Err(err) => {
-            log::warn!("RenderFrame lod decode failed: {err}");
-            return None;
+            if matches!(
+                err,
+                FrameDeltaError::PayloadTooLarge { .. } | FrameDeltaError::Limit(_)
+            ) {
+                gates.dropped_limits += 1;
+            }
+            log::warn!("drop FrameDelta lod: {err}");
+            None
         }
-    };
-    if let Err(err) = check_frame(&frame) {
-        gates.dropped_limits += 1;
-        log::warn!("drop RenderFrame lod: {err}");
-        return None;
     }
-    if let Err(err) = verify_frame(host_pub, &frame) {
-        log::warn!("drop RenderFrame lod: bad host_sig: {err}");
-        return None;
-    }
-    if !frame_entities_finite(&frame) {
-        log::warn!(
-            "drop RenderFrame lod: non-finite entity fields (tick={})",
-            frame.tick
-        );
-        return None;
-    }
-    Some(frame)
 }
 
 /// Drain pending lod samples: apply all under one world lock, then **one** pose-only
@@ -395,13 +415,17 @@ pub(super) fn drain_lod_samples(
     }
     let host_pub = shared.host_pub.lock().ok().and_then(|g| g.clone());
     let Some(host_pub) = host_pub else {
-        log::warn!("drop RenderFrame lod: host_pub not yet known from Manifest");
+        log::warn!("drop FrameDelta lod: host_pub not yet known from Manifest");
         return;
     };
-    // Phase 2: borrow populated slices immutably to verify and build views.
+    let Ok(vk) = parse_host_pub(&host_pub) else {
+        log::warn!("drop FrameDelta lod: invalid host_pub from Manifest");
+        return;
+    };
+    // Phase 2: borrow populated slices immutably to verify and build zero-copy views.
     let mut frames = Vec::new();
     for plaintext in plaintext_pool.active_slices() {
-        if let Some(frame) = decode_verified_lod_frame(&host_pub, plaintext, gates) {
+        if let Some(frame) = decode_verified_lod_frame(&vk, plaintext, gates) {
             frames.push(frame);
         }
     }
