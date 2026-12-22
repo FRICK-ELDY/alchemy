@@ -213,6 +213,7 @@ impl App {
             }
         }
         let (garden_input, garden_interactive) = self.build_garden_frame_input();
+        let garden_prefs = self.garden_quality_prefs();
         let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
         let hud_toast_layout = (!self.ui.state.open && owns_input)
             .then(|| {
@@ -267,48 +268,60 @@ impl App {
         }
         let show_local_context_fallback = show_context_radial && !shared_radial_live;
         let t_render = std::time::Instant::now();
-        let (rendered, drew_garden) = if let Some(gpu) = self.gpu.as_mut() {
-            #[cfg(feature = "xr-emulator")]
-            let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
-            match gpu.render(
-                &mut self.ui,
-                &self.shared,
-                viewport,
-                garden_input,
-                highlight,
-                &frame_pair,
-                &self.lens.state,
-                &self.lens.headers,
-                &self.lens.prims,
-                &mut self.dash_pack,
-                &mut self.world_ui,
-                self.world_ui_hover,
-                &self.world_ui_volatile,
-                &self.dual_editor,
-                show_local_context_fallback
-                    .then_some((&mut self.context_uix, &self.context_radial)),
-                context_board,
-                hud_toast_layout,
-                hud_help_layout,
-                &mut self.ui_upload_headers,
-                &mut self.ui_upload_prims,
-                laser_draw,
-                self.gizmo_mesh_visible
-                    .then(|| self.lens.gizmo.cached_mesh())
-                    .flatten(),
-                self.desktop_pov,
+        let (rendered, drew_garden, scenery_commit) = {
+            let garden_scenery_frame = self.garden_scenery.tick_and_plan_frame(
+                &mut self.garden_handoff,
+                garden_prefs,
+                now,
+            );
+            let commit_token = garden_scenery_frame.commit_token;
+            if let Some(gpu) = self.gpu.as_mut() {
                 #[cfg(feature = "xr-emulator")]
-                emu_sbs,
-            ) {
-                Ok(drew_garden) => (true, drew_garden),
-                Err(err) => {
-                    log::error!("render failed: {err:#}");
-                    (false, false)
+                let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
+                match gpu.render(
+                    &mut self.ui,
+                    &self.shared,
+                    viewport,
+                    garden_input,
+                    &garden_scenery_frame,
+                    highlight,
+                    &frame_pair,
+                    &self.lens.state,
+                    &self.lens.headers,
+                    &self.lens.prims,
+                    &mut self.dash_pack,
+                    &mut self.world_ui,
+                    self.world_ui_hover,
+                    &self.world_ui_volatile,
+                    &self.dual_editor,
+                    show_local_context_fallback
+                        .then_some((&mut self.context_uix, &self.context_radial)),
+                    context_board,
+                    hud_toast_layout,
+                    hud_help_layout,
+                    &mut self.ui_upload_headers,
+                    &mut self.ui_upload_prims,
+                    laser_draw,
+                    self.gizmo_mesh_visible
+                        .then(|| self.lens.gizmo.cached_mesh())
+                        .flatten(),
+                    self.desktop_pov,
+                    #[cfg(feature = "xr-emulator")]
+                    emu_sbs,
+                ) {
+                    Ok(drew_garden) => (true, drew_garden, commit_token),
+                    Err(err) => {
+                        log::error!("render failed: {err:#}");
+                        (false, false, commit_token)
+                    }
                 }
+            } else {
+                (false, false, commit_token)
             }
-        } else {
-            (false, false)
         };
+        if rendered && drew_garden {
+            self.garden_scenery.commit_gpu_applied(scenery_commit);
+        }
         if rendered {
             let ready_at = std::time::Instant::now();
             self.shared.boot_timing.record_span_at(

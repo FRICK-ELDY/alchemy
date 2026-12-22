@@ -7,7 +7,9 @@ use winit::window::Window;
 
 use crate::context_radial;
 use crate::dual_editor::DualEditorRenderer;
-use crate::gateway_scene::{GardenFrameInput, GardenRenderOutcome, GatewaySceneRenderer};
+use crate::gateway_scene::{
+    GardenFrameInput, GardenRenderOutcome, GardenSceneryFrame, GatewaySceneRenderer,
+};
 use crate::mesh::CpuMesh;
 use crate::scene::{
     create_depth_view, create_wgpu_for_window, desktop_camera_position, desktop_display_eye,
@@ -124,6 +126,7 @@ impl DesktopGpu {
         shared: &crate::scene::SharedState,
         viewport: DesktopViewportSnapshot,
         garden: GardenFrameInput,
+        garden_scenery: &GardenSceneryFrame<'_>,
         highlight_entity: Option<u32>,
         frame_pair: &FrameViewPair,
         lens: &SpatialLensState,
@@ -345,6 +348,7 @@ impl DesktopGpu {
                 &self.depth_view,
                 aspect,
                 garden,
+                garden_scenery,
             ),
             GardenRenderOutcome::Drawn { .. }
         );

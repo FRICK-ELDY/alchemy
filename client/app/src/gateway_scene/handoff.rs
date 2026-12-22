@@ -143,9 +143,7 @@ impl GardenHandoffController {
     }
 
     /// Active generation iff currently in [`GardenLifecyclePhase::Active`]; `None` while entering,
-    /// in a room, or shutting down. Prepared for async scenery staging (s-985).
-    // 未結線 (s-985): 非同期景観ステージングの世代取得フック
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// in a room, or shutting down. Used by async scenery staging (`scenery/staging.rs`, s-985).
     #[inline]
     pub const fn active_generation(&self) -> Option<GardenGeneration> {
         if matches!(self.phase, GardenLifecyclePhase::Active) {
@@ -155,8 +153,7 @@ impl GardenHandoffController {
         }
     }
 
-    /// Number of currently live staged resources for the active generation (s-985 hook).
-    // 未結線 (s-985): ステージ済み一時資源数の監視フック
+    /// Number of currently live staged resources for the active generation (s-985).
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub fn staged_resource_count(&self) -> usize {
@@ -197,13 +194,11 @@ impl GardenHandoffController {
         self.allows_input(visibility) && self.generation.0 == input_generation.0
     }
 
-    /// Gate for late-arriving async garden staged resources (e.g. optional scenery in s-985).
+    /// Gate for late-arriving async garden staged resources (optional scenery in `scenery/staging.rs`, s-985).
     ///
     /// Accepts `resource_id` only when the garden is [`GardenLifecyclePhase::Active`],
     /// `asset_generation` matches the current generation, and the bounded slot ceiling is respected.
     /// Re-committing an already registered `resource_id` in the same generation is idempotent.
-    // 未結線 (s-985): 非同期景観素材の遅着拒否・有界コミットゲート
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn try_commit_staged_resource(
         &mut self,
         asset_generation: GardenGeneration,

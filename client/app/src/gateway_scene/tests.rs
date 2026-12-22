@@ -11,8 +11,9 @@ use crate::mesh::{
 use crate::scene::SharedState;
 use crate::system_ui::{welcome_layout_rects, SystemUi, UiAction};
 
-use super::gpu::{GardenDrawUniform, GardenVertex, GatewaySceneRenderer};
+use super::gpu::{GardenDrawUniform, GardenVertex};
 use super::lifecycle::{should_render_garden, GardenRenderOutcome, GardenVisibilityInput};
+use super::renderer::GatewaySceneRenderer;
 use super::scene::{
     build_minimal_garden_objects, garden_focus_ndc_offset, garden_view_proj, GardenRole,
     GardenShape,
