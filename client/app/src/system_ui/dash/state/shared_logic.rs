@@ -1,5 +1,6 @@
 //! Shared Desktop↔XR Dash logical snapshot (`SharedDashLogic`) and revisioned store.
 
+use super::connection_status::ConnectionStatusState;
 use super::model::DashState;
 use super::navigation::{CustomEndpointField, DashTab, HomeField, HomeMode, OnboardingShell};
 use crate::prefs::access_level::AccessLevel;
@@ -57,6 +58,7 @@ pub struct SharedDashLogic {
     pub home_status: String,
     pub home_logged_in_as: Option<String>,
     pub home_affiliation: crate::api::auth::AffiliationState,
+    pub connection_status: ConnectionStatusState,
     pub home_create_open: bool,
     pub home_session_name: String,
     pub home_access_level: AccessLevel,
@@ -204,6 +206,7 @@ impl SharedDashLogic {
             home_status: s.connection.home_status.clone(),
             home_logged_in_as: s.connection.home_logged_in_as.clone(),
             home_affiliation: s.connection.home_affiliation.clone(),
+            connection_status: s.connection.connection_status.clone(),
             home_create_open: s.room.home_create_open,
             home_session_name: s.room.home_session_name.clone(),
             home_access_level: s.room.home_access_level,
@@ -328,6 +331,7 @@ impl SharedDashLogic {
             && self.home_status == s.connection.home_status
             && self.home_logged_in_as == s.connection.home_logged_in_as
             && self.home_affiliation == s.connection.home_affiliation
+            && self.connection_status == s.connection.connection_status
             && self.home_create_open == s.room.home_create_open
             && self.home_session_name == s.room.home_session_name
             && self.home_access_level == s.room.home_access_level
@@ -402,6 +406,7 @@ impl SharedDashLogic {
         self.home_status = s.connection.home_status.clone();
         self.home_logged_in_as = s.connection.home_logged_in_as.clone();
         self.home_affiliation = s.connection.home_affiliation.clone();
+        self.connection_status = s.connection.connection_status.clone();
         self.home_create_open = s.room.home_create_open;
         self.home_session_name = s.room.home_session_name.clone();
         self.home_access_level = s.room.home_access_level;

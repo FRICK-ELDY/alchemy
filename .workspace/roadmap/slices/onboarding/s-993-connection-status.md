@@ -1,7 +1,7 @@
 ---
 id: s-993
 slug: connection-status
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-977, s-974]
@@ -27,9 +27,9 @@ depends_on: [s-977, s-974]
 
 ## 完了条件
 
-- [ ] 処理中・応答なし・再試行・運営照合結果（不一致／未確認／障害）を区別して表示し、再試行・別接続先への切替ができる
-- [ ] 遅延応答・接続切替・再試行で古い状態が混線しないこと、不明状態をオフラインと誤表示しないことをテストで固定する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #993`
+- [x] 処理中・応答なし・再試行・運営照合結果（不一致／未確認／障害）を区別して表示し、再試行・別接続先への切替ができる
+- [x] 遅延応答・接続切替・再試行で古い状態が混線しないこと、不明状態をオフラインと誤表示しないことをテストで固定する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #993`
 
 ## 主変更境界
 

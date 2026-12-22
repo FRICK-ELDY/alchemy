@@ -56,6 +56,11 @@ impl SystemUi {
         self.state.auth_scroll = 0.0;
         self.state.clear_auth_scrollbar_drag();
         self.state.auth_control_focus = None;
+        let ep = self.state.current_connection_endpoints();
+        self.state
+            .connection
+            .connection_status
+            .begin_probe(&ep.auth_url, &ep.world_url, false);
         self.state.connection.shell = OnboardingShell::Step2Auth;
         self.state.tab = DashTab::Home;
         let initial_field = match self.state.connection.home_mode {
@@ -170,6 +175,11 @@ impl SystemUi {
         self.state.clear_auth_scrollbar_drag();
         self.state.auth_control_focus = None;
         self.state.tos_control_focus = None;
+        let ep = self.state.current_connection_endpoints();
+        self.state
+            .connection
+            .connection_status
+            .begin_probe(&ep.auth_url, &ep.world_url, false);
         let need_reauth = self.state.connection.home_logged_in_as.is_some();
         if need_reauth {
             self.state.connection.home_logged_in_as = None;

@@ -251,6 +251,24 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::ConnectionStatusRetry => {
+                if !self.state.room.home_session_actions_enabled {
+                    self.state.connection.home_status =
+                        "Connection retry is Desktop-only (use Desktop client)".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return Some(UiAction::None);
+                }
+                let ep = self.state.current_connection_endpoints();
+                self.state.connection.connection_status.begin_probe(
+                    &ep.auth_url,
+                    &ep.world_url,
+                    true,
+                );
+                self.mark_dash_logic_dirty();
+                self.rebuild();
+                UiAction::RetryConnectionProbe
+            }
             _ => return None,
         })
     }

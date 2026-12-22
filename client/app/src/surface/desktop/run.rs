@@ -128,18 +128,44 @@ pub fn run(
             // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
             ui.state.connection.home_status = "Signed in - join a public session".into();
         } else if shared.boot_restore_active() {
-            // s-974: Remember Me restore is running off the UI thread; keep Step1/Step2
+            // s-974 / s-993: Remember Me restore is running off the UI thread; keep Step1/Step2
             // interactive and display a non-blocking status until it finishes or is cancelled.
             ui.state.connection.shell = if !prefs.operator_chosen {
                 OnboardingShell::Step1Operator
             } else {
                 OnboardingShell::Step2Auth
             };
+            let boot_auth = shared.get_auth_url();
+            let boot_world = shared.get_world_url();
+            ui.state
+                .connection
+                .connection_status
+                .begin_probe(&boot_auth, &boot_world, false);
             ui.state.connection.home_status = session_flow::CHECKING_SIGN_IN_STATUS.into();
-        } else if let Some(notice) = shared.take_pre_connect_notice_if_current() {
-            if let Some(aff) = notice.affiliation_override {
-                ui.state.connection.home_affiliation = aff;
-                ui.state.connection.shell = OnboardingShell::Step1Operator;
+        } else if let Some(outcome) = shared.take_pre_connect_probe_outcome_if_current() {
+            let boot_gen = ui.state.connection.connection_status.begin_probe(
+                &outcome.auth_url,
+                &outcome.world_url,
+                false,
+            );
+            let _ = ui.state.connection.connection_status.apply_decision(
+                boot_gen,
+                &outcome.auth_url,
+                &outcome.world_url,
+                &outcome.decision,
+            );
+            if let Some(notice) = outcome.notice {
+                if let Some(aff) = notice.affiliation_override {
+                    ui.state.connection.home_affiliation = aff;
+                    ui.state.connection.shell = OnboardingShell::Step1Operator;
+                } else {
+                    ui.state.connection.shell = if !prefs.operator_chosen {
+                        OnboardingShell::Step1Operator
+                    } else {
+                        OnboardingShell::Step2Auth
+                    };
+                }
+                ui.state.connection.home_status = notice.status_line;
             } else {
                 ui.state.connection.shell = if !prefs.operator_chosen {
                     OnboardingShell::Step1Operator
@@ -147,9 +173,18 @@ pub fn run(
                     OnboardingShell::Step2Auth
                 };
             }
-            ui.state.connection.home_status = notice.status_line;
         } else if let Some(rec) = prefs.mismatch_record_for(&shared.get_auth_url()) {
             ui.state.connection.shell = OnboardingShell::Step1Operator;
+            let boot_world = shared.get_world_url();
+            ui.state
+                .connection
+                .connection_status
+                .set_persisted_mismatch(
+                    &rec.auth_url,
+                    &boot_world,
+                    &rec.expected_operator_id,
+                    &rec.observed_operator_id,
+                );
             ui.state.connection.home_affiliation =
                 crate::api::auth::AffiliationState::OperatorMismatch {
                     endpoint: rec.auth_url.clone(),

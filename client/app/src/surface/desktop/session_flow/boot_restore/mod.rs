@@ -47,6 +47,7 @@ pub(in crate::surface::desktop) fn cancel_boot_restore_for_manual_action(
         return;
     }
     shared.cancel_boot_restore();
+    ui.state.connection.connection_status.cancel_in_flight();
     if ui.state.connection.home_status == CHECKING_SIGN_IN_STATUS {
         ui.state.connection.home_status =
             if ui.state.connection.shell == OnboardingShell::Step1Operator {
@@ -99,7 +100,9 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
     vault: &dyn RefreshVault,
     on_before_home_transition: impl FnOnce(),
 ) {
-    let Some((restore_auth_url, evaluation)) = shared.take_boot_restore_if_current() else {
+    let Some((restore_auth_url, restore_world_url, evaluation)) =
+        shared.take_boot_restore_if_current()
+    else {
         return;
     };
     if ui.state.connection.home_logged_in_as.is_some() || auth_job.is_some() {
@@ -132,6 +135,7 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
             }
             ui.state.room.tos_reconsent = None;
             ui.state.connection.home_logged_in_as = Some(username);
+            ui.state.connection.connection_status.clear();
             sync_viewer_age_tier(ui, shared);
             ui.state.connection.home_password.clear();
             ui.state.connection.home_password_confirm.clear();
@@ -159,6 +163,11 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
                 notice.category,
                 notice.status_line
             );
+            ui.state.connection.connection_status.apply_notice(
+                &restore_auth_url,
+                &restore_world_url,
+                &notice,
+            );
             if let Some(aff) = notice.affiliation_override {
                 let is_mismatch = matches!(
                     aff,
@@ -180,10 +189,12 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
         }
         BootRestoreEvaluation::VaultEmpty => {
             log::info!("onboarding: async remember-me key present but vault empty — scrubbed");
+            ui.state.connection.connection_status.cancel_in_flight();
             restore_idle_status(ui);
         }
         BootRestoreEvaluation::RefreshFailed(err) => {
             log::info!("onboarding: async refresh restore failed ({err:#}) — UI login");
+            ui.state.connection.connection_status.cancel_in_flight();
             restore_idle_status(ui);
         }
         BootRestoreEvaluation::Cancelled => {}

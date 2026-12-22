@@ -130,9 +130,9 @@ pub struct SharedState {
     /// Bumped on Logout / Leave discard so in-flight auth-http workers abort before
     /// `ensure_running` / `join_room_with_access` commit (x007c).
     pub auth_work_epoch: AtomicU64,
-    /// Pending pre-connect operator verification notice `(auth_work_epoch, pre_connect_probe_gen, notice)` (s-966).
-    /// Consumed by Desktop UI on boot or after operator switch when still signed out.
-    pub pre_connect_notice: Mutex<Option<(u64, u64, crate::api::operator::PreConnectNotice)>>,
+    /// Pending pre-connect operator verification outcome `(auth_work_epoch, pre_connect_probe_gen, outcome)` (s-966 / s-993).
+    /// Consumed by Desktop UI on boot, after operator switch, or after explicit retry when still signed out.
+    pub pre_connect_notice: Mutex<Option<(u64, u64, PreConnectProbeOutcome)>>,
     /// Generation bumped whenever manual auth starts (`arm_auth_job`) so an in-flight
     /// pre-connect switch probe cannot overwrite manual login progress/errors (s-966).
     pub pre_connect_probe_gen: AtomicU64,
@@ -231,6 +231,17 @@ pub struct SharedState {
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
 }
 
+/// Completed non-blocking pre-connect probe outcome fenced by epoch, probe generation,
+/// UI status generation, and normalized `(auth_url, world_url)` (s-966 / s-993).
+#[derive(Clone, Debug)]
+pub struct PreConnectProbeOutcome {
+    pub auth_url: String,
+    pub world_url: String,
+    pub status_generation: u64,
+    pub decision: crate::api::operator::PreConnectDecision,
+    pub notice: Option<crate::api::operator::PreConnectNotice>,
+}
+
 impl SharedState {
     /// Current pre-connect probe generation (s-966).
     pub fn pre_connect_probe_gen(&self) -> u64 {
@@ -238,7 +249,7 @@ impl SharedState {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Invalidate any in-flight or queued pre-connect probe notice (e.g. when manual login starts).
+    /// Invalidate any in-flight or queued pre-connect probe outcome (e.g. when manual login or retry starts).
     pub fn invalidate_pre_connect_probe(&self) {
         self.pre_connect_probe_gen
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -247,33 +258,31 @@ impl SharedState {
         }
     }
 
-    /// Store a pre-connect verification notice if `(epoch, probe_gen)` are still current (s-966).
-    pub fn set_pre_connect_notice(
+    /// Store a pre-connect verification outcome if `(epoch, probe_gen)` are still current (s-966 / s-993).
+    pub fn set_pre_connect_probe_outcome(
         &self,
         epoch: u64,
         probe_gen: u64,
-        notice: crate::api::operator::PreConnectNotice,
+        outcome: PreConnectProbeOutcome,
     ) {
         if !self.auth_work_is_current(epoch) || self.pre_connect_probe_gen() != probe_gen {
             return;
         }
         if let Ok(mut slot) = self.pre_connect_notice.lock() {
-            *slot = Some((epoch, probe_gen, notice));
+            *slot = Some((epoch, probe_gen, outcome));
         }
     }
 
-    /// Take the pending pre-connect notice only if its `(epoch, probe_gen)` match current (s-966).
-    pub fn take_pre_connect_notice_if_current(
-        &self,
-    ) -> Option<crate::api::operator::PreConnectNotice> {
+    /// Take the pending pre-connect outcome only if its `(epoch, probe_gen)` match current (s-966 / s-993).
+    pub fn take_pre_connect_probe_outcome_if_current(&self) -> Option<PreConnectProbeOutcome> {
         let current_epoch = self.auth_work_epoch();
         let current_gen = self.pre_connect_probe_gen();
         let mut slot = self.pre_connect_notice.lock().ok()?;
         match slot.take() {
-            Some((epoch, probe_gen, notice))
+            Some((epoch, probe_gen, outcome))
                 if epoch == current_epoch && probe_gen == current_gen =>
             {
-                Some(notice)
+                Some(outcome)
             }
             _ => None,
         }
@@ -319,7 +328,7 @@ impl SharedState {
     /// Take the completed boot Remember Me restore evaluation if still current (s-974).
     pub fn take_boot_restore_if_current(
         &self,
-    ) -> Option<(String, crate::api::operator::BootRestoreEvaluation)> {
+    ) -> Option<(String, String, crate::api::operator::BootRestoreEvaluation)> {
         self.boot_restore.take_if_current(
             &self.get_auth_url(),
             &self.get_world_url(),

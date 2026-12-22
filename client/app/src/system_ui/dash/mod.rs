@@ -14,6 +14,7 @@
 //! This `mod.rs` keeps glass constants, page-overlay dispatch, field paint helper, tests.
 
 mod chrome;
+pub(crate) mod connection_status_i18n;
 pub(crate) mod gateway_i18n;
 mod home;
 mod inventory;
@@ -37,9 +38,10 @@ pub(crate) use self::state::fold_chrome_ascii_punct;
 #[cfg(test)]
 pub use self::state::interact_color;
 pub use self::state::{
-    access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
-    rating_from_widget, rating_widget, ConnectionEdit, CustomEndpointField, DashState, DashTab,
-    GatewayPrefsReturnFocus, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSession,
+    access_level_from_widget, access_widget, fresh_create_room_id, is_replaceable_home_status,
+    laser_float_nudge, rating_from_widget, rating_widget, ConnectionEdit, ConnectionPhase,
+    ConnectionStatusState, CustomEndpointField, DashState, DashTab, GatewayPrefsReturnFocus,
+    HomeField, HomeMode, MainHubTab, OnboardingShell, OperatorVerificationStatus, RoomSession,
     RoomSubTab, SettingsCategory, SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME,
     SESSION_NAME_MAX,
 };

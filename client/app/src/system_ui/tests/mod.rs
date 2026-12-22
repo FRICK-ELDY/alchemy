@@ -6,6 +6,7 @@ mod catalog_preview;
 mod catalog_thumbnails;
 mod chrome;
 mod click_coverage;
+mod connection_status;
 mod create;
 mod gateway_language;
 mod gateway_preferences;

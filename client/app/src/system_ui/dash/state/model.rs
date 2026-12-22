@@ -1,6 +1,7 @@
 //! Core Dash state structs (`ConnectionEdit`, `RoomSession`, `DashState`) and defaults.
 
 use super::super::super::layout::WidgetId;
+use super::connection_status::ConnectionStatusState;
 use super::navigation::{
     CustomEndpointField, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
     SettingsCategory,
@@ -80,6 +81,8 @@ pub struct ConnectionEdit {
     /// Minimal operator affiliation fetched from `GET /api/v1/auth/me` (s-964).
     /// Cleared immediately on sign-out / operator switch; synced via `SharedDashLogic`.
     pub home_affiliation: AffiliationState,
+    /// Fenced connection & s-966 operator verification status for the selected target (s-993).
+    pub connection_status: ConnectionStatusState,
     /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
     /// Step1 secondary connection picker open (s-976: false shows Welcome when no profiles exist).
@@ -135,6 +138,7 @@ impl Default for ConnectionEdit {
             home_status: "Sign in to create or join a world".into(),
             home_logged_in_as: None,
             home_affiliation: AffiliationState::Pending,
+            connection_status: ConnectionStatusState::default(),
             shell: OnboardingShell::Step1Operator,
             step1_picker_open: false,
             step1_welcome_draft: None,

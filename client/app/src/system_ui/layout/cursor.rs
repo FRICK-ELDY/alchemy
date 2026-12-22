@@ -286,7 +286,8 @@ impl WidgetId {
             | Self::GatewayPrefsClose
             | Self::GatewayPrefsBackdrop
             | Self::GatewayPrefsPanel
-            | Self::OperatorMismatchReset => LaserCursorKind::Interaction,
+            | Self::OperatorMismatchReset
+            | Self::ConnectionStatusRetry => LaserCursorKind::Interaction,
         }
     }
 }

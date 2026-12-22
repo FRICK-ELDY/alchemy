@@ -216,7 +216,7 @@ impl BootRestoreGate {
         current_world_url: &str,
         current_auth_work_epoch: u64,
         exiting: bool,
-    ) -> Option<(String, BootRestoreEvaluation)> {
+    ) -> Option<(String, String, BootRestoreEvaluation)> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let pending = guard.pending.take()?;
         let current = CurrentFence {
@@ -235,7 +235,7 @@ impl BootRestoreGate {
         ) {
             return None;
         }
-        Some((pending.auth_url, pending.evaluation))
+        Some((pending.auth_url, pending.world_url, pending.evaluation))
     }
 }
 

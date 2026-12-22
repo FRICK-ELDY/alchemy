@@ -277,12 +277,16 @@ impl XrFrameCore {
                 shared.presentation.request_host_shutdown();
                 self.exit_requested = true;
             }
-            UiAction::ApplyOperatorEndpoints => {
+            UiAction::ApplyOperatorEndpoints | UiAction::RetryConnectionProbe => {
                 shared.cancel_boot_restore();
                 self.ui.push_dash_logic(shared);
-                shared.presentation.request_apply_operator_endpoints();
-                self.ui.state.connection.home_status =
-                    "Applying server… (Desktop owns endpoints)".into();
+                if matches!(action, UiAction::ApplyOperatorEndpoints) {
+                    shared.presentation.request_apply_operator_endpoints();
+                    self.ui.state.connection.home_status =
+                        "Applying server… (Desktop owns endpoints)".into();
+                } else {
+                    shared.presentation.request_retry_connection_probe();
+                }
                 self.ui.rebuild();
             }
             UiAction::AuthLogin => {

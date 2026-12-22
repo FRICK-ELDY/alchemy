@@ -45,22 +45,42 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     );
     // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
     poll_affiliation_job(ui, shared, affiliation_job);
-    // Poll non-blocking pre-connect operator verification notice (s-966; never blocks manual login).
-    if ui.state.connection.home_logged_in_as.is_none() && auth_job.is_none() {
-        if let Some(notice) = shared.take_pre_connect_notice_if_current() {
-            if let Some(aff) = notice.affiliation_override {
-                let is_mismatch = matches!(
-                    aff,
-                    crate::api::auth::AffiliationState::OperatorMismatch { .. }
-                );
-                ui.state.connection.home_affiliation = aff;
-                if is_mismatch {
-                    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    // Poll non-blocking pre-connect operator verification outcome (s-966 / s-993; never blocks manual login).
+    if ui.state.connection.home_logged_in_as.is_none() {
+        if let Some(outcome) = shared.take_pre_connect_probe_outcome_if_current() {
+            if ui.state.connection.connection_status.apply_decision(
+                outcome.status_generation,
+                &outcome.auth_url,
+                &outcome.world_url,
+                &outcome.decision,
+            ) {
+                if auth_job.is_none() {
+                    if let Some(notice) = outcome.notice {
+                        let mut forced_mismatch = false;
+                        if let Some(aff) = notice.affiliation_override {
+                            let is_mismatch = matches!(
+                                aff,
+                                crate::api::auth::AffiliationState::OperatorMismatch { .. }
+                            );
+                            ui.state.connection.home_affiliation = aff;
+                            if is_mismatch {
+                                ui.state.connection.shell = OnboardingShell::Step1Operator;
+                                forced_mismatch = true;
+                            }
+                        }
+                        if forced_mismatch
+                            || (ui.state.connection.home_field_error.is_none()
+                                && crate::system_ui::is_replaceable_home_status(
+                                    &ui.state.connection.home_status,
+                                ))
+                        {
+                            ui.state.connection.home_status = notice.status_line;
+                        }
+                    }
                 }
+                ui.mark_dash_logic_dirty();
+                ui.rebuild();
             }
-            ui.state.connection.home_status = notice.status_line;
-            ui.mark_dash_logic_dirty();
-            ui.rebuild();
         }
     }
     // x014a: a prompt must not outlive its signed-in user, whatever the auth slot is doing.
@@ -199,6 +219,7 @@ fn apply_auth_outcome(
             ui.state.room.tos_reconsent = None; // a new sign-in is a new account / consent context
             persist_session_prefs(ui, shared, &username);
             ui.state.connection.home_logged_in_as = Some(username);
+            ui.state.connection.connection_status.clear();
             sync_viewer_age_tier(ui, shared);
             ui.state.connection.home_password.clear();
             ui.state.connection.home_password_confirm.clear();
@@ -218,6 +239,7 @@ fn apply_auth_outcome(
             ui.state.room.tos_reconsent = None;
             persist_session_prefs(ui, shared, &username);
             ui.state.connection.home_logged_in_as = Some(username);
+            ui.state.connection.connection_status.clear();
             sync_viewer_age_tier(ui, shared);
             ui.state.connection.home_password.clear();
             ui.state.connection.home_password_confirm.clear();

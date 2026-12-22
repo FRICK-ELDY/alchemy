@@ -8,6 +8,7 @@
 
 mod auth_focus;
 mod connection;
+mod connection_status;
 mod form_input;
 mod model;
 mod navigation;
@@ -19,6 +20,9 @@ mod shared_sync;
 
 #[cfg(test)]
 pub use self::connection::interact_color;
+pub use self::connection_status::{
+    is_replaceable_home_status, ConnectionPhase, ConnectionStatusState, OperatorVerificationStatus,
+};
 pub use self::model::{ConnectionEdit, DashState, GatewayPrefsReturnFocus, RoomSession};
 pub use self::navigation::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,

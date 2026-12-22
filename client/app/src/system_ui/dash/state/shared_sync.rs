@@ -255,6 +255,11 @@ impl SharedDashLogic {
             step1_height_changed = true;
             auth_height_changed = true;
         }
+        if s.connection.connection_status != self.connection_status {
+            s.connection.connection_status = self.connection_status.clone();
+            changed = true;
+            step1_height_changed = true;
+        }
         if s.room.home_create_open != self.home_create_open {
             s.room.home_create_open = self.home_create_open;
             changed = true;

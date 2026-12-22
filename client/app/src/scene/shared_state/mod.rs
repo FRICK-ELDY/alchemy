@@ -26,4 +26,5 @@ pub(super) use reconcile::{
     reconcile_held_step, resolve_local_acked_intent_seq, resolve_user_root_display_pose,
     PendingLocalReconcileAction,
 };
-pub use state::SharedState;
+#[allow(unused_imports)] // used by non-test session_flow background probes
+pub use state::{PreConnectProbeOutcome, SharedState};
