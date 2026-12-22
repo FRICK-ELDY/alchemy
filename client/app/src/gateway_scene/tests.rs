@@ -255,8 +255,9 @@ fn t_touch_and_reaction_latency_measurements_track_single_clock_and_stay_within_
     use std::time::{Duration, Instant};
 
     use super::hit_test::project_garden_world_to_screen;
-    use super::interaction::{GardenInputGate, GardenInteractionState, GardenInteractiveRegion};
+    use super::interaction::GardenInteractionState;
     use super::scene::crystal_object_for_state;
+    use super::state::{GardenInputGate, GardenInteractiveRegion};
     use crate::boot_timing::BootTiming;
 
     let t0 = Instant::now();
@@ -327,35 +328,46 @@ fn t_touch_and_reaction_latency_measurements_track_single_clock_and_stay_within_
 
 #[test]
 fn all_visual_states_fit_within_preallocated_gpu_uniform_capacity() {
-    use super::interaction::{GardenTouchPhase, GardenVisualState};
-    use super::scene::{fill_garden_objects, MAX_GARDEN_OBJECTS};
+    use super::scene::{fill_garden_objects, CRYSTAL_IDLE_POS, MAX_GARDEN_OBJECTS};
+    use super::state::{GardenTouchPhase, GardenVisualState};
 
     let mut scratch = Vec::with_capacity(MAX_GARDEN_OBJECTS);
     let initial_cap = scratch.capacity();
     for phase in [
         GardenTouchPhase::Idle,
         GardenTouchPhase::FirstScaffoldSpawned,
+        GardenTouchPhase::BridgeBuilding { built_scaffolds: 1 },
+        GardenTouchPhase::BridgeBuilding { built_scaffolds: 2 },
+        GardenTouchPhase::BridgeBuilding { built_scaffolds: 3 },
+        GardenTouchPhase::BridgeBuilding { built_scaffolds: 4 },
+        GardenTouchPhase::BridgeComplete,
     ] {
         for hovered in [false, true] {
-            for pressed in [false, true] {
-                for keyboard_focused in [false, true] {
-                    let visual = GardenVisualState {
-                        phase,
-                        hovered,
-                        pressed,
-                        keyboard_focused,
-                    };
-                    fill_garden_objects(&mut scratch, visual);
-                    assert!(
-                        scratch.len() <= MAX_GARDEN_OBJECTS,
-                        "object count {} exceeded MAX_GARDEN_OBJECTS ({MAX_GARDEN_OBJECTS})",
-                        scratch.len()
-                    );
-                    assert_eq!(
-                        scratch.capacity(),
-                        initial_cap,
-                        "fill_garden_objects must not reallocate scratch Vec"
-                    );
+            for pedestal_hovered in [false, true] {
+                for dragging in [false, true] {
+                    for reduced_motion in [false, true] {
+                        let visual = GardenVisualState {
+                            phase,
+                            hovered,
+                            pedestal_hovered,
+                            pressed: dragging,
+                            dragging,
+                            keyboard_focused: hovered,
+                            reduced_motion,
+                            drag_world_pos: dragging.then_some(CRYSTAL_IDLE_POS),
+                        };
+                        fill_garden_objects(&mut scratch, visual);
+                        assert!(
+                            scratch.len() <= MAX_GARDEN_OBJECTS,
+                            "object count {} exceeded MAX_GARDEN_OBJECTS ({MAX_GARDEN_OBJECTS})",
+                            scratch.len()
+                        );
+                        assert_eq!(
+                            scratch.capacity(),
+                            initial_cap,
+                            "fill_garden_objects must not reallocate scratch Vec"
+                        );
+                    }
                 }
             }
         }

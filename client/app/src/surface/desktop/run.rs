@@ -232,6 +232,13 @@ pub fn run(
         frame_interval,
         next_redraw_at: None,
     };
+    if std::env::var("ALCHEMY_REDUCED_MOTION")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        app.garden
+            .set_reduced_motion(true, std::time::Instant::now());
+    }
     // silent / remember-me MainHub entry — same catalog load as LoginOk / RegisterOk.
     if boot_catalog {
         session_flow::start_worlds_catalog_refresh(&mut app.ui, &app.shared, &mut app.auth_job);

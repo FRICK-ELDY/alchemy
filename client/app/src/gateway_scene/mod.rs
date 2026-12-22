@@ -1,14 +1,16 @@
-//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981 / s-982).
+//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981 / s-982 / s-983).
 //!
 //! Guarantees:
 //! - Renders the minimal pre-room garden (dawn sky, near & far islands, pedestal, broken light
-//!   guide, glowing crystal, and first touch-spawned scaffold) using only client-bundled simple
-//!   shapes and colors behind the Desktop Dash menu.
-//! - Provides crystal hover/press/focus visual feedback, first-scaffold spawn, and reversible
-//!   reset inside the dedicated garden viewport region (`interaction.rs`), with equivalent
-//!   keyboard controls (`Tab` focus, `Enter`/`Space` activate, `R`/`Backspace` reset).
-//! - Prioritizes Dash menus, text inputs / IME, modals, and warnings over garden input and never
-//!   triggers connection, look-capture, or shared scene edits from a garden click.
+//!   guide, glowing crystal, sequential bridge scaffolds, and far-island beacon) using only
+//!   client-bundled simple shapes and colors behind the Desktop Dash menu.
+//! - Provides reversible crystal-to-pedestal bridge completion and far-beacon illumination across
+//!   3 equivalent input paths (drag-to-pedestal, select-then-click pedestal, and keyboard-only
+//!   `Tab` / `Enter` / `Space` / `R` / `Backspace`), including instant static completion under
+//!   reduced-motion mode (`state.rs`, `interaction.rs`, `pointer.rs`, `hit_test.rs`).
+//! - Prioritizes Dash menus, text inputs / IME, modals, and warnings over garden input via
+//!   [`GardenInputGate`], releases drags cleanly on mid-drag / out-of-bounds / focus-loss /
+//!   boot-restore transitions, and never triggers connection, look-capture, or shared scene edits.
 //! - Manages visibility on its own lifecycle (`GardenVisibilityInput` / `should_render_garden`),
 //!   separate from shared-world `empty_shell` (x007d): hidden during Join / Host and while in a
 //!   room (0 garden draw calls), and restored on Join / Host failure or Leave.
@@ -18,27 +20,33 @@
 //!   GLB asset fetches (zero network calls, zero shared entities, zero host spawns).
 //!
 //! Non-guarantees:
-//! - Drag-to-pedestal bridge completion (s-983).
+//! - Automatic camera movement, forced tutorials, or blocking completion dialogs.
 //! - Distant scenery, particles, or optional high-cost decorations (s-985).
 //! - OpenXR stereo garden rendering (s-995).
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod bridge_tests;
+#[cfg(test)]
+mod drag_safety_tests;
 mod gpu;
 mod hit_test;
 mod interaction;
 #[cfg(test)]
 mod interaction_tests;
 mod lifecycle;
+mod pointer;
 mod scene;
 mod shaders;
+mod state;
 #[cfg(test)]
 mod tests;
 
 pub use gpu::GatewaySceneRenderer;
-pub use interaction::{
-    GardenInputGate, GardenInteractionState, GardenInteractiveRegion, GardenKey, GardenKeyOutcome,
-    GardenPointerOutcome,
-};
+pub use interaction::GardenInteractionState;
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
 pub use scene::garden_focus_ndc_offset;
+pub use state::{
+    GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
+};

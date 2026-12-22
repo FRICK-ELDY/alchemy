@@ -11,12 +11,13 @@ use crate::scene::SharedState;
 use crate::system_ui::{welcome_layout_rects, SystemUi, UiAction};
 
 use super::hit_test::{hit_test_crystal, project_garden_world_to_screen};
-use super::interaction::{
-    GardenInputGate, GardenInteractionState, GardenInteractiveRegion, GardenKey, GardenKeyOutcome,
-    GardenPointerOutcome, GardenTouchPhase, GardenVisualState,
-};
+use super::interaction::GardenInteractionState;
 use super::scene::{
     build_garden_objects_for_state, crystal_object_for_state, garden_focus_ndc_offset, GardenRole,
+};
+use super::state::{
+    GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
+    GardenTouchPhase, GardenVisualState,
 };
 
 fn welcome_gate() -> GardenInputGate {
@@ -338,7 +339,8 @@ fn keyboard_focus_activate_and_reset_achieve_same_result_without_hijacking_unfoc
     );
     assert_eq!(garden.phase(), GardenTouchPhase::Idle);
 
-    // Activate again -> spawns; Activate once more -> toggles back to Idle.
+    // Activate again -> spawns first scaffold; Activate once more -> places on pedestal to build bridge;
+    // Activate a third time -> resets back to Idle.
     assert_eq!(
         garden.on_keyboard_action(gate, GardenKey::Activate, now),
         GardenKeyOutcome::Consumed {
@@ -346,6 +348,16 @@ fn keyboard_focus_activate_and_reset_achieve_same_result_without_hijacking_unfoc
         }
     );
     assert_eq!(garden.phase(), GardenTouchPhase::FirstScaffoldSpawned);
+    assert_eq!(
+        garden.on_keyboard_action(gate, GardenKey::Activate, now),
+        GardenKeyOutcome::Consumed {
+            phase_changed: true
+        }
+    );
+    assert_eq!(
+        garden.phase(),
+        GardenTouchPhase::BridgeBuilding { built_scaffolds: 1 }
+    );
     assert_eq!(
         garden.on_keyboard_action(gate, GardenKey::Activate, now),
         GardenKeyOutcome::Consumed {

@@ -395,6 +395,11 @@ impl App {
                 painted: &mut self.room_bind_progress_painted,
             },
         );
+        // Ensure a completed async boot restore (Welcome -> MainHub) immediately releases any
+        // in-progress garden crystal drag so no stuck grab survives the transition (s-983).
+        if !self.garden_input_gate().allows_interaction() {
+            self.garden.clear_transient();
+        }
     }
 }
 

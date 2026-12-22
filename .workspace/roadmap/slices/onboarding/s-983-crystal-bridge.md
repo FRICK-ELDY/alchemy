@@ -1,7 +1,7 @@
 ---
 id: s-983
 slug: crystal-bridge
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-982]
@@ -27,9 +27,9 @@ depends_on: [s-982]
 
 ## 完了条件
 
-- [ ] ドラッグ・クリック・キーボードの 3 経路で橋が完成し、やり直しで初期状態へ戻ることをテストで固定する
-- [ ] 途中解放・範囲外・フォーカス喪失・復元成功時に掴みが残らないこと、途中でも主操作へ進めることを確認する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #983`
+- [x] ドラッグ・クリック・キーボードの 3 経路で橋が完成し、やり直しで初期状態へ戻ることをテストで固定する
+- [x] 途中解放・範囲外・フォーカス喪失・復元成功時に掴みが残らないこと、途中でも主操作へ進めることを確認する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #983`
 
 ## 主変更境界
 
