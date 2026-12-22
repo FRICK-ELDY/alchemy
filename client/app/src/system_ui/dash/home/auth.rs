@@ -308,14 +308,8 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
     );
     view.register_hit(WidgetId::HomeModeRegister, reg_r);
 
-    // Status / retry guidance line.
-    let status_text = gateway_i18n::localize_known_status(locale, &state.connection.home_status);
-    view.push_label(
-        Rect::new(x, y0 + 90.0, inner_w, 18.0),
-        status_text,
-        MUTED,
-        1.0,
-    );
+    // Status / separated connection-status & retry guidance line (s-993).
+    super::auth_status::paint_auth_header_status_row(view, state, x, y0 + 90.0, inner_w);
 
     // Header bottom divider.
     view.push_rect(

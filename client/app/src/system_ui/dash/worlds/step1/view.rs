@@ -312,6 +312,9 @@ fn build_scroll_body_layout(
                         });
                 }
 
+                // 1b. Active connection-status & s-966 operator-verification card (s-993).
+                super::status::paint_connection_status_banner(ui, &mut map, state, list_w);
+
                 // 2. Preset connection (FRICK public).
                 ui.column(NodeKey::new(129))
                     .gap(1)
@@ -324,7 +327,7 @@ fn build_scroll_body_layout(
                             gateway_i18n::step1_section_connections(locale),
                         );
                         let frick_selected = state.connection.operator == OperatorKind::Official;
-                        paint_preset_row(ui, &mut map, locale, narrow, frick_selected);
+                        paint_preset_row(ui, &mut map, state, narrow, frick_selected);
                     });
 
                 // 3. Saved recent profiles (all scrollable, windowed 8 WidgetId slots).
@@ -354,7 +357,7 @@ fn build_scroll_body_layout(
                                     && state.connection.custom_zenoh_connect
                                         == profile.zenoh_connect;
                                 paint_recent_row(
-                                    ui, &mut map, locale, i, list_w, narrow, profile, selected,
+                                    ui, &mut map, state, i, list_w, narrow, profile, selected,
                                     connect_id, delete_id,
                                 );
                             }

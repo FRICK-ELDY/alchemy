@@ -392,4 +392,6 @@ pub enum WidgetId {
     TosReconsentClose,
     /// Operator ID mismatch banner: explicit user confirmation to reset saved binding & sign out (s-965).
     OperatorMismatchReset,
+    /// Connection status banner / Step2 header: explicit retry of pre-connect probe for current target (s-993).
+    ConnectionStatusRetry,
 }

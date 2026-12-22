@@ -13,6 +13,8 @@ mod affiliation_fetch;
 mod auth_actions;
 mod auth_poll;
 mod boot_restore;
+#[cfg(test)]
+mod connection_status_tests;
 mod enter_join;
 mod leave_rejoin;
 mod resume;
@@ -32,7 +34,8 @@ pub(super) use auth_poll::poll_auth_job;
 pub(super) use boot_restore::{cancel_boot_restore_for_manual_action, CHECKING_SIGN_IN_STATUS};
 pub(super) use enter_join::{join_room, start_session, worlds_join_guest};
 pub(super) use leave_rejoin::{
-    apply_operator_endpoints, poll_mtls_reopen, room_kick, worlds_leave, worlds_rejoin,
+    apply_operator_endpoints, poll_mtls_reopen, retry_connection_probe, room_kick, worlds_leave,
+    worlds_rejoin,
 };
 pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
 pub(super) use session_tick::{tick_worlds_session_ui, WaitingSessionSnapshot};

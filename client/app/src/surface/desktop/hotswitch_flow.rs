@@ -20,8 +20,8 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
     apply_operator_endpoints, auth_login, auth_register, clear_operator_runtime_caches,
-    exit_stop_supervised_host, maybe_handover_before_leave, start_session, worlds_host_rescue,
-    worlds_leave, worlds_rejoin, RoomBindDefer,
+    exit_stop_supervised_host, maybe_handover_before_leave, retry_connection_probe, start_session,
+    worlds_host_rescue, worlds_leave, worlds_rejoin, RoomBindDefer,
 };
 use super::support::stop_supervised_host;
 
@@ -160,6 +160,14 @@ pub(super) fn poll_presentation_auth_requests(
         {
             apply_operator_endpoints(ui, shared, zenoh);
             log::info!("hotswitch: Desktop applied operator endpoints for XR Step1");
+        }
+    }
+    if shared.presentation.retry_connection_probe_requested() {
+        if !ui.force_pull_dash_form(&shared.dash) {
+            log::warn!("hotswitch: defer RetryConnectionProbe — dash lock failed (flag kept)");
+        } else if shared.presentation.take_retry_connection_probe_requested() {
+            retry_connection_probe(ui, shared);
+            log::info!("hotswitch: Desktop retried connection probe for XR");
         }
     }
     if shared.presentation.start_session_requested() {

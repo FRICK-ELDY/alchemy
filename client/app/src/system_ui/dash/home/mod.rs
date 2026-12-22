@@ -8,6 +8,7 @@
 mod account;
 mod affiliation;
 mod auth;
+mod auth_status;
 mod create;
 mod exit;
 

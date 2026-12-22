@@ -56,6 +56,8 @@ pub struct PresentationGate {
     pub host_shutdown_requested: AtomicBool,
     /// XR Step1 / operator card asked Desktop to apply endpoints (HTTP/Zenoh SoT).
     pub apply_operator_endpoints_requested: AtomicBool,
+    /// XR Step1 / Step2 connection status asked Desktop to retry pre-connect probe (s-993).
+    pub retry_connection_probe_requested: AtomicBool,
     /// XR Login asked Desktop to run auth HTTP (credentials already in SharedDashStore).
     pub auth_login_requested: AtomicBool,
     /// XR Register asked Desktop to run auth HTTP.
@@ -86,6 +88,7 @@ impl Default for PresentationGate {
             rejoin_requested: AtomicBool::new(false),
             host_shutdown_requested: AtomicBool::new(false),
             apply_operator_endpoints_requested: AtomicBool::new(false),
+            retry_connection_probe_requested: AtomicBool::new(false),
             auth_login_requested: AtomicBool::new(false),
             auth_register_requested: AtomicBool::new(false),
             start_session_requested: AtomicBool::new(false),
@@ -191,6 +194,20 @@ impl PresentationGate {
 
     pub fn take_apply_operator_endpoints_requested(&self) -> bool {
         self.apply_operator_endpoints_requested
+            .swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_retry_connection_probe(&self) {
+        self.retry_connection_probe_requested
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub fn retry_connection_probe_requested(&self) -> bool {
+        self.retry_connection_probe_requested.load(Ordering::SeqCst)
+    }
+
+    pub fn take_retry_connection_probe_requested(&self) -> bool {
+        self.retry_connection_probe_requested
             .swap(false, Ordering::SeqCst)
     }
 

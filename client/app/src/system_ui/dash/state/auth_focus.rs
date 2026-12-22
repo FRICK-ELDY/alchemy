@@ -59,6 +59,16 @@ impl DashState {
         if self.connection.home_affiliation.is_operator_mismatch() {
             stops.push(AuthFocusStop::Control(WidgetId::OperatorMismatchReset));
         }
+        let ep = self.current_connection_endpoints();
+        if self.connection.connection_status.has_visible_status()
+            && self.connection.connection_status.can_retry()
+            && self
+                .connection
+                .connection_status
+                .matches_endpoints(&ep.auth_url, &ep.world_url)
+        {
+            stops.push(AuthFocusStop::Control(WidgetId::ConnectionStatusRetry));
+        }
         let current = self
             .connection
             .home_focus

@@ -284,7 +284,8 @@ impl SystemUi {
             | WidgetId::HomeSubmit
             | WidgetId::HomeModeLogin
             | WidgetId::HomeModeRegister
-            | WidgetId::OperatorMismatchReset => self.dispatch_widget_click(widget),
+            | WidgetId::OperatorMismatchReset
+            | WidgetId::ConnectionStatusRetry => self.dispatch_widget_click(widget),
             _ => UiAction::None,
         }
     }

@@ -155,6 +155,7 @@ pub(in crate::surface::desktop) fn handle_ui_action(
         UiAction::ApplyOperatorEndpoints => {
             session_flow::apply_operator_endpoints(ui, shared, zenoh)
         }
+        UiAction::RetryConnectionProbe => session_flow::retry_connection_probe(ui, shared),
         UiAction::AuthLogin => session_flow::auth_login(ui, shared, auth_job),
         UiAction::AuthRegister => session_flow::auth_register(ui, shared, auth_job),
         UiAction::AuthLogout => session_flow::auth_logout(ui, shared, zenoh, auth_job, room_bind),

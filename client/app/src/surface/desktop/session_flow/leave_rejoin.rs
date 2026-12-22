@@ -255,6 +255,15 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         (mismatch, expected)
     });
     if let Some(rec) = mismatch_record {
+        ui.state
+            .connection
+            .connection_status
+            .set_persisted_mismatch(
+                &ep.auth_url,
+                &ep.world_url,
+                &rec.expected_operator_id,
+                &rec.observed_operator_id,
+            );
         ui.state.connection.home_affiliation =
             crate::api::auth::AffiliationState::OperatorMismatch {
                 endpoint: rec.auth_url,
@@ -266,53 +275,23 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         ui.mark_dash_logic_dirty();
         ui.rebuild();
     } else {
-        // s-966: non-blocking pre-connect Auth + World operator probe on switch.
-        // Manual login never waits on this probe; results are dropped if epoch advances or signed in.
-        #[cfg(not(test))]
-        {
-            let probe_epoch = shared.auth_work_epoch();
-            let probe_gen = shared.pre_connect_probe_gen();
-            let probe_shared = Arc::clone(shared);
-            let probe_auth = ep.auth_url.clone();
-            let probe_world = ep.world_url.clone();
-            crate::surface::desktop::job::spawn_auth_http(move || {
-                let decision = crate::api::operator::verify_pre_connect(
-                    &probe_auth,
-                    &probe_world,
-                    expected_op.as_deref(),
-                );
-                if !probe_shared.auth_work_is_current(probe_epoch)
-                    || probe_shared.pre_connect_probe_gen() != probe_gen
-                {
-                    return;
-                }
-                if let crate::api::operator::PreConnectDecision::Mismatch(
-                    crate::api::operator::PreConnectMismatch::SavedOperatorDisagree {
-                        expected_operator_id,
-                        observed_operator_id,
-                        observed_handle_domain,
-                        ..
-                    },
-                ) = &decision
-                {
-                    log::warn!(
-                        "pre-connect switch probe operator_id mismatch for {probe_auth}: expected={expected_operator_id} observed={observed_operator_id}; halting auto-resend"
-                    );
-                    crate::prefs::operator::halt_auto_resend_on_mismatch(
-                        &probe_auth,
-                        expected_operator_id,
-                        observed_operator_id,
-                        Some(observed_handle_domain.as_str()),
-                        &crate::api::refresh_vault::OsRefreshVault,
-                    );
-                }
-                if let Some(notice) = decision.notice(&probe_auth) {
-                    probe_shared.set_pre_connect_notice(probe_epoch, probe_gen, notice);
-                }
-            });
-        }
-        #[cfg(test)]
-        let _ = expected_op;
+        // s-966 / s-993: non-blocking pre-connect Auth + World operator probe on switch.
+        // Manual login never waits on this probe; results are dropped if epoch, probe_gen,
+        // status_generation, or target endpoints no longer match.
+        let status_gen =
+            ui.state
+                .connection
+                .connection_status
+                .begin_probe(&ep.auth_url, &ep.world_url, false);
+        spawn_connection_status_probe(
+            shared,
+            ep.auth_url.clone(),
+            ep.world_url.clone(),
+            expected_op,
+            status_gen,
+        );
+        ui.mark_dash_logic_dirty();
+        ui.rebuild();
     }
     ui.state.reload_connection_profiles();
     log::info!(
@@ -320,6 +299,109 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         ep.auth_url,
         ep.world_url,
         ep.zenoh_connect
+    );
+}
+
+/// Re-run the non-blocking pre-connect Auth + World probe for the currently selected target (s-993).
+///
+/// Invalidates any earlier in-flight probe generation so delayed responses from previous attempts
+/// cannot overwrite or race with this retry.
+pub(in crate::surface::desktop) fn retry_connection_probe(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+) {
+    if ui.state.connection.operator == OperatorKind::Federation {
+        return;
+    }
+    shared.invalidate_pre_connect_probe();
+    let ep = ui.state.current_connection_endpoints();
+    let status_gen = if ui
+        .state
+        .connection
+        .connection_status
+        .matches_endpoints(&ep.auth_url, &ep.world_url)
+        && ui.state.connection.connection_status.phase
+            == crate::system_ui::ConnectionPhase::Retrying
+    {
+        ui.state.connection.connection_status.generation
+    } else {
+        ui.state
+            .connection
+            .connection_status
+            .begin_probe(&ep.auth_url, &ep.world_url, true)
+    };
+    let expected_op = prefs::operator::load()
+        .expected_operator_id_for_auth_url(&ep.auth_url)
+        .map(str::to_string);
+    spawn_connection_status_probe(shared, ep.auth_url, ep.world_url, expected_op, status_gen);
+    ui.mark_dash_logic_dirty();
+    ui.rebuild();
+}
+
+fn spawn_connection_status_probe(
+    shared: &Arc<SharedState>,
+    probe_auth: String,
+    probe_world: String,
+    expected_op: Option<String>,
+    status_generation: u64,
+) {
+    #[cfg(not(test))]
+    {
+        let probe_epoch = shared.auth_work_epoch();
+        let probe_gen = shared.pre_connect_probe_gen();
+        let probe_shared = Arc::clone(shared);
+        crate::surface::desktop::job::spawn_auth_http(move || {
+            let decision = crate::api::operator::verify_pre_connect(
+                &probe_auth,
+                &probe_world,
+                expected_op.as_deref(),
+            );
+            if !probe_shared.auth_work_is_current(probe_epoch)
+                || probe_shared.pre_connect_probe_gen() != probe_gen
+            {
+                return;
+            }
+            if let crate::api::operator::PreConnectDecision::Mismatch(
+                crate::api::operator::PreConnectMismatch::SavedOperatorDisagree {
+                    expected_operator_id,
+                    observed_operator_id,
+                    observed_handle_domain,
+                    ..
+                },
+            ) = &decision
+            {
+                log::warn!(
+                    "pre-connect probe operator_id mismatch for {probe_auth}: expected={expected_operator_id} observed={observed_operator_id}; halting auto-resend"
+                );
+                crate::prefs::operator::halt_auto_resend_on_mismatch(
+                    &probe_auth,
+                    expected_operator_id,
+                    observed_operator_id,
+                    Some(observed_handle_domain.as_str()),
+                    &crate::api::refresh_vault::OsRefreshVault,
+                );
+            }
+            let notice = decision.notice(&probe_auth);
+            probe_shared.set_pre_connect_probe_outcome(
+                probe_epoch,
+                probe_gen,
+                crate::scene::PreConnectProbeOutcome {
+                    auth_url: probe_auth,
+                    world_url: probe_world,
+                    status_generation,
+                    decision,
+                    notice,
+                },
+            );
+        });
+    }
+    #[cfg(test)]
+    let _ = (
+        shared,
+        probe_auth,
+        probe_world,
+        expected_op,
+        status_generation,
     );
 }
 

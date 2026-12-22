@@ -343,7 +343,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::TosReconsentClose
         | WidgetId::PageScrollTrack
         | WidgetId::PageScrollThumb
-        | WidgetId::OperatorMismatchReset => FacetId::Home,
+        | WidgetId::OperatorMismatchReset
+        | WidgetId::ConnectionStatusRetry => FacetId::Home,
         WidgetId::Mic
         | WidgetId::MicOff
         | WidgetId::MicModeOpen

@@ -54,8 +54,9 @@ pub(crate) use dash::welcome_layout_rects;
 pub use dash::SharedDashLogic;
 #[allow(unused_imports)] // public re-export (ConnectionEdit / RoomSession · P2-1)
 pub use dash::{
-    access_level_from_widget, fresh_create_room_id, rating_from_widget, ConnectionEdit,
-    CustomEndpointField, DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell,
+    access_level_from_widget, fresh_create_room_id, is_replaceable_home_status, rating_from_widget,
+    ConnectionEdit, ConnectionPhase, ConnectionStatusState, CustomEndpointField, DashState,
+    DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, OperatorVerificationStatus,
     RoomSession, RoomSubTab, SettingsCategory, SharedDashStore, DEFAULT_SESSION_NAME,
     HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
 };
@@ -216,6 +217,8 @@ pub enum UiAction {
     ExitClientAndHost,
     /// Step1 NEXT: write selected operator endpoints into SharedState + prefs.
     ApplyOperatorEndpoints,
+    /// Step1 / Step2 connection status: re-run non-blocking pre-connect probe for selected target (s-993).
+    RetryConnectionProbe,
     /// Home tab: POST login (session only; no auto-join - x0037).
     AuthLogin,
     /// Home tab: POST register (session only; no auto-join - x0037).

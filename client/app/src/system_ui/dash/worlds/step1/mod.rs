@@ -1,4 +1,5 @@
-//! Onboarding Step1 connection picker: progressive disclosure, scrolling, and responsive layout (s-977).
+//! Onboarding Step1 connection picker: progressive disclosure, scrolling, responsive layout (s-977),
+//! and separated connection-status / operator-verification / retry UX (s-993).
 //!
 //! Guarantees:
 //! - Presets, recent profiles, Direct connect, and Advanced 4-endpoint fields are progressively
@@ -6,14 +7,18 @@
 //! - Development default host (`127.0.0.1`) is hidden until Direct connect is expanded; Delete and
 //!   Connect controls remain spatially separated without overlapping hits.
 //! - Post-hoc operator mismatch banner/reset (s-965) and remote cleartext confirmation stay visible.
+//! - Selected target connection status (checking / unreachable / retrying) and s-966 operator
+//!   verification results (verified / mismatch / unconfirmed / failure) are displayed separately
+//!   with explicit Retry (`WidgetId::ConnectionStatusRetry`) and `list_row_ex` chips (s-993).
 //! - Unimplemented Federation stub is excluded from the primary Step1 picker path.
 //!
 //! Non-guarantees:
 //! - Federation directory implementation; changing recent profile store cap or trust/cleartext rules;
-//!   detailed connection status / retry UX (s-993).
+//!   automatic background polling across non-selected recent profiles or online/friend counts.
 
 mod layout;
 mod sections;
+mod status;
 mod view;
 
 pub(crate) use self::layout::{

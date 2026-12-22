@@ -49,6 +49,7 @@ pub(in crate::surface::desktop) fn clear_operator_runtime_caches(
     ui.state.room.home_resume_room = None;
     ui.state.connection.home_logged_in_as = None;
     ui.state.connection.home_affiliation = auth::AffiliationState::Pending;
+    ui.state.connection.connection_status.clear();
     ui.state.connection.home_password.clear();
     ui.state.connection.home_password_confirm.clear();
     shared.voice.on_sign_out();
@@ -166,6 +167,9 @@ pub(in crate::surface::desktop) fn auth_login(
     let remember = ui.state.connection.home_remember_me;
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
+    // `arm_auth_job` invalidates any in-flight pre-connect probe; clear its busy phase so
+    // `Checking` / `Retrying` cannot stay stuck if manual login fails (s-993).
+    ui.state.connection.connection_status.cancel_in_flight();
     ui.state.connection.home_status = "Signing in…".into();
     ui.mark_dash_form_dirty();
     ui.rebuild();
@@ -260,6 +264,9 @@ pub(in crate::surface::desktop) fn auth_register(
     ui.state.clear_home_field_error();
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
+    // `arm_auth_job` invalidates any in-flight pre-connect probe; clear its busy phase so
+    // `Checking` / `Retrying` cannot stay stuck if manual register fails (s-993).
+    ui.state.connection.connection_status.cancel_in_flight();
     ui.state.connection.home_status = "Creating account…".into();
     ui.mark_dash_form_dirty();
     ui.rebuild();

@@ -7,23 +7,36 @@ use super::view::step1_widget_key;
 pub(super) fn paint_preset_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
     map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
-    locale: crate::prefs::operator::GatewayLocale,
+    state: &DashState,
     narrow: bool,
     selected: bool,
 ) {
-    use alchemy_ui_core::{ButtonVariant, NodeKey, TextColor, TextSize};
+    use alchemy_ui_core::{ButtonVariant, ListRowSpec, NodeKey, TextColor, TextSize};
 
+    let locale = state.locale;
     let connect_k = step1_widget_key(WidgetId::OperatorOfficial);
     map.bind(connect_k, WidgetId::OperatorOfficial);
     let connect_label = gateway_i18n::step1_connect(locale);
+    let official_ep = crate::prefs::operator::Endpoints::official();
+    let status = if selected {
+        super::status::chip_for_endpoints(state, &official_ep.auth_url, &official_ep.world_url)
+    } else {
+        None
+    };
 
     if !narrow {
-        ui.list_row(
+        // s-993: use `list_row_ex` with separated status chip for the selected preset only.
+        // `meta` stays `None` (online/friend counts are never fabricated or exposed here).
+        ui.list_row_ex(
             NodeKey::new(131),
-            "server",
-            FRICK_PUBLIC_DISPLAY_NAME,
-            FRICK_PUBLIC_DISPLAY_HOST,
-            selected,
+            ListRowSpec {
+                icon: "server",
+                title: FRICK_PUBLIC_DISPLAY_NAME,
+                subtitle: FRICK_PUBLIC_DISPLAY_HOST,
+                selected,
+                status,
+                meta: None,
+            },
             |ui| {
                 ui.button_ex(connect_k, connect_label, ButtonVariant::Primary);
             },
@@ -31,13 +44,14 @@ pub(super) fn paint_preset_row(
         return;
     }
 
+    let card_h = if status.is_some() { 102.0 } else { 80.0 };
     ui.card_ex(NodeKey::new(131), selected, |ui| {
         ui.column(NodeKey::new(132))
             .gap(2)
             .px(0)
             .py(0)
             .w_full()
-            .h(80.0)
+            .h(card_h)
             .justify_between()
             .show(|ui| {
                 ui.column(NodeKey::new(136))
@@ -54,6 +68,9 @@ pub(super) fn paint_preset_row(
                             .size(TextSize::Xs)
                             .color(TextColor::Muted)
                             .show();
+                        if let Some((chip_text, chip_kind)) = status {
+                            ui.status_chip(NodeKey::new(137), chip_text, chip_kind);
+                        }
                     });
                 ui.row(NodeKey::new(135))
                     .gap(2)
@@ -73,7 +90,7 @@ pub(super) fn paint_preset_row(
 pub(super) fn paint_recent_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
     map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
-    locale: crate::prefs::operator::GatewayLocale,
+    state: &DashState,
     index: usize,
     list_w: f32,
     narrow: bool,
@@ -84,9 +101,17 @@ pub(super) fn paint_recent_row(
 ) {
     use alchemy_ui_core::{ButtonVariant, NodeKey, TextColor, TextSize};
 
+    let locale = state.locale;
     let base_key = 500 + (index as u32) * 16;
     let delete_label = gateway_i18n::step1_delete(locale);
     let connect_label = gateway_i18n::step1_connect(locale);
+    // Only the actively selected recent profile may display a status chip; non-selected
+    // history rows are never polled automatically (s-993).
+    let status = if selected {
+        super::status::chip_for_endpoints(state, &profile.auth_url, &profile.world_url)
+    } else {
+        None
+    };
     let text_avail = if narrow {
         (list_w - 28.0).max(80.0)
     } else {
@@ -111,12 +136,13 @@ pub(super) fn paint_recent_row(
 
     ui.card_ex(NodeKey::new(base_key), selected, |ui| {
         if narrow {
+            let narrow_h = if status.is_some() { 106.0 } else { 84.0 };
             ui.column(NodeKey::new(base_key + 1))
                 .gap(2)
                 .px(0)
                 .py(0)
                 .w_full()
-                .h(84.0)
+                .h(narrow_h)
                 .justify_between()
                 .show(|ui| {
                     ui.column(NodeKey::new(base_key + 8))
@@ -133,6 +159,9 @@ pub(super) fn paint_recent_row(
                                 .size(TextSize::Xs)
                                 .color(TextColor::Muted)
                                 .show();
+                            if let Some((chip_text, chip_kind)) = status {
+                                ui.status_chip(NodeKey::new(base_key + 9), chip_text, chip_kind);
+                            }
                         });
                     // Narrow: Delete on far left, Connect on far right to prevent accidental triggers.
                     ui.row(NodeKey::new(base_key + 4))
@@ -150,13 +179,14 @@ pub(super) fn paint_recent_row(
                         });
                 });
         } else {
+            let wide_h = if status.is_some() { 68.0 } else { 48.0 };
             ui.row(NodeKey::new(base_key + 1))
                 .gap(3)
                 .px(0)
                 .py(0)
                 .items_center()
                 .w_full()
-                .h(48.0)
+                .h(wide_h)
                 .justify_between()
                 .show(|ui| {
                     ui.column(NodeKey::new(base_key + 2))
@@ -172,6 +202,9 @@ pub(super) fn paint_recent_row(
                                 .size(TextSize::Xs)
                                 .color(TextColor::Muted)
                                 .show();
+                            if let Some((chip_text, chip_kind)) = status {
+                                ui.status_chip(NodeKey::new(base_key + 9), chip_text, chip_kind);
+                            }
                         });
                     // Wide: wide gap (space[5] = 20dp) between Delete and Connect.
                     ui.row(NodeKey::new(base_key + 5))
