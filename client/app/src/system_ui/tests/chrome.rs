@@ -86,7 +86,11 @@ fn mainhub_join_clears_bottom_pane_pad() {
         .meta
         .iter()
         .zip(page.paint.prims.iter())
-        .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Join"))
+        .find(|(m, _)| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "Join" || l.text.as_str() == "入室する")
+        })
         .map(|(_, p)| p.rect[1] + p.rect[3])
         .expect("Join label");
     let board_bottom = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H - CHROME_STACK_GAP;

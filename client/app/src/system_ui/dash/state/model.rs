@@ -185,6 +185,8 @@ pub struct RoomSession {
     /// Trackpad/wheel pixel accumulator before stepping one catalog row.
     pub worlds_catalog_scroll_accum: f32,
     pub worlds_status: String,
+    /// Explicit fetch lifecycle for the Worlds catalog (s-989).
+    pub worlds_catalog_state: crate::system_ui::WorldsCatalogState,
     /// Desktop-authored in-session flag mirrored via SharedDashLogic (XR Inventory gate).
     pub in_session_peer: bool,
     /// Desktop-authored Live flag (Inventory allowed - x007f); XR echoes via SharedDashLogic.
@@ -250,6 +252,7 @@ impl Default for RoomSession {
             worlds_catalog_scroll: 0,
             worlds_catalog_scroll_accum: 0.0,
             worlds_status: String::new(),
+            worlds_catalog_state: crate::system_ui::WorldsCatalogState::Idle,
             in_session_peer: false,
             inventory_live_peer: false,
             worlds_waiting_host: false,

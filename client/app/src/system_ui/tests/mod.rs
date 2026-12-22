@@ -7,6 +7,7 @@ mod click_coverage;
 mod create;
 mod gateway_language;
 mod gateway_preferences;
+mod home_destinations;
 mod keyboard_ime;
 mod layout;
 mod nav;

@@ -340,6 +340,8 @@ impl XrFrameCore {
                 self.ui.state.room.worlds_catalog_scroll = 0;
                 self.ui.state.room.worlds_catalog_scroll_accum = 0.0;
                 self.ui.state.room.worlds_status.clear();
+                self.ui.state.room.worlds_catalog_state =
+                    crate::system_ui::WorldsCatalogState::Idle;
                 self.ui.state.room.in_session_peer = false;
                 self.ui.state.room.inventory_live_peer = false;
                 if self.ui.state.tab == crate::system_ui::DashTab::Room {

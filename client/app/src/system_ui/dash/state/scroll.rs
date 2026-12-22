@@ -385,8 +385,8 @@ impl DashState {
         self.room.worlds_rooms.len().saturating_sub(visible)
     }
 
-    /// Friends stub + Public header height above the catalog list (single source for layout/scroll).
-    pub const WORLDS_CATALOG_HEADER_H: f32 = 24.0 + 40.0 + 28.0; // title + friends + public header
+    /// Public catalog header height above the list (single source for layout/scroll; s-989).
+    pub const WORLDS_CATALOG_HEADER_H: f32 = 28.0;
     /// Gap above Join + Join button height (bottom pane pad is [`HOME_PANE_PAD`], not here).
     pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 8.0 + 36.0;
     /// MainHub chrome above Participation body: status + affiliation + tabs + gap (matches `build_main_hub_view_inner`).

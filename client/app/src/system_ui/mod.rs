@@ -66,7 +66,9 @@ pub use inventory_peer::{
 pub use layout::{Color, Rect, WidgetId};
 pub use report_ui::ReportOp;
 pub use voice_ui::VoiceUiOp;
-pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest};
+pub use worlds_peer::{
+    rematch_worlds_selection, WorldsCatalogState, WorldsMirror, WorldsPeerRequest,
+};
 
 use std::sync::Mutex;
 

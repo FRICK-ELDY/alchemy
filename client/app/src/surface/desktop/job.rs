@@ -54,7 +54,7 @@ pub(super) enum AuthJobOutcome {
         can_host_rescue_on_ok: bool,
     },
     WorldsList {
-        result: Result<Vec<world::RoomSummary>, String>,
+        result: Result<Vec<world::RoomSummary>, world::ListRoomsError>,
         /// Request used `?mine=1` (Organizing). Must match the tab still showing when applied.
         mine_only: bool,
     },

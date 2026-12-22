@@ -136,6 +136,9 @@ fn home_signed_in_content_height(
     let create_w = 200.0_f32.min(fw);
     let side_by_side = fw >= hub_w + 16.0 + create_w;
     y += if side_by_side { 64.0 } else { 112.0 };
+    if !state.session_shell_active() {
+        y += 48.0;
+    }
     // Hint + room_id + optional in-room banner + bottom pad.
     y += 40.0
         + 26.0
@@ -148,7 +151,7 @@ fn home_signed_in_content_height(
     y
 }
 
-/// Profile + auth entry + friends stub (friends list is a later slice).
+/// Profile + affiliation + auth entry (s-989: unimplemented friends stub removed).
 /// Shared by Dash Home and MainHub so logout stays reachable after sign-in.
 pub(in super::super) fn build_home_left_pane(
     view: &mut PageViewBuilder<'_>,
@@ -202,7 +205,6 @@ pub(in super::super) fn build_home_left_pane(
             1.1,
         );
         view.register_hit(WidgetId::HomeLogout, logout);
-        y += 44.0;
     } else {
         view.push_label(Rect::new(name_x, y + 6.0, name_w, 20.0), "Guest", TEXT, 1.4);
         view.push_label(
@@ -213,7 +215,7 @@ pub(in super::super) fn build_home_left_pane(
         );
         y += avatar + 12.0;
         if state.connection.home_affiliation.is_operator_mismatch() {
-            y = push_left_pane_affiliation(view, state, x, y, iw);
+            let _ = push_left_pane_affiliation(view, state, x, y, iw);
         } else {
             // Form (Login/Register tabs) already lives on the main board for Step2 / Dash Home.
             // Avoid a second CTA that forces `home_mode = Login` and wipes Register edits.
@@ -223,20 +225,8 @@ pub(in super::super) fn build_home_left_pane(
                 MUTED,
                 0.9,
             );
-            y += 40.0;
         }
     }
-
-    view.push_rect(Rect::new(x, y, iw, 1.0), Color::rgba(0.28, 0.30, 0.36, 1.0));
-    y += 12.0;
-    view.push_label(Rect::new(x, y, iw, 18.0), "Friends", TEXT, 1.3);
-    y += 22.0;
-    view.push_label(
-        Rect::new(x, y, iw, 36.0),
-        "Friend list coming soon",
-        MUTED,
-        1.0,
-    );
 }
 
 /// `show_auth_entry_inline`: left rail collapsed — keep logout on the main board.
@@ -306,6 +296,7 @@ fn build_home_main_pane(
     }
 
     // Side-by-side needs hub(240)+gap(16)+create(200)=456; else stack within `fw`.
+    let locale = state.locale;
     let hub_w = 240.0_f32.min(fw);
     let create_w = 200.0_f32.min(fw);
     let side_by_side = fw >= hub_w + 16.0 + create_w;
@@ -313,9 +304,9 @@ fn build_home_main_pane(
     view.push_rect(hub, state.interact(WidgetId::HomeOpenWorlds, ACCENT));
     view.push_label(
         Rect::new(x + 16.0, y + 14.0, (hub_w - 32.0).max(0.0), 22.0),
-        "Open Main hub",
+        super::super::worlds::home_copy::home_explore_cta(locale),
         TEXT,
-        1.5,
+        1.35,
     );
     view.register_hit(WidgetId::HomeOpenWorlds, hub);
 
@@ -324,20 +315,50 @@ fn build_home_main_pane(
     } else {
         Rect::new(x, y + 56.0, create_w, 48.0)
     };
-    view.push_rect(create, state.interact(WidgetId::HomeNewWorld, BTN));
+    let create_base = if state.server_operator {
+        BTN
+    } else {
+        Color::rgba(0.22, 0.23, 0.26, 1.0)
+    };
+    view.push_rect(
+        create,
+        if state.server_operator {
+            state.interact(WidgetId::HomeNewWorld, create_base)
+        } else {
+            create_base
+        },
+    );
     view.push_label(
         Rect::new(
-            create.x + 16.0,
+            create.x + 14.0,
             create.y + 14.0,
-            (create_w - 32.0).max(0.0),
+            (create_w - 28.0).max(0.0),
             22.0,
         ),
-        "Create world",
-        TEXT,
-        1.5,
+        super::super::worlds::home_copy::home_create_cta(locale, state.server_operator),
+        if state.server_operator { TEXT } else { MUTED },
+        1.25,
     );
     view.register_hit(WidgetId::HomeNewWorld, create);
     y += if side_by_side { 64.0 } else { 112.0 };
+
+    if !state.session_shell_active() {
+        let garden = Rect::new(x, y, 220.0_f32.min(fw), 36.0);
+        view.push_rect(garden, state.interact(WidgetId::MainHubTryGarden, BTN));
+        view.push_label(
+            Rect::new(
+                garden.x + 14.0,
+                garden.y + 10.0,
+                (garden.w - 28.0).max(0.0),
+                16.0,
+            ),
+            super::super::worlds::home_copy::btn_try_garden(locale),
+            TEXT,
+            1.15,
+        );
+        view.register_hit(WidgetId::MainHubTryGarden, garden);
+        y += 48.0;
+    }
 
     view.push_label(
         Rect::new(x, y, fw, 32.0),

@@ -30,6 +30,26 @@ pub enum WorldsPeerRequest {
     },
 }
 
+/// Observable fetch lifecycle for the Worlds catalog shown on Home / MainHub (s-989).
+///
+/// Keeps loading, empty (`Ready` + 0 rooms), failed, and auth-expired states distinct so the UI
+/// never conflates transient errors or expired credentials with an empty catalog. Detailed error
+/// text lives solely in `RoomSession::worlds_status` / `WorldsMirror::status` (single source).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorldsCatalogState {
+    /// Before the first catalog request starts (or after sign-out clear).
+    #[default]
+    Idle,
+    /// A `GET /api/v1/rooms` request is currently in flight.
+    Loading,
+    /// The latest catalog request succeeded (0 or more visible rooms).
+    Ready,
+    /// The latest catalog request failed due to network or server error.
+    Failed,
+    /// The latest catalog request was rejected as unauthenticated (HTTP 401 or missing token).
+    AuthExpired,
+}
+
 /// Desktop → XR snapshot of Worlds catalog rows + status.
 #[derive(Clone, Debug, Default)]
 pub struct WorldsMirror {
@@ -37,6 +57,7 @@ pub struct WorldsMirror {
     /// `(room_id, visibility, role_hint, owner_sub)`.
     pub rooms: Vec<(String, String, String, String)>,
     pub status: String,
+    pub catalog_state: WorldsCatalogState,
 }
 
 /// Re-resolve catalog selection by `room_id` after list replace (not by stale index).

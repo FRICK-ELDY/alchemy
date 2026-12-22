@@ -22,6 +22,7 @@ pub(in crate::surface::desktop) fn clear_worlds_catalog(ui: &mut SystemUi, share
     ui.state.room.worlds_catalog_scroll = 0;
     ui.state.room.worlds_catalog_scroll_accum = 0.0;
     ui.state.room.worlds_status.clear();
+    ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Idle;
     publish_worlds_mirror_from_ui(ui, shared);
 }
 
@@ -179,7 +180,13 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
     }
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
-        ui.state.room.worlds_status = "Sign in to load Worlds".into();
+        ui.state.room.worlds_rooms.clear();
+        ui.state.room.worlds_selected = None;
+        ui.state.room.worlds_catalog_scroll = 0;
+        ui.state.room.worlds_catalog_scroll_accum = 0.0;
+        ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::AuthExpired;
+        ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
+        publish_worlds_mirror_from_ui(ui, shared);
         ui.rebuild();
         return;
     };
@@ -192,6 +199,7 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
     ui.state.room.worlds_mine_only = ui.state.main_hub_tab == MainHubTab::Organizing;
     let mine = ui.state.room.worlds_mine_only;
     let shared_job = Arc::clone(shared);
+    ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Loading;
     ui.state.room.worlds_status = if mine {
         "Loading my worlds…".into()
     } else {
@@ -205,12 +213,10 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
         let world_url = shared_job.get_world_url();
         // x0148: second layer after world's catalog filter (fail-closed on missing claim).
         let tier = crate::api::jwt_sub::age_tier_unverified(&access);
-        let result = world::list_rooms(&world_url, &access, mine)
-            .map(|mut rooms| {
-                world::retain_rooms_for_tier(&mut rooms, tier);
-                rooms
-            })
-            .map_err(|e| format!("{e:#}"));
+        let result = world::list_rooms(&world_url, &access, mine).map(|mut rooms| {
+            world::retain_rooms_for_tier(&mut rooms, tier);
+            rooms
+        });
         if shared_job.auth_work_is_current(epoch) {
             let _ = tx.send(AuthJobOutcome::WorldsList {
                 result,
@@ -218,4 +224,159 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::world::{ListRoomsError, RoomSummary};
+    use crate::surface::desktop::session_flow::{poll_auth_job, RoomBindDefer};
+    use crate::system_ui::{OnboardingShell, WorldsCatalogState};
+
+    fn test_shared() -> Arc<SharedState> {
+        Arc::new(SharedState::new_for_test())
+    }
+
+    fn summary(room_id: &str, visibility: &str, role_hint: &str) -> RoomSummary {
+        RoomSummary {
+            room_id: room_id.into(),
+            visibility: visibility.into(),
+            owner_sub: "owner-1".into(),
+            role_hint: role_hint.into(),
+            state: "active".into(),
+            active_host_sub: Some("owner-1".into()),
+            handover_candidate_sub: None,
+            content_rating: Some("all_ages".into()),
+        }
+    }
+
+    #[test]
+    fn s989_missing_access_token_marks_catalog_auth_expired_and_syncs_mirror() {
+        let shared = test_shared();
+        let mut ui = SystemUi::new();
+        ui.state.connection.shell = OnboardingShell::MainHub;
+        ui.state.connection.home_logged_in_as = Some("alice".into());
+        ui.state.room.worlds_rooms = vec![(
+            "stale-room".into(),
+            "public".into(),
+            "joinable".into(),
+            "owner-1".into(),
+        )];
+        ui.state.room.worlds_selected = Some("stale-room".into());
+
+        let mut auth_job = None;
+        start_worlds_catalog_refresh(&mut ui, &shared, &mut auth_job);
+
+        assert!(auth_job.is_none());
+        assert!(ui.state.room.worlds_rooms.is_empty());
+        assert!(ui.state.room.worlds_selected.is_none());
+        assert_eq!(
+            ui.state.room.worlds_catalog_state,
+            WorldsCatalogState::AuthExpired
+        );
+
+        let mut xr = SystemUi::new();
+        assert!(xr.pull_worlds_mirror(&shared));
+        assert_eq!(
+            xr.state.room.worlds_catalog_state,
+            WorldsCatalogState::AuthExpired
+        );
+        assert!(xr.state.room.worlds_rooms.is_empty());
+    }
+
+    #[test]
+    fn s989_worlds_list_outcomes_classify_ready_failed_and_auth_expired() {
+        let shared = test_shared();
+        let mut ui = SystemUi::new();
+        ui.state.connection.shell = OnboardingShell::MainHub;
+        ui.state.main_hub_tab = MainHubTab::Participation;
+        ui.state.connection.home_logged_in_as = Some("alice".into());
+        let mut affiliation_job = None;
+        let mut pending = None;
+        let mut painted = false;
+
+        // 1. Multiple rooms -> Ready
+        let (tx, rx) = mpsc::channel();
+        let mut auth_job = None;
+        let _epoch = arm_auth_job(&shared, &mut auth_job, rx);
+        let _ = tx.send(AuthJobOutcome::WorldsList {
+            result: Ok(vec![
+                summary("r1", "public", "joinable"),
+                summary("r2", "public", "owner"),
+            ]),
+            mine_only: false,
+        });
+        poll_auth_job(
+            &mut ui,
+            &shared,
+            &mut auth_job,
+            &mut affiliation_job,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+            || {},
+        );
+        assert_eq!(
+            ui.state.room.worlds_catalog_state,
+            WorldsCatalogState::Ready
+        );
+        assert_eq!(ui.state.room.worlds_rooms.len(), 2);
+
+        // 2. Network/server error -> Failed + clears stale rooms
+        let (tx, rx) = mpsc::channel();
+        let _epoch = arm_auth_job(&shared, &mut auth_job, rx);
+        let _ = tx.send(AuthJobOutcome::WorldsList {
+            result: Err(ListRoomsError::Other("503 unavailable".into())),
+            mine_only: false,
+        });
+        poll_auth_job(
+            &mut ui,
+            &shared,
+            &mut auth_job,
+            &mut affiliation_job,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+            || {},
+        );
+        assert_eq!(
+            ui.state.room.worlds_catalog_state,
+            WorldsCatalogState::Failed
+        );
+        assert!(ui.state.room.worlds_status.contains("503 unavailable"));
+        assert!(ui.state.room.worlds_rooms.is_empty());
+
+        // 3. HTTP 401 -> AuthExpired + clears stale rooms + mirrors to XR
+        let (tx, rx) = mpsc::channel();
+        let _epoch = arm_auth_job(&shared, &mut auth_job, rx);
+        let _ = tx.send(AuthJobOutcome::WorldsList {
+            result: Err(ListRoomsError::AuthExpired),
+            mine_only: false,
+        });
+        poll_auth_job(
+            &mut ui,
+            &shared,
+            &mut auth_job,
+            &mut affiliation_job,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+            || {},
+        );
+        assert_eq!(
+            ui.state.room.worlds_catalog_state,
+            WorldsCatalogState::AuthExpired
+        );
+        assert!(ui.state.room.worlds_rooms.is_empty());
+
+        let mut xr = SystemUi::new();
+        assert!(xr.pull_worlds_mirror(&shared));
+        assert_eq!(
+            xr.state.room.worlds_catalog_state,
+            WorldsCatalogState::AuthExpired
+        );
+    }
 }
