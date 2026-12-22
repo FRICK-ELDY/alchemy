@@ -35,6 +35,7 @@ fn step1_stepper_label_gaps() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -160,6 +161,7 @@ fn top_chrome_omits_synced_close_session_and_x() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
         ui.state.connection.shell = shell;
+        ui.state.connection.step1_picker_open = shell == OnboardingShell::Step1Operator;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
@@ -231,6 +233,7 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.time_label = "14:45".into();
     ui.state.fps_label = "FPS 90".into();
     ui.state.canvas_w = 960.0;
@@ -336,6 +339,7 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
         ui.state.connection.shell = shell;
+        ui.state.connection.step1_picker_open = shell == OnboardingShell::Step1Operator;
         ui.state.connection.home_logged_in_as = Some("alice".into());
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;

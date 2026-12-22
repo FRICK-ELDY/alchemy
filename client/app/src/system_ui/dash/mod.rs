@@ -44,6 +44,7 @@ pub use self::state::{
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
 // be re-exported further; `allow` documents the intentional parent-namespace bridge.
+pub(crate) use self::metrics::welcome_layout_rects;
 #[allow(unused_imports)]
 use self::metrics::{
     organizing_content_height, page_body_rect, settings_content_height, step1_content_rect,

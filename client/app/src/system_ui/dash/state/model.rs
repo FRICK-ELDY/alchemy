@@ -76,6 +76,11 @@ pub struct ConnectionEdit {
     pub home_affiliation: AffiliationState,
     /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
+    /// Step1 secondary connection picker open (s-976: false shows Welcome when no profiles exist).
+    pub step1_picker_open: bool,
+    /// Connection draft captured when opening the Step1 picker from Welcome (restored on Back).
+    /// Surface-local; never mirrored via SharedDashLogic.
+    pub step1_welcome_draft: Option<ConnectionDraft>,
     pub operator: OperatorKind,
     pub custom_host: String,
     /// Focus for Step1 easy host / Auth URL field.
@@ -125,6 +130,8 @@ impl Default for ConnectionEdit {
             home_logged_in_as: None,
             home_affiliation: AffiliationState::Pending,
             shell: OnboardingShell::Step1Operator,
+            step1_picker_open: false,
+            step1_welcome_draft: None,
             operator: OperatorKind::Official,
             custom_host: CUSTOM_DEFAULT_HOST.into(),
             custom_host_focus: false,

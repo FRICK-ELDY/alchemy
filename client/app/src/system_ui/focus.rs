@@ -29,6 +29,10 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.report.modal.is_some() {
         return false;
     }
+    if state.step1_shows_welcome() {
+        // Welcome has no editable text fields; hidden picker inputs must not accept text (s-976).
+        return false;
+    }
     if state.connection.shell == OnboardingShell::Step1Operator {
         // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
         // accept text (#362).
@@ -90,7 +94,7 @@ pub fn wants_ime(state: &DashState) -> bool {
 
 /// Active non-secret text widget for OS IME cursor area positioning (s-975).
 pub fn focused_ime_widget(state: &DashState) -> Option<WidgetId> {
-    if !wants_ime(state) {
+    if !wants_ime(state) || state.step1_shows_welcome() {
         return None;
     }
     if state.connection.shell == OnboardingShell::Step1Operator {

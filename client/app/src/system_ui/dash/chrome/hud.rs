@@ -35,7 +35,7 @@ fn meter_track_color(tint: Color) -> Color {
 /// Empty when Dash is closed or while the full-canvas Session Enter modal is active.
 pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) {
     out.clear();
-    if !state.open || state.room.session_enter_active {
+    if !state.open || state.room.session_enter_active || state.step1_shows_welcome() {
         return;
     }
     let hud = TopBarHudLayout::compute(state);

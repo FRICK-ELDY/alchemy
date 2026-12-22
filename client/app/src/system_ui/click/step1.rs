@@ -9,6 +9,24 @@ use super::super::*;
 impl SystemUi {
     pub(super) fn click_step1(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
+            WidgetId::WelcomeStart => {
+                // Primary Welcome CTA always applies the advertised FRICK public target.
+                self.state.connection.operator = OperatorKind::Official;
+                self.state.connection.step1_picker_open = false;
+                self.state.connection.step1_welcome_draft = None;
+                self.advance_step1_operator()
+            }
+            WidgetId::WelcomeOtherServer => {
+                self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
+                self.state.connection.step1_picker_open = true;
+                self.state.connection.custom_host_focus = false;
+                self.state.connection.custom_endpoint_focus = None;
+                self.state.connection.home_focus = None;
+                self.state.connection.field_select_all = false;
+                self.mark_dash_logic_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::OperatorOfficial => {
                 self.state.connection.operator = OperatorKind::Official;
                 self.advance_step1_operator()
@@ -140,9 +158,27 @@ impl SystemUi {
                 self.delete_recent_profile(idx)
             }
             // NEXT removed — Connect buttons advance. Id kept for exhaustiveness.
-            WidgetId::Step1Next | WidgetId::Step1Back => UiAction::None,
+            WidgetId::Step1Next => UiAction::None,
+            WidgetId::Step1Back => {
+                if self.state.step1_can_return_to_welcome() {
+                    // Returning from the picker must not alter connection settings (s-976).
+                    if let Some(draft) = self.state.connection.step1_welcome_draft.take() {
+                        self.state.restore_connection_draft(draft);
+                    }
+                    self.state.connection.step1_picker_open = false;
+                    self.state.connection.custom_host_focus = false;
+                    self.state.connection.custom_endpoint_focus = None;
+                    self.state.connection.home_focus = None;
+                    self.state.connection.field_select_all = false;
+                    self.state.connection.cleartext_remote_pending = None;
+                    self.mark_dash_logic_dirty();
+                    self.rebuild();
+                }
+                UiAction::None
+            }
             WidgetId::FederationStubBack => {
                 self.state.connection.shell = OnboardingShell::Step1Operator;
+                self.state.connection.step1_picker_open = true;
                 self.state.connection.operator = OperatorKind::Official;
                 self.state.connection.home_focus = None;
                 self.state.connection.custom_host_focus = false;
@@ -151,12 +187,19 @@ impl SystemUi {
                 self.state.connection.custom_advanced_open = false;
                 self.state.refresh_custom_endpoints_from_host();
                 self.state.connection.field_select_all = false;
+                if self.state.connection.step1_welcome_draft.is_none() {
+                    self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
+                }
                 self.mark_dash_logic_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::Step2Back => {
                 self.state.connection.shell = OnboardingShell::Step1Operator;
+                self.state.connection.step1_picker_open = true;
+                // Snapshot current connection so Step1Back never mutates settings if the user
+                // edits fields in the picker and backs out without connecting (s-976).
+                self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
                 // Account fields are gone; only Custom URL may accept text (#362).
                 self.state.connection.home_focus = None;
                 self.state.connection.custom_endpoint_focus = None;

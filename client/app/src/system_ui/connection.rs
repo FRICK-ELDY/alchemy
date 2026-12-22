@@ -92,6 +92,12 @@ impl SystemUi {
         crate::prefs::operator::update_prefs(|prefs| {
             prefs.remove_profile_by_id(&id);
         });
+        // Stay on the connection picker even after deleting the last recent profile (s-976),
+        // and seed the Back restore draft if none was captured yet.
+        self.state.connection.step1_picker_open = true;
+        if self.state.connection.step1_welcome_draft.is_none() {
+            self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
+        }
         self.state.reload_connection_profiles();
         self.mark_dash_logic_dirty();
         self.rebuild();

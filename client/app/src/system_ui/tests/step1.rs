@@ -23,6 +23,7 @@ fn step1_shows_connection_list_without_next() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -31,7 +32,7 @@ fn step1_shows_connection_list_without_next() {
     assert!(page_has_hit(&ui, WidgetId::OperatorCustomHost));
     assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
     assert!(!page_has_hit(&ui, WidgetId::Step1Next));
-    assert!(!page_has_hit(&ui, WidgetId::Step1Back));
+    assert!(page_has_hit(&ui, WidgetId::Step1Back));
     // x0139: bottom bar visible; Home/Inventory/Room locked (no hit); Exit interactive.
     // Settings gear stays on the top bar but is also locked (no hit) in Step1.
     assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
@@ -121,8 +122,8 @@ fn step1_shows_connection_list_without_next() {
         "FRICK public row uses thicker cyan-border card"
     );
     assert_eq!(
-        control_n, 5,
-        "locale mock + host field + Connect×2 + Browse federation = 5 controls"
+        control_n, 6,
+        "locale mock + Back + host field + Connect×2 + Browse federation = 6 controls"
     );
     assert!(overlay
         .meta
@@ -238,6 +239,7 @@ fn step1_frick_public_connect_goes_to_step2() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -262,6 +264,7 @@ fn step1_direct_connect_goes_to_step2_as_custom() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = "192.168.1.10".into();
@@ -289,6 +292,7 @@ fn step1_direct_connect_ui(host: &str) -> (SystemUi, f32, f32) {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = host.into();
@@ -417,6 +421,7 @@ fn cleartext_confirmation_is_discarded_by_edit_and_other_screen_starts_over() {
     state.connection.custom_host_focus = true;
     state.connection.field_select_all = false;
     state.connection.shell = OnboardingShell::Step1Operator;
+    state.connection.step1_picker_open = true;
     state.append_home_text("x");
     state.home_backspace();
     assert!(state.connection.cleartext_remote_pending.is_none());
@@ -460,6 +465,7 @@ fn step1_advanced_toggle_shows_endpoint_fields() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -480,6 +486,7 @@ fn step1_advanced_relay_override_enters_manual_mode() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = "https://example.com".into();
@@ -516,6 +523,7 @@ fn step1_easy_host_edit_exits_manual_mode() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
@@ -535,6 +543,7 @@ fn step1_frick_public_connect_clears_manual_flag() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = "https://example.com".into();
@@ -659,6 +668,7 @@ fn step1_browse_federation_opens_stub() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -688,6 +698,7 @@ fn step1_locale_toggle_mock_flips_label_only() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -718,6 +729,7 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
         ui.state.connection.shell = shell;
+        ui.state.connection.step1_picker_open = shell == OnboardingShell::Step1Operator;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
@@ -840,6 +852,7 @@ fn step1_custom_host_focus_accepts_text_input() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host_focus = true;
     ui.state.connection.home_focus = None;
@@ -883,6 +896,7 @@ fn step1_advanced_auth_select_all_replaces_existing_url() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.step1_picker_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_advanced_open = true;
     ui.state.connection.custom_auth_url = "http://localhost:4002".into();

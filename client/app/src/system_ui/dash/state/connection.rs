@@ -118,9 +118,28 @@ impl DashState {
         self.connection.connection_profiles = crate::prefs::operator::load().recent_profiles();
     }
 
-    /// True when easy/Advanced connection fields accept text (Step1 or Settings Connection · x0129).
-    pub fn connection_endpoint_edit_active(&self) -> bool {
+    /// True when Step1 shows the primary Welcome screen instead of the secondary connection picker (s-976).
+    ///
+    /// Returning users with saved connection history (`!connection_profiles.is_empty()`) skip
+    /// Welcome and go directly to the connection picker.
+    #[inline]
+    pub fn step1_shows_welcome(&self) -> bool {
         self.connection.shell == OnboardingShell::Step1Operator
+            && !self.connection.step1_picker_open
+            && self.connection.connection_profiles.is_empty()
+    }
+
+    /// True when the Step1 connection picker can return to the Welcome screen via Back (s-976).
+    #[inline]
+    pub fn step1_can_return_to_welcome(&self) -> bool {
+        self.connection.shell == OnboardingShell::Step1Operator
+            && self.connection.step1_picker_open
+            && self.connection.connection_profiles.is_empty()
+    }
+
+    /// True when easy/Advanced connection fields accept text (Step1 picker or Settings Connection · x0129 / s-976).
+    pub fn connection_endpoint_edit_active(&self) -> bool {
+        (self.connection.shell == OnboardingShell::Step1Operator && !self.step1_shows_welcome())
             || (self.connection.shell == OnboardingShell::Dash
                 && self.tab == DashTab::Settings
                 && self.settings_category == SettingsCategory::Connection)

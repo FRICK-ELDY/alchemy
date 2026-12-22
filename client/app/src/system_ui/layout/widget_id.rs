@@ -243,6 +243,10 @@ pub enum WidgetId {
     SettingsRoomId,
     SettingsJoinRoom,
     SettingsStartSession,
+    /// Onboarding Step1 (Welcome): primary "はじめる" CTA (s-976).
+    WelcomeStart,
+    /// Onboarding Step1 (Welcome): secondary "別のサーバーに接続" button (s-976).
+    WelcomeOtherServer,
     /// Onboarding Step1 (connection list): FRICK public Connect.
     OperatorOfficial,
     /// Browse federation footer (Coming soon).
