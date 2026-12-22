@@ -3,8 +3,42 @@ use std::fs;
 use std::sync::Mutex;
 
 use super::endpoints::split_authority;
+use super::vault_sync::load_remember_clear_epoch;
 use super::vault_sync::remember_clear_epoch_test_support::RememberClearEpochGuard;
-use super::vault_sync::{load_remember_clear_epoch, persist_refresh_secret};
+
+/// In-memory vault helper for unit tests only (no epoch / disk RMW).
+fn persist_refresh_secret(
+    prefs: &mut OnboardingPrefs,
+    username: &str,
+    refresh: &str,
+    vault: &dyn RefreshVault,
+) -> bool {
+    let key = refresh_vault::key_id_for_username(username);
+    if let Some(old_key) = prefs.refresh_vault_key.as_deref() {
+        if old_key != key {
+            let _ = vault.delete(old_key);
+        }
+    }
+    match vault.store(&key, refresh) {
+        Ok(()) => {
+            prefs.refresh_vault_key = Some(key);
+            prefs.refresh_token = None;
+            prefs.username = Some(username.to_string());
+            prefs.last_login_at = Some(now_unix_secs());
+            prefs.remembered_auth_url = Some(refresh_vault::normalize_auth_url(&prefs.auth_url));
+            true
+        }
+        Err(_) => {
+            if let Some(old_key) = prefs.refresh_vault_key.take() {
+                let _ = vault.delete(&old_key);
+            }
+            prefs.refresh_token = None;
+            prefs.username = Some(username.to_string());
+            prefs.last_login_at = None;
+            false
+        }
+    }
+}
 use super::*;
 
 /// Serializes tests that rewrite `APPDATA` / `HOME` for prefs_path isolation.
@@ -1003,4 +1037,217 @@ fn show_desktop_hud_help_defaults_true_for_legacy_json() {
     let encoded = serde_json::to_string(&disabled).expect("encode prefs");
     let round_trip: OnboardingPrefs = serde_json::from_str(&encoded).expect("decode prefs");
     assert!(!round_trip.show_desktop_hud_help);
+}
+
+#[test]
+fn s965_legacy_prefs_deserialize_as_unconfirmed_and_never_auto_migrate_or_auto_restore() {
+    let legacy = r#"{
+        "operator_chosen": true,
+        "operator": "custom",
+        "custom_host": "lab-a.example",
+        "auth_url": "https://lab-a.example",
+        "world_url": "https://lab-a.example",
+        "assets_url": "https://lab-a.example",
+        "zenoh_connect": "tls/lab-a.example:7447",
+        "refresh_vault_key": "user:alice",
+        "username": "alice",
+        "last_login_at": 1700000000,
+        "profiles": [
+            {
+                "id": "auth:https://lab-a.example",
+                "display_name": "FRICK Lab A",
+                "auth_url": "https://lab-a.example",
+                "world_url": "https://lab-a.example",
+                "assets_url": "https://lab-a.example",
+                "zenoh_connect": "tls/lab-a.example:7447",
+                "last_used": 100
+            },
+            {
+                "id": "auth:https://lab-b.example",
+                "display_name": "FRICK Lab A",
+                "auth_url": "https://lab-b.example",
+                "world_url": "https://lab-b.example",
+                "assets_url": "https://lab-b.example",
+                "zenoh_connect": "tls/lab-b.example:7447",
+                "last_used": 90
+            }
+        ]
+    }"#;
+    let Ok(mut prefs) = serde_json::from_str::<OnboardingPrefs>(legacy) else {
+        panic!("legacy prefs JSON must deserialize safely");
+    };
+    assert!(prefs.confirmed_operator_id.is_none());
+    assert!(prefs.profiles.iter().all(|p| !p.is_operator_confirmed()));
+    // Legacy prefs without `remembered_auth_url` must not auto-restore on boot.
+    assert!(!prefs.can_auto_restore_for("https://lab-a.example", 1_700_000_010));
+
+    // Confirming lab-a must never auto-migrate or merge lab-b even when display_name matches.
+    let check = prefs.reconcile_observed_operator(
+        "https://lab-a.example",
+        "11111111-1111-4111-8111-111111111111",
+        "a.example",
+    );
+    assert_eq!(check, OperatorBindingCheck::BoundFirstTime);
+    assert_eq!(
+        prefs.expected_operator_id_for_auth_url("https://lab-a.example"),
+        Some("11111111-1111-4111-8111-111111111111")
+    );
+    assert_eq!(
+        prefs.expected_operator_id_for_auth_url("https://lab-b.example"),
+        None,
+        "legacy unconfirmed profile with identical display_name must stay unconfirmed"
+    );
+}
+
+#[test]
+fn s965_remember_me_restart_binds_auth_url_and_operator_id_and_halts_on_mismatch() {
+    struct TempPrefsEnv {
+        dir: std::path::PathBuf,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl Drop for TempPrefsEnv {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", v),
+                None => std::env::remove_var("ALCHEMY_CLIENT_PREFS_DIR"),
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    let _env = prefs_env_lock_for_tests();
+    let _epoch = RememberClearEpochGuard::install_isolated();
+    let dir = std::env::temp_dir().join(format!("alchemy_s965_prefs_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(err) = fs::create_dir_all(&dir) {
+        panic!("create temp dir: {err}");
+    }
+    let _guard = TempPrefsEnv {
+        prev: std::env::var_os("ALCHEMY_CLIENT_PREFS_DIR"),
+        dir: dir.clone(),
+    };
+    std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", &dir);
+
+    let vault = refresh_vault::MemoryRefreshVault::new();
+    let ep_a = expand_custom("https://a.example");
+    let ep_b = expand_custom("https://b.example");
+
+    // 1. Login to A with Remember Me, then confirm op-A via /me.
+    assert!(persist_remember_me_for_binding(
+        &ep_a.auth_url,
+        None,
+        "alice",
+        "rt-a-1",
+        &vault,
+        |p| {
+            p.operator_chosen = true;
+            p.operator = OperatorKind::Custom;
+            p.apply_endpoints(&ep_a);
+            p.upsert_recent_profile("Lab A".into(), &ep_a);
+        },
+    ));
+    let check_a =
+        update_prefs(|p| p.reconcile_observed_operator(&ep_a.auth_url, "op-a", "a.example"));
+    assert_eq!(check_a, OperatorBindingCheck::BoundFirstTime);
+    let now = now_unix_secs();
+    // Half-bound state (remembered_operator_id == None while expected == Some("op-a")) must NOT auto-restore.
+    assert!(!load().can_auto_restore_for(&ep_a.auth_url, now));
+    assert!(rebind_remember_me_operator(
+        &ep_a.auth_url,
+        "op-a",
+        "alice",
+        &vault
+    ));
+
+    // Restart check: Remember Me is allowed for A (case-insensitive host), forbidden for B.
+    let loaded = load();
+    assert!(loaded.can_auto_restore_for("HTTPS://A.EXAMPLE/", now));
+    assert!(!loaded.can_auto_restore_for(&ep_b.auth_url, now));
+    assert_eq!(
+        load_refresh_secret(&loaded, &vault).as_deref(),
+        Some("rt-a-1")
+    );
+
+    // Legacy prefs lacking `remembered_auth_url` must be rejected by rotated refresh sync.
+    update_prefs(|p| p.remembered_auth_url = None);
+    sync_rotated_refresh_for_auth_url(&ep_a.auth_url, "rt-should-not-overwrite", &vault);
+    assert_eq!(
+        load_refresh_secret(&load(), &vault).as_deref(),
+        Some("rt-a-1")
+    );
+    update_prefs(|p| p.remembered_auth_url = Some(ep_a.auth_url.clone()));
+
+    // 2. Same URL A now returns op-X in /me → mismatch + auto-resend halted.
+    let mismatch =
+        update_prefs(|p| p.reconcile_observed_operator(&ep_a.auth_url, "op-x", "x.example"));
+    assert_eq!(
+        mismatch,
+        OperatorBindingCheck::Mismatch {
+            expected_operator_id: "op-a".into(),
+            observed_operator_id: "op-x".into(),
+        }
+    );
+    halt_auto_resend_on_mismatch(&ep_a.auth_url, "op-a", "op-x", Some("x.example"), &vault);
+
+    let after_halt = load();
+    assert!(after_halt.is_auto_resend_blocked_for("HTTPS://A.EXAMPLE/"));
+    assert!(!after_halt.can_auto_restore_for(&ep_a.auth_url, now));
+    assert!(load_refresh_secret(&after_halt, &vault).is_none());
+    // Saved expected operator_id is preserved (never silently overwritten as a rename).
+    assert_eq!(
+        after_halt.expected_operator_id_for_auth_url(&ep_a.auth_url),
+        Some("op-a")
+    );
+    // Even if original op-a reappears before explicit reset, halt stays active AND preserves
+    // the original unexpected observed_operator_id ("op-x") without overwriting it with "op-a".
+    let still_halted =
+        update_prefs(|p| p.reconcile_observed_operator(&ep_a.auth_url, "op-a", "a.example"));
+    assert_eq!(
+        still_halted,
+        OperatorBindingCheck::Mismatch {
+            expected_operator_id: "op-a".into(),
+            observed_operator_id: "op-x".into(),
+        }
+    );
+    // Multi-URL independence: halting URL B must not clobber URL A's mismatch or binding.
+    assert_eq!(
+        update_prefs(|p| p.reconcile_observed_operator(&ep_b.auth_url, "op-b", "b.example")),
+        OperatorBindingCheck::BoundFirstTime
+    );
+    assert!(matches!(
+        update_prefs(|p| p.reconcile_observed_operator(&ep_b.auth_url, "op-y", "y.example")),
+        OperatorBindingCheck::Mismatch { .. }
+    ));
+    assert!(load().is_auto_resend_blocked_for(&ep_a.auth_url));
+    assert!(load().is_auto_resend_blocked_for(&ep_b.auth_url));
+    // Half-bound `(Some(rem_op), None)` must also be refused by `can_auto_restore_for`.
+    let half_bound = OnboardingPrefs {
+        operator_chosen: true,
+        refresh_vault_key: Some("v2:dummy".into()),
+        last_login_at: Some(now),
+        remembered_auth_url: Some("https://c.example".into()),
+        remembered_operator_id: Some("op-c".into()),
+        ..Default::default()
+    };
+    assert!(!half_bound.can_auto_restore_for("https://c.example", now));
+    // Subsequent Remember Me persist and rotated refresh are refused while halted.
+    assert!(!persist_remember_me_for_binding(
+        &ep_a.auth_url,
+        Some("op-x"),
+        "alice",
+        "rt-x-should-not-store",
+        &vault,
+        |_| {},
+    ));
+    sync_rotated_refresh_for_auth_url(&ep_a.auth_url, "rt-x-rotated", &vault);
+    assert!(load_refresh_secret(&load(), &vault).is_none());
+
+    // 3. Explicit user reset clears halt + old binding so the endpoint can be re-confirmed.
+    update_prefs(|p| p.reset_operator_binding(&ep_a.auth_url));
+    let after_reset = load();
+    assert!(!after_reset.is_auto_resend_blocked_for(&ep_a.auth_url));
+    assert_eq!(
+        after_reset.expected_operator_id_for_auth_url(&ep_a.auth_url),
+        None
+    );
 }

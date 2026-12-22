@@ -1,7 +1,7 @@
 ---
 id: s-965
 slug: client-operator-state-isolation
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-964]
@@ -28,12 +28,12 @@ depends_on: [s-964]
 
 ## 完了条件
 
-- [ ] 端末の保存状態（接続履歴、`ConnectionProfile`、Remember Me、OS 資格情報 `RefreshVault`、本人プロフィール、最近の部屋、権限キャッシュ、ブロック、ボイス設定）の棚卸し表を作り、`operator_id`＋接続先の境界として分離仕様を rustdoc に反映する
-- [ ] `ConnectionProfile` / `OnboardingPrefs` に確認済みの `operator_id`（と `handle_domain`）を保持する。`operator_id` を欠く旧形式の prefs JSON は安全にデシリアライズでき、「未確認」として扱われる
-- [ ] 保存済み `operator_id` と `/me` で得た `operator_id` の不一致を検知したとき、その接続先の資格の自動再送と旧データへの再関連付けを止め、UI に確認・リセットの導線を表示する
-- [ ] 自動テストで次を固定する：A→B→A 切替、Remember Me 再起動、ログアウト後の残留ゼロ、同じ URL で運営 ID が変わったときの事後検知と以後の自動再送停止、同名部屋でのキャッシュ非混線、未確認の旧履歴が自動移行されないこと
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)（保証表）・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（現行コード地図）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストがすべて通る。完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #965` を記載する
+- [x] 端末の保存状態（接続履歴、`ConnectionProfile`、Remember Me、OS 資格情報 `RefreshVault`、本人プロフィール、最近の部屋、権限キャッシュ、ブロック、ボイス設定）の棚卸し表を作り、`operator_id`＋接続先の境界として分離仕様を rustdoc に反映する
+- [x] `ConnectionProfile` / `OnboardingPrefs` に確認済みの `operator_id`（と `handle_domain`）を保持する。`operator_id` を欠く旧形式の prefs JSON は安全にデシリアライズでき、「未確認」として扱われる
+- [x] 保存済み `operator_id` と `/me` で得た `operator_id` の不一致を検知したとき、その接続先の資格の自動再送と旧データへの再関連付けを止め、UI に確認・リセットの導線を表示する
+- [x] 自動テストで次を固定する：A→B→A 切替、Remember Me 再起動、ログアウト後の残留ゼロ、同じ URL で運営 ID が変わったときの事後検知と以後の自動再送停止、同名部屋でのキャッシュ非混線、未確認の旧履歴が自動移行されないこと
+- [x] [`client.md`](../../../0_doc/architecture/client.md)（保証表）・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（現行コード地図）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストがすべて通る。完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #965` を記載する
 
 ## 主変更境界
 

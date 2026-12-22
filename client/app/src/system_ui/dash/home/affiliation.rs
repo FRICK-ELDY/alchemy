@@ -52,6 +52,59 @@ pub(super) fn push_left_pane_affiliation(
             view.push_label(Rect::new(x, y, iw, 16.0), endpoint.as_str(), MUTED, 0.9);
             y + 20.0
         }
+        AffiliationState::OperatorMismatch {
+            endpoint,
+            expected_operator_id,
+            observed_operator_id,
+            ..
+        } => {
+            view.push_label(
+                Rect::new(x, y, iw, 16.0),
+                AffiliationState::MISMATCH_LABEL,
+                BTN_DANGER,
+                0.9,
+            );
+            y += 18.0;
+            view.push_label(
+                Rect::new(x, y, iw, 14.0),
+                format!("接続先: {endpoint}"),
+                MUTED,
+                0.85,
+            );
+            y += 16.0;
+            view.push_label(
+                Rect::new(x, y, iw, 14.0),
+                format!("期待: {expected_operator_id}"),
+                MUTED,
+                0.8,
+            );
+            y += 15.0;
+            view.push_label(
+                Rect::new(x, y, iw, 14.0),
+                format!("実測: {observed_operator_id}"),
+                MUTED,
+                0.8,
+            );
+            y += 18.0;
+            let reset = Rect::new(x, y, iw, 28.0);
+            view.push_rect(
+                reset,
+                state.interact(WidgetId::OperatorMismatchReset, BTN_DANGER),
+            );
+            view.push_label(
+                Rect::new(
+                    reset.x + 8.0,
+                    reset.y + 6.0,
+                    (reset.w - 16.0).max(0.0),
+                    16.0,
+                ),
+                "確認してリセット",
+                TEXT,
+                0.95,
+            );
+            view.register_hit(WidgetId::OperatorMismatchReset, reset);
+            y + 34.0
+        }
     }
 }
 
@@ -93,6 +146,55 @@ pub(super) fn push_main_pane_affiliation(
                 1.0,
             );
             y + 24.0
+        }
+        AffiliationState::OperatorMismatch {
+            endpoint,
+            expected_operator_id,
+            observed_operator_id,
+            observed_display_name,
+            observed_handle_domain,
+        } => {
+            view.push_label(
+                Rect::new(x, y, fw, 18.0),
+                AffiliationState::MISMATCH_LABEL,
+                BTN_DANGER,
+                1.0,
+            );
+            y += 20.0;
+            let endpoint_line = match (observed_display_name.trim(), observed_handle_domain.trim())
+            {
+                ("", "") => format!("接続先: {endpoint}"),
+                (name, "") => format!("接続先: {endpoint} ({name})"),
+                ("", dom) => format!("接続先: {endpoint} ({dom})"),
+                (name, dom) => format!("接続先: {endpoint} ({name} / {dom})"),
+            };
+            view.push_label(Rect::new(x, y, fw, 16.0), endpoint_line, MUTED, 0.95);
+            y += 18.0;
+            view.push_label(
+                Rect::new(x, y, fw, 16.0),
+                format!("期待 ID: {expected_operator_id} / 実測 ID: {observed_operator_id}"),
+                MUTED,
+                0.9,
+            );
+            y += 20.0;
+            let reset = Rect::new(x, y, 220.0_f32.min(fw), 30.0);
+            view.push_rect(
+                reset,
+                state.interact(WidgetId::OperatorMismatchReset, BTN_DANGER),
+            );
+            view.push_label(
+                Rect::new(
+                    reset.x + 12.0,
+                    reset.y + 7.0,
+                    (reset.w - 24.0).max(0.0),
+                    16.0,
+                ),
+                "確認してリセット（サインアウト）",
+                TEXT,
+                0.95,
+            );
+            view.register_hit(WidgetId::OperatorMismatchReset, reset);
+            y + 38.0
         }
     }
 }

@@ -13,7 +13,6 @@
 //!   `"所属未確認"` with the endpoint shown separately.
 //!
 //! Non-guarantees:
-//! - Persistent storage (`OnboardingPrefs` / `RefreshVault`) binding to `operator_id` (s-965).
 //! - Pre-connect operator verification via `GET /api/v1/operator` (s-966).
 //! - Other room participants' affiliation display or `protocol/` wire changes.
 
@@ -174,13 +173,36 @@ pub enum AffiliationState {
     Confirmed(AffiliatedMember),
     /// `/me` fetch failed, legacy server without `operator`, or unconfigured server.
     Unconfirmed { endpoint: String },
+    /// Post-hoc detection (s-965): saved `operator_id` for `endpoint` disagreed with `/me`.
+    /// Auto-resend is halted until the user explicitly confirms and resets the connection.
+    OperatorMismatch {
+        endpoint: String,
+        expected_operator_id: String,
+        observed_operator_id: String,
+        observed_display_name: String,
+        observed_handle_domain: String,
+    },
 }
 
 impl AffiliationState {
     pub const UNCONFIRMED_LABEL: &'static str = "所属未確認";
+    pub const MISMATCH_LABEL: &'static str = "運営 ID 不一致 — 自動再送を停止しました";
 
     pub fn is_pending(&self) -> bool {
         matches!(self, Self::Pending)
+    }
+
+    /// Return the confirmed `operator_id` only when affiliation is [`Self::Confirmed`].
+    pub fn confirmed_operator_id(&self) -> Option<&str> {
+        match self {
+            Self::Confirmed(member) => Some(member.operator.operator_id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// True when post-hoc mismatch detection halted this session.
+    pub fn is_operator_mismatch(&self) -> bool {
+        matches!(self, Self::OperatorMismatch { .. })
     }
 }
 
@@ -192,6 +214,16 @@ impl fmt::Display for AffiliationState {
             Self::Unconfirmed { endpoint } => {
                 write!(f, "{} ({})", Self::UNCONFIRMED_LABEL, endpoint)
             }
+            Self::OperatorMismatch {
+                endpoint,
+                expected_operator_id,
+                observed_operator_id,
+                ..
+            } => write!(
+                f,
+                "{} ({endpoint}: expected={expected_operator_id}, observed={observed_operator_id})",
+                Self::MISMATCH_LABEL
+            ),
         }
     }
 }

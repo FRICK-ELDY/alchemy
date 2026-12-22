@@ -210,14 +210,12 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         &custom_ep,
     );
     shared.apply_endpoints(&ep);
-    // Bump auth epoch and clear visible affiliation so a late `/me` from the previous Auth
-    // never overwrites the new connection (s-964).
+    // Bump auth epoch and clear all operator/session-scoped caches so no profile, catalog,
+    // inventory, room_id, permission cache, or voice policy leaks across A→B→A switches (s-965).
     shared.bump_auth_work_epoch();
-    ui.state.connection.home_affiliation = crate::api::auth::AffiliationState::Pending;
+    super::auth_actions::clear_operator_runtime_caches(ui, shared);
     ui.mark_dash_logic_dirty();
     ui.rebuild();
-    // A Terms prompt belongs to the previous auth server / account (x014a).
-    ui.state.room.tos_reconsent = None;
     // Drop any pre-join / stale session so join opens the new endpoint.
     close_zenoh(zenoh);
     shared
@@ -227,17 +225,16 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         if let Ok(mut gate) = shared.auth.lock() {
             gate.clear_session();
         }
-        let key = prefs::operator::clear_session_rmw();
-        prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
     }
-    // A different operator is a different account namespace: local voice policy and report drafts
-    // do not carry over, signed in or not (x0151).
-    shared.voice.on_sign_out();
+    // Always clear persisted remember-me / vault binding on operator switch (even if signed out)
+    // so the previous operator's credential never survives an A→B switch (s-965).
+    let key = prefs::operator::clear_session_rmw();
+    prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
     let operator = ui.state.connection.operator;
     let custom_host = ui.state.connection.custom_host.clone();
     let custom_manual = ui.state.connection.custom_endpoints_manual;
     // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
-    prefs::operator::update_prefs(|prefs| {
+    let mismatch_record = prefs::operator::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
@@ -249,7 +246,22 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
             let name = prefs::operator::display_name_for_connection(&custom_host, &ep);
             prefs.upsert_recent_profile(name, &ep);
         }
+        // Sync active confirmed_operator_id from history for the new auth_url (never inherit old).
+        prefs.sync_active_confirmed_operator_from_history(&ep.auth_url);
+        prefs.mismatch_record_for(&ep.auth_url).cloned()
     });
+    if let Some(rec) = mismatch_record {
+        ui.state.connection.home_affiliation =
+            crate::api::auth::AffiliationState::OperatorMismatch {
+                endpoint: rec.auth_url,
+                expected_operator_id: rec.expected_operator_id,
+                observed_operator_id: rec.observed_operator_id,
+                observed_display_name: String::new(),
+                observed_handle_domain: rec.observed_handle_domain.unwrap_or_default(),
+            };
+        ui.mark_dash_logic_dirty();
+        ui.rebuild();
+    }
     ui.state.reload_connection_profiles();
     log::info!(
         "operator endpoints applied: auth={} world={} zenoh={}",

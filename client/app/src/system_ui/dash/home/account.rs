@@ -130,15 +130,19 @@ pub(in super::super) fn build_home_left_pane(
             0.9,
         );
         y += avatar + 12.0;
-        // Form (Login/Register tabs) already lives on the main board for Step2 / Dash Home.
-        // Avoid a second CTA that forces `home_mode = Login` and wipes Register edits.
-        view.push_label(
-            Rect::new(x, y, iw, 32.0),
-            "Use the form on the right to sign in",
-            MUTED,
-            0.9,
-        );
-        y += 40.0;
+        if state.connection.home_affiliation.is_operator_mismatch() {
+            y = push_left_pane_affiliation(view, state, x, y, iw);
+        } else {
+            // Form (Login/Register tabs) already lives on the main board for Step2 / Dash Home.
+            // Avoid a second CTA that forces `home_mode = Login` and wipes Register edits.
+            view.push_label(
+                Rect::new(x, y, iw, 32.0),
+                "Use the form on the right to sign in",
+                MUTED,
+                0.9,
+            );
+            y += 40.0;
+        }
     }
 
     view.push_rect(Rect::new(x, y, iw, 1.0), Color::rgba(0.28, 0.30, 0.36, 1.0));
@@ -299,6 +303,9 @@ fn build_home_main_pane(
         return;
     }
 
+    if state.connection.home_affiliation.is_operator_mismatch() {
+        y = push_main_pane_affiliation(view, state, x, y, fw);
+    }
     let mode_w = 120.0;
     let login_r = Rect::new(x, y, mode_w, 32.0);
     let reg_r = Rect::new(x + mode_w + 8.0, y, mode_w, 32.0);

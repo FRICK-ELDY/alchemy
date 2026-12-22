@@ -17,7 +17,7 @@
 |:---|:---|:---|
 | **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能）。編集レーン（12 種 op＋原子バッチ）の Dual-auth / SoftLease / 保護ロック / サブツリー ACL / `op_chain_hash` 畳み込み。Dual-AST Ring1→`EditCommit`（`FormulaRoot` / `Logic` 最終書込アクターまたは有効区画所有者を基点に保護ロック・サブツリー ACL・SoftLease・`ContextRadialRoot` 本人限定を fail-closed 評価）・Ring2 揮発＝`visual_overrides`（Light/Emissive）＋ transform delta（別経路） | **ライブ Frame / 物理（AVBD・XPBD）の正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない）。**Logic 駆動 Ring2 揮発オーバーライドの ACL 適用・Formula の許可 ComponentKind / field 帯スキーマ固定・`logic_authors` の永続化／Handover 引継ぎ**（セッション内メモリのみ；未記録時は非 `Privileged` フォールバック） |
 | **world-server（波及）** | Save / overlay / scene entries / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・SpawnTicket・writer ACL・duplicate 出所・`components` 全置換）で検証。Save の正本 despawn は `World.Verifier.verify_ripple/3`（既定 `DefaultRippleEngine`・**owner のみ canonical despawn**） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・Save 以外の `verify_ripple` 結線・**world 側での `op_chain_hash` 照合**（連鎖検証は host/client の EditCommit / catchup / snapshot） |
-| **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない。`EditCommit` catchup の署名・連続性・`op_chain_hash` 照合 | host 経由で届く他者表現の真正性。**受理 `EditCommit` が人の Proposal 由来か Dual-AST Ring1 由来かの区別**（いずれも host 署名） |
+| **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない。`EditCommit` catchup の署名・連続性・`op_chain_hash` 照合。端末保存資格（`RefreshVault`・Remember Me）とローカルブロック（`voice_blocks.json`）を `(auth_url, operator_id)` 境界へ拘束し、`/me` の `operator_id` 不一致検知時は資格の自動再送と旧データ再関連付けを停止（s-965） | host 経由で届く他者表現の真正性。**受理 `EditCommit` が人の Proposal 由来か Dual-AST Ring1 由来かの区別**（いずれも host 署名）。**資格送信前**の運営照合（`GET /api/v1/operator`・s-966） |
 
 ## 信頼境界の図
 
@@ -219,3 +219,4 @@ flowchart TB
 | s-940 | Formula / Dual-AST Ring 1 書込の編集 ACL 統合（`FormulaRoot` / `Logic` 最終書込アクター記録＋未記録時は有効区画所有者へ fail-closed フォールバック） |
 | s-942 | WAN zenohd ACL への `…/edit_log` 最小権限追加と WAN E2E 増分 catchup 検証固定 |
 | s-963 | `auth-server` 運営設定（`OPERATOR_*`）の起動時 fail-fast 検証と認証済み `GET /api/v1/auth/me` への自己申告 `operator` 付与（未設定時は省略・`jwt_issuer` 不変） |
+| s-965 | client 端末永続状態（`OnboardingPrefs`/`ConnectionProfile`/`RefreshVault`/`voice_blocks.json`）の `(auth_url, operator_id)` 境界分離と `/me` `operator_id` 不一致時の事後検知・自動再送停止（資格送信前照合は s-966） |

@@ -4,7 +4,7 @@
 //! ring ([`alchemy_voice_bus::voice_control::leave_room`]) while recent report participants stay;
 //! [`VoiceRuntime::on_sign_out`] additionally forgets the per-account RAM policy, the ring's draft
 //! ([`alchemy_voice_bus::voice_control::sign_out`]) and the report flow. Persisted blocks are
-//! re-applied on sign-in via [`VoiceRuntime::apply_persisted_blocks`] (x0152 Phase 3). Policy
+//! re-applied on sign-in via [`VoiceRuntime::apply_persisted_blocks_for_member`] (x0152 / s-965). Policy
 //! semantics are [`VoiceControl`]'s.
 //!
 //! Non-guarantees: mute / Safe Mode / devices across restarts (per-account block list only).
@@ -65,9 +65,10 @@ impl VoiceRuntime {
         self.reports.reset();
     }
 
-    /// Load this account's persisted blocks into RAM (call on sign-in / age-tier latch).
-    pub fn apply_persisted_blocks(&self, account_sub: &str) {
-        block_prefs::apply_to(&self.control, account_sub);
+    /// Load the confirmed `(operator_id, account_sub)` persisted blocks into RAM (s-965).
+    /// Legacy `by_account` entries without `operator_id` are never auto-migrated.
+    pub fn apply_persisted_blocks_for_member(&self, operator_id: &str, account_sub: &str) {
+        block_prefs::apply_to_member(&self.control, operator_id, account_sub);
     }
 }
 

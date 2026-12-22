@@ -181,8 +181,15 @@ impl SystemUi {
         let selected = self.state.voice_selected.clone();
         voice_ui::apply_op(&shared.voice.control, op, selected.as_deref());
         if block_op {
-            // Per-account local persistence (x0152 Phase 3); mute stays RAM-only.
-            if let Some(peer) = selected.as_deref() {
+            // Operator-isolated local persistence (s-965); mute stays RAM-only.
+            // Unconfirmed / mismatched sessions keep blocks in RAM only without writing disk.
+            if let (Some(peer), Some(op_id)) = (
+                selected.as_deref(),
+                self.state
+                    .connection
+                    .home_affiliation
+                    .confirmed_operator_id(),
+            ) {
                 let blocked = shared.voice.control.peer_explicit(peer).blocked;
                 if let Some(account) = shared
                     .auth
@@ -191,7 +198,9 @@ impl SystemUi {
                     .and_then(|g| g.access_token.clone())
                     .and_then(|t| crate::api::jwt_sub::sub_unverified(&t).ok())
                 {
-                    crate::voice::block_prefs::set_blocked(&account, peer, blocked);
+                    crate::voice::block_prefs::set_blocked_for_member(
+                        op_id, &account, peer, blocked,
+                    );
                 }
             }
         }

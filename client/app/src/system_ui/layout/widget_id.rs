@@ -344,4 +344,6 @@ pub enum WidgetId {
     TosReconsentAgree,
     /// Terms re-consent prompt: dismiss without consenting (x014a).
     TosReconsentClose,
+    /// Operator ID mismatch banner: explicit user confirmation to reset saved binding & sign out (s-965).
+    OperatorMismatchReset,
 }

@@ -126,6 +126,17 @@ impl SystemUi {
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
             }
+            WidgetId::OperatorMismatchReset => {
+                self.state.room.home_create_open = false;
+                self.state.connection.shell = OnboardingShell::Step1Operator;
+                self.state.connection.home_focus = None;
+                self.state.connection.custom_host_focus = false;
+                self.state.connection.custom_endpoint_focus = None;
+                self.state.connection.field_select_all = false;
+                self.state.clear_home_field_error();
+                self.mark_dash_logic_dirty();
+                UiAction::ResetOperatorMismatch
+            }
             WidgetId::HomeCreateBack => {
                 self.state.room.home_create_open = false;
                 self.state.connection.home_focus = None;
