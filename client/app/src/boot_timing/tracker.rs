@@ -197,11 +197,13 @@ impl BootTiming {
         false
     }
 
-    /// Record `T_menu` when the first interactive menu frame has been presented.
+    /// Record `T_menu` at `Instant::now()` (convenience wrapper over [`Self::mark_menu_ready_at`]).
+    #[allow(dead_code)]
     pub fn mark_menu_ready(&self) -> bool {
         self.mark_menu_ready_at(Instant::now())
     }
 
+    /// Record `T_menu` at an explicit instant (shared clock with `T_touch` in `redraw.rs` and tests).
     pub fn mark_menu_ready_at(&self, at: Instant) -> bool {
         let us = dur_to_us(at.saturating_duration_since(self.t0));
         if let Ok(mut g) = self.state.lock() {
@@ -213,16 +215,13 @@ impl BootTiming {
         false
     }
 
-    // 未結線 (s-972): 庭（s-981 / s-982）追加後に T_touch を同じ T0 時計で記録する拡張点
+    /// Record `T_touch` at `Instant::now()` (convenience wrapper over [`Self::mark_touch_ready_at`]).
     #[allow(dead_code)]
-    /// Extension point for `T_touch` (first presented frame where the local garden crystal is
-    /// interactive; s-981 / s-982).
     pub fn mark_touch_ready(&self) -> bool {
         self.mark_touch_ready_at(Instant::now())
     }
 
-    // 未結線 (s-972): 庭（s-981 / s-982）追加後に T_touch を同じ T0 時計で記録する拡張点
-    #[allow(dead_code)]
+    /// Record `T_touch` at an explicit instant (shared clock with `T_menu` in `redraw.rs` and tests; s-982).
     pub fn mark_touch_ready_at(&self, at: Instant) -> bool {
         let us = dur_to_us(at.saturating_duration_since(self.t0));
         if let Ok(mut g) = self.state.lock() {

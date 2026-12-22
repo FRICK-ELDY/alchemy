@@ -29,8 +29,11 @@ impl App {
             self.cursor = (x, y);
             if let Some((px, py)) = self.dash_pointer_from_cursor() {
                 self.ui.on_pointer(px, py, self.primary_down);
+                let dash_hit = self.ui.hit_test_with_rect(px, py).is_some();
+                self.update_garden_pointer_hover(px, py, dash_hit);
             } else {
                 self.ui.clear_pointer();
+                self.garden.clear_transient();
             }
         } else if self.context_radial.open && self.look_captured {
             // Same dual path as look: DeviceEvent sets device_look_active; if it never
@@ -47,6 +50,9 @@ impl App {
                 self.hud_help.note_activity(std::time::Instant::now());
             }
             self.cursor = (x, y);
+            if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                self.update_garden_pointer_hover(px, py, false);
+            }
         }
     }
 
@@ -168,31 +174,37 @@ impl App {
         }
         if self.ui.state.open {
             if let Some((px, py)) = self.dash_pointer_from_cursor() {
-                self.ui.on_pointer(px, py, self.primary_down);
-                if self.primary_down {
-                    // Any Dash panel click starts manual UI interaction; cancel pending/in-flight
-                    // boot restore before `on_click` so validation/confirmation messages set by
-                    // `on_click` are preserved and late restore results cannot hijack the form.
-                    crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
-                        &mut self.ui,
-                        &self.shared,
-                    );
-                    let action = self.ui.on_click(px, py);
-                    handle_ui_action(
-                        action,
-                        &mut self.ui,
-                        &self.shared,
-                        &mut self.zenoh,
-                        &mut self.auth_job,
-                        RoomBindDefer {
-                            pending: &mut self.pending_room_bind,
-                            painted: &mut self.room_bind_progress_painted,
-                        },
-                        event_loop,
-                    );
+                let dash_hit = self.ui.hit_test_with_rect(px, py).is_some();
+                if self.try_handle_garden_mouse_left(px, py, self.primary_down, dash_hit) {
+                    self.ui.on_pointer(px, py, false);
+                } else {
+                    self.ui.on_pointer(px, py, self.primary_down);
+                    if self.primary_down {
+                        // Any Dash panel click starts manual UI interaction; cancel pending/in-flight
+                        // boot restore before `on_click` so validation/confirmation messages set by
+                        // `on_click` are preserved and late restore results cannot hijack the form.
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
+                        let action = self.ui.on_click(px, py);
+                        handle_ui_action(
+                            action,
+                            &mut self.ui,
+                            &self.shared,
+                            &mut self.zenoh,
+                            &mut self.auth_job,
+                            RoomBindDefer {
+                                pending: &mut self.pending_room_bind,
+                                painted: &mut self.room_bind_progress_painted,
+                            },
+                            event_loop,
+                        );
+                    }
                 }
             } else {
                 self.ui.clear_pointer();
+                self.garden.clear_transient();
             }
             self.sync_ime_allowed();
         } else if self.context_radial.open {
@@ -205,6 +217,14 @@ impl App {
                 }
                 _ => {}
             }
+        } else if !self.look_captured
+            && self.owns_input()
+            && self
+                .dash_pointer_from_cursor()
+                .is_some_and(|(px, py)| self.try_handle_garden_mouse_left(px, py, pressed, false))
+        {
+            // Consumed by the client-local onboarding garden crystal (never locks look or edits).
+            return;
         } else if pressed && !self.look_captured && self.owns_input() {
             self.set_look_capture(true);
         } else if pressed

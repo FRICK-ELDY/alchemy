@@ -223,6 +223,7 @@ pub fn run(
         ime_cursor_area_latched: None,
         viewport: DesktopViewportController::new(),
         viewport_pointer_cleared: false,
+        garden: crate::gateway_scene::GardenInteractionState::default(),
         ime_suppress_key_text: None,
         ime_suppress_enter_at: None,
         lens: SpatialLensController::new(),

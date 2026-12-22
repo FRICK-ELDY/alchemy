@@ -1,0 +1,190 @@
+//! Desktop pointer & keyboard arbitration for the client-local onboarding garden (s-982).
+//!
+//! Guarantees:
+//! - Constructs [`GardenInputGate`] and [`GardenInteractiveRegion`] from the exact same session,
+//!   Welcome layout, modal, text-input/IME, and warning state as rendering.
+//! - Ensures Dash widgets, modals, text inputs, IME, and connection warnings always win over
+//!   garden crystal input, and that garden clicks never trigger connection, look-capture, or
+//!   shared scene edits.
+//!
+//! Non-guarantees:
+//! - Drag-to-pedestal bridge completion (s-983).
+
+use std::time::Instant;
+
+use winit::keyboard::KeyCode;
+
+use crate::gateway_scene::{
+    garden_focus_ndc_offset, GardenFrameInput, GardenInputGate, GardenInteractiveRegion, GardenKey,
+    GardenKeyOutcome, GardenPointerOutcome, GardenVisibilityInput,
+};
+use crate::surface::desktop::App;
+
+impl App {
+    /// Current local garden visibility flags (shared between rendering and input arbitration).
+    pub(super) fn garden_visibility_input(&self) -> GardenVisibilityInput {
+        let in_room = self.ui.state.room.worlds_in_room
+            || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined());
+        GardenVisibilityInput {
+            session_enter_active: self.ui.state.room.session_enter_active,
+            in_room,
+            pending_room_bind: self.pending_room_bind.is_some(),
+        }
+    }
+
+    /// Build the strict priority gate deciding whether garden crystal interaction is allowed.
+    pub(super) fn garden_input_gate(&self) -> GardenInputGate {
+        let visibility = self.garden_visibility_input();
+        let garden_visible = !visibility.session_enter_active
+            && !visibility.in_room
+            && !visibility.pending_room_bind;
+        let renderer_ready = self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.gateway_scene.is_ready());
+        let welcome_active = self.ui.state.open && self.ui.state.step1_shows_welcome();
+        let modal_active = self.ui.state.report.modal.is_some()
+            || self.ui.state.mic_mode_menu_open
+            || self.ui.state.tos_reconsent_active()
+            || self.ui.state.room.session_enter_active;
+        let text_input_active = self.ui.accepts_text_input()
+            || !self.ui.ime_preedit().is_empty()
+            || self.lens.is_editing_text();
+        let warning_active = matches!(
+            self.ui.state.connection.home_affiliation,
+            crate::api::auth::AffiliationState::OperatorMismatch { .. }
+        ) || self.ui.state.cleartext_remote_warning().is_some();
+
+        GardenInputGate {
+            garden_visible,
+            renderer_ready,
+            owns_input: self.owns_input(),
+            dash_open: self.ui.state.open,
+            welcome_active,
+            modal_active,
+            text_input_active,
+            warning_active,
+            context_radial_or_look_captured: self.context_radial.open || self.look_captured,
+        }
+    }
+
+    /// Compute the dedicated logical dp garden region and matching NDC focus offset.
+    pub(super) fn garden_interactive_region(&self) -> Option<GardenInteractiveRegion> {
+        if self.viewport.is_suspended() || self.viewport.has_pending_update() {
+            return None;
+        }
+        let vp = self.viewport.active();
+        if vp.canvas_w <= 1.0 || vp.canvas_h <= 1.0 {
+            return None;
+        }
+        if self.ui.state.open {
+            if !self.ui.state.step1_shows_welcome() {
+                return None;
+            }
+            let g = crate::system_ui::welcome_layout_rects(vp.canvas_w, vp.canvas_h).garden;
+            let rect = [g.x, g.y, g.w, g.h];
+            let focus_ndc_offset = garden_focus_ndc_offset(vp.canvas_w, vp.canvas_h, Some(rect));
+            Some(GardenInteractiveRegion {
+                canvas_w: vp.canvas_w,
+                canvas_h: vp.canvas_h,
+                rect,
+                focus_ndc_offset,
+            })
+        } else {
+            Some(GardenInteractiveRegion {
+                canvas_w: vp.canvas_w,
+                canvas_h: vp.canvas_h,
+                rect: [0.0, 0.0, vp.canvas_w, vp.canvas_h],
+                focus_ndc_offset: [0.0, 0.0],
+            })
+        }
+    }
+
+    /// Build [`GardenFrameInput`] for `DesktopGpu::render`, keeping camera framing identical
+    /// to [`Self::garden_interactive_region`].
+    pub(super) fn build_garden_frame_input(&mut self) -> (GardenFrameInput, bool) {
+        let visibility = self.garden_visibility_input();
+        let gate = self.garden_input_gate();
+        if !gate.garden_visible {
+            self.garden.reset_all();
+        } else if !gate.allows_interaction() {
+            self.garden.clear_transient();
+        }
+        let focus_ndc_offset = self
+            .garden_interactive_region()
+            .map(|r| r.focus_ndc_offset)
+            .unwrap_or([0.0, 0.0]);
+        let input = GardenFrameInput {
+            visibility,
+            focus_ndc_offset,
+            visual: self.garden.visual_state(),
+        };
+        (input, gate.allows_interaction())
+    }
+
+    /// Update crystal hover state from Desktop cursor movement (respecting Dash widget hit priority).
+    pub(super) fn update_garden_pointer_hover(&mut self, px: f32, py: f32, dash_hit: bool) {
+        let gate = self.garden_input_gate();
+        let region = self.garden_interactive_region();
+        self.garden
+            .on_pointer_move(gate, region, [px, py], dash_hit, Instant::now());
+    }
+
+    /// Try to consume a Desktop primary mouse press/release on the garden crystal.
+    ///
+    /// Returns `true` when consumed by the crystal so caller skips connection, look-capture,
+    /// and shared scene edit paths.
+    pub(super) fn try_handle_garden_mouse_left(
+        &mut self,
+        px: f32,
+        py: f32,
+        pressed: bool,
+        dash_hit: bool,
+    ) -> bool {
+        let gate = self.garden_input_gate();
+        let region = self.garden_interactive_region();
+        matches!(
+            self.garden.on_pointer_button(
+                gate,
+                region,
+                [px, py],
+                pressed,
+                dash_hit,
+                Instant::now()
+            ),
+            GardenPointerOutcome::Consumed { .. }
+        )
+    }
+
+    /// Try to consume a Desktop keyboard key for the focused garden crystal (`Tab` / `Enter` /
+    /// `Space` / `R` / `Backspace`).
+    ///
+    /// Returns `true` when consumed by the garden so caller skips Dash form submit / connect.
+    pub(super) fn try_handle_garden_key(
+        &mut self,
+        code: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        is_synthetic: bool,
+        shortcut_chord: bool,
+    ) -> bool {
+        let alt_held = self.modifiers.alt_key()
+            || self.keys_down.contains(&KeyCode::AltLeft)
+            || self.keys_down.contains(&KeyCode::AltRight);
+        if !pressed || repeat || is_synthetic || shortcut_chord || alt_held {
+            return false;
+        }
+        let garden_key = match code {
+            KeyCode::Tab => GardenKey::FocusToggle,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => GardenKey::Activate,
+            KeyCode::KeyR | KeyCode::Backspace => GardenKey::Reset,
+            _ => return false,
+        };
+        let gate = self.garden_input_gate();
+        matches!(
+            self.garden
+                .on_keyboard_action(gate, garden_key, Instant::now()),
+            GardenKeyOutcome::Consumed { .. }
+        )
+    }
+}

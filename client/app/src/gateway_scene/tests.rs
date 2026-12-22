@@ -249,3 +249,115 @@ fn gpu_vertex_and_uniform_layouts_match_wgsl_contract() {
     assert_eq!(std::mem::size_of::<GardenDrawUniform>(), 160);
     assert_eq!(std::mem::size_of::<GardenDrawUniform>() % 16, 0);
 }
+
+#[test]
+fn t_touch_and_reaction_latency_measurements_track_single_clock_and_stay_within_budget_contract() {
+    use std::time::{Duration, Instant};
+
+    use super::hit_test::project_garden_world_to_screen;
+    use super::interaction::{GardenInputGate, GardenInteractionState, GardenInteractiveRegion};
+    use super::scene::crystal_object_for_state;
+    use crate::boot_timing::BootTiming;
+
+    let t0 = Instant::now();
+    let bt = BootTiming::with_t0(t0);
+    assert!(bt.snapshot().t_touch_ms.is_none());
+
+    let t_menu = t0 + Duration::from_millis(550);
+    let t_touch = t0 + Duration::from_millis(552);
+    assert!(bt.mark_menu_ready_at(t_menu));
+    assert!(bt.mark_touch_ready_at(t_touch));
+    let snap = bt.snapshot();
+    let (Some(menu_ms), Some(touch_ms)) = (snap.t_menu_ms, snap.t_touch_ms) else {
+        panic!("both t_menu_ms and t_touch_ms must be recorded");
+    };
+    assert!((touch_ms - menu_ms) >= 0.0);
+    assert!((touch_ms - menu_ms) <= 250.0);
+
+    let g = welcome_layout_rects(1280.0, 720.0).garden;
+    let rect = [g.x, g.y, g.w, g.h];
+    let region = GardenInteractiveRegion {
+        canvas_w: 1280.0,
+        canvas_h: 720.0,
+        rect,
+        focus_ndc_offset: garden_focus_ndc_offset(1280.0, 720.0, Some(rect)),
+    };
+    let gate = GardenInputGate {
+        garden_visible: true,
+        renderer_ready: true,
+        owns_input: true,
+        dash_open: true,
+        welcome_active: true,
+        modal_active: false,
+        text_input_active: false,
+        warning_active: false,
+        context_radial_or_look_captured: false,
+    };
+    let mut garden = GardenInteractionState::default();
+    let crystal = crystal_object_for_state(garden.visual_state());
+    let Some(center) = project_garden_world_to_screen(region, Vec3::from_array(crystal.position))
+    else {
+        panic!("crystal must project in front of camera");
+    };
+    let input_at = t0 + Duration::from_secs(1);
+    let presented_at = input_at + Duration::from_millis(8);
+
+    let _ = garden.on_pointer_button(gate, Some(region), center, true, false, input_at);
+    assert!(garden.has_pending_visual_change());
+    let measured = garden.complete_visual_change(presented_at);
+    assert!(measured.is_some_and(|ms| (ms - 8.0).abs() < 0.05));
+    assert!(!garden.has_pending_visual_change());
+    assert!(garden.last_reaction_ms().is_some_and(|ms| ms <= 100.0));
+
+    // clear_transient / clear_pointer_hover must discard stale pending timestamps so modal or
+    // focus-loss pauses never inflate the next reaction measurement.
+    let _ = garden.on_pointer_button(gate, Some(region), center, true, false, input_at);
+    assert!(garden.has_pending_visual_change());
+    garden.clear_pointer_hover();
+    assert!(!garden.is_hovered());
+    assert!(!garden.is_pressed());
+    assert!(garden.is_keyboard_focused());
+    assert!(!garden.has_pending_visual_change());
+
+    let _ = garden.on_pointer_button(gate, Some(region), center, true, false, input_at);
+    garden.clear_transient();
+    assert!(!garden.is_keyboard_focused());
+    assert!(!garden.has_pending_visual_change());
+}
+
+#[test]
+fn all_visual_states_fit_within_preallocated_gpu_uniform_capacity() {
+    use super::interaction::{GardenTouchPhase, GardenVisualState};
+    use super::scene::{fill_garden_objects, MAX_GARDEN_OBJECTS};
+
+    let mut scratch = Vec::with_capacity(MAX_GARDEN_OBJECTS);
+    let initial_cap = scratch.capacity();
+    for phase in [
+        GardenTouchPhase::Idle,
+        GardenTouchPhase::FirstScaffoldSpawned,
+    ] {
+        for hovered in [false, true] {
+            for pressed in [false, true] {
+                for keyboard_focused in [false, true] {
+                    let visual = GardenVisualState {
+                        phase,
+                        hovered,
+                        pressed,
+                        keyboard_focused,
+                    };
+                    fill_garden_objects(&mut scratch, visual);
+                    assert!(
+                        scratch.len() <= MAX_GARDEN_OBJECTS,
+                        "object count {} exceeded MAX_GARDEN_OBJECTS ({MAX_GARDEN_OBJECTS})",
+                        scratch.len()
+                    );
+                    assert_eq!(
+                        scratch.capacity(),
+                        initial_cap,
+                        "fill_garden_objects must not reallocate scratch Vec"
+                    );
+                }
+            }
+        }
+    }
+}
