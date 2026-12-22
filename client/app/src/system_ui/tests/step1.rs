@@ -53,11 +53,9 @@ fn step1_shows_connection_list_without_next() {
             .is_some_and(|l| l.text.as_str().contains("frick-eldy.com"))
     }));
     assert!(overlay.meta.iter().any(|m| {
-        m.label.as_ref().is_some_and(|l| {
-            l.text
-                .as_str()
-                .contains("You can change this later in Settings.")
-        })
+        m.label
+            .as_ref()
+            .is_some_and(|l| l.text.as_str().contains("設定からいつでも変更できます。"))
     }));
     assert!(!overlay.meta.iter().any(|m| {
         m.label.as_ref().is_some_and(|l| {
@@ -155,24 +153,24 @@ fn step1_shows_connection_list_without_next() {
     assert!(overlay.meta.iter().any(|m| {
         m.label
             .as_ref()
-            .is_some_and(|l| l.text.as_str() == "1 Server")
+            .is_some_and(|l| l.text.as_str() == "1 接続先")
     }));
     assert!(overlay.meta.iter().any(|m| {
         m.label
             .as_ref()
-            .is_some_and(|l| l.text.as_str() == "2 Sign in")
+            .is_some_and(|l| l.text.as_str() == "2 サインイン")
     }));
     assert!(overlay.meta.iter().any(|m| {
         m.label
             .as_ref()
-            .is_some_and(|l| l.text.as_str() == "3 Home")
+            .is_some_and(|l| l.text.as_str() == "3 ホーム")
     }));
-    // x0138: gray locale mock + wider shell + larger mark.
+    // s-988: real persisted locale toggle + wider shell + larger mark.
     assert!(page_has_hit(&ui, WidgetId::Step1LocaleToggle));
     assert!(overlay
         .meta
         .iter()
-        .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "EN") }));
+        .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "JA") }));
     let mark_ok = overlay
         .meta
         .iter()
@@ -199,13 +197,13 @@ fn step1_shows_connection_list_without_next() {
         .find(|(m, _)| {
             m.label
                 .as_ref()
-                .is_some_and(|l| l.text.as_str() == "3 Home")
+                .is_some_and(|l| l.text.as_str() == "3 ホーム")
         })
         .map(|(_, p)| p.rect[0])
-        .expect("3 Home label");
+        .expect("3 ホーム label");
     assert!(
         locale_hit.x > step3_x + 40.0,
-        "locale mock must sit to the right of the stepper (mock: far-right)"
+        "locale toggle must sit to the right of the stepper (far-right)"
     );
     let shell_xy = overlay
         .meta
@@ -217,7 +215,7 @@ fn step1_shows_connection_list_without_next() {
     let shell_right = shell_xy.0 + shell_xy.1;
     assert!(
         locale_hit.x + locale_hit.w >= shell_right - 40.0,
-        "locale mock should hug the shell's right edge"
+        "locale toggle should hug the shell's right edge"
     );
     // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
     let chrome = ui.chrome_overlay().expect("chrome");
@@ -332,8 +330,11 @@ fn step1_direct_connect_explicit_remote_http_needs_second_press() {
     assert!(ui.state.cleartext_remote_warning().is_some());
     ui.rebuild();
     // Step1 does not draw `home_status`: the warning must be painted on the page itself.
+    let Some(warning) = ui.state.cleartext_remote_warning() else {
+        panic!("cleartext remote warning must be active");
+    };
     assert!(
-        page_label_contains(&ui, "Press again to confirm"),
+        page_label_contains(&ui, warning),
         "blocked Connect must show a visible warning on Step1"
     );
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
@@ -703,7 +704,7 @@ fn step1_picker_omits_federation_stub_while_stub_back_remains_safe() {
 }
 
 #[test]
-fn step1_locale_toggle_mock_flips_label_only() {
+fn step1_locale_toggle_switches_ja_en_and_emits_locale_changed() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
@@ -711,21 +712,17 @@ fn step1_locale_toggle_mock_flips_label_only() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    assert!(!ui.state.connection.step1_locale_ja);
+    assert_eq!(ui.state.locale, crate::prefs::operator::GatewayLocale::Ja);
+    assert!(page_label_contains(&ui, "接続先を選択"));
+
     let rect = page_hit_rect(&ui, WidgetId::Step1LocaleToggle).expect("locale toggle");
-    assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
-    assert!(ui.state.connection.step1_locale_ja);
-    let overlay = ui.page_overlay().expect("step1 overlay");
-    assert!(overlay
-        .meta
-        .iter()
-        .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "JA") }));
-    // Mock does not translate Step1 copy.
-    assert!(overlay.meta.iter().any(|m| {
-        m.label
-            .as_ref()
-            .is_some_and(|l| l.text.as_str() == "Choose where to connect")
-    }));
+    assert_eq!(
+        ui.on_click(rect.x + 1.0, rect.y + 1.0),
+        UiAction::LocaleChanged
+    );
+    assert_eq!(ui.state.locale, crate::prefs::operator::GatewayLocale::En);
+    assert!(page_label_contains(&ui, "EN"));
+    assert!(page_label_contains(&ui, "Choose where to connect"));
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //!
 //! Non-guarantees:
 //! - Post-auth Settings categories (Locomotion, Laser, Voice, Connection, Server Operator, Safety,
-//!   Debug) or locale string translation (s-988).
+//!   Debug).
 //! - Optional garden scenery staging internals (consumed by `gateway_scene/scenery/`, s-985).
 
 use super::super::*;
@@ -79,12 +79,18 @@ pub(crate) fn build_gateway_prefs_view(out: &mut AdaptedLayout, state: &DashStat
     let x = px + pad;
     let mut y = py + 18.0;
 
+    let locale = state.locale;
     view.with_clip(panel, |view| {
-        view.push_label(Rect::new(x, y, inner_w, 24.0), "表示設定", TEXT, 1.8);
+        view.push_label(
+            Rect::new(x, y, inner_w, 24.0),
+            gateway_i18n::prefs_title(locale),
+            TEXT,
+            1.8,
+        );
         y += 28.0;
         view.push_label(
             Rect::new(x, y, inner_w, 18.0),
-            "端末に保存され、通信や接続先は変更しません。",
+            gateway_i18n::prefs_subtitle(locale),
             MUTED,
             0.95,
         );
@@ -92,11 +98,7 @@ pub(crate) fn build_gateway_prefs_view(out: &mut AdaptedLayout, state: &DashStat
 
         let motion_rect = Rect::new(x, y, inner_w, ROW_H);
         let motion_base = if state.reduced_motion { ACCENT } else { BTN };
-        let motion_label = if state.reduced_motion {
-            "動きを減らす: ON"
-        } else {
-            "動きを減らす: OFF"
-        };
+        let motion_label = gateway_i18n::prefs_reduced_motion(locale, state.reduced_motion);
         push_prefs_button(
             view,
             state,
@@ -113,11 +115,8 @@ pub(crate) fn build_gateway_prefs_view(out: &mut AdaptedLayout, state: &DashStat
         } else {
             BTN
         };
-        let light_label = if state.lightweight_display {
-            "軽量表示: ON"
-        } else {
-            "軽量表示: OFF"
-        };
+        let light_label =
+            gateway_i18n::prefs_lightweight_display(locale, state.lightweight_display);
         push_prefs_button(
             view,
             state,
@@ -137,7 +136,7 @@ pub(crate) fn build_gateway_prefs_view(out: &mut AdaptedLayout, state: &DashStat
             close_rect,
             WidgetId::GatewayPrefsClose,
             BTN,
-            "閉じる",
+            gateway_i18n::prefs_close(locale),
         );
     });
 }

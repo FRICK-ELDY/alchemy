@@ -281,8 +281,11 @@ fn responsive_matrix_handles_long_hosts_mismatch_cleartext_advanced_and_ime() {
 
         // Top of scroll: mismatch reset and cleartext warning are visible and within bounds.
         assert_overlay_hits_match_paint(&ui, &format!("picker-top-{w}x{h}"));
+        let Some(warning) = ui.state.cleartext_remote_warning() else {
+            panic!("{w}x{h}: cleartext remote warning must be active");
+        };
         assert!(
-            page_label_contains(&ui, "Press again to confirm"),
+            page_label_contains(&ui, warning),
             "{w}x{h}: cleartext warning must be visible"
         );
         let Some(reset) = page_hit_rect(&ui, WidgetId::OperatorMismatchReset) else {

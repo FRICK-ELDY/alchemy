@@ -5,6 +5,7 @@ mod auth_form;
 mod chrome;
 mod click_coverage;
 mod create;
+mod gateway_language;
 mod gateway_preferences;
 mod keyboard_ime;
 mod layout;

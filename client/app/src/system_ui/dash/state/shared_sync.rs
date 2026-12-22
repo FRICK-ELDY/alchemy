@@ -173,6 +173,10 @@ impl SharedDashLogic {
             s.show_fps_hud = self.show_fps_hud;
             changed = true;
         }
+        if s.locale != self.locale {
+            s.locale = self.locale;
+            changed = true;
+        }
         if layout_changed || !s.open {
             s.hover = None;
             s.pressed = None;

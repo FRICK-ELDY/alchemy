@@ -6,7 +6,9 @@ use alchemy_ui_core::{FontId, LineMetrics as CoreLineMetrics, ShapedRun, TextSha
 
 use crate::atlas::{metrics_for, select_atlas, AtlasKind, ASCII_BASE, FLAG_RASTER};
 use crate::chain::{FontChain, BUNDLED_DEFAULT};
-use crate::layout::{layout_ascii_glyphs, measure_ascii_width, measure_line, LayoutAscii};
+use crate::layout::{
+    layout_ascii_glyphs, measure_ascii_width, measure_line, non_ascii_advance_em, LayoutAscii,
+};
 
 const MEASURE_LRU_CAP: usize = 256;
 
@@ -86,12 +88,13 @@ impl TextShaper for DefaultShaper {
                 pen += adv;
                 prev = Some(b);
             } else {
+                let adv = size * non_ascii_advance_em(ch);
                 run.glyph_id.push(0);
                 run.font_id.push(BUNDLED_DEFAULT.0);
                 run.x.push(pen);
-                run.advance.push(size * 0.5);
+                run.advance.push(adv);
                 run.cluster.push(cluster as u32);
-                pen += size * 0.5;
+                pen += adv;
                 prev = None;
             }
         }

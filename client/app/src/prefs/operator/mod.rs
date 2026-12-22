@@ -49,7 +49,9 @@ pub use endpoints::{
     ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST,
     FRICK_PUBLIC_DISPLAY_NAME, RECENT_PROFILE_UI_SLOTS,
 };
-pub use store::{boot_endpoints, load, now_unix_secs, save, update_prefs, OnboardingPrefs};
+pub use store::{
+    boot_endpoints, load, now_unix_secs, save, update_prefs, GatewayLocale, OnboardingPrefs,
+};
 #[cfg(test)]
 pub use vault_sync::scrub_missing_refresh_secret;
 pub use vault_sync::{

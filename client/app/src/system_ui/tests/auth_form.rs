@@ -283,11 +283,11 @@ fn register_labels_mark_required_fields() {
     let mut ui = register_ui();
     // Verify required markers remain reachable on 960x540 via focus auto-scroll (single-column s-978).
     let expected = [
-        (HomeField::Username, "Username *"),
-        (HomeField::Email, "Email *"),
-        (HomeField::Password, "Password *"),
-        (HomeField::PasswordConfirm, "Confirm password *"),
-        (HomeField::Birthday, "Birthday *"),
+        (HomeField::Username, "ユーザー名 *"),
+        (HomeField::Email, "メールアドレス *"),
+        (HomeField::Password, "パスワード *"),
+        (HomeField::PasswordConfirm, "パスワード（確認） *"),
+        (HomeField::Birthday, "生年月日 *"),
     ];
     for (field, needle) in expected {
         ui.state.focus_home_field(field);

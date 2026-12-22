@@ -41,7 +41,7 @@ fn step1_stepper_label_gaps() {
     ui.rebuild();
     let overlay = ui.page_overlay().expect("step1");
     let mut steps = Vec::new();
-    for want in ["1 Server", "2 Sign in", "3 Home"] {
+    for want in ["1 接続先", "2 サインイン", "3 ホーム"] {
         let rect = overlay
             .meta
             .iter()

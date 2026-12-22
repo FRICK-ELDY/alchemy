@@ -1,7 +1,7 @@
 ---
 id: s-988
 slug: gateway-language
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-978, s-987]
@@ -27,9 +27,9 @@ depends_on: [s-978, s-987]
 
 ## 完了条件
 
-- [ ] `step1_locale_ja` のモック実装を永続化付きの実言語切替へ置換し、Welcome・接続先・認証・警告・庭の案内文言が JA / EN で切り替わる
-- [ ] 再起動後の選択保持、ユーザー名・運営名・URL の非翻訳、混在名・未翻訳フォールバックで欠字やボタン欠落がないことをテストで固定する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #988`
+- [x] `step1_locale_ja` のモック実装を永続化付きの実言語切替へ置換し、Welcome・接続先・認証・警告・庭の案内文言が JA / EN で切り替わる
+- [x] 再起動後の選択保持、ユーザー名・運営名・URL の非翻訳、混在名・未翻訳フォールバックで欠字やボタン欠落がないことをテストで固定する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #988`
 
 ## 主変更境界
 

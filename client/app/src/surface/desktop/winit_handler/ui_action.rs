@@ -121,6 +121,13 @@ pub(in crate::surface::desktop) fn handle_ui_action(
                 "display prefs → reduced_motion={reduced_motion} lightweight_display={lightweight_display} show_fps_hud={show_fps_hud}"
             );
         }
+        UiAction::LocaleChanged => {
+            let locale = ui.state.locale;
+            prefs::operator::update_prefs(|prefs| {
+                prefs.locale = locale;
+            });
+            log::info!("gateway locale prefs → {}", locale.code());
+        }
         UiAction::LaserConfigChanged => {
             crate::prefs::laser::save(&ui.state.laser);
             log::info!(

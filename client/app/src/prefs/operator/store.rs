@@ -30,6 +30,69 @@ pub(super) fn prefs_io_lock() -> MutexGuard<'static, ()> {
 /// Aligns with auth-server `refresh_token_inactivity_days: 7`.
 pub const SESSION_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// Supported display locales for the Gateway onboarding screens (s-988).
+///
+/// Persisted locally in `onboarding.json` without network I/O or connection changes.
+/// Unknown or legacy locale codes deserialize safely to [`GatewayLocale::Ja`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayLocale {
+    #[default]
+    Ja,
+    En,
+}
+
+impl GatewayLocale {
+    /// Toggle between Japanese and English.
+    #[inline]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Ja => Self::En,
+            Self::En => Self::Ja,
+        }
+    }
+
+    /// Compact button label shown on the locale toggle control.
+    #[inline]
+    pub const fn button_label(self) -> &'static str {
+        match self {
+            Self::Ja => "JA",
+            Self::En => "EN",
+        }
+    }
+
+    /// Canonical BCP-47 short code written to local prefs.
+    #[inline]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Ja => "ja",
+            Self::En => "en",
+        }
+    }
+
+    /// Parse a locale code with safe fallback to [`Self::Ja`] for unsupported/empty tags.
+    pub fn from_code(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let primary = trimmed.split(['-', '_']).next().unwrap_or_default();
+        if primary.eq_ignore_ascii_case("en") {
+            Self::En
+        } else {
+            Self::Ja
+        }
+    }
+}
+
+fn deserialize_gateway_locale<'de, D>(deserializer: D) -> Result<GatewayLocale, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    Ok(raw
+        .as_deref()
+        .map(GatewayLocale::from_code)
+        .unwrap_or_default())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -78,6 +141,10 @@ pub struct OnboardingPrefs {
     /// Default off so diagnostic metrics stay hidden unless explicitly enabled.
     #[serde(default)]
     pub show_fps_hud: bool,
+    /// Selected UI language for Gateway onboarding screens (s-988).
+    /// Default JA; persisted locally without network I/O or endpoint changes.
+    #[serde(default, deserialize_with = "deserialize_gateway_locale")]
+    pub locale: GatewayLocale,
     /// Recent connection profiles (x0128). Current selection remains the top-level
     /// Endpoints fields (x0127); this array is history only.
     #[serde(default)]
@@ -133,6 +200,7 @@ impl Default for OnboardingPrefs {
             reduced_motion: false,
             lightweight_display: false,
             show_fps_hud: false,
+            locale: GatewayLocale::default(),
             profiles: Vec::new(),
             confirmed_operator_id: None,
             confirmed_handle_domain: None,
