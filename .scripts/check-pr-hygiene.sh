@@ -303,8 +303,296 @@ check_source_file_size() {
 }
 
 # -----------------------------------------------------------------------------
-# 5. 新規 allow(dead_code) の直前行理由チェックと client/ 総数ログ（s-947）
+# 5. 新規 allow(dead_code) の直前行理由チェックと client/ 総数ログ（s-947 / s-959）
 # -----------------------------------------------------------------------------
+MERGE_BASE=""
+RENAME_MAP=""
+CURRENT_TMP_FILE=""
+
+cleanup_tmp_file() {
+  if [ -n "$CURRENT_TMP_FILE" ]; then
+    rm -f "$CURRENT_TMP_FILE"
+    CURRENT_TMP_FILE=""
+  fi
+}
+trap cleanup_tmp_file EXIT
+
+init_dead_code_diff_cache() {
+  MERGE_BASE=$(git merge-base "${BASE_SHA}" "${HEAD_SHA}" 2>/dev/null || echo "${BASE_SHA}")
+  RENAME_MAP=$(git -c core.quotePath=false diff -M --diff-filter=R --name-status "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null \
+    || git -c core.quotePath=false diff -M --diff-filter=R --name-status "${BASE_SHA}" "${HEAD_SHA}" 2>/dev/null \
+    || true)
+}
+
+# 共通の allow(dead_code) 属性スキャナ（check_dead_code_allow / count_dead_code_attrs 共用）。
+# - mode="check": 第 1 入力に追加行番号ストリーム（末尾 "__END_ADDED__"）、第 2 入力に対象ファイルを受け取り、
+#   理由コメント欠落の属性開始行番号を出力する。
+# - mode="count": 対象ファイルを受け取り、allow(...dead_code...) 属性の総数を出力する。
+read -r -d '' DEAD_CODE_SCANNER_AWK <<'EOF' || true
+  function mask_line(s,    i, n, ch, out, prev1, is_raw_prefix, h, k, matched, j, c) {
+    out = ""
+    n = length(s)
+    i = 1
+    while (i <= n) {
+      if (st_block_comment > 0) {
+        if (i + 1 <= n && substr(s, i, 2) == "/*") {
+          st_block_comment++
+          out = out " "
+          i += 2
+          continue
+        }
+        if (i + 1 <= n && substr(s, i, 2) == "*/") {
+          st_block_comment--
+          out = out " "
+          i += 2
+          continue
+        }
+        i++
+        continue
+      }
+
+      ch = substr(s, i, 1)
+
+      if (st_in_str) {
+        if (ch == "\\") {
+          i += 2
+          continue
+        }
+        if (ch == "\"") {
+          st_in_str = 0
+          out = out "\""
+          i++
+          continue
+        }
+        i++
+        continue
+      }
+
+      if (st_in_raw) {
+        if (ch == "\"") {
+          matched = 1
+          for (k = 1; k <= st_raw_hashes; k++) {
+            if (i + k > n || substr(s, i + k, 1) != "#") {
+              matched = 0
+              break
+            }
+          }
+          if (matched) {
+            st_in_raw = 0
+            out = out "\""
+            i += 1 + st_raw_hashes
+            continue
+          }
+        }
+        i++
+        continue
+      }
+
+      if (i + 1 <= n && substr(s, i, 2) == "//") {
+        break
+      }
+
+      if (i + 1 <= n && substr(s, i, 2) == "/*") {
+        st_block_comment = 1
+        out = out " "
+        i += 2
+        continue
+      }
+
+      if (ch == "r") {
+        is_raw_prefix = 0
+        if (i == 1) {
+          is_raw_prefix = 1
+        } else {
+          prev1 = substr(s, i - 1, 1)
+          if (prev1 !~ /[a-zA-Z0-9_]/) {
+            is_raw_prefix = 1
+          } else if ((prev1 == "b" || prev1 == "c") && (i == 2 || substr(s, i - 2, 1) !~ /[a-zA-Z0-9_]/)) {
+            is_raw_prefix = 1
+          }
+        }
+        if (is_raw_prefix) {
+          h = 0
+          while (i + 1 + h <= n && substr(s, i + 1 + h, 1) == "#") {
+            h++
+          }
+          if (i + 1 + h <= n && substr(s, i + 1 + h, 1) == "\"") {
+            st_in_raw = 1
+            st_raw_hashes = h
+            out = out "\""
+            i += 2 + h
+            continue
+          }
+        }
+      }
+
+      if (ch == "\"") {
+        st_in_str = 1
+        out = out "\""
+        i++
+        continue
+      }
+
+      if (ch == "'") {
+        if (i + 1 <= n && substr(s, i + 1, 1) == "\\") {
+          j = i + 3
+          while (j <= n && substr(s, j, 1) != "'") {
+            j++
+          }
+          if (j <= n) {
+            out = out "''"
+            i = j + 1
+            continue
+          }
+        } else if (i + 2 <= n && substr(s, i + 1, 1) != "'" && substr(s, i + 2, 1) == "'") {
+          out = out "''"
+          i += 3
+          continue
+        } else {
+          # mawk 等のバイト指向 awk で UTF-8 非 ASCII 1 文字リテラル（2〜4 バイト）を認識する
+          j = i + 1
+          while (j <= n && j <= i + 4) {
+            c = substr(s, j, 1)
+            if (c ~ /^[ -~\t]$/) break
+            j++
+          }
+          if (j > i + 1 && j <= n && substr(s, j, 1) == "'") {
+            out = out "''"
+            i = j + 1
+            continue
+          }
+        }
+      }
+
+      out = out ch
+      i++
+    }
+    return out
+  }
+
+  function bracket_delta(s,    t, n_open, n_close) {
+    t = s
+    n_open = gsub(/\[/, "", t)
+    t = s
+    n_close = gsub(/\]/, "", t)
+    return n_open - n_close
+  }
+
+  function check_prev_reason(start_line, prev,    has_cat, has_slice) {
+    if (start_line <= 1) return 0
+    if (prev !~ /^[[:space:]]*\/\//) return 0
+    has_cat = (index(prev, "未結線") > 0 || index(prev, "テスト専用") > 0 || index(prev, "公開API") > 0)
+    has_slice = (prev ~ /(^|[^a-zA-Z0-9_])(s-[0-9]+|x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])([^a-zA-Z0-9_]|$)/)
+    return (has_cat && has_slice)
+  }
+
+  function finish_attr() {
+    if (attr_text ~ /(^|[^a-zA-Z0-9_])allow[[:space:]]*\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) {
+      if (mode == "count") {
+        count++
+      } else if (attr_dead_added && !check_prev_reason(attr_start, attr_prev_line)) {
+        print attr_start
+      }
+    }
+    in_attr = 0
+  }
+
+  BEGIN {
+    reading_added = (mode == "check") ? 1 : 0
+    src_line = 0
+    prev_line = ""
+    attr_prev_line = ""
+    in_attr = 0
+    depth = 0
+    attr_start = 0
+    attr_text = ""
+    attr_dead_added = 0
+    count = 0
+    st_block_comment = 0
+    st_in_str = 0
+    st_in_raw = 0
+    st_raw_hashes = 0
+  }
+
+  {
+    sub(/\r$/, "")
+    if (reading_added) {
+      if ($0 == "__END_ADDED__") {
+        reading_added = 0
+        next
+      }
+      if ($0 ~ /^[0-9]+$/) {
+        added[$0 + 0] = 1
+      }
+      next
+    }
+
+    src_line++
+    code = mask_line($0)
+
+    if (!in_attr) {
+      if (code ~ /^[[:space:]]*#!?\[/) {
+        in_attr = 1
+        attr_start = src_line
+        attr_prev_line = prev_line
+        attr_text = code
+        depth = bracket_delta(code)
+        attr_dead_added = (mode == "check" && added[src_line] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) ? 1 : 0
+        if (depth <= 0) {
+          finish_attr()
+        }
+      }
+    } else {
+      attr_text = attr_text " " code
+      depth += bracket_delta(code)
+      if (mode == "check" && added[src_line] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) {
+        attr_dead_added = 1
+      }
+      if (depth <= 0) {
+        finish_attr()
+      }
+    }
+
+    if (mode == "check") {
+      prev_line = $0
+    }
+  }
+
+  END {
+    if (mode == "count") {
+      print count
+    } else if (mode == "check" && reading_added) {
+      exit 1
+    }
+  }
+EOF
+
+emit_added_lines() {
+  local f="$1"
+  local old_path="$2"
+  {
+    if [ -n "$old_path" ] && git cat-file -e "${MERGE_BASE}:${old_path}" 2>/dev/null; then
+      git -c core.quotePath=false diff --unified=0 --no-color "${MERGE_BASE}:${old_path}" "${HEAD_SHA}:${f}"
+    else
+      git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}...${HEAD_SHA}" -- "$f" 2>/dev/null \
+        || git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}" "${HEAD_SHA}" -- "$f"
+    fi
+  } | awk '
+    /^@@ / {
+      if (match($0, /\+[0-9]+/)) {
+        lineno = substr($0, RSTART + 1, RLENGTH - 1) + 0
+      }
+      next
+    }
+    /^\+\+\+/ { next }
+    /^\+/ {
+      print lineno
+      lineno++
+      next
+    }
+  '
+}
+
 check_dead_code_allow() {
   local f="$1"
 
@@ -321,135 +609,33 @@ check_dead_code_allow() {
   fi
 
   # リネーム移動されたファイルは merge-base 側の移動元との内容差分を比較し、既存 allow(dead_code) の誤検知を防ぐ
-  local merge_base old_path=""
-  merge_base=$(git merge-base "${BASE_SHA}" "${HEAD_SHA}" 2>/dev/null || echo "${BASE_SHA}")
-  old_path=$(git -c core.quotePath=false diff -M --diff-filter=R --name-status "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null \
-    | awk -F '\t' -v target="$f" '$3 == target { print $2; exit }' || true)
-
-  local diff_out
-  if [ -n "$old_path" ] && git cat-file -e "${merge_base}:${old_path}" 2>/dev/null; then
-    diff_out=$(git -c core.quotePath=false diff --unified=0 --no-color "${merge_base}:${old_path}" "${HEAD_SHA}:${f}" 2>/dev/null || true)
-  else
-    diff_out=$(git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}...${HEAD_SHA}" -- "$f" 2>/dev/null \
-      || git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}" "${HEAD_SHA}" -- "$f")
+  local old_path=""
+  if [ -n "$RENAME_MAP" ]; then
+    old_path=$(awk -F '\t' -v target="$f" '$3 == target { print $2; exit }' <<< "$RENAME_MAP")
   fi
 
-  # 追加された新ファイル側行番号をスペース区切りで収集（POSIX awk の -v 改行非互換を回避）
-  local added_lines
-  added_lines=$(awk '
-    /^@@ / {
-      if (match($0, /\+[0-9]+/)) {
-        lineno = substr($0, RSTART + 1, RLENGTH - 1) + 0
-      }
-      next
-    }
-    /^\+\+\+/ { next }
-    /^\+/ {
-      printf "%d ", lineno
-      lineno++
-      next
-    }
-  ' <<< "$diff_out")
+  # 追加行番号を一時ファイル経由の別ストリームで渡し、大型ファイル新規追加時の MAX_ARG_STRLEN 超過を回避する（fail-closed）
+  local added_tmp
+  added_tmp=$(mktemp)
+  CURRENT_TMP_FILE="$added_tmp"
+  if ! emit_added_lines "$f" "$old_path" > "$added_tmp"; then
+    cleanup_tmp_file
+    err "${f}: 追加行の取得に失敗しました（fail-closed）"
+    return 0
+  fi
+  if [ ! -s "$added_tmp" ]; then
+    cleanup_tmp_file
+    return 0
+  fi
+  printf '__END_ADDED__\n' >> "$added_tmp"
 
-  [ -z "$added_lines" ] && return 0
-
-  # HEAD_SHA 側の内容を 1 パス走査し、単一行・複数行の allow(...dead_code...) 属性ブロックを抽出。
-  # dead_code を含む行が追加行に該当する場合、属性開始行の直前行を理由コメント検査する。
   local violations
-  violations=$(git show "${HEAD_SHA}:${f}" | awk -v added_list="$added_lines" '
-    function strip_line_comment(s,    i, n, ch, next_ch, in_str, esc) {
-      in_str = 0
-      esc = 0
-      n = length(s)
-      for (i = 1; i <= n; i++) {
-        ch = substr(s, i, 1)
-        if (in_str) {
-          if (esc) { esc = 0 }
-          else if (ch == "\\") { esc = 1 }
-          else if (ch == "\"") { in_str = 0 }
-        } else {
-          if (ch == "\"") {
-            in_str = 1
-          } else if (ch == "/" && i < n) {
-            next_ch = substr(s, i + 1, 1)
-            if (next_ch == "/") return substr(s, 1, i - 1)
-          }
-        }
-      }
-      return s
-    }
-    function bracket_delta(s,    i, n, ch, in_str, esc, d) {
-      in_str = 0
-      esc = 0
-      d = 0
-      n = length(s)
-      for (i = 1; i <= n; i++) {
-        ch = substr(s, i, 1)
-        if (in_str) {
-          if (esc) { esc = 0 }
-          else if (ch == "\\") { esc = 1 }
-          else if (ch == "\"") { in_str = 0 }
-        } else {
-          if (ch == "\"") { in_str = 1 }
-          else if (ch == "[") { d++ }
-          else if (ch == "]") { d-- }
-        }
-      }
-      return d
-    }
-    function check_prev_reason(start_line,    prev, has_cat, has_slice) {
-      if (start_line <= 1) return 0
-      prev = lines[start_line - 1]
-      if (prev !~ /^[[:space:]]*\/\//) return 0
-      has_cat = (index(prev, "未結線") > 0 || index(prev, "テスト専用") > 0 || index(prev, "公開API") > 0)
-      has_slice = (prev ~ /(^|[^a-zA-Z0-9_])(s-[0-9]+|x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])([^a-zA-Z0-9_]|$)/)
-      return (has_cat && has_slice)
-    }
-    BEGIN {
-      n_added = split(added_list, arr, /[[:space:]]+/)
-      for (i = 1; i <= n_added; i++) {
-        if (arr[i] != "") added[arr[i] + 0] = 1
-      }
-      in_attr = 0
-      depth = 0
-      attr_start = 0
-      attr_text = ""
-      attr_dead_added = 0
-    }
-    {
-      sub(/\r$/, "")
-      lines[NR] = $0
-      code = strip_line_comment($0)
-
-      if (!in_attr) {
-        if (code ~ /^[[:space:]]*#!?\[/) {
-          in_attr = 1
-          attr_start = NR
-          attr_text = code
-          depth = bracket_delta(code)
-          attr_dead_added = (added[NR] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) ? 1 : 0
-          if (depth <= 0) {
-            if (attr_dead_added && attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) {
-              if (!check_prev_reason(attr_start)) print attr_start
-            }
-            in_attr = 0
-          }
-        }
-      } else {
-        attr_text = attr_text " " code
-        depth += bracket_delta(code)
-        if (added[NR] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) {
-          attr_dead_added = 1
-        }
-        if (depth <= 0) {
-          if (attr_dead_added && attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) {
-            if (!check_prev_reason(attr_start)) print attr_start
-          }
-          in_attr = 0
-        }
-      }
-    }
-  ')
+  if ! violations=$(git show "${HEAD_SHA}:${f}" | awk -v mode="check" "$DEAD_CODE_SCANNER_AWK" "$added_tmp" -); then
+    cleanup_tmp_file
+    err "${f}: allow(dead_code) 属性スキャンに失敗しました（fail-closed）"
+    return 0
+  fi
+  cleanup_tmp_file
 
   local lineno
   while IFS= read -r lineno; do
@@ -472,72 +658,7 @@ count_dead_code_attrs() {
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     [ -f "$f" ] || continue
-    cnt=$(awk '
-      function strip_line_comment(s,    i, n, ch, next_ch, in_str, esc) {
-        in_str = 0
-        esc = 0
-        n = length(s)
-        for (i = 1; i <= n; i++) {
-          ch = substr(s, i, 1)
-          if (in_str) {
-            if (esc) { esc = 0 }
-            else if (ch == "\\") { esc = 1 }
-            else if (ch == "\"") { in_str = 0 }
-          } else {
-            if (ch == "\"") {
-              in_str = 1
-            } else if (ch == "/" && i < n) {
-              next_ch = substr(s, i + 1, 1)
-              if (next_ch == "/") return substr(s, 1, i - 1)
-            }
-          }
-        }
-        return s
-      }
-      function bracket_delta(s,    i, n, ch, in_str, esc, d) {
-        in_str = 0
-        esc = 0
-        d = 0
-        n = length(s)
-        for (i = 1; i <= n; i++) {
-          ch = substr(s, i, 1)
-          if (in_str) {
-            if (esc) { esc = 0 }
-            else if (ch == "\\") { esc = 1 }
-            else if (ch == "\"") { in_str = 0 }
-          } else {
-            if (ch == "\"") { in_str = 1 }
-            else if (ch == "[") { d++ }
-            else if (ch == "]") { d-- }
-          }
-        }
-        return d
-      }
-      BEGIN { in_attr = 0; depth = 0; attr_text = ""; count = 0 }
-      {
-        sub(/\r$/, "")
-        code = strip_line_comment($0)
-        if (!in_attr) {
-          if (code ~ /^[[:space:]]*#!?\[/) {
-            in_attr = 1
-            attr_text = code
-            depth = bracket_delta(code)
-            if (depth <= 0) {
-              if (attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) count++
-              in_attr = 0
-            }
-          }
-        } else {
-          attr_text = attr_text " " code
-          depth += bracket_delta(code)
-          if (depth <= 0) {
-            if (attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) count++
-            in_attr = 0
-          }
-        }
-      }
-      END { print count }
-    ' "$f")
+    cnt=$(awk -v mode="count" "$DEAD_CODE_SCANNER_AWK" "$f")
     total=$((total + cnt))
   done <<< "$files"
 
@@ -555,6 +676,7 @@ log_client_dead_code_count() {
 # 実行
 # -----------------------------------------------------------------------------
 check_pr_body_architecture
+init_dead_code_diff_cache
 
 while IFS= read -r f; do
   [ -z "$f" ] && continue
