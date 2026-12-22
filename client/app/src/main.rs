@@ -221,17 +221,12 @@ fn main() -> Result<()> {
 
     let jwks = Arc::new(WorldJwks::new(&world_url));
     jwks.set_metrics(Arc::clone(&client_metrics) as Arc<dyn alchemy_client_trust::JwksMetrics>);
-    // Boot may not have world up yet (silent MainHub or UI onboarding); soft-fail and retry
-    // on Join/Host / connection select.
+    // s-973: never block boot / UI entry on synchronous JWKS HTTP; spawn background worker
+    // which immediately triggers the initial fetch off the display path.
     let t_jwks = std::time::Instant::now();
-    if let Err(err) = jwks.refresh() {
-        log::warn!("initial world JWKS deferred ({auth_mode}): {err:#}");
-        boot_timing.set_jwks_outcome(boot_timing::BootJwksOutcome::Err);
-    } else {
-        boot_timing.set_jwks_outcome(boot_timing::BootJwksOutcome::Ok);
-    }
-    boot_timing.record_span(boot_timing::BootSpan::JwksRefresh, t_jwks);
     jwks.spawn_background_refresh();
+    boot_timing.set_jwks_outcome(boot_timing::BootJwksOutcome::Deferred);
+    boot_timing.record_span(boot_timing::BootSpan::JwksRefresh, t_jwks);
     let seal = Arc::new(ManifestSealVerifier::new(Arc::clone(&jwks), &room_id));
     let attest = Arc::new(HostAttestationVerifier::new(Arc::clone(&jwks), &room_id));
 
@@ -335,7 +330,7 @@ fn main() -> Result<()> {
         eye_pose_cache: Mutex::new(None),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
-    // Same world_url as the JWKS fetch above → apply_endpoints skips a second refresh.
+    // Same world_url as the initial JWKS target above → apply_endpoints is a no-op for JWKS.
     shared.apply_endpoints(&boot_ep);
     // Silent / remember-me already applied above; push if a supervised host is somehow
     // already Running (normally Idle at boot — no-op). Keeps "access JWT 更新 → AUTH_PUSH".

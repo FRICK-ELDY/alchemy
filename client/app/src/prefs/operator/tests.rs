@@ -477,6 +477,7 @@ fn custom_manual_prefs_round_trip_resolved_endpoints() {
 
 #[test]
 fn boot_endpoints_honors_zenoh_env_alone() {
+    let _env = prefs_env_lock_for_tests();
     let prev = std::env::var("ZENOH_CONNECT").ok();
     std::env::set_var("ZENOH_CONNECT", "tls/relay.example:7447");
     let ep = boot_endpoints(&OnboardingPrefs::default());

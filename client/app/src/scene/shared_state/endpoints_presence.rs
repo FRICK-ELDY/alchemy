@@ -91,7 +91,6 @@ impl SharedState {
     /// stop and Host again so the child picks up new URLs (same as ZENOH retarget).
     /// UI ApplyOperatorEndpoints wins over a prior boot-time env for this process.
     pub fn apply_endpoints(&self, ep: &crate::prefs::operator::Endpoints) {
-        let world_changed = self.get_world_url() != ep.world_url;
         *self.auth_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.auth_url.clone();
         *self.world_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.world_url.clone();
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
@@ -100,13 +99,10 @@ impl SharedState {
         std::env::set_var("WORLD_URL", &ep.world_url);
         std::env::set_var("ASSETS_URL", &ep.assets_url);
         std::env::set_var("ZENOH_CONNECT", &ep.zenoh_connect);
-        self.world_jwks.retarget_world(&ep.world_url);
-        // Boot env sync often re-applies the same world_url after an initial JWKS fetch —
-        // skip a second refresh so a soft-fail cannot wipe a successful first cache.
-        if world_changed {
-            if let Err(err) = self.world_jwks.refresh() {
-                log::warn!("world JWKS refresh after operator switch: {err:#}");
-            }
+        // s-973: retarget drops stale keys fail-closed and kicks an async background refresh
+        // only when world_url actually changed — never blocks the UI thread on HTTP.
+        if self.world_jwks.retarget_world(&ep.world_url) {
+            self.world_jwks.request_refresh();
         }
     }
 
@@ -276,5 +272,101 @@ impl SharedState {
         m.status = status;
         m.revision = m.revision.saturating_add(1);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    struct EnvRestoreGuard {
+        saved: [(&'static str, Option<String>); 4],
+    }
+
+    impl EnvRestoreGuard {
+        fn capture() -> Self {
+            Self {
+                saved: [
+                    ("AUTH_URL", std::env::var("AUTH_URL").ok()),
+                    ("WORLD_URL", std::env::var("WORLD_URL").ok()),
+                    ("ASSETS_URL", std::env::var("ASSETS_URL").ok()),
+                    ("ZENOH_CONNECT", std::env::var("ZENOH_CONNECT").ok()),
+                ],
+            }
+        }
+    }
+
+    impl Drop for EnvRestoreGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn apply_endpoints_does_not_block_on_stalled_world_jwks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _env_lock = crate::prefs::operator::prefs_env_lock_for_tests();
+        let _env_restore = EnvRestoreGuard::capture();
+
+        // Accept TCP and hold without responding (simulating a 10s-stalled World server).
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let stalled_world_url = format!("http://{}", listener.local_addr()?);
+        let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                let _ = arrived_tx.send(());
+                let _ = done_rx.recv_timeout(Duration::from_secs(10));
+            }
+        });
+
+        let shared = SharedState::new_for_test();
+        // Point at the stalled World server before starting the background worker so the
+        // initial fetch immediately connects and stalls without waiting on 127.0.0.1:1.
+        let ep_stalled = crate::prefs::operator::Endpoints {
+            auth_url: "http://127.0.0.1:4002".into(),
+            world_url: stalled_world_url.clone(),
+            assets_url: "http://127.0.0.1:4004".into(),
+            zenoh_connect: "tcp/127.0.0.1:7447".into(),
+        };
+        shared.apply_endpoints(&ep_stalled);
+        shared.world_jwks.spawn_background_refresh();
+
+        // Confirm the background fetch has actually reached the stalled World server.
+        arrived_rx.recv_timeout(Duration::from_secs(2))?;
+
+        // Switching endpoints while World A is stalled must return immediately without blocking.
+        let ep_next = crate::prefs::operator::Endpoints {
+            auth_url: "http://127.0.0.1:4002".into(),
+            world_url: "http://127.0.0.1:4999".into(),
+            assets_url: "http://127.0.0.1:4004".into(),
+            zenoh_connect: "tcp/127.0.0.1:7447".into(),
+        };
+        let started = Instant::now();
+        shared.apply_endpoints(&ep_next);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "apply_endpoints must not block UI thread on stalled World JWKS (took {elapsed:?})"
+        );
+        assert_eq!(shared.get_world_url(), ep_next.world_url);
+        assert!(
+            !shared.world_jwks.has_usable_keys(),
+            "cache must remain fail-closed while World JWKS is unpopulated"
+        );
+
+        let _ = done_tx.send(());
+        let _ = server.join();
+        Ok(())
     }
 }

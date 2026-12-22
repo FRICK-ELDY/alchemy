@@ -12,7 +12,7 @@
 //!   input text, or connection history/URLs.
 //!
 //! Non-guarantees:
-//! - Changing boot execution order or async-ifying network calls (deferred to s-973 / s-974).
+//! - Async-ifying Remember Me restore (deferred to s-974; World JWKS boot fetch moved async in s-973).
 //! - External analytics or remote telemetry transmission.
 
 #![forbid(unsafe_code)]
