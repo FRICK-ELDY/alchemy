@@ -39,6 +39,7 @@ impl SystemUi {
                 // x0148: each Create starts at the safest band; adults opt up explicitly.
                 self.state.room.home_content_rating = ContentRating::AllAges;
                 self.state.room.home_create_open = true;
+                self.state.reset_page_scroll();
                 self.state.tab = DashTab::Home;
                 self.state.connection.shell = OnboardingShell::Dash;
                 self.state

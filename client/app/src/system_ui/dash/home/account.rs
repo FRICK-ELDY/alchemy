@@ -49,9 +49,22 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
         return;
     }
 
-    let panel_h = ch.min(420.0);
-    let body_panel = Rect::new(cx, cy0, cw, panel_h);
+    let body_panel = Rect::new(cx, cy0, cw, ch);
     let (split, left, main) = home_split_rects(body_panel);
+    let content_h = home_signed_in_effective_height(state, main, !split);
+    let max_scroll = (content_h - main.h).max(0.0);
+    let scroll = state.page_scroll.clamp(0.0, max_scroll);
+    let bar = super::super::metrics::settings_scrollbar_geom(main, content_h, scroll);
+    let main_for_paint = if bar.is_some() {
+        Rect::new(
+            main.x,
+            main.y,
+            (main.w - super::super::metrics::SETTINGS_SCROLLBAR_GUTTER).max(1.0),
+            main.h,
+        )
+    } else {
+        main
+    };
 
     let mut view = PageViewBuilder::new(out);
     if split {
@@ -65,8 +78,74 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
     // Floating shell board for Sign in / Dash Home (x0142).
     view.push_center_board(state, main);
     view.with_clip(main, |view| {
-        build_home_main_pane(view, state, main, !split);
+        build_home_main_pane(view, state, main_for_paint, !split, scroll);
     });
+    if let Some(bar) = bar {
+        push_scrollbar(
+            &mut view,
+            state,
+            bar,
+            WidgetId::PageScrollTrack,
+            WidgetId::PageScrollThumb,
+        );
+    }
+}
+
+/// Scroll viewport and content height for signed-in Dash Home (s-979).
+pub(in super::super) fn home_signed_in_scroll_metrics(state: &DashState) -> Option<(Rect, f32)> {
+    if state.connection.home_logged_in_as.is_none() || state.room.home_create_open {
+        return None;
+    }
+    let body = page_body_rect(state);
+    let (split, _, main) = home_split_rects(body);
+    let h = home_signed_in_effective_height(state, main, !split);
+    Some((main, h))
+}
+
+fn home_signed_in_effective_height(
+    state: &DashState,
+    main: Rect,
+    show_auth_entry_inline: bool,
+) -> f32 {
+    let h_no_bar = home_signed_in_content_height(state, main.w, show_auth_entry_inline);
+    if h_no_bar > main.h {
+        let w_with_bar = (main.w - super::super::metrics::SETTINGS_SCROLLBAR_GUTTER).max(1.0);
+        home_signed_in_content_height(state, w_with_bar, show_auth_entry_inline)
+    } else {
+        h_no_bar
+    }
+}
+
+fn home_signed_in_content_height(
+    state: &DashState,
+    panel_w: f32,
+    show_auth_entry_inline: bool,
+) -> f32 {
+    let content_w = (panel_w - HOME_PANE_PAD * 2.0).max(1.0);
+    let fw = content_w.min(520.0);
+    let mut y = HOME_PANE_PAD + 56.0 + 24.0;
+    // Affiliation block height estimate (Confirmed / Unconfirmed / Mismatch).
+    y += match &state.connection.home_affiliation {
+        crate::api::auth::AffiliationState::OperatorMismatch { .. } => 86.0,
+        crate::api::auth::AffiliationState::Confirmed(_)
+        | crate::api::auth::AffiliationState::Unconfirmed { .. } => 44.0,
+        crate::api::auth::AffiliationState::Pending => 0.0,
+    };
+    y += if show_auth_entry_inline { 44.0 } else { 8.0 };
+    let hub_w = 240.0_f32.min(fw);
+    let create_w = 200.0_f32.min(fw);
+    let side_by_side = fw >= hub_w + 16.0 + create_w;
+    y += if side_by_side { 64.0 } else { 112.0 };
+    // Hint + room_id + optional in-room banner + bottom pad.
+    y += 40.0
+        + 26.0
+        + if state.session_shell_active() {
+            28.0
+        } else {
+            0.0
+        }
+        + HOME_PANE_PAD;
+    y
 }
 
 /// Profile + auth entry + friends stub (friends list is a later slice).
@@ -166,13 +245,14 @@ fn build_home_main_pane(
     state: &DashState,
     panel: Rect,
     show_auth_entry_inline: bool,
+    scroll: f32,
 ) {
     let Some(name) = state.connection.home_logged_in_as.as_ref() else {
         return;
     };
     let pad = HOME_PANE_PAD;
     let cx = panel.x;
-    let cy0 = panel.y;
+    let cy0 = panel.y - scroll;
     let cw = panel.w;
     let content_w = (cw - pad * 2.0).max(1.0);
 
@@ -275,9 +355,10 @@ fn build_home_main_pane(
         MUTED,
         1.0,
     );
+    y += 26.0;
     if state.session_shell_active() {
         view.push_label(
-            Rect::new(cx, panel.y + panel.h - 28.0, cw, 20.0),
+            Rect::new(x, y, fw, 20.0),
             "In room - open the Room tab for Leave / host controls.",
             MUTED,
             1.0,

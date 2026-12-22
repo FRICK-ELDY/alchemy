@@ -152,14 +152,29 @@ impl SystemUi {
             | WidgetId::ReportPick2
             | WidgetId::ReportPick3
             | WidgetId::ReportPick4
-            | WidgetId::ReportPick5 => dash::report_pick_index(hit)
-                .map_or(UiAction::None, |i| UiAction::Report(ReportOp::Pick(i))),
-            WidgetId::ReportPagePrev => UiAction::Report(ReportOp::PagePrev),
-            WidgetId::ReportPageNext => UiAction::Report(ReportOp::PageNext),
+            | WidgetId::ReportPick5 => {
+                self.state.reset_page_scroll();
+                dash::report_pick_index(hit)
+                    .map_or(UiAction::None, |i| UiAction::Report(ReportOp::Pick(i)))
+            }
+            WidgetId::ReportPagePrev => {
+                self.state.reset_page_scroll();
+                UiAction::Report(ReportOp::PagePrev)
+            }
+            WidgetId::ReportPageNext => {
+                self.state.reset_page_scroll();
+                UiAction::Report(ReportOp::PageNext)
+            }
             WidgetId::ReportToggleTarget => UiAction::Report(ReportOp::ToggleTarget),
             WidgetId::ReportToggleOwn => UiAction::Report(ReportOp::ToggleOwn),
-            WidgetId::ReportReview => UiAction::Report(ReportOp::Review),
-            WidgetId::ReportBack => UiAction::Report(ReportOp::Back),
+            WidgetId::ReportReview => {
+                self.state.reset_page_scroll();
+                UiAction::Report(ReportOp::Review)
+            }
+            WidgetId::ReportBack => {
+                self.state.reset_page_scroll();
+                UiAction::Report(ReportOp::Back)
+            }
             WidgetId::ReportSend => UiAction::Report(ReportOp::Send),
             WidgetId::ReportClose => UiAction::Report(ReportOp::Close),
             WidgetId::ReportKeepLeave => UiAction::ReportKeepAndLeave,

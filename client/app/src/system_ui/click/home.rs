@@ -140,6 +140,7 @@ impl SystemUi {
             }
             WidgetId::HomeCreateBack => {
                 self.state.room.home_create_open = false;
+                self.state.reset_page_scroll();
                 self.state.connection.home_focus = None;
                 self.state.connection.field_select_all = false;
                 self.state.tab = DashTab::Home;

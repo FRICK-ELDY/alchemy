@@ -69,12 +69,14 @@ pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) 
         let m = measure_line(&state.time_label, base_dp);
         let tw = m.width.max(1.0);
         let th = m.line_height.max(base_dp);
-        let left_end = hud.voice_left + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
-        let tx = ((hud.canvas_w - tw) * 0.5)
-            .max(left_end + 16.0)
-            .min(hud.shield_x - 12.0 - tw);
-        let ty = hud.edge_dp + (TOP_H - th) * 0.5;
-        view.push_label(Rect::new(tx, ty, tw, th), &state.time_label, TEXT, scale);
+        let left_end = hud.meter_rect.x + hud.meter_rect.w + 6.0 + ICON_SIDE;
+        let min_x = left_end + 8.0;
+        let max_right = hud.shield_x - 8.0;
+        if max_right - min_x >= tw {
+            let tx = ((hud.canvas_w - tw) * 0.5).clamp(min_x, max_right - tw);
+            let ty = hud.edge_dp + (TOP_H - th) * 0.5;
+            view.push_label(Rect::new(tx, ty, tw, th), &state.time_label, TEXT, scale);
+        }
     }
 }
 

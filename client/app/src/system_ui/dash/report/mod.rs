@@ -9,6 +9,7 @@ mod compose;
 mod submit;
 
 pub(crate) use self::compose::{build_report_view, report_pick_index, report_reason_index};
+pub(crate) use self::submit::report_scroll_metrics;
 
 #[cfg(test)]
 mod tests;

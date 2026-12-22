@@ -200,6 +200,12 @@ pub enum WidgetId {
     SettingsScrollTrack,
     /// Settings panel scrollbar thumb (drag to scroll).
     SettingsScrollThumb,
+    /// Narrow Settings detail view: return to category list (s-979).
+    SettingsBack,
+    /// Shared page-body scrollbar track for Room / Inventory / Home / Report / ToS (s-979).
+    PageScrollTrack,
+    /// Shared page-body scrollbar thumb for Room / Inventory / Home / Report / ToS (s-979).
+    PageScrollThumb,
     /// MainHub Organizing panel scrollbar track (overflow above bottom tabs).
     OrganizingScrollTrack,
     /// MainHub Organizing panel scrollbar thumb (drag to scroll).

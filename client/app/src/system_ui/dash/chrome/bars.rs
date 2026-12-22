@@ -45,17 +45,24 @@ impl TopBarHudLayout {
         let icon_y = edge_dp + (TOP_H - ICON_SIDE) * 0.5;
         let voice_left = edge_dp + 12.0;
         let meter_x = voice_left + ICON_SIDE + 6.0;
-        let meter_rect = Rect::new(
-            meter_x,
-            icon_y + (ICON_SIDE - METER_H) * 0.5,
-            METER_W,
-            METER_H,
-        );
         // Match bottom-tab hit height; glyph stays ICON_SIDE.
         let settings_hit_side = BOTTOM_H - 8.0;
         let settings_hit_x = bar_right - settings_hit_side;
         let fps_slot_right = settings_hit_x - 8.0;
         let shield_x = fps_slot_right - FPS_SLOT_W - 8.0 - ICON_SIDE;
+        let meter_w = if canvas_w >= super::super::metrics::NARROW_BREAKPOINT_W {
+            METER_W
+        } else {
+            // Reserve room for speaker icon + centered clock on narrow viewports (e.g. 480dp · s-979).
+            let avail = shield_x - (meter_x + 6.0 + ICON_SIDE);
+            (avail - 108.0).clamp(48.0, METER_W)
+        };
+        let meter_rect = Rect::new(
+            meter_x,
+            icon_y + (ICON_SIDE - METER_H) * 0.5,
+            meter_w,
+            METER_H,
+        );
         Self {
             canvas_w,
             edge_dp,
@@ -211,6 +218,15 @@ pub(crate) fn build_chrome_view(
         append_adapted_layout(out, &bottom);
     }
 
+    let modal_blocks_popup = state.room.session_enter_active
+        || state.report.modal.is_some()
+        || matches!(
+            page_overlay_kind(state),
+            Some(PageOverlayKind::TosReconsent)
+        );
+    if modal_blocks_popup {
+        state.mic_mode_menu_open = false;
+    }
     if state.mic_mode_menu_open {
         // Popup layer (packed after page): dismiss/rows must not sit under the center board.
         let mut view = AdaptedViewBuilder::new(popup);

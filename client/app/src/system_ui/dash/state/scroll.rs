@@ -15,9 +15,9 @@ impl DashState {
         page_body_rect(self)
     }
 
-    /// Settings right-pane content board (excludes the left category rail).
+    /// Settings scrollable content board (right pane on wide; list or detail body on narrow).
     pub fn settings_content_rect(&self) -> Rect {
-        super::super::metrics::settings_split_rects(self.settings_panel_rect()).1
+        super::super::metrics::settings_active_scroll_rect(self)
     }
 
     /// Max Settings scroll for current canvas / bottom-tab chrome.

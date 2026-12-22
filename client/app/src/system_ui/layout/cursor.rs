@@ -35,7 +35,9 @@ impl WidgetId {
             | Self::Step1ScrollTrack
             | Self::Step1ScrollThumb
             | Self::AuthScrollTrack
-            | Self::AuthScrollThumb => LaserCursorKind::Slider,
+            | Self::AuthScrollThumb
+            | Self::PageScrollTrack
+            | Self::PageScrollThumb => LaserCursorKind::Slider,
 
             Self::SyncBadge
             | Self::SettingsPlaceholder
@@ -174,6 +176,7 @@ impl WidgetId {
             | Self::SettingsCatServerOperator
             | Self::SettingsCatSafety
             | Self::SettingsCatDebug
+            | Self::SettingsBack
             | Self::SettingsDesktopHudHelpToggle
             | Self::HomeRememberMe
             | Self::HomeTosAgreed

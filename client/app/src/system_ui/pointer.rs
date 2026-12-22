@@ -1,7 +1,7 @@
-//! Pointer, scroll, canvas size, toggle and clock / FPS tick entry points.
+//! Pointer, canvas size, toggle and clock / FPS tick entry points.
 //!
-//! Guarantees: hover / press state is cleared on close; the Report modal blocks scroll behind it.
-//! Non-guarantees: click dispatch lives in `click`.
+//! Guarantees: hover / press / scrollbar-drag state is cleared on close and viewport resize.
+//! Non-guarantees: wheel scroll & scrollbar drags live in `scroll_input`; click dispatch lives in `click`.
 
 use super::*;
 
@@ -15,6 +15,7 @@ impl SystemUi {
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
         self.state.clamp_auth_scroll();
+        self.state.clamp_page_scroll();
         self.state.ensure_auth_focus_visible();
         self.rebuild();
     }
@@ -49,23 +50,10 @@ impl SystemUi {
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
         self.state.clamp_auth_scroll();
+        self.state.clamp_page_scroll();
         self.state.ensure_auth_focus_visible();
         self.rebuild();
         true
-    }
-
-    fn has_any_scrollbar_drag(&self) -> bool {
-        self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some()
-            || self.state.step1_scroll_drag.is_some()
-            || self.state.auth_scroll_drag.is_some()
-    }
-
-    fn clear_all_scrollbar_drags(&mut self) {
-        self.state.clear_settings_scrollbar_drag();
-        self.state.clear_organizing_scrollbar_drag();
-        self.state.clear_step1_scrollbar_drag();
-        self.state.clear_auth_scrollbar_drag();
     }
 
     /// Logical `[x, y, w, h]` rect of the currently focused non-secret IME text field (s-975).
@@ -100,147 +88,6 @@ impl SystemUi {
         self.rebuild();
     }
 
-    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel).
-    /// Returns true when either stage moved.
-    pub(super) fn scroll_organizing_with_row_fallback(&mut self, delta_y: f32) -> bool {
-        if self.state.organizing_max_scroll() > 0.0 {
-            let before = self.state.organizing_scroll;
-            self.state.scroll_organizing_by(delta_y);
-            if self.state.organizing_scroll != before {
-                return true;
-            }
-        }
-        self.state.worlds_organizing_max_scroll() > 0
-            && self.state.scroll_worlds_catalog_pixels(delta_y)
-    }
-
-    /// Mouse wheel / trackpad scroll (canvas pixels).
-    /// Settings / Organizing: continuous pixel scroll. Participation catalog: discrete row steps.
-    /// Positive `delta_y` scrolls content up (reveal lower widgets / later rooms).
-    pub fn on_scroll(&mut self, px: f32, py: f32, delta_y: f32) {
-        if !self.state.open {
-            return;
-        }
-        // The report dialog is not scrollable and covers the page behind it (x0154).
-        if self.state.report.modal.is_some() {
-            return;
-        }
-        if self.state.step1_picker_active() {
-            if !self.state.step1_scroll_viewport_rect().contains(px, py) {
-                return;
-            }
-            if self.state.step1_max_scroll() <= 0.0 {
-                return;
-            }
-            let had_grab = self.state.step1_scroll_drag.is_some();
-            self.state.clear_step1_scrollbar_drag();
-            let pressed_bar = matches!(
-                self.state.pressed,
-                Some(WidgetId::Step1ScrollThumb | WidgetId::Step1ScrollTrack)
-            );
-            if pressed_bar {
-                self.state.pressed = None;
-            }
-            let before = self.state.step1_scroll;
-            self.state.scroll_step1_by(delta_y);
-            if (self.state.step1_scroll - before).abs() > 1e-4 || had_grab || pressed_bar {
-                self.rebuild();
-            }
-            return;
-        }
-        if self.state.auth_view_active() {
-            if !self.state.auth_scroll_viewport_rect().contains(px, py) {
-                return;
-            }
-            if self.state.auth_max_scroll() <= 0.0 {
-                return;
-            }
-            let had_grab = self.state.auth_scroll_drag.is_some();
-            self.state.clear_auth_scrollbar_drag();
-            let pressed_bar = matches!(
-                self.state.pressed,
-                Some(WidgetId::AuthScrollThumb | WidgetId::AuthScrollTrack)
-            );
-            if pressed_bar {
-                self.state.pressed = None;
-            }
-            let before = self.state.auth_scroll;
-            self.state.scroll_auth_by(delta_y);
-            if (self.state.auth_scroll - before).abs() > 1e-4 || had_grab || pressed_bar {
-                self.rebuild();
-            }
-            return;
-        }
-        if self.state.tab == DashTab::Settings {
-            // Wheel over the category rail does not scroll the content board.
-            if !self.state.settings_content_rect().contains(px, py) {
-                return;
-            }
-            if self.state.settings_max_scroll() <= 0.0 {
-                return;
-            }
-            // Wheel wins over an in-progress grab so the next pointer apply
-            // does not snap back to the old absolute mapping.
-            self.state.clear_settings_scrollbar_drag();
-            if matches!(
-                self.state.pressed,
-                Some(WidgetId::SettingsScrollThumb | WidgetId::SettingsScrollTrack)
-            ) {
-                self.state.pressed = None;
-            }
-            self.state.scroll_settings_by(delta_y);
-            self.rebuild();
-            return;
-        }
-        if self.state.connection.shell != OnboardingShell::MainHub
-            || self.state.connection.home_logged_in_as.is_none()
-            || self.state.session_shell_active()
-            // ToS re-consent covers the MainHub body (same gate as `on_pointer`).
-            || self.state.room.tos_reconsent.is_some()
-        {
-            return;
-        }
-        match self.state.main_hub_tab {
-            MainHubTab::Organizing => {
-                if !self.state.server_operator {
-                    return;
-                }
-                let body = self.state.organizing_body_rect();
-                if !body.contains(px, py) {
-                    return;
-                }
-                // Wheel wins over an in-progress grab so the next pointer apply
-                // does not snap back to the old absolute mapping.
-                let had_grab = self.state.organizing_scroll_drag.is_some();
-                self.state.clear_organizing_scrollbar_drag();
-                let pressed_bar = matches!(
-                    self.state.pressed,
-                    Some(WidgetId::OrganizingScrollThumb | WidgetId::OrganizingScrollTrack)
-                );
-                if pressed_bar {
-                    self.state.pressed = None;
-                }
-                let moved = self.scroll_organizing_with_row_fallback(delta_y);
-                // Rebuild even when the scroll offset is unchanged (edge): drag / press
-                // highlight must be cleared on screen.
-                if moved || had_grab || pressed_bar {
-                    self.rebuild();
-                }
-            }
-            MainHubTab::Participation => {
-                if self.state.worlds_active_catalog_max_scroll() == 0 {
-                    return;
-                }
-                if !self.state.worlds_catalog_list_rect().contains(px, py) {
-                    return;
-                }
-                if self.state.scroll_worlds_catalog_pixels(delta_y) {
-                    self.rebuild();
-                }
-            }
-        }
-    }
-
     /// Pointer / laser UV in **Dash** canvas pixels. `primary_down` = mouse LMB or XR Select.
     /// Surfaces pass coordinates only - this module does not know OpenXR / winit.
     /// Official KB is a separate board — use [`Self::on_keyboard_pointer`] (XR).
@@ -258,86 +105,12 @@ impl SystemUi {
             return;
         }
 
-        // Settings / Organizing / Step1 / Auth scrollbars: keep tracking while primary is held.
-        let mut scroll_dirty = false;
-        let hit_for_drag = if primary_down {
-            self.hit_test(px, py)
-        } else {
-            None
-        };
-        scroll_dirty |= self.step_scrollbar_drag(
-            self.state.tab == DashTab::Settings,
-            primary_down,
-            py,
-            hit_for_drag,
-            WidgetId::SettingsScrollThumb,
-            WidgetId::SettingsScrollTrack,
-            |s| s.settings_scroll_drag.is_some(),
-            |s, y| s.apply_settings_scrollbar_pointer(y),
-            |s, y, thumb| s.begin_settings_scrollbar_drag(y, thumb),
-            |s| s.clear_settings_scrollbar_drag(),
-        );
-        let organizing_active = self.state.connection.shell == OnboardingShell::MainHub
-            && self.state.main_hub_tab == MainHubTab::Organizing
-            && self.state.server_operator
-            && self.state.connection.home_logged_in_as.is_some()
-            && !self.state.session_shell_active()
-            && self.state.report.modal.is_none()
-            && self.state.room.tos_reconsent.is_none();
-        scroll_dirty |= self.step_scrollbar_drag(
-            organizing_active,
-            primary_down,
-            py,
-            hit_for_drag,
-            WidgetId::OrganizingScrollThumb,
-            WidgetId::OrganizingScrollTrack,
-            |s| s.organizing_scroll_drag.is_some(),
-            |s, y| s.apply_organizing_scrollbar_pointer(y),
-            |s, y, thumb| s.begin_organizing_scrollbar_drag(y, thumb),
-            |s| s.clear_organizing_scrollbar_drag(),
-        );
-        let step1_scroll_active =
-            self.state.step1_picker_active() && self.state.report.modal.is_none();
-        scroll_dirty |= self.step_scrollbar_drag(
-            step1_scroll_active,
-            primary_down,
-            py,
-            hit_for_drag,
-            WidgetId::Step1ScrollThumb,
-            WidgetId::Step1ScrollTrack,
-            |s| s.step1_scroll_drag.is_some(),
-            |s, y| s.apply_step1_scrollbar_pointer(y),
-            |s, y, thumb| s.begin_step1_scrollbar_drag(y, thumb),
-            |s| s.clear_step1_scrollbar_drag(),
-        );
-        let auth_scroll_active = self.state.auth_view_active() && self.state.report.modal.is_none();
-        scroll_dirty |= self.step_scrollbar_drag(
-            auth_scroll_active,
-            primary_down,
-            py,
-            hit_for_drag,
-            WidgetId::AuthScrollThumb,
-            WidgetId::AuthScrollTrack,
-            |s| s.auth_scroll_drag.is_some(),
-            |s, y| s.apply_auth_scrollbar_pointer(y),
-            |s, y, thumb| s.begin_auth_scrollbar_drag(y, thumb),
-            |s| s.clear_auth_scrollbar_drag(),
-        );
+        let scroll_dirty = self.step_all_scrollbar_drags(px, py, primary_down);
 
         let hit = self.hit_test(px, py);
         let pressed = if primary_down {
             // Keep pressed on the thumb while dragging off-widget.
-            if self.state.settings_scroll_drag.is_some() {
-                Some(WidgetId::SettingsScrollThumb)
-            } else if self.state.organizing_scroll_drag.is_some() {
-                Some(WidgetId::OrganizingScrollThumb)
-            } else if self.state.step1_scroll_drag.is_some() {
-                Some(WidgetId::Step1ScrollThumb)
-            } else if self.state.auth_scroll_drag.is_some() {
-                Some(WidgetId::AuthScrollThumb)
-            } else {
-                hit
-            }
+            self.active_scrollbar_drag_widget().or(hit)
         } else {
             None
         };
@@ -365,45 +138,6 @@ impl SystemUi {
             }
         } else if kb_dirty {
             self.sync_keyboard_view();
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn step_scrollbar_drag(
-        &mut self,
-        active: bool,
-        primary_down: bool,
-        py: f32,
-        hit: Option<WidgetId>,
-        thumb: WidgetId,
-        track: WidgetId,
-        is_dragging: fn(&DashState) -> bool,
-        apply: fn(&mut DashState, f32) -> bool,
-        begin: fn(&mut DashState, f32, bool) -> bool,
-        clear: fn(&mut DashState),
-    ) -> bool {
-        if !active {
-            if is_dragging(&self.state) {
-                clear(&mut self.state);
-            }
-            return false;
-        }
-        if primary_down {
-            if is_dragging(&self.state) {
-                return apply(&mut self.state, py);
-            }
-            if hit == Some(thumb) {
-                return begin(&mut self.state, py, true);
-            }
-            if hit == Some(track) {
-                return begin(&mut self.state, py, false);
-            }
-            false
-        } else if is_dragging(&self.state) {
-            clear(&mut self.state);
-            true
-        } else {
-            false
         }
     }
 

@@ -284,4 +284,31 @@ mod tests {
         assert!(toast.layout_at(t0, 16.0, 180.0).is_none());
         assert!(toast.layout_at(t0, 1280.0, f32::NAN).is_none());
     }
+
+    #[test]
+    fn toast_layout_stays_within_responsive_viewport_matrix() {
+        let matrix = [
+            (480.0_f32, 800.0_f32),
+            (960.0, 540.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+            (3440.0, 1440.0),
+        ];
+        let t0 = Instant::now();
+        let mut toast = HudToastState::default();
+        toast.show_warning(GRAB_HOST_REJECT_MSG, Duration::from_secs(3), t0);
+        for (w, h) in matrix {
+            let layout = toast
+                .layout_at(t0, w, h)
+                .unwrap_or_else(|| panic!("toast layout at {w}x{h}"));
+            assert_eq!(layout.paint.prims.len(), 3);
+            for prim in &layout.paint.prims {
+                let [x, y, rw, rh] = prim.rect;
+                assert!(
+                    x >= -1.0 && y >= -1.0 && x + rw <= w + 1.0 && y + rh <= h + 1.0,
+                    "toast prim {prim:?} escaped {w}x{h}"
+                );
+            }
+        }
+    }
 }

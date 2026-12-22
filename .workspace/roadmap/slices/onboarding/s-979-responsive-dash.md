@@ -1,7 +1,7 @@
 ---
 id: s-979
 slug: responsive-dash
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-975]
@@ -27,9 +27,9 @@ depends_on: [s-975]
 
 ## 完了条件
 
-- [ ] Settings / Room / Inventory / Home / 通報・入室モーダルが可変ビューポート上で動作し、最終項目・閉じる・戻るに到達できる
-- [ ] 480×800・960×540・1280×720・1920×1080・3440×1440 でモーダル背後を押せないこと、HUD・トースト・IME が画面内に収まることをテストで固定する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #979`
+- [x] Settings / Room / Inventory / Home / 通報・入室モーダルが可変ビューポート上で動作し、最終項目・閉じる・戻るに到達できる
+- [x] 480×800・960×540・1280×720・1920×1080・3440×1440 でモーダル背後を押せないこと、HUD・トースト・IME が画面内に収まることをテストで固定する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #979`
 
 ## 主変更境界
 

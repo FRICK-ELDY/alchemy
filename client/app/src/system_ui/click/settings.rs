@@ -35,6 +35,17 @@ impl SystemUi {
                 self.clear_ime_paint();
                 self.state.connection.cleartext_remote_pending = None;
                 self.state.settings_category = cat;
+                self.state.settings_narrow_detail = true;
+                self.state.settings_scroll = 0.0;
+                self.state.clear_settings_scrollbar_drag();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsBack => {
+                self.clear_settings_room_focus();
+                self.clear_ime_paint();
+                self.state.connection.cleartext_remote_pending = None;
+                self.state.settings_narrow_detail = false;
                 self.state.settings_scroll = 0.0;
                 self.state.clear_settings_scrollbar_drag();
                 self.rebuild();

@@ -1,7 +1,7 @@
 //! Report dialog picker and details steps plus shared summary/control widgets.
 
 use super::super::*;
-use super::submit::{confirm_step, done_step, failed_step, sending_step};
+use super::submit::{confirm_step, done_step, failed_step, report_panel_and_height, sending_step};
 use crate::voice::report::{
     clock, frames_secs, short, ClipSource, FrozenView, Reason, ReportView, StepView,
 };
@@ -114,11 +114,24 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
     let Some(v) = state.report.modal.as_ref() else {
         return;
     };
-    let body = page_body_rect(state);
-    let (cx, cy0, cw) = (body.x + 24.0, body.y + 12.0, (body.w - 48.0).max(120.0));
+    let (panel, content_h) = report_panel_and_height(state, v);
+    let max_scroll = (content_h - panel.h).max(0.0);
+    let scroll = state.page_scroll.clamp(0.0, max_scroll);
+    let bar = super::super::metrics::settings_scrollbar_geom(panel, content_h, scroll);
+    let gutter = if bar.is_some() {
+        super::super::metrics::SETTINGS_SCROLLBAR_GUTTER
+    } else {
+        0.0
+    };
+    let pad = 20.0_f32.min(panel.w * 0.05);
+    let (cx, cy0, cw) = (
+        panel.x + pad,
+        panel.y + 12.0 - scroll,
+        (panel.w - pad * 2.0 - gutter).max(120.0),
+    );
     let mut view = PageViewBuilder::new(out);
-    view.push_center_board(state, body);
-    view.with_clip(body, |view| match &v.step {
+    view.push_center_board(state, panel);
+    view.with_clip(panel, |view| match &v.step {
         StepView::Pick => pick_step(view, state, v, cx, cy0, cw),
         StepView::Details => details_step(view, state, v, cx, cy0, cw),
         StepView::Confirm => confirm_step(view, state, v, cx, cy0, cw),
@@ -131,6 +144,15 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
             integrity,
         } => done_step(view, state, *has_clip, integrity.as_deref(), cx, cy0, cw),
     });
+    if let Some(bar) = bar {
+        push_scrollbar(
+            &mut view,
+            state,
+            bar,
+            WidgetId::PageScrollTrack,
+            WidgetId::PageScrollThumb,
+        );
+    }
 }
 
 pub(super) fn title(view: &mut PageViewBuilder<'_>, cx: f32, y: f32, cw: f32, text: &str) {
@@ -186,17 +208,20 @@ fn pick_step(
         y += BTN_H + 2.0;
     }
     let cancel_w = 160.0_f32.min(cw);
-    close_button(
-        view,
-        state,
-        Rect::new(cx, y + 10.0, cancel_w, BTN_H + 4.0),
-        "Cancel",
-    );
+    let ph = BTN_H + 4.0;
+    close_button(view, state, Rect::new(cx, y + 10.0, cancel_w, ph), "Cancel");
     if v.pages > 1 {
-        // Same line as Cancel, so more pages cost no extra height.
-        let (py, ph) = (y + 10.0, BTN_H + 4.0);
-        let prev = Rect::new(cx + cancel_w + 16.0, py, 96.0, ph);
-        let next = Rect::new(prev.x + prev.w + 96.0, py, 96.0, ph);
+        let (px0, py) = if cw >= cancel_w + 16.0 + 288.0 {
+            (cx + cancel_w + 16.0, y + 10.0)
+        } else {
+            (cx, y + 10.0 + ph + 8.0)
+        };
+        let prev_w = 96.0_f32.min((cw - 16.0).max(0.0) * 0.34).max(32.0);
+        let avail_mid = (cw - prev_w * 2.0 - 16.0).max(0.0);
+        let page_w = avail_mid.min(80.0);
+        let prev = Rect::new(px0, py, prev_w, ph);
+        let next_x = (prev.x + prev.w + page_w + 16.0).min(cx + cw - prev_w);
+        let next = Rect::new(next_x, py, prev_w, ph);
         button(
             view,
             state,
@@ -207,7 +232,7 @@ fn pick_step(
             v.page > 0,
         );
         view.push_label(
-            Rect::new(prev.x + prev.w + 8.0, py + 10.0, 84.0, 18.0),
+            Rect::new(prev.x + prev.w + 8.0, py + 10.0, page_w, 18.0),
             format!("{} / {}", v.page + 1, v.pages),
             MUTED,
             1.0,
@@ -338,38 +363,65 @@ fn details_step(
     view.push_label(Rect::new(cx, y, cw, 18.0), hint, hint_color, 1.0);
     y += 24.0;
 
-    // Keep for later / discard.
-    let mut x = cx;
-    if v.in_room && v.attach_target && v.avail.source == ClipSource::Live {
+    // Keep for later / discard (wraps on narrow viewports so Discard is never hidden).
+    let keep_visible = v.in_room && v.attach_target && v.avail.source == ClipSource::Live;
+    let discard_visible = v.draft_secs.is_some();
+    if keep_visible {
+        let keep_w = 360.0_f32.min(cw);
         button(
             view,
             state,
             WidgetId::ReportKeepLeave,
-            Rect::new(x, y, 360.0_f32.min(cw), BTN_H),
+            Rect::new(cx, y, keep_w, BTN_H),
             "Keep audio for report and leave room",
             BTN_DANGER,
             true,
         );
-        x += 372.0;
-    }
-    if v.draft_secs.is_some() && x + 200.0 <= cx + cw {
+        if discard_visible {
+            if cw >= keep_w + 12.0 + 200.0 {
+                button(
+                    view,
+                    state,
+                    WidgetId::ReportDiscardDraft,
+                    Rect::new(cx + keep_w + 12.0, y, 200.0, BTN_H),
+                    "Discard kept audio",
+                    BTN,
+                    true,
+                );
+            } else {
+                y += BTN_H + 8.0;
+                button(
+                    view,
+                    state,
+                    WidgetId::ReportDiscardDraft,
+                    Rect::new(cx, y, 200.0_f32.min(cw), BTN_H),
+                    "Discard kept audio",
+                    BTN,
+                    true,
+                );
+            }
+        }
+        y += BTN_H + 10.0;
+    } else if discard_visible {
         button(
             view,
             state,
             WidgetId::ReportDiscardDraft,
-            Rect::new(x, y, 200.0, BTN_H),
+            Rect::new(cx, y, 200.0_f32.min(cw), BTN_H),
             "Discard kept audio",
             BTN,
             true,
         );
+        y += BTN_H + 10.0;
     }
-    y += BTN_H + 14.0;
 
+    y += 4.0;
+    let review_w = 200.0_f32.min(cw);
     button(
         view,
         state,
         WidgetId::ReportReview,
-        Rect::new(cx, y, 200.0_f32.min(cw), BTN_H + 4.0),
+        Rect::new(cx, y, review_w, BTN_H + 4.0),
         if v.reason.is_some() {
             "Review report"
         } else {
@@ -378,15 +430,19 @@ fn details_step(
         ACCENT,
         v.reason.is_some(),
     );
-    close_button(
-        view,
-        state,
-        Rect::new(
-            cx + 212.0,
-            y,
-            140.0_f32.min((cw - 212.0).max(0.0)),
-            BTN_H + 4.0,
-        ),
-        "Cancel",
-    );
+    if cw >= review_w + 12.0 + 140.0 {
+        close_button(
+            view,
+            state,
+            Rect::new(cx + review_w + 12.0, y, 140.0, BTN_H + 4.0),
+            "Cancel",
+        );
+    } else {
+        close_button(
+            view,
+            state,
+            Rect::new(cx, y + BTN_H + 10.0, 140.0_f32.min(cw), BTN_H + 4.0),
+            "Cancel",
+        );
+    }
 }

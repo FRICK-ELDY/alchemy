@@ -51,24 +51,56 @@ fn push_tos_button(
     }
 }
 
-pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
-    let Some(prompt) = state.room.tos_reconsent.as_ref() else {
-        return;
-    };
+/// Scroll viewport and content height for the ToS re-consent modal (s-979).
+pub(crate) fn tos_scroll_metrics(state: &DashState) -> Option<(Rect, f32)> {
+    let prompt = state.room.tos_reconsent.as_ref()?;
     let body = page_body_rect(state);
     let pw = body.w.clamp(1.0, 600.0);
     let ph = body.h.clamp(1.0, 420.0);
     let px = body.x + (body.w - pw) * 0.5;
     let py = body.y + (body.h - ph) * 0.35;
     let panel = Rect::new(px, py, pw, ph);
+    let pad = 20.0_f32.min(pw * 0.08);
+    let inner_w = (panel.w - pad * 2.0 - metrics::SETTINGS_SCROLLBAR_GUTTER).max(1.0);
+    let mut h = 18.0 + 32.0;
+    if !prompt.notice.is_empty() {
+        h += 28.0;
+    }
+    if prompt.info.is_some() {
+        h += 26.0 + 28.0;
+    }
+    h += 44.0 + 44.0;
+    let agree_w = inner_w.min(220.0);
+    if inner_w - agree_w - 12.0 < 100.0 {
+        h += 12.0 + 44.0;
+    }
+    h += 18.0;
+    Some((panel, h))
+}
+
+pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
+    let Some(prompt) = state.room.tos_reconsent.as_ref() else {
+        return;
+    };
+    let Some((panel, content_h)) = tos_scroll_metrics(state) else {
+        return;
+    };
+    let max_scroll = (content_h - panel.h).max(0.0);
+    let scroll = state.page_scroll.clamp(0.0, max_scroll);
+    let bar = metrics::settings_scrollbar_geom(panel, content_h, scroll);
+    let gutter = if bar.is_some() {
+        metrics::SETTINGS_SCROLLBAR_GUTTER
+    } else {
+        0.0
+    };
 
     let mut view = PageViewBuilder::new(out);
     view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
-        let pad = 20.0_f32.min(pw * 0.08);
+        let pad = 20.0_f32.min(panel.w * 0.08);
         let x = panel.x + pad;
-        let inner_w = (panel.w - pad * 2.0).max(1.0);
-        let mut y = panel.y + 18.0;
+        let inner_w = (panel.w - pad * 2.0 - gutter).max(1.0);
+        let mut y = panel.y + 18.0 - scroll;
 
         view.push_label(
             Rect::new(x, y, inner_w, 24.0),
@@ -142,6 +174,15 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
         );
         view.register_hit(WidgetId::TosReconsentClose, close);
     });
+    if let Some(bar) = bar {
+        push_scrollbar(
+            &mut view,
+            state,
+            bar,
+            WidgetId::PageScrollTrack,
+            WidgetId::PageScrollThumb,
+        );
+    }
 }
 
 #[cfg(test)]
