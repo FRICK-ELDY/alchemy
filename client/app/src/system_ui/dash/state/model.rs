@@ -37,6 +37,7 @@ pub struct ConnectionDraft {
     pub(super) operator: OperatorKind,
     pub(super) custom_host: String,
     pub(super) manual: bool,
+    pub(super) direct_open: bool,
     pub(super) advanced_open: bool,
     pub(super) endpoints: Endpoints,
 }
@@ -85,6 +86,8 @@ pub struct ConnectionEdit {
     pub custom_host: String,
     /// Focus for Step1 easy host / Auth URL field.
     pub custom_host_focus: bool,
+    /// Step1 Direct connect section expanded (s-977 progressive disclosure).
+    pub custom_direct_open: bool,
     /// Step1 Direct connect Advanced panel open (x0127).
     pub custom_advanced_open: bool,
     /// Step1 locale toggle mock only (x0138). Not mirrored; does not translate strings.
@@ -135,6 +138,7 @@ impl Default for ConnectionEdit {
             operator: OperatorKind::Official,
             custom_host: CUSTOM_DEFAULT_HOST.into(),
             custom_host_focus: false,
+            custom_direct_open: false,
             custom_advanced_open: false,
             step1_locale_ja: false,
             custom_endpoints_manual: false,
@@ -352,6 +356,10 @@ pub struct DashState {
     pub organizing_scroll: f32,
     /// Grab offset from Organizing scrollbar thumb top while dragging (`None` = idle).
     pub organizing_scroll_drag: Option<f32>,
+    /// Step1 connection picker body scroll offset (px; s-977).
+    pub step1_scroll: f32,
+    /// Grab offset from Step1 picker scrollbar thumb top while dragging (`None` = idle).
+    pub step1_scroll_drag: Option<f32>,
 }
 
 impl Default for DashState {
@@ -405,6 +413,8 @@ impl Default for DashState {
             settings_scroll_drag: None,
             organizing_scroll: 0.0,
             organizing_scroll_drag: None,
+            step1_scroll: 0.0,
+            step1_scroll_drag: None,
         }
     }
 }

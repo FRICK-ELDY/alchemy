@@ -28,9 +28,10 @@ fn step1_shows_connection_list_without_next() {
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
-    assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
-    assert!(page_has_hit(&ui, WidgetId::OperatorCustomHost));
-    assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
+    assert!(page_has_hit(&ui, WidgetId::OperatorCustomToggle));
+    assert!(!page_has_hit(&ui, WidgetId::OperatorCustom));
+    assert!(!page_has_hit(&ui, WidgetId::OperatorCustomHost));
+    assert!(!page_has_hit(&ui, WidgetId::OperatorFederation));
     assert!(!page_has_hit(&ui, WidgetId::Step1Next));
     assert!(page_has_hit(&ui, WidgetId::Step1Back));
     // x0139: bottom bar visible; Home/Inventory/Room locked (no hit); Exit interactive.
@@ -116,27 +117,30 @@ fn step1_shows_connection_list_without_next() {
         .filter(|m| m.rounded_payload == Some(control))
         .count();
     assert_eq!(shell_n, 1, "Step1 outer floating shell (x0135)");
-    assert_eq!(card_idle_n, 1, "Direct panel uses idle card_payload");
+    assert_eq!(
+        card_idle_n, 1,
+        "Collapsed Direct panel uses idle card_payload"
+    );
     assert_eq!(
         card_sel_n, 1,
         "FRICK public row uses thicker cyan-border card"
     );
     assert_eq!(
-        control_n, 6,
-        "locale mock + Back + host field + Connect×2 + Browse federation = 6 controls"
+        control_n, 4,
+        "locale mock + Back + FRICK Connect + Direct toggle = 4 controls (no Federation strip)"
     );
     assert!(overlay
         .meta
         .iter()
         .any(|m| m.rounded_payload == Some(card) && m.border_rgba == Some(shell_border)));
-    // x0136: Direct link + Connections server MSDF icons (not PNG placeholders).
-    assert!(
-        overlay.meta.iter().any(|m| m.icon == Some("link")),
-        "Direct host field should show link icon"
-    );
     assert!(
         overlay.meta.iter().any(|m| m.icon == Some("server")),
         "FRICK public row should show server icon"
+    );
+    // Development address `127.0.0.1` must not appear while Direct connect is collapsed (s-977).
+    assert!(
+        !page_label_contains(&ui, crate::prefs::operator::CUSTOM_DEFAULT_HOST),
+        "collapsed Direct connect must not show dev default host"
     );
     // x0137: brand mark + stepper labels.
     assert!(
@@ -265,6 +269,7 @@ fn step1_direct_connect_goes_to_step2_as_custom() {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = "192.168.1.10".into();
@@ -293,6 +298,7 @@ fn step1_direct_connect_ui(host: &str) -> (SystemUi, f32, f32) {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = host.into();
@@ -422,6 +428,7 @@ fn cleartext_confirmation_is_discarded_by_edit_and_other_screen_starts_over() {
     state.connection.field_select_all = false;
     state.connection.shell = OnboardingShell::Step1Operator;
     state.connection.step1_picker_open = true;
+    state.connection.custom_direct_open = true;
     state.append_home_text("x");
     state.home_backspace();
     assert!(state.connection.cleartext_remote_pending.is_none());
@@ -469,6 +476,11 @@ fn step1_advanced_toggle_shows_endpoint_fields() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
+    let Some(toggle) = page_hit_rect(&ui, WidgetId::OperatorCustomToggle) else {
+        panic!("direct toggle");
+    };
+    assert_eq!(ui.on_click(toggle.x + 1.0, toggle.y + 1.0), UiAction::None);
+    assert!(ui.state.connection.custom_direct_open);
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustomAdvanced).expect("advanced toggle");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
@@ -487,6 +499,7 @@ fn step1_advanced_relay_override_enters_manual_mode() {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.connection.custom_host = "https://example.com".into();
@@ -524,6 +537,7 @@ fn step1_easy_host_edit_exits_manual_mode() {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
@@ -664,7 +678,7 @@ fn step1_empty_commit_does_not_exit_manual_mode() {
 }
 
 #[test]
-fn step1_browse_federation_opens_stub() {
+fn step1_picker_omits_federation_stub_while_stub_back_remains_safe() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
@@ -672,25 +686,20 @@ fn step1_browse_federation_opens_stub() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    let rect = page_hit_rect(&ui, WidgetId::OperatorFederation).expect("browse federation");
-    let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
-    assert_eq!(action, UiAction::None);
-    assert_eq!(
-        ui.state.connection.shell,
-        OnboardingShell::Step1FederationStub
-    );
-    assert_eq!(ui.state.connection.operator, OperatorKind::Federation);
-    let overlay = ui.page_overlay().expect("federation stub overlay");
-    assert!(
-        overlay.meta.iter().any(|m| m.brand_mark),
-        "Federation stub should reuse Step1 brand header"
-    );
-    assert!(overlay.meta.iter().any(|m| {
-        m.label
-            .as_ref()
-            .is_some_and(|l| l.text.as_str() == "1 Server")
-    }));
-    assert!(page_has_hit(&ui, WidgetId::Step1LocaleToggle));
+    // s-977: unimplemented Federation stub is removed from the primary Step1 picker path.
+    assert!(!page_has_hit(&ui, WidgetId::OperatorFederation));
+    assert!(!page_label_contains(&ui, "Browse federation"));
+
+    // Legacy stub shell itself remains reachable only if entered explicitly and returns safely.
+    ui.state.connection.shell = OnboardingShell::Step1FederationStub;
+    ui.state.connection.operator = OperatorKind::Federation;
+    ui.rebuild();
+    let Some(back) = page_hit_rect(&ui, WidgetId::FederationStubBack) else {
+        panic!("federation stub back");
+    };
+    assert_eq!(ui.on_click(back.x + 1.0, back.y + 1.0), UiAction::None);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Official);
 }
 
 #[test]
@@ -853,6 +862,7 @@ fn step1_custom_host_focus_accepts_text_input() {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host_focus = true;
     ui.state.connection.home_focus = None;
@@ -897,6 +907,7 @@ fn step1_advanced_auth_select_all_replaces_existing_url() {
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.step1_picker_open = true;
+    ui.state.connection.custom_direct_open = true;
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_advanced_open = true;
     ui.state.connection.custom_auth_url = "http://localhost:4002".into();

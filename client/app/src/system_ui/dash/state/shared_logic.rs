@@ -66,6 +66,7 @@ pub struct SharedDashLogic {
     pub operator: OperatorKind,
     pub custom_host: String,
     pub custom_host_focus: bool,
+    pub custom_direct_open: bool,
     pub custom_advanced_open: bool,
     pub custom_endpoints_manual: bool,
     pub custom_auth_url: String,
@@ -208,6 +209,7 @@ impl SharedDashLogic {
             operator: s.connection.operator,
             custom_host: s.connection.custom_host.clone(),
             custom_host_focus: s.connection.custom_host_focus,
+            custom_direct_open: s.connection.custom_direct_open,
             custom_advanced_open: s.connection.custom_advanced_open,
             custom_endpoints_manual: s.connection.custom_endpoints_manual,
             custom_auth_url: s.connection.custom_auth_url.clone(),
@@ -324,6 +326,7 @@ impl SharedDashLogic {
             && self.operator == s.connection.operator
             && self.custom_host == s.connection.custom_host
             && self.custom_host_focus == s.connection.custom_host_focus
+            && self.custom_direct_open == s.connection.custom_direct_open
             && self.custom_advanced_open == s.connection.custom_advanced_open
             && self.custom_endpoints_manual == s.connection.custom_endpoints_manual
             && self.custom_auth_url == s.connection.custom_auth_url
@@ -396,6 +399,7 @@ impl SharedDashLogic {
         self.operator = s.connection.operator;
         self.custom_host = s.connection.custom_host.clone();
         self.custom_host_focus = s.connection.custom_host_focus;
+        self.custom_direct_open = s.connection.custom_direct_open;
         self.custom_advanced_open = s.connection.custom_advanced_open;
         self.custom_endpoints_manual = s.connection.custom_endpoints_manual;
         self.custom_auth_url = s.connection.custom_auth_url.clone();

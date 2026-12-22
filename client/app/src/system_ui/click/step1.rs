@@ -19,10 +19,14 @@ impl SystemUi {
             WidgetId::WelcomeOtherServer => {
                 self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
                 self.state.connection.step1_picker_open = true;
+                self.state.connection.custom_direct_open = false;
+                self.state.connection.custom_advanced_open = false;
                 self.state.connection.custom_host_focus = false;
                 self.state.connection.custom_endpoint_focus = None;
                 self.state.connection.home_focus = None;
                 self.state.connection.field_select_all = false;
+                self.state.step1_scroll = 0.0;
+                self.state.clear_step1_scrollbar_drag();
                 self.mark_dash_logic_dirty();
                 self.rebuild();
                 UiAction::None
@@ -53,6 +57,21 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::OperatorCustomToggle => {
+                self.state.connection.custom_direct_open =
+                    !self.state.connection.custom_direct_open;
+                if !self.state.connection.custom_direct_open {
+                    self.state.connection.custom_host_focus = false;
+                    self.state.connection.custom_endpoint_focus = None;
+                    self.state.connection.custom_advanced_open = false;
+                    self.state.connection.field_select_all = false;
+                }
+                self.state.connection.home_focus = None;
+                self.state.clamp_step1_scroll();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::OperatorCustom => {
                 self.state.connection.operator = OperatorKind::Custom;
                 self.advance_step1_operator()
@@ -60,6 +79,7 @@ impl SystemUi {
             WidgetId::OperatorCustomHost => {
                 // Edit host without leaving Step1; Enter advances (on_home_enter).
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.focus_custom_host();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -67,6 +87,7 @@ impl SystemUi {
             }
             WidgetId::OperatorCustomAdvanced => {
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.connection.custom_advanced_open =
                     !self.state.connection.custom_advanced_open;
                 if self.state.connection.custom_advanced_open
@@ -78,12 +99,14 @@ impl SystemUi {
                     self.state.connection.custom_endpoint_focus = None;
                 }
                 self.state.connection.home_focus = None;
+                self.state.clamp_step1_scroll();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::OperatorCustomAuth => {
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::Auth);
                 self.mark_dash_form_dirty();
@@ -92,6 +115,7 @@ impl SystemUi {
             }
             WidgetId::OperatorCustomWorld => {
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::World);
                 self.mark_dash_form_dirty();
@@ -100,6 +124,7 @@ impl SystemUi {
             }
             WidgetId::OperatorCustomAssets => {
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.connection.custom_advanced_open = true;
                 self.state
                     .focus_custom_endpoint(CustomEndpointField::Assets);
@@ -109,6 +134,7 @@ impl SystemUi {
             }
             WidgetId::OperatorCustomRelay => {
                 self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_direct_open = true;
                 self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::Relay);
                 self.mark_dash_form_dirty();
@@ -123,7 +149,7 @@ impl SystemUi {
             | WidgetId::OperatorRecentConnect5
             | WidgetId::OperatorRecentConnect6
             | WidgetId::OperatorRecentConnect7 => {
-                let idx = match hit {
+                let slot = match hit {
                     WidgetId::OperatorRecentConnect0 => 0,
                     WidgetId::OperatorRecentConnect1 => 1,
                     WidgetId::OperatorRecentConnect2 => 2,
@@ -134,6 +160,7 @@ impl SystemUi {
                     WidgetId::OperatorRecentConnect7 => 7,
                     _ => unreachable!("recent connect arm"),
                 };
+                let idx = self.state.step1_recent_slot_base() + slot;
                 self.connect_recent_profile(idx)
             }
             WidgetId::OperatorRecentDelete0
@@ -144,7 +171,7 @@ impl SystemUi {
             | WidgetId::OperatorRecentDelete5
             | WidgetId::OperatorRecentDelete6
             | WidgetId::OperatorRecentDelete7 => {
-                let idx = match hit {
+                let slot = match hit {
                     WidgetId::OperatorRecentDelete0 => 0,
                     WidgetId::OperatorRecentDelete1 => 1,
                     WidgetId::OperatorRecentDelete2 => 2,
@@ -155,6 +182,7 @@ impl SystemUi {
                     WidgetId::OperatorRecentDelete7 => 7,
                     _ => unreachable!("recent delete arm"),
                 };
+                let idx = self.state.step1_recent_slot_base() + slot;
                 self.delete_recent_profile(idx)
             }
             // NEXT removed — Connect buttons advance. Id kept for exhaustiveness.
@@ -171,6 +199,8 @@ impl SystemUi {
                     self.state.connection.home_focus = None;
                     self.state.connection.field_select_all = false;
                     self.state.connection.cleartext_remote_pending = None;
+                    self.state.step1_scroll = 0.0;
+                    self.state.clear_step1_scrollbar_drag();
                     self.mark_dash_logic_dirty();
                     self.rebuild();
                 }
@@ -203,9 +233,12 @@ impl SystemUi {
                 // Account fields are gone; only Custom URL may accept text (#362).
                 self.state.connection.home_focus = None;
                 self.state.connection.custom_endpoint_focus = None;
-                self.state.connection.custom_host_focus =
-                    self.state.connection.operator == OperatorKind::Custom;
-                self.state.connection.field_select_all = self.state.connection.custom_host_focus;
+                let is_custom = self.state.connection.operator == OperatorKind::Custom;
+                self.state.connection.custom_direct_open = is_custom;
+                self.state.connection.custom_host_focus = is_custom;
+                self.state.connection.field_select_all = is_custom;
+                self.state.step1_scroll = 0.0;
+                self.state.clear_step1_scrollbar_drag();
                 self.mark_dash_logic_dirty();
                 self.rebuild();
                 UiAction::None

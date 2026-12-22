@@ -269,9 +269,12 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::OperatorOfficial
         | WidgetId::OperatorFederation
         | WidgetId::Step1LocaleToggle
+        | WidgetId::OperatorCustomToggle
         | WidgetId::OperatorCustom
         | WidgetId::OperatorCustomHost
         | WidgetId::OperatorCustomAdvanced
+        | WidgetId::Step1ScrollTrack
+        | WidgetId::Step1ScrollThumb
         | WidgetId::OperatorCustomAuth
         | WidgetId::OperatorCustomWorld
         | WidgetId::OperatorCustomAssets

@@ -99,6 +99,7 @@ impl SystemUi {
             self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
         }
         self.state.reload_connection_profiles();
+        self.state.clamp_step1_scroll();
         self.mark_dash_logic_dirty();
         self.rebuild();
         UiAction::None

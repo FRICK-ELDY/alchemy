@@ -13,6 +13,7 @@ impl SystemUi {
         self.state.canvas_h = height.max(1) as f32;
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
+        self.state.clamp_step1_scroll();
         self.rebuild();
     }
 
@@ -43,8 +44,10 @@ impl SystemUi {
         self.state.pressed = None;
         self.state.clear_settings_scrollbar_drag();
         self.state.clear_organizing_scrollbar_drag();
+        self.state.clear_step1_scrollbar_drag();
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
+        self.state.clamp_step1_scroll();
         self.rebuild();
         true
     }
@@ -76,6 +79,7 @@ impl SystemUi {
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
             self.state.clear_organizing_scrollbar_drag();
+            self.state.clear_step1_scrollbar_drag();
             self.state.mic_mode_menu_open = false;
         }
         self.mark_dash_chrome_dirty();
@@ -105,6 +109,29 @@ impl SystemUi {
         }
         // The report dialog is not scrollable and covers the page behind it (x0154).
         if self.state.report.modal.is_some() {
+            return;
+        }
+        if self.state.step1_picker_active() {
+            if !self.state.step1_scroll_viewport_rect().contains(px, py) {
+                return;
+            }
+            if self.state.step1_max_scroll() <= 0.0 {
+                return;
+            }
+            let had_grab = self.state.step1_scroll_drag.is_some();
+            self.state.clear_step1_scrollbar_drag();
+            let pressed_bar = matches!(
+                self.state.pressed,
+                Some(WidgetId::Step1ScrollThumb | WidgetId::Step1ScrollTrack)
+            );
+            if pressed_bar {
+                self.state.pressed = None;
+            }
+            let before = self.state.step1_scroll;
+            self.state.scroll_step1_by(delta_y);
+            if (self.state.step1_scroll - before).abs() > 1e-4 || had_grab || pressed_bar {
+                self.rebuild();
+            }
             return;
         }
         if self.state.tab == DashTab::Settings {
@@ -186,11 +213,13 @@ impl SystemUi {
                 || self.state.pressed.is_some()
                 || self.state.settings_scroll_drag.is_some()
                 || self.state.organizing_scroll_drag.is_some()
+                || self.state.step1_scroll_drag.is_some()
             {
                 self.state.hover = None;
                 self.state.pressed = None;
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
+                self.state.clear_step1_scrollbar_drag();
                 self.rebuild();
             }
             return;
@@ -255,6 +284,32 @@ impl SystemUi {
             self.state.clear_organizing_scrollbar_drag();
         }
 
+        let step1_scroll_active =
+            self.state.step1_picker_active() && self.state.report.modal.is_none();
+        if step1_scroll_active {
+            if primary_down {
+                if self.state.step1_scroll_drag.is_some() {
+                    scroll_dirty |= self.state.apply_step1_scrollbar_pointer(py);
+                } else {
+                    let hit = self.hit_test(px, py);
+                    match hit {
+                        Some(WidgetId::Step1ScrollThumb) => {
+                            scroll_dirty |= self.state.begin_step1_scrollbar_drag(py, true);
+                        }
+                        Some(WidgetId::Step1ScrollTrack) => {
+                            scroll_dirty |= self.state.begin_step1_scrollbar_drag(py, false);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if self.state.step1_scroll_drag.is_some() {
+                self.state.clear_step1_scrollbar_drag();
+                scroll_dirty = true;
+            }
+        } else if self.state.step1_scroll_drag.is_some() {
+            self.state.clear_step1_scrollbar_drag();
+        }
+
         let hit = self.hit_test(px, py);
         let pressed = if primary_down {
             // Keep pressed on the thumb while dragging off-widget.
@@ -262,6 +317,8 @@ impl SystemUi {
                 Some(WidgetId::SettingsScrollThumb)
             } else if self.state.organizing_scroll_drag.is_some() {
                 Some(WidgetId::OrganizingScrollThumb)
+            } else if self.state.step1_scroll_drag.is_some() {
+                Some(WidgetId::Step1ScrollThumb)
             } else {
                 hit
             }
@@ -283,12 +340,14 @@ impl SystemUi {
         }
         let kb_dirty = self.keyboard.set_pointer(px, py);
         let had_scroll_drag = self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some();
+            || self.state.organizing_scroll_drag.is_some()
+            || self.state.step1_scroll_drag.is_some();
         if self.state.hover.is_some() || self.state.pressed.is_some() || had_scroll_drag {
             self.state.hover = None;
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
             self.state.clear_organizing_scrollbar_drag();
+            self.state.clear_step1_scrollbar_drag();
             if self.state.open {
                 self.rebuild();
             }
@@ -326,18 +385,21 @@ impl SystemUi {
         let had_state = self.state.hover.is_some()
             || self.state.pressed.is_some()
             || self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some();
+            || self.state.organizing_scroll_drag.is_some()
+            || self.state.step1_scroll_drag.is_some();
         self.state.hover = None;
         self.state.pressed = None;
         self.state.clear_settings_scrollbar_drag();
         self.state.clear_organizing_scrollbar_drag();
+        self.state.clear_step1_scrollbar_drag();
         had_state
     }
 
     pub fn clear_pointer(&mut self) {
         let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
         let had_scroll_drag = self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some();
+            || self.state.organizing_scroll_drag.is_some()
+            || self.state.step1_scroll_drag.is_some();
         let kb_cleared = self.keyboard.clear_pointer();
         let cand_cleared = self.candidates.clear_pointer();
         if cand_cleared {
@@ -348,6 +410,7 @@ impl SystemUi {
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
             self.state.clear_organizing_scrollbar_drag();
+            self.state.clear_step1_scrollbar_drag();
             if self.state.open {
                 self.rebuild();
             } else if kb_cleared {

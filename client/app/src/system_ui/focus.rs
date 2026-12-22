@@ -34,10 +34,14 @@ pub fn accepts_text_input(state: &DashState) -> bool {
         return false;
     }
     if state.connection.shell == OnboardingShell::Step1Operator {
-        // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
-        // accept text (#362).
+        // Step1 edits easy host or Advanced endpoint fields only while Direct connect is open.
+        // Stale `home_focus` or collapsed Direct/Advanced fields must not accept text (#362 / s-977).
+        if !state.connection.custom_direct_open {
+            return false;
+        }
         return state.connection.custom_host_focus
-            || state.connection.custom_endpoint_focus.is_some();
+            || (state.connection.custom_advanced_open
+                && state.connection.custom_endpoint_focus.is_some());
     }
     if matches!(state.connection.shell, OnboardingShell::Step2Auth) {
         return state.connection.home_focus.is_some();
@@ -98,13 +102,19 @@ pub fn focused_ime_widget(state: &DashState) -> Option<WidgetId> {
         return None;
     }
     if state.connection.shell == OnboardingShell::Step1Operator {
+        if !state.connection.custom_direct_open {
+            return None;
+        }
         if state.connection.custom_host_focus {
             return Some(WidgetId::OperatorCustomHost);
         }
-        return state
-            .connection
-            .custom_endpoint_focus
-            .map(CustomEndpointField::widget_id);
+        if state.connection.custom_advanced_open {
+            return state
+                .connection
+                .custom_endpoint_focus
+                .map(CustomEndpointField::widget_id);
+        }
+        return None;
     }
     if state.connection.shell == OnboardingShell::Dash && state.connection_endpoint_edit_active() {
         if state.connection.custom_host_focus {
