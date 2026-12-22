@@ -95,6 +95,7 @@ pub enum DesktopDashViewportMode {
     /// Variable viewport: logical dp = physical px / OS scale factor, 1:1 full-window placement.
     Responsive,
     /// Explicit fixed-canvas compatibility boundary (legacy integer-fit centered board).
+    // 公開API (s-980): 固定キャンバス並走境界（s-980 で撤去予定）
     #[cfg_attr(not(test), allow(dead_code))]
     FixedCanvas { canvas_w: f32, canvas_h: f32 },
 }
@@ -263,6 +264,7 @@ impl DesktopViewportSnapshot {
     }
 
     /// Full placement clip rectangle in physical framebuffer pixels `[x, y, w, h]`.
+    // 公開API (s-975): 物理 px クリップ矩形（描画・テスト共有境界）
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub fn clip_rect_physical(&self) -> [f32; 4] {

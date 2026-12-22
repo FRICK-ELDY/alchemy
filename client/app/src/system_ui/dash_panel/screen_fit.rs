@@ -60,6 +60,7 @@ pub fn desktop_dash_screen_fit(
 ///
 /// Panel local XY is center-origin with extents `±canvas/2` (dimensions.zw = canvas px).
 /// Legacy fixed-canvas compatibility helper (retires in s-980).
+// テスト専用 (s-980): 固定キャンバス互換ヘルパー（s-980 で撤去予定）
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn desktop_dash_view_proj(fb_w: f32, fb_h: f32, canvas_w: f32, canvas_h: f32) -> Mat4 {
     let fit = desktop_dash_screen_fit(fb_w, fb_h, canvas_w, canvas_h);
@@ -83,6 +84,7 @@ pub fn desktop_dash_view_proj(fb_w: f32, fb_h: f32, canvas_w: f32, canvas_h: f32
 
 /// Map physical cursor → canvas UV (top-left / y-down). `None` = outside the Dash rect.
 /// Legacy fixed-canvas compatibility helper (retires in s-980).
+// テスト専用 (s-980): 固定キャンバス互換ヘルパー（s-980 で撤去予定）
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn desktop_dash_pointer_from_cursor(
     cursor_x: f32,
