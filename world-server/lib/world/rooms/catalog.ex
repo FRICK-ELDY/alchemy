@@ -14,6 +14,7 @@ defmodule World.Rooms.Catalog do
   import World.Rooms.Internal, only: [decode_editor_subs: 1, lease_valid?: 1, storage_error: 2]
 
   alias World.ContentRating
+  alias World.Rooms.CatalogPreview
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -45,7 +46,9 @@ defmodule World.Rooms.Catalog do
           owner_sub: owner_sub(),
           role_hint: String.t(),
           state: String.t(),
-          active_host_sub: owner_sub() | nil
+          active_host_sub: owner_sub() | nil,
+          display_name: String.t() | nil,
+          description: String.t() | nil
         }
 
   # Per-bucket caps: owned + public + social(+lan) candidates, then ACL filter.
@@ -96,7 +99,7 @@ defmodule World.Rooms.Catalog do
 
     case World.Repo.query(
            """
-           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating
+           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description
            FROM rooms
            WHERE owner_sub = ?
              AND content_rating IN (#{rating_ph})
@@ -130,9 +133,9 @@ defmodule World.Rooms.Catalog do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     sql = """
-    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating FROM (
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 0 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
+    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description FROM (
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at, 0 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at
         FROM rooms
         WHERE owner_sub = ?
           AND state = 'active'
@@ -143,8 +146,8 @@ defmodule World.Rooms.Catalog do
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 1 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at, 1 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at
         FROM rooms
         WHERE visibility = 'public' AND owner_sub != ?
           AND state = 'active'
@@ -155,8 +158,8 @@ defmodule World.Rooms.Catalog do
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 2 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at, 2 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, display_name, description, updated_at
         FROM rooms
         WHERE visibility IN (#{placeholders}) AND owner_sub != ?
           AND state = 'active'
@@ -204,7 +207,9 @@ defmodule World.Rooms.Catalog do
          active_host_sub,
          host_lease_expires_at,
          denied_subs,
-         content_rating
+         content_rating,
+         display_name,
+         description
        ])
        when is_binary(room_id) and is_binary(owner_sub) and is_binary(visibility) and
               is_binary(state) and is_binary(content_rating) do
@@ -216,7 +221,9 @@ defmodule World.Rooms.Catalog do
       active_host_sub: active_host_sub,
       host_lease_expires_at: host_lease_expires_at,
       denied_subs: denied_subs,
-      content_rating: content_rating
+      content_rating: content_rating,
+      display_name: display_name,
+      description: description
     }
   end
 
@@ -260,7 +267,17 @@ defmodule World.Rooms.Catalog do
       owner_sub: row.owner_sub,
       role_hint: role_hint,
       state: effective_catalog_state(row),
-      active_host_sub: effective_catalog_active_host(row)
+      active_host_sub: effective_catalog_active_host(row),
+      display_name:
+        CatalogPreview.sanitize_for_catalog(
+          row.display_name,
+          CatalogPreview.max_display_name_chars()
+        ),
+      description:
+        CatalogPreview.sanitize_for_catalog(
+          row.description,
+          CatalogPreview.max_description_chars()
+        )
     }
   end
 

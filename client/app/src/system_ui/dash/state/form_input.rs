@@ -321,9 +321,9 @@ impl DashState {
             .room
             .worlds_rooms
             .iter()
-            .find(|(id, ..)| id == &self.room.home_room_id)
+            .find(|row| row.room_id == self.room.home_room_id)
         {
-            Some((_, _, role_hint, _)) => role_hint == "owner",
+            Some(row) => row.role_hint == "owner",
             None => true,
         }
     }

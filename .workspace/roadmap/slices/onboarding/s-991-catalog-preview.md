@@ -1,7 +1,7 @@
 ---
 id: s-991
 slug: catalog-preview
-status: planned
+status: done
 area: [client, world, docs]
 surface: [desktop, vr]
 depends_on: [s-989]
@@ -27,10 +27,10 @@ depends_on: [s-989]
 
 ## 完了条件
 
-- [ ] `world-server` のカタログ応答へ任意の表示名・短い説明を追加し、既存の可視性・年齢判定を厳守する
-- [ ] Client の `api/world.rs` と Home 一覧で新旧 Client / Server 互換・欠損・長文・非公開・年齢制限をテストで固定する
-- [ ] [`world-server.md`](../../../0_doc/architecture/world-server.md)・[`06_world_server.md`](../../../0_doc/architecture/current/06_world_server.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] Elixir（`mix format`・`mix test`）と Rust（500 行以下・`cargo fmt`・`clippy --all-targets -D warnings`・関連テスト）が通る。完了 PR で `status: done`・`Closes #991`
+- [x] `world-server` のカタログ応答へ任意の表示名・短い説明を追加し、既存の可視性・年齢判定を厳守する
+- [x] Client の `api/world.rs` と Home 一覧で新旧 Client / Server 互換・欠損・長文・非公開・年齢制限をテストで固定する
+- [x] [`world-server.md`](../../../0_doc/architecture/world-server.md)・[`06_world_server.md`](../../../0_doc/architecture/current/06_world_server.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] Elixir（`mix format`・`mix test`）と Rust（500 行以下・`cargo fmt`・`clippy --all-targets -D warnings`・関連テスト）が通る。完了 PR で `status: done`・`Closes #991`
 
 ## 主変更境界
 

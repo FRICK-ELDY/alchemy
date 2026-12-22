@@ -126,12 +126,12 @@ pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
 /// Organizing body content height (from body top). Keep in sync with
 /// [`build_main_hub_organizing_view`] offsets (My worlds header + list/state card + Host + Create).
 pub(super) fn organizing_content_height(state: &DashState) -> f32 {
-    const ROW_H: f32 = 32.0;
-    const GAP: f32 = 4.0;
+    let row_h = super::worlds::ORGANIZING_ROW_H;
+    let gap = super::worlds::ORGANIZING_ROW_GAP;
     let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
     let list_h = if super::worlds::organizing_shows_rows(state) {
         let shown = state.room.worlds_rooms.len().min(visible).max(1);
-        8.0 + shown as f32 * (ROW_H + GAP) + 4.0
+        8.0 + shown as f32 * (row_h + gap) + 4.0
     } else {
         super::worlds::ORGANIZING_STATE_CARD_H
     };

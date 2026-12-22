@@ -2,6 +2,7 @@
 
 mod affiliation;
 mod auth_form;
+mod catalog_preview;
 mod chrome;
 mod click_coverage;
 mod create;

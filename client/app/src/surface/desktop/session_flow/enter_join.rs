@@ -271,8 +271,8 @@ pub(in crate::surface::desktop) fn join_room(
         .room
         .worlds_rooms
         .iter()
-        .find(|(id, _, _, _)| id == &room)
-        .map(|(_, _, role, _)| role.as_str());
+        .find(|row| row.room_id == room)
+        .map(|row| row.role_hint.as_str());
     let can_host_rescue_on_ok = catalog_role == Some("owner");
     // Tip only when ownership is unknown (room missing from loaded catalog).
     let ownership_unknown = catalog_role.is_none();
@@ -342,13 +342,13 @@ pub(in crate::surface::desktop) fn worlds_join_guest(
         ui.rebuild();
         return;
     };
-    let Some((_, _, role_hint, _)) = ui
+    let Some(role_hint) = ui
         .state
         .room
         .worlds_rooms
         .iter()
-        .find(|(id, ..)| id == &room_id)
-        .cloned()
+        .find(|row| row.room_id == room_id)
+        .map(|row| row.role_hint.clone())
     else {
         ui.state.room.worlds_status = "Select a room first".into();
         ui.rebuild();

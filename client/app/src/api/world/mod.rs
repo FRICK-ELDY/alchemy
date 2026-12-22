@@ -1,9 +1,12 @@
-//! world-server Room HTTP helpers (x0037 + x007c catalog + x0080 host session).
+//! world-server Room HTTP helpers (x0037 + x007c catalog + x0080 host session + s-991 preview).
 //!
 //! Guarantees: create-with-visibility; owner visibility update; reports soft-skip distinctly;
 //! catalog list returns visible rooms only (no room_key / Token / wire_cap);
 //! Public catalog is `state=active` only; mine may include dormant (x0080).
 //! x0148: create sends `content_rating`; catalog rows can be re-filtered by age tier in the UI.
+//! s-991: `RoomSummary` deserializes optional `display_name` / `description` with backward
+//! compatibility for older servers that omit them, and provides control-character / length
+//! sanitization so missing, long, or control-laden preview strings never break layout.
 //! Non-guarantees: room_id rename / Zenoh resubscribe; display-name persistence;
 //! Frame reachability from catalog rows; content-rating enforcement (world AccessGate is the
 //! SSoT — UI filtering is a convenience layer, never a substitute).
@@ -19,7 +22,12 @@ use serde::Deserialize;
 pub use crate::prefs::access_level::AccessLevel;
 use crate::prefs::content_rating::{catalog_row_visible, AgeTier, ContentRating};
 
-/// One visible room from `GET /api/v1/rooms` (x007c / x0080).
+/// Maximum characters preserved for a catalog `display_name` preview (s-991).
+pub const CATALOG_DISPLAY_NAME_MAX_CHARS: usize = 64;
+/// Maximum characters preserved for a catalog `description` preview (s-991).
+pub const CATALOG_DESCRIPTION_MAX_CHARS: usize = 160;
+
+/// One visible room from `GET /api/v1/rooms` (x007c / x0080 / s-991).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RoomSummary {
     pub room_id: String,
@@ -37,6 +45,89 @@ pub struct RoomSummary {
     /// x0148: wire `content_rating`. Missing (older world) → `None` = `all_ages`.
     #[serde(default)]
     pub content_rating: Option<String>,
+    /// s-991: optional human-readable display name. Missing (older world) → `None`.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// s-991: optional short description preview. Missing (older world) → `None`.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl RoomSummary {
+    /// Sanitized optional `display_name` safe for single-line UI display (s-991).
+    pub fn sanitized_display_name(&self) -> Option<String> {
+        sanitize_catalog_preview_text(self.display_name.as_deref(), CATALOG_DISPLAY_NAME_MAX_CHARS)
+    }
+
+    /// Sanitized optional `description` safe for single-line UI preview (s-991).
+    pub fn sanitized_description(&self) -> Option<String> {
+        sanitize_catalog_preview_text(self.description.as_deref(), CATALOG_DESCRIPTION_MAX_CHARS)
+    }
+}
+
+/// Sanitize an optional catalog preview string for safe UI display (s-991).
+///
+/// Replaces `\n`, `\r`, `\t` with ASCII spaces, drops other control characters and Unicode BiDi
+/// format overrides, collapses runs of whitespace, trims, returns `None` when empty, and
+/// truncates to at most `max_chars` Unicode scalar values using ASCII `"..."` when shortened.
+pub fn sanitize_catalog_preview_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let raw = raw?;
+    if max_chars == 0 {
+        return None;
+    }
+
+    let mut clean = String::with_capacity(raw.len().min(max_chars.saturating_mul(4)));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() || is_bidi_or_line_sep_control(c) => None,
+            c if c.is_whitespace() => Some(' '),
+            c => Some(c),
+        };
+        let Some(c) = mapped else {
+            continue;
+        };
+        if c == ' ' {
+            if !prev_space {
+                clean.push(' ');
+                prev_space = true;
+            }
+        } else {
+            clean.push(c);
+            prev_space = false;
+        }
+    }
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let char_count = trimmed.chars().count();
+    if char_count <= max_chars {
+        return Some(trimmed.to_string());
+    }
+
+    if max_chars <= 3 {
+        return Some(trimmed.chars().take(max_chars).collect());
+    }
+    let prefix: String = trimmed.chars().take(max_chars - 3).collect();
+    let prefix = prefix.trim_end();
+    Some(format!("{prefix}..."))
+}
+
+#[inline]
+fn is_bidi_or_line_sep_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn default_unknown_state() -> String {
@@ -361,139 +452,4 @@ pub fn takeover(world_url: &str, access_token: &str, room_id: &str) -> Result<Ro
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn visibility_ensure_variants_are_distinct() {
-        assert_ne!(VisibilityEnsure::Applied, VisibilityEnsure::LeftExisting);
-        assert_eq!(AccessLevel::Public.as_str(), "public");
-    }
-
-    #[test]
-    fn put_error_status_maps_soft_skip_only() {
-        assert_eq!(
-            map_put_visibility_http_status(403).unwrap(),
-            VisibilityEnsure::LeftExisting
-        );
-        assert_eq!(
-            map_put_visibility_http_status(404).unwrap(),
-            VisibilityEnsure::LeftExisting
-        );
-        assert!(map_put_visibility_http_status(200).is_err());
-        assert!(map_put_visibility_http_status(500).is_err());
-        assert!(map_put_visibility_http_status(422).is_err());
-    }
-
-    fn summary(
-        state: &str,
-        active_host_sub: Option<&str>,
-        handover_candidate_sub: Option<&str>,
-    ) -> RoomSummary {
-        RoomSummary {
-            room_id: "r".into(),
-            visibility: "public".into(),
-            owner_sub: "owner".into(),
-            role_hint: "joinable".into(),
-            state: state.into(),
-            active_host_sub: active_host_sub.map(str::to_string),
-            handover_candidate_sub: handover_candidate_sub.map(str::to_string),
-            content_rating: None,
-        }
-    }
-
-    #[test]
-    fn create_body_carries_content_rating() {
-        let body = create_room_body("r1", AccessLevel::Public, ContentRating::AdultSocial);
-        assert_eq!(body["room_id"], "r1");
-        assert_eq!(body["visibility"], "public");
-        assert_eq!(body["content_rating"], "adult_social");
-        let default = create_room_body("r1", AccessLevel::Friends, ContentRating::default());
-        assert_eq!(default["content_rating"], "all_ages");
-    }
-
-    #[test]
-    fn room_summary_content_rating_defaults_to_none() {
-        let old: RoomSummary = serde_json::from_str(
-            r#"{"room_id":"a","visibility":"public","owner_sub":"o","role_hint":"joinable"}"#,
-        )
-        .unwrap();
-        assert_eq!(old.content_rating, None);
-        let nsfw: RoomSummary = serde_json::from_str(
-            r#"{"room_id":"a","visibility":"public","owner_sub":"o","role_hint":"joinable","content_rating":"nsfw"}"#,
-        )
-        .unwrap();
-        assert_eq!(nsfw.content_rating.as_deref(), Some("nsfw"));
-    }
-
-    #[test]
-    fn retain_rooms_for_tier_hides_adult_bands_from_minor() {
-        let mk = |id: &str, rating: Option<&str>| RoomSummary {
-            room_id: id.into(),
-            content_rating: rating.map(str::to_string),
-            ..summary("active", Some("h"), None)
-        };
-        let rooms = vec![
-            mk("old", None),
-            mk("all", Some("all_ages")),
-            mk("adult", Some("adult_social")),
-            mk("nsfw", Some("nsfw")),
-            mk("future", Some("future_band")),
-        ];
-
-        let mut minor = rooms.clone();
-        retain_rooms_for_tier(&mut minor, AgeTier::Minor);
-        let ids: Vec<&str> = minor.iter().map(|r| r.room_id.as_str()).collect();
-        assert_eq!(ids, ["old", "all"]);
-
-        let mut adult = rooms;
-        retain_rooms_for_tier(&mut adult, AgeTier::Adult);
-        let ids: Vec<&str> = adult.iter().map(|r| r.room_id.as_str()).collect();
-        assert_eq!(ids, ["old", "all", "adult", "nsfw"]);
-    }
-
-    #[test]
-    fn waiting_can_takeover_requires_unclaimed_dormant() {
-        assert!(waiting_can_takeover(&summary("dormant", None, None)));
-        assert!(!waiting_can_takeover(&summary(
-            "dormant",
-            Some("claimer"),
-            None
-        )));
-        assert!(!waiting_can_takeover(&summary(
-            "dormant",
-            None,
-            Some("cand")
-        )));
-        assert!(!waiting_can_takeover(&summary("active", Some("h"), None)));
-    }
-
-    #[test]
-    fn waiting_should_host_covers_nominate_and_claim() {
-        let me = "me";
-        assert!(waiting_should_host(&summary("dormant", None, Some(me)), me));
-        // #445: nominate keeps prior host live — candidate may see active.
-        assert!(waiting_should_host(
-            &summary("active", Some("prior"), Some(me)),
-            me
-        ));
-        assert!(waiting_claimed_by_local(
-            &summary("dormant", Some(me), None),
-            me
-        ));
-        assert!(waiting_should_host(&summary("dormant", Some(me), None), me));
-        assert!(!waiting_claimed_by_local(
-            &summary("dormant", None, Some(me)),
-            me
-        ));
-        assert!(!waiting_should_host(
-            &summary("dormant", Some("other"), None),
-            me
-        ));
-        assert!(!waiting_should_host(&summary("dormant", None, None), me));
-        assert!(!waiting_should_host(
-            &summary("active", Some("prior"), None),
-            me
-        ));
-    }
-}
+mod tests;

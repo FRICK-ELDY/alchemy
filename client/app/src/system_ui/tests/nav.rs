@@ -561,14 +561,7 @@ fn main_hub_organizing_scroll_reveals_create_when_list_full() {
     ui.state.canvas_h = 540.0;
     // Eight owned rows fill the My-worlds window and push Create below the body.
     ui.state.room.worlds_rooms = (0..8)
-        .map(|i| {
-            (
-                format!("room-{i}"),
-                "private".into(),
-                "owner".into(),
-                "alice".into(),
-            )
-        })
+        .map(|i| WorldsCatalogRow::new(format!("room-{i}"), "private", "owner", "alice"))
         .collect();
     ui.rebuild();
     assert!(
@@ -598,14 +591,7 @@ fn organizing_ui_with_overflow() -> SystemUi {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.room.worlds_rooms = (0..8)
-        .map(|i| {
-            (
-                format!("room-{i}"),
-                "private".into(),
-                "owner".into(),
-                "alice".into(),
-            )
-        })
+        .map(|i| WorldsCatalogRow::new(format!("room-{i}"), "private", "owner", "alice"))
         .collect();
     ui.rebuild();
     assert!(

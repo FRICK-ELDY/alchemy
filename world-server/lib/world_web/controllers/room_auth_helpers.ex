@@ -25,6 +25,7 @@ defmodule WorldWeb.RoomAuthHelpers do
   alias World.ContentRating
   alias World.HttpPop
   alias World.Rooms
+  alias World.Rooms.CatalogPreview
   alias World.TosVersion
 
   # Atoms that Room Token / host auth paths pass through to FallbackController unchanged.
@@ -91,7 +92,17 @@ defmodule WorldWeb.RoomAuthHelpers do
       role_hint: role_hint,
       state: room.state,
       active_host_sub: room.active_host_sub,
-      handover_candidate_sub: room.handover_candidate_sub
+      handover_candidate_sub: room.handover_candidate_sub,
+      display_name:
+        CatalogPreview.sanitize_for_catalog(
+          room.display_name,
+          CatalogPreview.max_display_name_chars()
+        ),
+      description:
+        CatalogPreview.sanitize_for_catalog(
+          room.description,
+          CatalogPreview.max_description_chars()
+        )
     }
   end
 

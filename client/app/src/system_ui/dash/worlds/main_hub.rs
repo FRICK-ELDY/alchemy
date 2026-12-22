@@ -2,6 +2,7 @@
 
 use super::super::home::{build_home_left_pane, home_split_rects, HOME_PANE_PAD};
 use super::super::*;
+use super::catalog_preview::{self, PUBLIC_ROW_GAP, PUBLIC_ROW_H};
 use super::home_copy::{self, paint_catalog_state_card, CardAction};
 use super::organizing::build_main_hub_organizing_view;
 use crate::system_ui::WorldsCatalogState;
@@ -379,8 +380,6 @@ fn build_main_hub_participation_view(
         }
         WorldsCatalogState::Ready | WorldsCatalogState::Idle => {
             rows_interactive = true;
-            let row_h = 36.0;
-            let gap = 4.0;
             let visible = DashState::worlds_catalog_visible_rows(list_h);
             let max_scroll = state.room.worlds_rooms.len().saturating_sub(visible);
             let start = state.room.worlds_catalog_scroll.min(max_scroll);
@@ -388,23 +387,14 @@ fn build_main_hub_participation_view(
             view.with_clip(list, |view| {
                 for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
                     let room_i = start + vis_i;
-                    let Some((room_id, visibility, _role, _owner)) =
-                        state.room.worlds_rooms.get(room_i)
-                    else {
+                    let Some(row) = state.room.worlds_rooms.get(room_i) else {
                         break;
                     };
-                    let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
-                    let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
-                    let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
-                    let base = if selected { ACCENT } else { BTN };
-                    view.push_rect(r, state.interact(id, base));
-                    view.push_label(
-                        Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
-                        format!("{room_id} - {visibility}"),
-                        TEXT,
-                        1.1,
-                    );
-                    view.register_hit(id, r);
+                    let ry = y + 8.0 + vis_i as f32 * (PUBLIC_ROW_H + PUBLIC_ROW_GAP);
+                    let r = Rect::new(cx + 8.0, ry, (cw - 16.0).max(0.0), PUBLIC_ROW_H);
+                    let selected =
+                        state.room.worlds_selected.as_deref() == Some(row.room_id.as_str());
+                    catalog_preview::paint_catalog_row(view, state, id, r, row, selected, 1.05);
                 }
             });
             page_label = if max_scroll > 0 {
@@ -422,11 +412,13 @@ fn build_main_hub_participation_view(
     let join_y = y + list_h + join_gap;
     let join = Rect::new(cx, join_y, cw.min(280.0), join_h);
     let join_enabled = rows_interactive
-        && state
-            .room
-            .worlds_selected
-            .as_ref()
-            .is_some_and(|sel| state.room.worlds_rooms.iter().any(|(id, ..)| id == sel));
+        && state.room.worlds_selected.as_ref().is_some_and(|sel| {
+            state
+                .room
+                .worlds_rooms
+                .iter()
+                .any(|row| &row.room_id == sel)
+        });
     let join_c = if join_enabled { ACCENT } else { BTN };
     view.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
     view.push_label(

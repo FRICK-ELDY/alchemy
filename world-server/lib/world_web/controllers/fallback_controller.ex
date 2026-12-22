@@ -93,6 +93,8 @@ defmodule WorldWeb.FallbackController do
     checkpoint_inconsistent: {:unprocessable_entity, "checkpoint_inconsistent"},
     invalid_visibility: {:unprocessable_entity, "invalid_visibility"},
     invalid_content_rating: {:unprocessable_entity, "invalid_content_rating"},
+    invalid_display_name: {:unprocessable_entity, "invalid_display_name"},
+    invalid_description: {:unprocessable_entity, "invalid_description"},
     # x0147: rating changes are promote-only
     rating_demote_forbidden: {:unprocessable_entity, "rating_demote_forbidden"},
     missing_owner: {:unprocessable_entity, "missing_owner"},

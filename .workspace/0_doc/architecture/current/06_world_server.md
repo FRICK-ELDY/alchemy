@@ -94,7 +94,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph roomsPkg["rooms/"]
-        catalog["catalog · room<br/>scene.ex（facade）+ scene/（storage · save · save_patches）"]
+        catalog["catalog · catalog_preview · room<br/>scene.ex（facade）+ scene/（storage · save · save_patches）"]
         lease["lease.ex（facade）+ lease/（host_generation · succession）<br/>HostLeaseSweeper"]
         keys["room_key.ex（facade）+ room_key/（deny_list · policy_rotate）<br/>RoomKeyRotator · grace"]
         internalR["internal.ex"]

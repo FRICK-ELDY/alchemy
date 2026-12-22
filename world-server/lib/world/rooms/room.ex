@@ -58,6 +58,17 @@ defmodule World.Rooms.Room do
       constraints match: ~r/^(all_ages|adult_social|nsfw)$/
     end
 
+    # s-991: optional human-readable world title and short description for catalog previews.
+    attribute :display_name, :string do
+      allow_nil? true
+      public? true
+    end
+
+    attribute :description, :string do
+      allow_nil? true
+      public? true
+    end
+
     # x004e: Zenoh key segment secret (base64url-ish [A-Za-z0-9_-]+).
     attribute :wire_cap, :string do
       allow_nil? false
@@ -175,6 +186,8 @@ defmodule World.Rooms.Room do
         :scene,
         :visibility,
         :content_rating,
+        :display_name,
+        :description,
         :wire_cap,
         :room_key,
         :room_key_epoch,

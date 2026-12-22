@@ -285,8 +285,8 @@ impl SystemUi {
                 let max_scroll = self.state.room.worlds_rooms.len().saturating_sub(visible);
                 let start = self.state.room.worlds_catalog_scroll.min(max_scroll);
                 let idx = start + vis;
-                if let Some((room_id, ..)) = self.state.room.worlds_rooms.get(idx) {
-                    self.state.room.worlds_selected = Some(room_id.clone());
+                if let Some(row) = self.state.room.worlds_rooms.get(idx) {
+                    self.state.room.worlds_selected = Some(row.room_id.clone());
                     self.rebuild();
                 }
                 UiAction::None
@@ -314,8 +314,8 @@ impl SystemUi {
                 let max_scroll = self.state.room.worlds_rooms.len().saturating_sub(visible);
                 let start = self.state.room.worlds_catalog_scroll.min(max_scroll);
                 let idx = start + vis;
-                if let Some((room_id, ..)) = self.state.room.worlds_rooms.get(idx) {
-                    self.state.room.worlds_selected = Some(room_id.clone());
+                if let Some(row) = self.state.room.worlds_rooms.get(idx) {
+                    self.state.room.worlds_selected = Some(row.room_id.clone());
                     self.rebuild();
                 }
                 UiAction::None
