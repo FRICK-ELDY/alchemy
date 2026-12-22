@@ -18,7 +18,7 @@
 
 ### スライスに書くこと
 
-新規文書の先頭には次の形式でメタデータを置き、その下に見出しと対応 Issue へのリンクを置く。`surface` と `depends_on` は必要なときだけ指定し、既存・新規どちらのスライス ID も依存先にできる。新規文書から既存スライスへは `../xNNNN-slug.md`、アーキテクチャ文書へは `../../../0_doc/architecture/` からの相対リンクを使う。
+新規文書の先頭には次の形式でメタデータを置き、その下に見出しと対応 Issue へのリンクを置く。`surface`・`depends_on`・`retires` は必要なときだけ指定し、既存・新規どちらのスライス ID も依存先にできる。既存の実装系統を引退させるスライス、または新旧並走を開始するスライスでは `retires`（対象系統名または引退スライス ID の非空リスト）を指定し、本文に引退条件と目標レビュー期日を明記する。新規文書から既存スライスへは `../xNNNN-slug.md`、アーキテクチャ文書へは `../../../0_doc/architecture/` からの相対リンクを使う。
 
 ```yaml
 ---
@@ -28,6 +28,7 @@ status: planned
 area: [client, world, relay, ci]
 surface: [desktop, vr]
 depends_on: [x0154]
+retires: [legacy-subsystem-name] # 任意: 引退対象や引退スライス ID（空配列不可）
 ---
 ```
 

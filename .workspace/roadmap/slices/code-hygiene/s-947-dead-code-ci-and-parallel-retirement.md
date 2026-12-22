@@ -1,7 +1,7 @@
 ---
 id: s-947
 slug: dead-code-ci-and-parallel-retirement
-status: planned
+status: done
 area: [client, host, ci, docs]
 ---
 
@@ -29,6 +29,6 @@ area: [client, host, ci, docs]
 
 ## 完了条件
 
-- [ ] `.scripts/check-pr-hygiene.sh` が `allow(dead_code)` の新規追加時の理由チェックと総数ログを出力し、既存ブランチで緑
-- [ ] Sheet sync → SimPatch、`system_ui` → UIX（Phase B）、XPBD / AVBD の責務境界と引退条件が文書化されている
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #947` を記載する
+- [x] `.scripts/check-pr-hygiene.sh` が `allow(dead_code)` の新規追加時の理由チェックと総数ログを出力し、既存ブランチで緑
+- [x] Sheet sync → SimPatch、`system_ui` → UIX（Phase B）、XPBD / AVBD の責務境界と引退条件が文書化されている
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #947` を記載する

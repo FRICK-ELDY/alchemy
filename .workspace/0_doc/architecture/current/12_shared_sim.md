@@ -86,3 +86,16 @@ flowchart LR
 | `delta_codec.rs` | PROTOCOL_PIN 準拠量子化 | V_ack/XOR 系 |
 
 `RigidSolver` Phase B（pure-`glam` AVBD）は `host-server` Step 2 の既定ソルバーとして配線済み（`rapier` は比較用 optional feature として隔離維持）。Dual-AST Kernel は上表どおり実装済み（host `step_dual_ast` 結線は [11_host_server.md](11_host_server.md)）。
+
+---
+
+## 物理ソルバー責務境界（XPBD / AVBD / Rapier）
+
+`shared-sim` 内の物理ソルバー群は責務と引退方針を次の表で分離する。
+
+| 系統 | パス / 有効条件 | 対象と責務 | 広域判定 | 並存・引退方針 |
+|:---|:---|:---|:---|:---|
+| **AVBD（既定・剛体）** | `rigid_solver/avbd/`（常時コンパイル・既定） | `RigidBody` コンポーネント行（`COMP_RIGID_BODY`）の Ring 2 Step 2 衝突・摩擦・スタック・拘束解決（pure `glam`） | AVBD 内蔵 SAP（既存 LBVH 統合は未着手・非保証） | **現行正本**（引退対象外） |
+| **Rapier（比較用）** | `rigid_solver/rapier/`（optional `rapier` feature・既定無効） | `RigidSolver` 境界の挙動比較・回帰検証リファレンス（`rapier3d` 型は完全隔離） | Rapier 内蔵 | **引退候補**（AVBD が比較用途を満たしリファレンス不要と判断された時点で feature ごと削除） |
+| **XPBD（レガシー汎用行）** | `xpbd/`（常時コンパイル） | 非 `RigidBody` レガシー動的／掴み行の積分・Grab 追従・位置ベース拘束 | `spatial/` LBVH（`spatial/lbvh.rs`） | **段階縮小・引退候補**（`RigidBody` 移行完了および EpochSheet 引退［[x0119](../../../roadmap/slices/x0119-epoch-sheet-retire-sim-pages-delete.md)］後に縮小・撤去対象） |
+| **XPBD（アバター二次ボーン）** | `avatar_rig/`（常時コンパイル・host tick 未配線） | Scene Store スロット外で動くローカル二次ボーン（揺れ物・先端ボーン 100〜150 本/アバター）のソフト距離拘束 | なし（ボーン間距離のみ） | **恒久並存**（AVBD の剛体責務と独立・引退対象外） |

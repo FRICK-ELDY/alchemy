@@ -5,11 +5,14 @@
 #   1. pull_request イベント時、PR 本文の「## architecture/ 更新」欄が正しく記入されていること
 #      （更新した / 更新不要の排他選択、更新不要時の理由記載、architecture/ 実差分との整合）
 #   2. 変更されたスライス文書（.workspace/roadmap/slices/**/*.md）の frontmatter が
-#      必須項目（id / status）を満たし、記述された任意項目（slug / area / depends_on）が
+#      必須項目（id / status）を満たし、記述された任意項目（slug / area / depends_on / retires）が
 #      構文・非空契約を満たすこと（fail-closed。既存スライスおよび roadmap/README.md 仕様と整合）
 #   3. 変更された Cargo.toml / mix.exs が Alchemy Multi-License 階層境界に違反しないこと
 #   4. 変更されたソースファイル（.rs / .ex、テスト除外）が新規に 500 行超へ肥大化、
 #      または既存 500 行超ファイルへ純増 +50 行超の肥大化を起こしていないこと
+#   5. 変更された Rust ソースファイル（.rs、テスト除外）で allow(dead_code) を新規追加する場合、
+#      直前行に理由コメント（分類: 未結線 / テスト専用 / 公開API ＋ スライス ID）があること。
+#      あわせて client/ 配下の allow(dead_code) 総数をログ出力すること
 #
 # 保証しない:
 #   - 既存ファイルの未変更部分に対する遡及検査
@@ -189,6 +192,20 @@ check_slice_frontmatter() {
           } else {
             valid_list["depends_on"] = 1
           }
+        } else if (key == "retires") {
+          has_retires_key = 1
+          if (val == "") {
+            cur_list = "retires"
+          } else if (val ~ /^\[/) {
+            if (val !~ /\]$/) fail("retires のフローリストが閉じられていません: " val)
+            inner = val
+            sub(/^\[[[:space:]]*/, "", inner)
+            sub(/[[:space:]]*\]$/, "", inner)
+            if (inner == "") fail("retires に空配列 [] は指定できません")
+            valid_list["retires"] = 1
+          } else {
+            valid_list["retires"] = 1
+          }
         }
       } else if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
         if (cur_list != "") {
@@ -209,6 +226,7 @@ check_slice_frontmatter() {
       if (!has_status) { print "status がありません"; exit 1 }
       if (has_area_key && !valid_list["area"]) { print "area が記述されていますが値が空です"; exit 1 }
       if (has_depends_key && !valid_list["depends_on"]) { print "depends_on が記述されていますが値が空です（空は [] を明示してください）"; exit 1 }
+      if (has_retires_key && !valid_list["retires"]) { print "retires が記述されていますが値が空です"; exit 1 }
     }
   ' "$f"; then
     err "スライス frontmatter 不正: ${f}"
@@ -285,6 +303,255 @@ check_source_file_size() {
 }
 
 # -----------------------------------------------------------------------------
+# 5. 新規 allow(dead_code) の直前行理由チェックと client/ 総数ログ（s-947）
+# -----------------------------------------------------------------------------
+check_dead_code_allow() {
+  local f="$1"
+
+  # テストファイルは対象外
+  case "$f" in
+    */tests.rs|*_tests.rs|*/tests/*|tests/*)
+      return 0
+      ;;
+  esac
+
+  # HEAD_SHA に存在しない（削除された）ファイルは対象外
+  if ! git cat-file -e "${HEAD_SHA}:${f}" 2>/dev/null; then
+    return 0
+  fi
+
+  # リネーム移動されたファイルは merge-base 側の移動元との内容差分を比較し、既存 allow(dead_code) の誤検知を防ぐ
+  local merge_base old_path=""
+  merge_base=$(git merge-base "${BASE_SHA}" "${HEAD_SHA}" 2>/dev/null || echo "${BASE_SHA}")
+  old_path=$(git -c core.quotePath=false diff -M --diff-filter=R --name-status "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null \
+    | awk -F '\t' -v target="$f" '$3 == target { print $2; exit }' || true)
+
+  local diff_out
+  if [ -n "$old_path" ] && git cat-file -e "${merge_base}:${old_path}" 2>/dev/null; then
+    diff_out=$(git -c core.quotePath=false diff --unified=0 --no-color "${merge_base}:${old_path}" "${HEAD_SHA}:${f}" 2>/dev/null || true)
+  else
+    diff_out=$(git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}...${HEAD_SHA}" -- "$f" 2>/dev/null \
+      || git -c core.quotePath=false diff --unified=0 --no-color "${BASE_SHA}" "${HEAD_SHA}" -- "$f")
+  fi
+
+  # 追加された新ファイル側行番号をスペース区切りで収集（POSIX awk の -v 改行非互換を回避）
+  local added_lines
+  added_lines=$(awk '
+    /^@@ / {
+      if (match($0, /\+[0-9]+/)) {
+        lineno = substr($0, RSTART + 1, RLENGTH - 1) + 0
+      }
+      next
+    }
+    /^\+\+\+/ { next }
+    /^\+/ {
+      printf "%d ", lineno
+      lineno++
+      next
+    }
+  ' <<< "$diff_out")
+
+  [ -z "$added_lines" ] && return 0
+
+  # HEAD_SHA 側の内容を 1 パス走査し、単一行・複数行の allow(...dead_code...) 属性ブロックを抽出。
+  # dead_code を含む行が追加行に該当する場合、属性開始行の直前行を理由コメント検査する。
+  local violations
+  violations=$(git show "${HEAD_SHA}:${f}" | awk -v added_list="$added_lines" '
+    function strip_line_comment(s,    i, n, ch, next_ch, in_str, esc) {
+      in_str = 0
+      esc = 0
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (in_str) {
+          if (esc) { esc = 0 }
+          else if (ch == "\\") { esc = 1 }
+          else if (ch == "\"") { in_str = 0 }
+        } else {
+          if (ch == "\"") {
+            in_str = 1
+          } else if (ch == "/" && i < n) {
+            next_ch = substr(s, i + 1, 1)
+            if (next_ch == "/") return substr(s, 1, i - 1)
+          }
+        }
+      }
+      return s
+    }
+    function bracket_delta(s,    i, n, ch, in_str, esc, d) {
+      in_str = 0
+      esc = 0
+      d = 0
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (in_str) {
+          if (esc) { esc = 0 }
+          else if (ch == "\\") { esc = 1 }
+          else if (ch == "\"") { in_str = 0 }
+        } else {
+          if (ch == "\"") { in_str = 1 }
+          else if (ch == "[") { d++ }
+          else if (ch == "]") { d-- }
+        }
+      }
+      return d
+    }
+    function check_prev_reason(start_line,    prev, has_cat, has_slice) {
+      if (start_line <= 1) return 0
+      prev = lines[start_line - 1]
+      if (prev !~ /^[[:space:]]*\/\//) return 0
+      has_cat = (index(prev, "未結線") > 0 || index(prev, "テスト専用") > 0 || index(prev, "公開API") > 0)
+      has_slice = (prev ~ /(^|[^a-zA-Z0-9_])(s-[0-9]+|x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])([^a-zA-Z0-9_]|$)/)
+      return (has_cat && has_slice)
+    }
+    BEGIN {
+      n_added = split(added_list, arr, /[[:space:]]+/)
+      for (i = 1; i <= n_added; i++) {
+        if (arr[i] != "") added[arr[i] + 0] = 1
+      }
+      in_attr = 0
+      depth = 0
+      attr_start = 0
+      attr_text = ""
+      attr_dead_added = 0
+    }
+    {
+      sub(/\r$/, "")
+      lines[NR] = $0
+      code = strip_line_comment($0)
+
+      if (!in_attr) {
+        if (code ~ /^[[:space:]]*#!?\[/) {
+          in_attr = 1
+          attr_start = NR
+          attr_text = code
+          depth = bracket_delta(code)
+          attr_dead_added = (added[NR] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) ? 1 : 0
+          if (depth <= 0) {
+            if (attr_dead_added && attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) {
+              if (!check_prev_reason(attr_start)) print attr_start
+            }
+            in_attr = 0
+          }
+        }
+      } else {
+        attr_text = attr_text " " code
+        depth += bracket_delta(code)
+        if (added[NR] && code ~ /(^|[^a-zA-Z0-9_])dead_code([^a-zA-Z0-9_]|$)/) {
+          attr_dead_added = 1
+        }
+        if (depth <= 0) {
+          if (attr_dead_added && attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) {
+            if (!check_prev_reason(attr_start)) print attr_start
+          }
+          in_attr = 0
+        }
+      }
+    }
+  ')
+
+  local lineno
+  while IFS= read -r lineno; do
+    [ -z "$lineno" ] && continue
+    err "${f}:${lineno}: 新規 allow(dead_code) の直前行に理由コメントが必要です（分類: 未結線 / テスト専用 / 公開API ＋ スライス ID、例: // 未結線 (s-947): 理由）"
+  done <<< "$violations"
+}
+
+count_dead_code_attrs() {
+  local scope="$1"
+  local files
+  files=$(git grep -l 'dead_code' -- "${scope}/*.rs" "${scope}/**/*.rs" 2>/dev/null || true)
+  if [ -z "$files" ]; then
+    echo "0"
+    return 0
+  fi
+
+  local total=0
+  local f cnt
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    [ -f "$f" ] || continue
+    cnt=$(awk '
+      function strip_line_comment(s,    i, n, ch, next_ch, in_str, esc) {
+        in_str = 0
+        esc = 0
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+          ch = substr(s, i, 1)
+          if (in_str) {
+            if (esc) { esc = 0 }
+            else if (ch == "\\") { esc = 1 }
+            else if (ch == "\"") { in_str = 0 }
+          } else {
+            if (ch == "\"") {
+              in_str = 1
+            } else if (ch == "/" && i < n) {
+              next_ch = substr(s, i + 1, 1)
+              if (next_ch == "/") return substr(s, 1, i - 1)
+            }
+          }
+        }
+        return s
+      }
+      function bracket_delta(s,    i, n, ch, in_str, esc, d) {
+        in_str = 0
+        esc = 0
+        d = 0
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+          ch = substr(s, i, 1)
+          if (in_str) {
+            if (esc) { esc = 0 }
+            else if (ch == "\\") { esc = 1 }
+            else if (ch == "\"") { in_str = 0 }
+          } else {
+            if (ch == "\"") { in_str = 1 }
+            else if (ch == "[") { d++ }
+            else if (ch == "]") { d-- }
+          }
+        }
+        return d
+      }
+      BEGIN { in_attr = 0; depth = 0; attr_text = ""; count = 0 }
+      {
+        sub(/\r$/, "")
+        code = strip_line_comment($0)
+        if (!in_attr) {
+          if (code ~ /^[[:space:]]*#!?\[/) {
+            in_attr = 1
+            attr_text = code
+            depth = bracket_delta(code)
+            if (depth <= 0) {
+              if (attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) count++
+              in_attr = 0
+            }
+          }
+        } else {
+          attr_text = attr_text " " code
+          depth += bracket_delta(code)
+          if (depth <= 0) {
+            if (attr_text ~ /allow\(([^)]*[^a-zA-Z0-9_])?dead_code([^a-zA-Z0-9_]|$)/) count++
+            in_attr = 0
+          }
+        }
+      }
+      END { print count }
+    ' "$f")
+    total=$((total + cnt))
+  done <<< "$files"
+
+  echo "$total"
+}
+
+log_client_dead_code_count() {
+  local total app_count
+  total=$(count_dead_code_attrs "client")
+  app_count=$(count_dead_code_attrs "client/app")
+  echo "[info] client/ allow(dead_code) 総数: ${total} 件（うち client/app: ${app_count} 件）"
+}
+
+# -----------------------------------------------------------------------------
 # 実行
 # -----------------------------------------------------------------------------
 check_pr_body_architecture
@@ -309,7 +576,15 @@ while IFS= read -r f; do
       check_source_file_size "$f"
       ;;
   esac
+
+  case "$f" in
+    *.rs)
+      check_dead_code_allow "$f"
+      ;;
+  esac
 done <<< "$CHANGED"
+
+log_client_dead_code_count
 
 if [ "$errors" -gt 0 ]; then
   echo "PR hygiene check failed with ${errors} error(s)."

@@ -119,6 +119,8 @@ flowchart LR
     worlds & room -->|"HTTPS"| servers["auth / world / assets"]
 ```
 
+> **並走と引退方針（s-947）:** `system_ui`（`AdaptedLayout` 手書き描画）と `world_ui`（UIX `UixEngine`）は現状並走している。Context Radial（s-870）は UIX へ移行済みであり、Dash 全画面の UIX 化と `AdaptedLayout` 廃止（Phase B）の移行順・引退条件・目標レビュー期日は [`alchemy-uix-plan.md` §8](../../../roadmap/memo/alchemy-uix-plan.md#8-phase-b--system_uiadaptedlayout-uix-移行順と引退条件) を正本とする。
+
 ---
 
 ## 外部サーバとのモジュール対応
