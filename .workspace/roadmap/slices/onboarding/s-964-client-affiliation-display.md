@@ -1,7 +1,7 @@
 ---
 id: s-964
 slug: client-affiliation-display
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-963]
@@ -30,13 +30,13 @@ depends_on: [s-963]
 
 ## 完了条件
 
-- [ ] `client/app/src/` に会員内部 ID `(operator_id, user_id)`・所属状態（ラボ／自己申告／所属未確認）・`@username@handle_domain` 整形（ドメイン優先の省略）を実装し、保証・非保証を rustdoc に明記する
-- [ ] ユニットテストで次を固定する：同 UUID・同 username でも `operator_id` が異なれば別人、同一運営で改名しても同一人、ドメイン優先の省略、サーバー自己申告 `verified` の無視、末尾 `example` のみ「ラボ」判定
-- [ ] ログイン／登録／セッション復元後の `GET /api/v1/auth/me` 取得について、世代・本人 `user_id` の一致ガード、切替・ログアウト時の即時クリア、遅い応答の破棄、取得失敗時の「所属未確認」フォールバックを自動テストで検証する
-- [ ] メール・`/me` 全文が状態・ログ・`Debug` / `Display` に現れないことを、所属 3 項目だけを保持する型への変換テストで固定する
-- [ ] `system_ui/dash/home/account.rs` と `SharedDashLogic` / `shared_sync.rs` に所属表示を配線し、通常幅と狭い画面（左欄折りたたみ時）の両方で全文確認できることをレイアウトテストで固定する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)（保証表）と [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（現行コード地図）を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストがすべて通る。完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #964` を記載する
+- [x] `client/app/src/` に会員内部 ID `(operator_id, user_id)`・所属状態（ラボ／自己申告／所属未確認）・`@username@handle_domain` 整形（ドメイン優先の省略）を実装し、保証・非保証を rustdoc に明記する
+- [x] ユニットテストで次を固定する：同 UUID・同 username でも `operator_id` が異なれば別人、同一運営で改名しても同一人、ドメイン優先の省略、サーバー自己申告 `verified` の無視、末尾 `example` のみ「ラボ」判定
+- [x] ログイン／登録／セッション復元後の `GET /api/v1/auth/me` 取得について、世代・本人 `user_id` の一致ガード、切替・ログアウト時の即時クリア、遅い応答の破棄、取得失敗時の「所属未確認」フォールバックを自動テストで検証する
+- [x] メール・`/me` 全文が状態・ログ・`Debug` / `Display` に現れないことを、所属 3 項目だけを保持する型への変換テストで固定する
+- [x] `system_ui/dash/home/account.rs` と `SharedDashLogic` / `shared_sync.rs` に所属表示を配線し、通常幅と狭い画面（左欄折りたたみ時）の両方で全文確認できることをレイアウトテストで固定する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)（保証表）と [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)（現行コード地図）を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストがすべて通る。完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #964` を記載する
 
 ## 主変更境界
 

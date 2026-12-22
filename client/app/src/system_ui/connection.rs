@@ -143,6 +143,7 @@ impl SystemUi {
         let need_reauth = self.state.connection.home_logged_in_as.is_some();
         if need_reauth {
             self.state.connection.home_logged_in_as = None;
+            self.state.connection.home_affiliation = crate::api::auth::AffiliationState::Pending;
             self.state.room.home_create_open = false;
         }
         self.state.connection.shell = OnboardingShell::Step2Auth;

@@ -127,7 +127,7 @@ flowchart LR
 
 | app モジュール | 行き先 |
 |:---|:---|
-| `api/auth.rs` / `api/refresh_vault.rs` | `auth-server` |
+| `api/auth/{client,session,affiliation}.rs` / `api/refresh_vault.rs` | `auth-server`（`/api/v1/auth/me` 所属取得含む） |
 | `api/assets_fetch.rs` / `inventory.rs` / `place_read.rs` | `assets-server` · `world-server` place_read |
 | `api/world.rs` / `api/world_token.rs` / `room.rs` | `world-server` |
 | `host_supervisor.rs` | 子 `host-server` |

@@ -166,6 +166,8 @@ struct App {
     hud_help: hud_help::HudHelpState,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
     auth_job: Option<(u64, Receiver<AuthJobOutcome>)>,
+    /// In-flight `GET /api/v1/auth/me` affiliation fetch guarded by epoch + `user_id` (s-964).
+    affiliation_job: Option<session_flow::AffiliationJob>,
     /// Waiting-shell host-session poll (x0080); off UI thread so ureq never blocks paint.
     waiting_session_job: Option<Receiver<WaitingSessionSnapshot>>,
     /// Last observed Desktop input ownership (READY / vr_active edges).

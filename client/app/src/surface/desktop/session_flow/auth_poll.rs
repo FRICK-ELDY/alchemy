@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::scene::SharedState;
 use crate::system_ui::{MainHubTab, OnboardingShell, SystemUi};
 
+use super::affiliation_fetch::{poll_affiliation_job, start_affiliation_fetch, AffiliationJob};
 use super::auth_actions::{
     apply_register_field_error, persist_session_prefs, sync_viewer_age_tier,
 };
@@ -29,8 +30,11 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    affiliation_job: &mut Option<AffiliationJob>,
     room_bind: RoomBindDefer<'_>,
 ) {
+    // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
+    poll_affiliation_job(ui, shared, affiliation_job);
     // x014a: a prompt must not outlive its signed-in user, whatever the auth slot is doing.
     tos_flow::drop_prompt_if_signed_out(ui);
     let Some((epoch, _)) = auth_job.as_ref() else {
@@ -116,6 +120,9 @@ pub(in crate::surface::desktop) fn poll_auth_job(
                 };
                 *auth_job = None;
                 apply_auth_outcome(ui, shared, room_bind, outcome);
+                if refresh_main_hub {
+                    start_affiliation_fetch(ui, shared, affiliation_job);
+                }
                 let refresh_hub = refresh_main_hub
                     || (refresh_after_enter_attempt && !ui.state.session_shell_active());
                 if refresh_hub {

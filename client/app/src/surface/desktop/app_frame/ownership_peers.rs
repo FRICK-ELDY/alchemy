@@ -378,6 +378,7 @@ impl App {
             &mut self.ui,
             &self.shared,
             &mut self.auth_job,
+            &mut self.affiliation_job,
             RoomBindDefer {
                 pending: &mut self.pending_room_bind,
                 painted: &mut self.room_bind_progress_painted,

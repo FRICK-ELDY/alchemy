@@ -335,6 +335,8 @@ impl XrFrameCore {
                 }
                 self.ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
                 self.ui.state.connection.home_logged_in_as = None;
+                self.ui.state.connection.home_affiliation =
+                    crate::api::auth::AffiliationState::Pending;
                 self.ui.state.room.home_create_open = false;
                 self.ui.state.connection.shell = crate::system_ui::OnboardingShell::Step1Operator;
                 self.ui.state.connection.home_status =

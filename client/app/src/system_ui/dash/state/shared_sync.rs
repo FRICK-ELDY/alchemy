@@ -204,6 +204,10 @@ impl SharedDashLogic {
             s.connection.home_logged_in_as = self.home_logged_in_as.clone();
             changed = true;
         }
+        if s.connection.home_affiliation != self.home_affiliation {
+            s.connection.home_affiliation = self.home_affiliation.clone();
+            changed = true;
+        }
         if s.room.home_create_open != self.home_create_open {
             s.room.home_create_open = self.home_create_open;
             changed = true;

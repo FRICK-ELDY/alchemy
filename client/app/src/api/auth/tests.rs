@@ -170,3 +170,219 @@ fn refresh_deadline_at_80_percent() {
     );
     let _ = after;
 }
+
+// --- s-964: MemberId / affiliation / /me guard tests ---
+
+const FIXTURE_SHARED_UUID: &str = "44444444-4444-4444-8444-444444444444";
+const FIXTURE_OPERATOR_A: &str = "11111111-1111-4111-8111-111111111111";
+const FIXTURE_OPERATOR_B: &str = "22222222-2222-4222-8222-222222222222";
+
+#[test]
+fn fixed_fixture_same_uuid_and_username_across_operators_are_distinct_members() {
+    let Some(alice_a) = MemberId::new(FIXTURE_OPERATOR_A, FIXTURE_SHARED_UUID) else {
+        panic!("valid fixture A");
+    };
+    let Some(alice_b) = MemberId::new(FIXTURE_OPERATOR_B, FIXTURE_SHARED_UUID) else {
+        panic!("valid fixture B");
+    };
+    assert_ne!(alice_a, alice_b);
+    assert_eq!(format_handle("alice", "a.example"), "@alice@a.example");
+    assert_eq!(format_handle("alice", "b.example"), "@alice@b.example");
+}
+
+#[test]
+fn fixed_fixture_same_operator_and_user_id_remains_same_member_after_rename() {
+    let Some(before_rename) = MemberId::new(FIXTURE_OPERATOR_A, FIXTURE_SHARED_UUID) else {
+        panic!("valid before");
+    };
+    let Some(after_rename) = MemberId::new(FIXTURE_OPERATOR_A, FIXTURE_SHARED_UUID) else {
+        panic!("valid after");
+    };
+    assert_eq!(before_rename, after_rename);
+    assert_eq!(
+        canonical_handle_key("Alice", "A.Example"),
+        "@alice@a.example"
+    );
+    assert_ne!(
+        canonical_handle_key("alice", "a.example"),
+        canonical_handle_key("alice_renamed", "a.example")
+    );
+}
+
+#[test]
+fn truncate_handle_preserves_domain_before_username() {
+    // Full fits: "@alice@a.example" (16 chars)
+    assert_eq!(
+        truncate_handle_prefer_domain("alice", "a.example", 20),
+        "@alice@a.example"
+    );
+    // Narrow: keep "@a.example" (10 chars) and truncate username
+    let mid = truncate_handle_prefer_domain("very_long_alice_name", "a.example", 18);
+    assert!(mid.ends_with("@a.example"), "mid={mid}");
+    assert!(mid.chars().count() <= 18, "mid={mid}");
+    assert_eq!(mid, "@very...@a.example");
+
+    // Very narrow: exact domain width keeps "@a.example"
+    assert_eq!(
+        truncate_handle_prefer_domain("very_long_alice_name", "a.example", 10),
+        "@a.example"
+    );
+}
+
+#[test]
+fn classify_handle_domain_only_final_example_label_is_lab() {
+    assert_eq!(classify_handle_domain("a.example"), AffiliationBadge::Lab);
+    assert_eq!(
+        classify_handle_domain("lab.a.EXAMPLE"),
+        AffiliationBadge::Lab
+    );
+    assert_eq!(AffiliationBadge::Lab.label(), "ラボ");
+
+    assert_eq!(
+        classify_handle_domain("example.com"),
+        AffiliationBadge::SelfDeclared
+    );
+    assert_eq!(
+        classify_handle_domain("a.example.org"),
+        AffiliationBadge::SelfDeclared
+    );
+    assert_eq!(
+        classify_handle_domain("myexample"),
+        AffiliationBadge::SelfDeclared
+    );
+    assert_eq!(
+        classify_handle_domain("example"),
+        AffiliationBadge::SelfDeclared
+    );
+    assert_eq!(AffiliationBadge::SelfDeclared.label(), "自己申告");
+}
+
+#[test]
+fn parse_me_ignores_verified_flag_and_drops_email_and_raw_payload() {
+    let body = r#"{
+        "user_id": "44444444-4444-4444-8444-444444444444",
+        "username": "alice",
+        "email": "secret-alice@private.test",
+        "status": "active",
+        "email_verified": true,
+        "raw_sentinel": "DO_NOT_LEAK_ME_BODY",
+        "operator": {
+            "operator_id": "11111111-1111-4111-8111-111111111111",
+            "display_name": "Example Prod",
+            "handle_domain": "frick-eldy.com",
+            "verified": true,
+            "official": true
+        }
+    }"#;
+    let me = match parse_me_affiliation(body) {
+        Ok(m) => m,
+        Err(err) => panic!("parse_me_affiliation failed: {err}"),
+    };
+    let Some(op) = me.operator.clone() else {
+        panic!("expected operator");
+    };
+    // Server self-declared verified=true must be ignored; non-example domain stays 自己申告.
+    assert_eq!(op.badge(), AffiliationBadge::SelfDeclared);
+    assert_eq!(op.badge().label(), "自己申告");
+
+    let state = resolve_affiliation_outcome(
+        1,
+        1,
+        FIXTURE_SHARED_UUID,
+        Some(FIXTURE_SHARED_UUID),
+        "https://auth.frick-eldy.com",
+        Ok(me.clone()),
+    );
+    let Some(state) = state else {
+        panic!("expected resolved state");
+    };
+    let debug_me = format!("{me:?}");
+    let debug_state = format!("{state:?}");
+    let display_state = format!("{state}");
+    for rendered in [&debug_me, &debug_state, &display_state] {
+        assert!(!rendered.contains("secret-alice@private.test"));
+        assert!(!rendered.contains("DO_NOT_LEAK_ME_BODY"));
+        assert!(!rendered.contains("verified"));
+    }
+}
+
+#[test]
+fn resolve_affiliation_outcome_enforces_epoch_user_id_and_fallbacks() {
+    let me_a = MeAffiliation {
+        user_id: FIXTURE_SHARED_UUID.into(),
+        username: "alice".into(),
+        operator: OperatorIdentity::new(FIXTURE_OPERATOR_A, "FRICK Lab A", "a.example"),
+    };
+    // Stale epoch is dropped.
+    assert!(resolve_affiliation_outcome(
+        1,
+        2,
+        FIXTURE_SHARED_UUID,
+        Some(FIXTURE_SHARED_UUID),
+        "http://127.0.0.1:4000",
+        Ok(me_a.clone()),
+    )
+    .is_none());
+
+    // Signed out (current_user_id == None) is dropped.
+    assert!(resolve_affiliation_outcome(
+        2,
+        2,
+        FIXTURE_SHARED_UUID,
+        None,
+        "http://127.0.0.1:4000",
+        Ok(me_a.clone()),
+    )
+    .is_none());
+
+    // Mismatched user_id in response is dropped.
+    let wrong_user = MeAffiliation {
+        user_id: "99999999-9999-4999-8999-999999999999".into(),
+        username: "bob".into(),
+        operator: OperatorIdentity::new(FIXTURE_OPERATOR_A, "FRICK Lab A", "a.example"),
+    };
+    assert!(resolve_affiliation_outcome(
+        2,
+        2,
+        FIXTURE_SHARED_UUID,
+        Some(FIXTURE_SHARED_UUID),
+        "http://127.0.0.1:4000",
+        Ok(wrong_user),
+    )
+    .is_none());
+
+    // Legacy / unconfigured server (operator: None) → Unconfirmed with endpoint.
+    let legacy = MeAffiliation {
+        user_id: FIXTURE_SHARED_UUID.into(),
+        username: "alice".into(),
+        operator: None,
+    };
+    assert_eq!(
+        resolve_affiliation_outcome(
+            2,
+            2,
+            FIXTURE_SHARED_UUID,
+            Some(FIXTURE_SHARED_UUID),
+            "http://127.0.0.1:4000",
+            Ok(legacy),
+        ),
+        Some(AffiliationState::Unconfirmed {
+            endpoint: "http://127.0.0.1:4000".into(),
+        })
+    );
+
+    // Fetch failure → Unconfirmed with endpoint.
+    assert_eq!(
+        resolve_affiliation_outcome(
+            2,
+            2,
+            FIXTURE_SHARED_UUID,
+            Some(FIXTURE_SHARED_UUID),
+            "http://127.0.0.1:4000",
+            Err(()),
+        ),
+        Some(AffiliationState::Unconfirmed {
+            endpoint: "http://127.0.0.1:4000".into(),
+        })
+    );
+}

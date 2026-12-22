@@ -193,3 +193,89 @@ fn resolve_session_name_falls_back_to_default_when_blank() {
         crate::system_ui::SESSION_NAME_MAX
     );
 }
+
+#[test]
+fn poll_affiliation_job_guards_epoch_user_id_clear_and_failure_fallback() {
+    use super::affiliation_fetch::{clear_affiliation, poll_affiliation_job, AffiliationJob};
+    use crate::api::auth::{AffiliationState, MeAffiliation, OperatorIdentity};
+    use crate::scene::SharedState;
+    use std::sync::mpsc;
+
+    let shared = SharedState::new_for_test();
+    let mut ui = SystemUi::new();
+    let epoch1 = shared.bump_auth_work_epoch();
+    if let Ok(mut gate) = shared.auth.lock() {
+        gate.user_id = Some("44444444-4444-4444-8444-444444444444".into());
+    }
+
+    // Matching epoch + user_id applies Confirmed.
+    let (tx, rx) = mpsc::channel();
+    let mut job = Some(AffiliationJob {
+        epoch: epoch1,
+        expected_user_id: "44444444-4444-4444-8444-444444444444".into(),
+        auth_url: "http://127.0.0.1:4000".into(),
+        rx,
+    });
+    let _ = tx.send(Ok(MeAffiliation {
+        user_id: "44444444-4444-4444-8444-444444444444".into(),
+        username: "alice".into(),
+        operator: OperatorIdentity::new(
+            "11111111-1111-4111-8111-111111111111",
+            "FRICK Lab A",
+            "a.example",
+        ),
+    }));
+    poll_affiliation_job(&mut ui, &shared, &mut job);
+    assert!(matches!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Confirmed(_)
+    ));
+
+    // Clear on logout / operator switch resets immediately.
+    clear_affiliation(&mut ui, &mut job);
+    assert_eq!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Pending
+    );
+
+    // Late response from old epoch is dropped and never restores prior affiliation.
+    let (tx_stale, rx_stale) = mpsc::channel();
+    let mut stale_job = Some(AffiliationJob {
+        epoch: epoch1,
+        expected_user_id: "44444444-4444-4444-8444-444444444444".into(),
+        auth_url: "http://127.0.0.1:4000".into(),
+        rx: rx_stale,
+    });
+    let epoch2 = shared.bump_auth_work_epoch();
+    let _ = tx_stale.send(Ok(MeAffiliation {
+        user_id: "44444444-4444-4444-8444-444444444444".into(),
+        username: "alice".into(),
+        operator: OperatorIdentity::new(
+            "11111111-1111-4111-8111-111111111111",
+            "FRICK Lab A",
+            "a.example",
+        ),
+    }));
+    poll_affiliation_job(&mut ui, &shared, &mut stale_job);
+    assert_eq!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Pending
+    );
+
+    // Fetch failure on current epoch falls back to Unconfirmed with endpoint.
+    let (tx_err, rx_err) = mpsc::channel();
+    let mut err_job = Some(AffiliationJob {
+        epoch: epoch2,
+        expected_user_id: "44444444-4444-4444-8444-444444444444".into(),
+        auth_url: "http://127.0.0.1:4000".into(),
+        rx: rx_err,
+    });
+    let _ = tx_err.send(Err(()));
+    poll_affiliation_job(&mut ui, &shared, &mut err_job);
+    assert_eq!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Unconfirmed {
+            endpoint: "http://127.0.0.1:4000".into()
+        }
+    );
+}

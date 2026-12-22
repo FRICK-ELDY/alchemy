@@ -210,6 +210,12 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         &custom_ep,
     );
     shared.apply_endpoints(&ep);
+    // Bump auth epoch and clear visible affiliation so a late `/me` from the previous Auth
+    // never overwrites the new connection (s-964).
+    shared.bump_auth_work_epoch();
+    ui.state.connection.home_affiliation = crate::api::auth::AffiliationState::Pending;
+    ui.mark_dash_logic_dirty();
+    ui.rebuild();
     // A Terms prompt belongs to the previous auth server / account (x014a).
     ui.state.room.tos_reconsent = None;
     // Drop any pre-join / stale session so join opens the new endpoint.
