@@ -30,6 +30,9 @@ impl App {
         is_synthetic: bool,
         event_loop: &ActiveEventLoop,
     ) {
+        if self.viewport.is_suspended() {
+            return;
+        }
         let pressed = event.state == ElementState::Pressed;
         #[cfg(feature = "xr-emulator")]
         let desktop_input_active = self.owns_input() || self.forward_emu_input();

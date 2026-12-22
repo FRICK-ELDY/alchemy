@@ -20,12 +20,10 @@ use crate::spatial_lens::{FrameViewPair, SpatialLensGpu, SpatialLensState};
 use crate::surface::xr::input::LASER_RADIUS;
 use crate::surface::xr::wgpu_overlays::{GizmoOverlay, LaserBeamDraw, LaserBeamOverlay};
 use crate::system_ui::dash_panel::{
-    context_board_world_matrix, desktop_dash_view_proj, DashPanelPack,
+    context_board_world_matrix, DashPanelPack, DesktopViewportSnapshot,
 };
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
-
-use super::{UI_CANVAS_H, UI_CANVAS_W};
 
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
 /// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
@@ -141,11 +139,12 @@ impl DesktopGpu {
         self.depth_view = create_depth_view(&self.scene.device, width, height);
     }
 
-    #[allow(clippy::too_many_arguments)] // frame inputs: lens + dash/context packs + upload scratch
+    #[allow(clippy::too_many_arguments)] // frame inputs: viewport + lens + dash/context packs + upload scratch
     pub(super) fn render(
         &mut self,
         ui: &mut SystemUi,
         shared: &crate::scene::SharedState,
+        viewport: DesktopViewportSnapshot,
         highlight_entity: Option<u32>,
         frame_pair: &FrameViewPair,
         lens: &SpatialLensState,
@@ -170,6 +169,9 @@ impl DesktopGpu {
         desktop_pov: DesktopPov,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {
+        if viewport.suspended {
+            return Ok(());
+        }
         let frame = self
             .surface
             .get_current_texture()
@@ -210,11 +212,9 @@ impl DesktopGpu {
             upload_prims.extend_from_slice(lens_prims);
         }
 
-        // Same fixed board px as hit (`UI_CANVAS_*`); avoid drifting from ui.state.
-        let cw = UI_CANVAS_W as f32;
-        let ch = UI_CANVAS_H as f32;
-        let fb_w = self.config.width as f32;
-        let fb_h = self.config.height as f32;
+        // Single Desktop viewport snapshot shared across draw, hit, clip, IME, and surface cache (s-975).
+        let cw = viewport.canvas_w;
+        let ch = viewport.canvas_h;
         let mut dash_static_storage: Option<u32> = None;
         let mut dash_hud_storage: Option<u32> = None;
         let mut hud_help_storage: Option<u32> = None;
@@ -227,19 +227,18 @@ impl DesktopGpu {
         // S24: caller already called `begin_boards_tier2_frame()` before packing the visible Spatial Lens.
         let mut boards_tier2_begun = lens.visible;
         if ui.state.open {
-            let fit = crate::system_ui::dash_panel::desktop_dash_screen_fit(fb_w, fb_h, cw, ch);
-            let fit_pw = (fit.pw as u32).max(1);
-            let fit_ph = (fit.ph as u32).max(1);
-            let static_key = ui.dash_pack_key(cw, ch, cw, ch);
-            let surface_key = ui.dash_static_surface_key(cw, ch, fit_pw, fit_ph);
-            let need_static_pack = !dash_pack.can_reuse_dash(static_key);
-            let need_surface_bake = !self.spatial_lens.surface_cache_matches(surface_key);
-            if need_static_pack {
-                dash_pack.begin_dash_tier2_frame();
-            }
-            if need_static_pack || need_surface_bake {
-                let (static_hdr, _) = ui.ensure_dash_static_screen(dash_pack, cw, ch);
-                pending_surface_bake = Some((static_hdr, surface_key));
+            if let Some((fit_pw, fit_ph)) = viewport.surface_cache_dims() {
+                let static_key = ui.dash_pack_key(cw, ch, cw, ch);
+                let surface_key = ui.dash_static_surface_key(cw, ch, fit_pw, fit_ph);
+                let need_static_pack = !dash_pack.can_reuse_dash(static_key);
+                let need_surface_bake = !self.spatial_lens.surface_cache_matches(surface_key);
+                if need_static_pack {
+                    dash_pack.begin_dash_tier2_frame();
+                }
+                if need_static_pack || need_surface_bake {
+                    let (static_hdr, _) = ui.ensure_dash_static_screen(dash_pack, cw, ch);
+                    pending_surface_bake = Some((static_hdr, surface_key));
+                }
             }
             // Static layer composites from the 1:1 sRGB offscreen surface cache (1 quad;
             // clean frames skip static prim copy/upload/SDF shading — #574).
@@ -455,7 +454,7 @@ impl DesktopGpu {
                 upload_headers,
                 upload_prims,
             );
-            let dash_vp = desktop_dash_view_proj(fb_w, fb_h, cw, ch);
+            let dash_vp = viewport.view_proj();
             let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 3];
             let mut override_len = 0usize;
             if let Some(idx) = dash_static_storage {
