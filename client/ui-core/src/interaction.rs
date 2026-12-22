@@ -110,6 +110,8 @@ impl InteractionState {
                         kind: UiEventKind::Press,
                     });
                     if self.focus != Some(key) {
+                        self.push_retint(self.focus);
+                        self.push_retint(Some(key));
                         if let Some(prev) = self.focus {
                             self.events.push(UiEvent {
                                 key: prev,
@@ -126,6 +128,7 @@ impl InteractionState {
                 None => {
                     // Empty / background press: clear focus (outside-click blur).
                     if let Some(prev) = self.focus.take() {
+                        self.push_retint(Some(prev));
                         self.events.push(UiEvent {
                             key: prev,
                             kind: UiEventKind::FocusLeave,

@@ -31,17 +31,24 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
     let layout = welcome_layout_rects(state.canvas_w, state.canvas_h);
     let shell = layout.card;
     let body = step1_content_rect(shell);
+    let theme = Theme::GATEWAY;
+    let surface_bg = glass_color(theme.colors.surface);
 
     {
         let mut shell_layout = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut shell_layout);
-            view.push_shell(shell, BG);
+            view.push_rect_styled(
+                shell,
+                surface_bg,
+                Some(crate::spatial_lens::glass::shell_payload(false)),
+                Some(theme.colors.outline.packed()),
+            );
         }
         *out = shell_layout;
     }
 
-    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut frame = UiFrame::new(theme);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     let panel = PanelSize::new(body.w, body.h);

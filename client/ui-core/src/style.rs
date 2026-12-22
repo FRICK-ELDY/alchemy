@@ -42,7 +42,11 @@ pub enum TextColor {
     Content,
     Muted,
     Accent,
+    /// High-contrast foreground on [`crate::theme::ColorRoles::accent`] fills (s-986).
+    OnAccent,
     Danger,
+    /// De-emphasized foreground on disabled controls (s-986).
+    Disabled,
 }
 
 /// Button face variant (daisyUI-ish).

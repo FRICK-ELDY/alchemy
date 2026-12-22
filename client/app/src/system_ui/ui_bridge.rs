@@ -9,8 +9,8 @@ use alchemy_ui_core::{HitList, NodeKey, PaintExtra, PaintKind, PaintList, Theme,
 
 use crate::spatial_lens::glass::{
     card_payload, card_selected_payload, control_payload, select_ring_border_packed, shell_payload,
-    SHELL_BORDER,
 };
+use crate::spatial_lens::prim::rounded_box_payload;
 
 use super::layout::WidgetId;
 use super::paint::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText};
@@ -63,7 +63,7 @@ pub fn adapted_from_paint(
         "PaintList prims/extras length mismatch"
     );
 
-    for (prim, extra) in paint.prims.iter().zip(&paint.extras) {
+    for (prim_idx, (prim, extra)) in paint.prims.iter().zip(&paint.extras).enumerate() {
         let start = out.paint.prims.len() as u32;
         let mut meta = DrawMeta::default();
         let mut color = prim.color;
@@ -71,6 +71,10 @@ pub fn adapted_from_paint(
         let border = prim.border_dp;
         let mut rounded_payload = None;
         let mut border_rgba = None;
+        let default_outline = theme.colors.outline.packed();
+        let explicit_border = paint
+            .border_color(prim_idx)
+            .map(alchemy_ui_core::Color::packed);
 
         match prim.kind {
             PaintKind::Rect => {
@@ -83,21 +87,27 @@ pub fn adapted_from_paint(
                         // Heuristic: shell / card / control from radius tokens.
                         if (radius - theme.shell.radius).abs() < 0.1 {
                             rounded_payload = Some(shell_payload(false));
-                            border_rgba = Some(SHELL_BORDER.packed());
+                            border_rgba = Some(explicit_border.unwrap_or(default_outline));
                         } else if (radius - theme.shell.card_radius).abs() < 0.1 {
                             if border + 0.1 >= theme.border_2_dp {
                                 rounded_payload = Some(card_selected_payload());
-                                border_rgba = Some(select_ring_border_packed());
+                                border_rgba =
+                                    Some(explicit_border.unwrap_or_else(select_ring_border_packed));
                             } else {
                                 rounded_payload = Some(card_payload());
-                                border_rgba = Some(SHELL_BORDER.packed());
+                                border_rgba = Some(explicit_border.unwrap_or(default_outline));
                             }
                         } else if (radius - theme.shell.control_radius).abs() < 0.1
                             || radius > 0.0
                             || border > 0.0
                         {
-                            rounded_payload = Some(control_payload());
-                            border_rgba = Some(SHELL_BORDER.packed());
+                            if let Some(focus_rgba) = explicit_border {
+                                rounded_payload = Some(rounded_box_payload(radius, border, 0.0));
+                                border_rgba = Some(focus_rgba);
+                            } else {
+                                rounded_payload = Some(control_payload());
+                                border_rgba = Some(default_outline);
+                            }
                         }
                     }
                 }
@@ -202,8 +212,20 @@ pub fn apply_host_interaction(
     hover: Option<WidgetId>,
     pressed: Option<WidgetId>,
 ) {
+    apply_host_interaction_with_focus(frame, key_map, hover, pressed, None);
+}
+
+/// Apply host hover/press/focus WidgetIds onto a [`UiFrame`] then retint (s-986).
+pub fn apply_host_interaction_with_focus(
+    frame: &mut UiFrame,
+    key_map: &NodeWidgetMap,
+    hover: Option<WidgetId>,
+    pressed: Option<WidgetId>,
+    focus: Option<WidgetId>,
+) {
     frame.interaction.hover = hover.and_then(|w| key_map.key_for(w));
     frame.interaction.press = pressed.and_then(|w| key_map.key_for(w));
+    frame.interaction.focus = focus.and_then(|w| key_map.key_for(w));
     frame.resolve_interactive_colors(None);
 }
 
@@ -267,5 +289,57 @@ mod tests {
         assert!(adapted.hits.iter().any(|h| h.widget == WidgetId::TabExit));
         let _ = TextColor::Content;
         let _ = TextSize::Base;
+    }
+
+    #[test]
+    fn bridge_forwards_focus_ring_and_on_accent_for_gateway_primary() {
+        let theme = Theme::GATEWAY;
+        let mut frame = UiFrame::new(theme.clone());
+        let mut shaper = FixedAdvanceShaper;
+        let mut map = NodeWidgetMap::new();
+        let key = NodeKey::new(11);
+        map.bind(key, WidgetId::WelcomeStart);
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(320.0, 120.0), 0, &mut shaper);
+            ui.button_ex(key, "はじめる", alchemy_ui_core::ButtonVariant::Primary);
+        }
+        apply_host_interaction_with_focus(
+            &mut frame,
+            &map,
+            None,
+            None,
+            Some(WidgetId::WelcomeStart),
+        );
+        let mut adapted = AdaptedLayout::default();
+        adapted_from_ui_frame(&frame, &map, &mut adapted);
+
+        let rect_idx = match adapted
+            .paint
+            .prims
+            .iter()
+            .position(|p| p.kind == PaintKind::Rect)
+        {
+            Some(i) => i,
+            None => panic!("missing button rect prim"),
+        };
+        let label = match adapted
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.kind == PaintKind::GlyphRun)
+        {
+            Some(p) => p,
+            None => panic!("missing button label prim"),
+        };
+        assert_eq!(label.color, theme.colors.on_accent);
+        assert_eq!(
+            adapted.meta[rect_idx].border_rgba,
+            Some(theme.colors.focus_ring.packed())
+        );
+        let payload = match adapted.meta[rect_idx].rounded_payload {
+            Some(p) => p,
+            None => panic!("missing rounded payload on focused button"),
+        };
+        assert_eq!(payload[1], theme.border_2_dp.to_bits());
     }
 }

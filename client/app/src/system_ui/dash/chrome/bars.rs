@@ -333,7 +333,7 @@ fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32,
 
     out.clear();
     let bar = welcome_layout_rects(w, h).utility_bar;
-    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut frame = UiFrame::new(Theme::GATEWAY);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     {

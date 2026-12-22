@@ -30,12 +30,13 @@ mod theme;
 mod tween;
 
 pub use builder::{BarCall, FieldSize, StackCall, TextCall, UiBuilder, UiFrame};
-pub use color::Color;
+pub use color::{linear_to_srgb_channel, pack_rgba8, srgb_to_linear_channel, Color};
 pub use event::{UiEvent, UiEventKind};
 pub use interaction::{InteractionState, PointerButtons, PointerInput};
 pub use node::NodeKey;
 pub use paint::{
-    HitList, HitRect, PaintExtra, PaintIcon, PaintKind, PaintLabel, PaintList, PaintPrim, PrimRange,
+    ControlRole, HitList, HitRect, PaintExtra, PaintIcon, PaintKind, PaintLabel, PaintList,
+    PaintPrim, PrimRange,
 };
 pub use resp::{Breakpoint, Density, PanelSize, Resp};
 pub use style::{
