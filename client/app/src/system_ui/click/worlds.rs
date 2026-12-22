@@ -14,6 +14,7 @@ impl SystemUi {
             WidgetId::TosReconsentAgree => UiAction::TosReconsentAccept,
             WidgetId::TosReconsentClose => {
                 self.state.room.tos_reconsent = None;
+                self.state.tos_control_focus = None;
                 let status = "Terms of Service not accepted - rooms stay locked until you agree";
                 self.state.connection.home_status = status.into();
                 self.state.room.worlds_status = status.into();

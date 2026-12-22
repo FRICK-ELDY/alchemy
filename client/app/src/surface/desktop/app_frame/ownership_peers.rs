@@ -124,7 +124,20 @@ impl App {
     }
 
     pub(in crate::surface::desktop) fn note_ime_commit_echo(&mut self, text: &str) {
-        self.ime_suppress_key_text = Some((text.to_string(), std::time::Instant::now()));
+        let now = std::time::Instant::now();
+        self.ime_suppress_key_text = Some((text.to_string(), now));
+        if !text.is_empty() {
+            self.ime_suppress_enter_at = Some(now);
+        }
+    }
+
+    /// One-shot guard for an Enter KeyEvent echoing immediately after `Ime::Commit` (s-978).
+    pub(in crate::surface::desktop) fn take_ime_commit_enter_suppress(&mut self) -> bool {
+        take_ime_commit_enter_suppress_slot(
+            &mut self.ime_suppress_enter_at,
+            std::time::Instant::now(),
+            Self::ime_commit_echo_window(),
+        )
     }
 
     /// Fires when Desktop gains/loses Intent ownership (READY edge or vr_active).
@@ -382,5 +395,53 @@ impl App {
                 painted: &mut self.room_bind_progress_painted,
             },
         );
+    }
+}
+
+/// Pure one-shot Enter echo suppression window helper for Desktop `Ime::Commit` (s-978).
+fn take_ime_commit_enter_suppress_slot(
+    slot: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    window: std::time::Duration,
+) -> bool {
+    let Some(at) = slot.take() else {
+        return false;
+    };
+    now.saturating_duration_since(at) <= window
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn ime_commit_enter_suppress_is_one_shot_within_window() {
+        let window = Duration::from_millis(100);
+        let t0 = Instant::now();
+        let mut slot = Some(t0);
+
+        // Immediate Enter echo after Ime::Commit is suppressed once.
+        assert!(take_ime_commit_enter_suppress_slot(
+            &mut slot,
+            t0 + Duration::from_millis(20),
+            window
+        ));
+        assert!(slot.is_none());
+        // Subsequent intentional Enter is NOT suppressed.
+        assert!(!take_ime_commit_enter_suppress_slot(
+            &mut slot,
+            t0 + Duration::from_millis(30),
+            window
+        ));
+
+        // Expired Commit note does not suppress a later Enter.
+        let mut expired = Some(t0);
+        assert!(!take_ime_commit_enter_suppress_slot(
+            &mut expired,
+            t0 + Duration::from_millis(150),
+            window
+        ));
+        assert!(expired.is_none());
     }
 }

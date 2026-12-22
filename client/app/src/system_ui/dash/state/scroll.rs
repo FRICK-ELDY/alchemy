@@ -1,7 +1,10 @@
 //! Scroll and scrollbar-drag geometry for Settings, MainHub Organizing, and Worlds catalogs.
 
 use super::super::super::layout::Rect;
-use super::super::home::{home_split_rects, HOME_PANE_PAD};
+use super::super::home::{
+    auth_focus_y_range, auth_scroll_content_height, auth_scroll_viewport_rect, home_split_rects,
+    HOME_PANE_PAD,
+};
 use super::super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use super::model::DashState;
 use super::navigation::MainHubTab;
@@ -263,6 +266,106 @@ impl DashState {
     /// End Step1 picker scrollbar drag (s-977).
     pub(crate) fn clear_step1_scrollbar_drag(&mut self) {
         self.step1_scroll_drag = None;
+    }
+
+    /// Signed-out Auth form scrollable body viewport (s-978).
+    pub fn auth_scroll_viewport_rect(&self) -> Rect {
+        auth_scroll_viewport_rect(self)
+    }
+
+    /// Max signed-out Auth form scroll for current canvas / mode / mismatch state (s-978).
+    pub fn auth_max_scroll(&self) -> f32 {
+        let viewport_h = self.auth_scroll_viewport_rect().h;
+        (auth_scroll_content_height(self) - viewport_h).max(0.0)
+    }
+
+    /// Clamp `auth_scroll` after resize, mode switch, or validation change (s-978).
+    pub fn clamp_auth_scroll(&mut self) {
+        let max = self.auth_max_scroll();
+        self.auth_scroll = self.auth_scroll.clamp(0.0, max);
+    }
+
+    /// `delta_y` > 0 scrolls Auth form content up (reveal lower fields / checkboxes).
+    pub fn scroll_auth_by(&mut self, delta_y: f32) {
+        self.clamp_auth_scroll();
+        let max = self.auth_max_scroll();
+        self.auth_scroll = (self.auth_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// Scroll the Auth form just enough so the currently focused field/control is visible (s-978).
+    pub fn ensure_auth_focus_visible(&mut self) {
+        if !self.auth_view_active() {
+            return;
+        }
+        self.clamp_auth_scroll();
+        let Some((top, bottom)) = auth_focus_y_range(self) else {
+            return;
+        };
+        let viewport_h = self.auth_scroll_viewport_rect().h;
+        if top < self.auth_scroll {
+            self.auth_scroll = top;
+        } else if bottom > self.auth_scroll + viewport_h {
+            self.auth_scroll = (bottom - viewport_h).max(0.0);
+        }
+        self.clamp_auth_scroll();
+    }
+
+    /// Current Auth form scrollbar geometry, if content overflows (s-978).
+    pub(crate) fn auth_scrollbar_geom(
+        &self,
+    ) -> Option<super::super::metrics::SettingsScrollbarGeom> {
+        let viewport = self.auth_scroll_viewport_rect();
+        super::super::metrics::settings_scrollbar_geom(
+            viewport,
+            auth_scroll_content_height(self),
+            self.auth_scroll,
+        )
+    }
+
+    /// Begin an Auth form scrollbar drag (s-978).
+    pub(crate) fn begin_auth_scrollbar_drag(&mut self, py: f32, on_thumb: bool) -> bool {
+        let Some(geom) = self.auth_scrollbar_geom() else {
+            self.auth_scroll_drag = None;
+            return false;
+        };
+        if geom.travel <= 0.0 {
+            self.auth_scroll_drag = None;
+            return false;
+        }
+        let grab = if on_thumb {
+            (py - geom.thumb.y).clamp(0.0, geom.thumb.h)
+        } else {
+            geom.thumb.h * 0.5
+        };
+        self.auth_scroll_drag = Some(grab);
+        self.apply_auth_scrollbar_pointer(py);
+        true
+    }
+
+    /// Update `auth_scroll` from pointer Y while a drag is active (s-978).
+    pub(crate) fn apply_auth_scrollbar_pointer(&mut self, py: f32) -> bool {
+        let Some(grab) = self.auth_scroll_drag else {
+            return false;
+        };
+        let Some(geom) = self.auth_scrollbar_geom() else {
+            self.auth_scroll_drag = None;
+            return false;
+        };
+        let Some(next) = super::super::metrics::settings_scroll_from_pointer_y(&geom, py, grab)
+        else {
+            self.auth_scroll_drag = None;
+            return false;
+        };
+        if (next - self.auth_scroll).abs() < 0.01 {
+            return false;
+        }
+        self.auth_scroll = next.clamp(0.0, geom.max_scroll);
+        true
+    }
+
+    /// End Auth form scrollbar drag (s-978).
+    pub(crate) fn clear_auth_scrollbar_drag(&mut self) {
+        self.auth_scroll_drag = None;
     }
 
     /// Base profile index mapped to `OperatorRecentConnect0` / `OperatorRecentDelete0` (s-977).

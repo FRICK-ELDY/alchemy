@@ -31,66 +31,96 @@ fn close_rect(agree: Rect, inner_w: f32) -> Rect {
     }
 }
 
+fn push_tos_button(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    rect: Rect,
+    id: WidgetId,
+    base: Color,
+) {
+    let color = state.interact(id, base);
+    if state.tos_control_focus == Some(id) {
+        view.push_rect_styled(
+            rect,
+            color,
+            Some(crate::spatial_lens::glass::card_selected_payload()),
+            Some(crate::spatial_lens::glass::select_ring_border_packed()),
+        );
+    } else {
+        view.push_control(rect, color);
+    }
+}
+
 pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
     let Some(prompt) = state.room.tos_reconsent.as_ref() else {
         return;
     };
     let body = page_body_rect(state);
-    let (cx, cy0, cw, ch) = (body.x, body.y, body.w, body.h);
+    let pw = body.w.clamp(1.0, 600.0);
+    let ph = body.h.clamp(1.0, 420.0);
+    let px = body.x + (body.w - pw) * 0.5;
+    let py = body.y + (body.h - ph) * 0.35;
+    let panel = Rect::new(px, py, pw, ph);
+
     let mut view = PageViewBuilder::new(out);
-    let panel = Rect::new(cx, cy0, cw, ch.min(420.0));
     view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
-        let inner_w = (cw - 48.0).max(120.0);
+        let pad = 20.0_f32.min(pw * 0.08);
+        let x = panel.x + pad;
+        let inner_w = (panel.w - pad * 2.0).max(1.0);
+        let mut y = panel.y + 18.0;
+
         view.push_label(
-            Rect::new(cx + 24.0, cy0 + 16.0, inner_w, 24.0),
+            Rect::new(x, y, inner_w, 24.0),
             "Terms of Service updated",
             TEXT,
-            2.5,
+            2.2,
         );
+        y += 32.0;
+
         if !prompt.notice.is_empty() {
-            view.push_label(
-                Rect::new(cx + 24.0, cy0 + 52.0, inner_w, 20.0),
-                &prompt.notice,
-                MUTED,
-                1.2,
-            );
+            view.push_label(Rect::new(x, y, inner_w, 20.0), &prompt.notice, MUTED, 1.1);
+            y += 28.0;
         }
         if let Some(info) = prompt.info.as_ref() {
             view.push_label(
-                Rect::new(cx + 24.0, cy0 + 88.0, inner_w, 22.0),
+                Rect::new(x, y, inner_w, 22.0),
                 format!("Version: {}", info.tos_version),
                 TEXT,
-                1.5,
+                1.35,
             );
+            y += 26.0;
             view.push_label(
-                Rect::new(cx + 24.0, cy0 + 116.0, inner_w, 22.0),
+                Rect::new(x, y, inner_w, 22.0),
                 format!("Read: {}", info.tos_url),
                 ACCENT,
-                1.2,
+                1.1,
             );
+            y += 28.0;
         }
         view.push_label(
-            Rect::new(cx + 24.0, cy0 + 152.0, inner_w, 36.0),
+            Rect::new(x, y, inner_w, 36.0),
             "Agreeing records consent to the version shown above only. Then join the room again.",
             MUTED,
             1.0,
         );
+        y += 44.0;
 
-        let btn_y = cy0 + 204.0;
         let agree_w = inner_w.min(220.0);
-        let agree = Rect::new(cx + 24.0, btn_y, agree_w, 48.0);
+        let agree = Rect::new(x, y, agree_w, 44.0);
         let can_accept = prompt.can_accept();
         let agree_base = if can_accept { ACCENT } else { BTN };
-        view.push_control(
-            agree,
-            state.interact(WidgetId::TosReconsentAgree, agree_base),
-        );
+        push_tos_button(view, state, agree, WidgetId::TosReconsentAgree, agree_base);
         view.push_label(
-            Rect::new(agree.x + 16.0, btn_y + 14.0, agree_w - 32.0, 22.0),
+            Rect::new(
+                agree.x + 16.0,
+                agree.y + 12.0,
+                (agree_w - 32.0).max(0.0),
+                20.0,
+            ),
             agree_label(prompt),
             TEXT,
-            2.0,
+            1.5,
         );
         if can_accept {
             view.register_hit(WidgetId::TosReconsentAgree, agree);
@@ -98,17 +128,17 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
 
         // Close is always reachable: beside Agree when it fits, stacked below on narrow layouts.
         let close = close_rect(agree, inner_w);
-        view.push_control(close, state.interact(WidgetId::TosReconsentClose, BTN));
+        push_tos_button(view, state, close, WidgetId::TosReconsentClose, BTN);
         view.push_label(
             Rect::new(
                 close.x + 16.0,
-                close.y + 14.0,
+                close.y + 12.0,
                 (close.w - 32.0).max(0.0),
-                22.0,
+                20.0,
             ),
             "Not now",
             TEXT,
-            2.0,
+            1.5,
         );
         view.register_hit(WidgetId::TosReconsentClose, close);
     });

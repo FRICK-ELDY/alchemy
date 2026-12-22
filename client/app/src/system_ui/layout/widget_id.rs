@@ -265,6 +265,10 @@ pub enum WidgetId {
     Step1ScrollTrack,
     /// Step1 connection picker scrollbar thumb (s-977).
     Step1ScrollThumb,
+    /// Signed-out Auth form scrollbar track (s-978).
+    AuthScrollTrack,
+    /// Signed-out Auth form scrollbar thumb (s-978).
+    AuthScrollThumb,
     /// Advanced Auth URL field.
     OperatorCustomAuth,
     /// Advanced World URL field.

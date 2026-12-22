@@ -2,8 +2,8 @@
 
 use super::model::DashState;
 use super::navigation::{
-    CustomEndpointField, HomeField, HomeMode, CUSTOM_ENDPOINT_FIELD_MAX, HOME_ACCOUNT_FIELD_MAX,
-    SESSION_NAME_MAX,
+    CustomEndpointField, DashTab, HomeField, HomeMode, OnboardingShell, CUSTOM_ENDPOINT_FIELD_MAX,
+    HOME_ACCOUNT_FIELD_MAX, SESSION_NAME_MAX,
 };
 
 impl DashState {
@@ -50,6 +50,55 @@ impl DashState {
         false
     }
 
+    /// Clear all secret auth inputs (`home_password`, `home_password_confirm`; s-978).
+    pub fn clear_auth_secrets(&mut self) {
+        self.connection.home_password.clear();
+        self.connection.home_password_confirm.clear();
+    }
+
+    /// Reset signed-out Auth state and return explicitly to the Step1 picker with Login selected (s-978).
+    pub fn reset_auth_to_step1_login(&mut self) {
+        self.room.home_create_open = false;
+        self.connection.shell = OnboardingShell::Step1Operator;
+        self.connection.step1_picker_open = true;
+        self.connection.home_mode = HomeMode::Login;
+        self.connection.home_tos_agreed = false;
+        self.clear_auth_secrets();
+        self.connection.home_focus = None;
+        self.auth_control_focus = None;
+        self.tos_control_focus = None;
+        self.auth_scroll = 0.0;
+        self.clear_auth_scrollbar_drag();
+        self.connection.custom_host_focus = false;
+        self.connection.custom_endpoint_focus = None;
+        self.connection.field_select_all = false;
+        self.clear_home_field_error();
+    }
+
+    /// True when the signed-out Auth page (`Step2Auth` or signed-out `DashTab::Home | Worlds`) is visible.
+    ///
+    /// Matches [`crate::system_ui::dash::page_overlay_kind`] gating so scroll/keyboard and paint agree.
+    pub fn auth_view_active(&self) -> bool {
+        self.open
+            && !self.room.session_enter_active
+            && self.report.modal.is_none()
+            && !self.session_shell_active()
+            && self.connection.home_logged_in_as.is_none()
+            && (self.connection.shell == OnboardingShell::Step2Auth
+                || (self.connection.shell == OnboardingShell::Dash
+                    && matches!(self.tab, DashTab::Home | DashTab::Worlds)))
+    }
+
+    /// True when the ToS re-consent dialog owns the page body.
+    pub fn tos_reconsent_active(&self) -> bool {
+        self.open
+            && !self.room.session_enter_active
+            && self.report.modal.is_none()
+            && self.room.tos_reconsent.is_some()
+            && self.connection.home_logged_in_as.is_some()
+            && !matches!(self.tab, DashTab::Settings | DashTab::Exit)
+    }
+
     /// Focus an account / hub field. Select-all only on focus *transition* (#362).
     /// Re-clicking the same field clears selection so the next key appends.
     pub fn focus_home_field(&mut self, field: HomeField) {
@@ -57,9 +106,11 @@ impl DashState {
             && !self.connection.custom_host_focus
             && self.connection.custom_endpoint_focus.is_none();
         self.connection.home_focus = Some(field);
+        self.auth_control_focus = None;
         self.connection.custom_host_focus = false;
         self.connection.custom_endpoint_focus = None;
         self.connection.field_select_all = !same_field;
+        self.ensure_auth_focus_visible();
     }
 
     pub fn set_home_field_error(&mut self, field: HomeField, message: impl Into<String>) {
@@ -328,9 +379,11 @@ impl DashState {
             }
         };
         self.connection.home_focus = next;
+        self.auth_control_focus = None;
         self.connection.custom_host_focus = false;
         self.connection.custom_endpoint_focus = None;
         // Tab into a field selects contents so typing replaces (#362).
         self.connection.field_select_all = next.is_some();
+        self.ensure_auth_focus_visible();
     }
 }

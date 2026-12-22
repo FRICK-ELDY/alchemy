@@ -58,6 +58,7 @@ impl App {
             _ => None,
         };
         let shortcut_chord = is_shortcut_chord(self.modifiers, &self.keys_down);
+        let mut space_consumed = false;
         if let Some(code) = physical_code {
             // Safe Mode (x0152 Phase 3): F6 works with Dash closed (panic without Voice panel).
             // Ignore synthetic focus-restore presses (same as Escape). Text focus must not
@@ -341,31 +342,33 @@ impl App {
             }
             if pressed {
                 match code {
-                    KeyCode::Backspace if self.ui.accepts_text_input() => {
+                    KeyCode::Backspace
+                        if self.ui.accepts_text_input() && self.ui.ime_preedit().is_empty() =>
+                    {
                         crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
                             &mut self.ui,
                             &self.shared,
                         );
                         self.ui.on_home_backspace();
                     }
-                    KeyCode::Tab if self.ui.state.open => {
+                    KeyCode::Tab if self.ui.state.open && self.ui.ime_preedit().is_empty() => {
                         crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
                             &mut self.ui,
                             &self.shared,
                         );
-                        self.ui.on_home_tab_key();
+                        if self.modifiers.shift_key() {
+                            self.ui.on_home_shift_tab_key();
+                        } else {
+                            self.ui.on_home_tab_key();
+                        }
                     }
-                    KeyCode::Enter | KeyCode::NumpadEnter
-                        if !event.repeat && self.ui.state.open =>
-                    {
-                        // Cancel before `on_home_enter` so local validation/confirmation notices
-                        // (e.g. password mismatch, cleartext warning) are never clobbered by a
-                        // late boot restore even when `action == UiAction::None`.
+                    KeyCode::Space if !event.repeat && self.ui.has_space_activatable_focus() => {
+                        space_consumed = true;
                         crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
                             &mut self.ui,
                             &self.shared,
                         );
-                        let action = self.ui.on_home_enter();
+                        let action = self.ui.on_home_space_key();
                         if action != UiAction::None {
                             handle_ui_action(
                                 action,
@@ -381,11 +384,44 @@ impl App {
                             );
                         }
                     }
+                    KeyCode::Enter | KeyCode::NumpadEnter
+                        if !event.repeat && self.ui.state.open =>
+                    {
+                        // Never submit forms on IME composition Enter or its immediate Commit echo (s-978).
+                        if !self.ui.ime_preedit().is_empty()
+                            || self.take_ime_commit_enter_suppress()
+                        {
+                            // skip — IME owns this Enter
+                        } else {
+                            // Cancel before `on_home_enter` so local validation/confirmation notices
+                            // (e.g. password mismatch, cleartext warning) are never clobbered by a
+                            // late boot restore even when `action == UiAction::None`.
+                            crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                                &mut self.ui,
+                                &self.shared,
+                            );
+                            let action = self.ui.on_home_enter();
+                            if action != UiAction::None {
+                                handle_ui_action(
+                                    action,
+                                    &mut self.ui,
+                                    &self.shared,
+                                    &mut self.zenoh,
+                                    &mut self.auth_job,
+                                    RoomBindDefer {
+                                        pending: &mut self.pending_room_bind,
+                                        painted: &mut self.room_bind_progress_painted,
+                                    },
+                                    event_loop,
+                                );
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
         }
-        if pressed {
+        if pressed && !space_consumed {
             if let Some(text) = event.text.as_ref() {
                 if self.ui.accepts_text_input()
                     && !shortcut_chord

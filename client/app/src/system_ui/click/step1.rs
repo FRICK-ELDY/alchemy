@@ -230,6 +230,14 @@ impl SystemUi {
                 // Snapshot current connection so Step1Back never mutates settings if the user
                 // edits fields in the picker and backs out without connecting (s-976).
                 self.state.connection.step1_welcome_draft = Some(self.state.connection_draft());
+                // Never carry passwords or prior-server ToS agreement across server changes (s-978).
+                self.state.clear_auth_secrets();
+                self.state.clear_home_field_error();
+                self.state.connection.home_tos_agreed = false;
+                self.state.connection.home_status = "Sign in or register to unlock rooms".into();
+                self.state.auth_control_focus = None;
+                self.state.auth_scroll = 0.0;
+                self.state.clear_auth_scrollbar_drag();
                 // Account fields are gone; only Custom URL may accept text (#362).
                 self.state.connection.home_focus = None;
                 self.state.connection.custom_endpoint_focus = None;

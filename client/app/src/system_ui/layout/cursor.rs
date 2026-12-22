@@ -33,7 +33,9 @@ impl WidgetId {
             | Self::OrganizingScrollTrack
             | Self::OrganizingScrollThumb
             | Self::Step1ScrollTrack
-            | Self::Step1ScrollThumb => LaserCursorKind::Slider,
+            | Self::Step1ScrollThumb
+            | Self::AuthScrollTrack
+            | Self::AuthScrollThumb => LaserCursorKind::Slider,
 
             Self::SyncBadge
             | Self::SettingsPlaceholder

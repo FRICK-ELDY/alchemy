@@ -37,6 +37,8 @@ impl SystemUi {
                 self.clear_settings_room_focus();
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
+                self.state.clear_auth_scrollbar_drag();
+                self.state.auth_control_focus = None;
                 self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Exit;
                 self.mark_dash_chrome_dirty();
@@ -50,6 +52,8 @@ impl SystemUi {
                 self.state.settings_scroll = 0.0;
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
+                self.state.clear_auth_scrollbar_drag();
+                self.state.auth_control_focus = None;
                 // Connection profile list + Current summary (x0129) share prefs with Step1.
                 self.state.reload_connection_profiles();
                 self.mark_dash_chrome_dirty();
@@ -60,6 +64,8 @@ impl SystemUi {
                 // Worlds bottom tab removed - route to MainHub catalog (not during session).
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
+                self.state.clear_auth_scrollbar_drag();
+                self.state.auth_control_focus = None;
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return Some(UiAction::None);
                 }
@@ -75,6 +81,8 @@ impl SystemUi {
             WidgetId::TabInventory => {
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
+                self.state.clear_auth_scrollbar_drag();
+                self.state.auth_control_focus = None;
                 if self.block_nav_while_session("Inventory is available when Live (x007f)") {
                     return Some(UiAction::None);
                 }

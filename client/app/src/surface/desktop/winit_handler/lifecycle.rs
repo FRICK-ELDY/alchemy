@@ -168,6 +168,8 @@ impl ApplicationHandler for App {
                 // Solo / no-focus: clear as before (stale composition must not linger).
                 if !(self.role == DesktopRole::Companion && self.ui.wants_ime()) {
                     self.ui.on_ime_disabled();
+                    self.ime_suppress_key_text = None;
+                    self.ime_suppress_enter_at = None;
                     self.shared.ime_bridge.clear_snapshot();
                 }
                 self.sync_ime_allowed();
@@ -214,6 +216,7 @@ impl ApplicationHandler for App {
                     Ime::Disabled => {
                         self.ui.on_ime_disabled();
                         self.ime_suppress_key_text = None;
+                        self.ime_suppress_enter_at = None;
                         self.shared.ime_bridge.clear_snapshot();
                         self.ui.push_dash_logic(&self.shared);
                     }

@@ -14,6 +14,8 @@ impl SystemUi {
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
+        self.state.clamp_auth_scroll();
+        self.state.ensure_auth_focus_visible();
         self.rebuild();
     }
 
@@ -42,14 +44,28 @@ impl SystemUi {
         self.state.canvas_h = h;
         self.state.hover = None;
         self.state.pressed = None;
-        self.state.clear_settings_scrollbar_drag();
-        self.state.clear_organizing_scrollbar_drag();
-        self.state.clear_step1_scrollbar_drag();
+        self.clear_all_scrollbar_drags();
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
+        self.state.clamp_auth_scroll();
+        self.state.ensure_auth_focus_visible();
         self.rebuild();
         true
+    }
+
+    fn has_any_scrollbar_drag(&self) -> bool {
+        self.state.settings_scroll_drag.is_some()
+            || self.state.organizing_scroll_drag.is_some()
+            || self.state.step1_scroll_drag.is_some()
+            || self.state.auth_scroll_drag.is_some()
+    }
+
+    fn clear_all_scrollbar_drags(&mut self) {
+        self.state.clear_settings_scrollbar_drag();
+        self.state.clear_organizing_scrollbar_drag();
+        self.state.clear_step1_scrollbar_drag();
+        self.state.clear_auth_scrollbar_drag();
     }
 
     /// Logical `[x, y, w, h]` rect of the currently focused non-secret IME text field (s-975).
@@ -77,9 +93,7 @@ impl SystemUi {
         if !self.state.open {
             self.state.hover = None;
             self.state.pressed = None;
-            self.state.clear_settings_scrollbar_drag();
-            self.state.clear_organizing_scrollbar_drag();
-            self.state.clear_step1_scrollbar_drag();
+            self.clear_all_scrollbar_drags();
             self.state.mic_mode_menu_open = false;
         }
         self.mark_dash_chrome_dirty();
@@ -130,6 +144,29 @@ impl SystemUi {
             let before = self.state.step1_scroll;
             self.state.scroll_step1_by(delta_y);
             if (self.state.step1_scroll - before).abs() > 1e-4 || had_grab || pressed_bar {
+                self.rebuild();
+            }
+            return;
+        }
+        if self.state.auth_view_active() {
+            if !self.state.auth_scroll_viewport_rect().contains(px, py) {
+                return;
+            }
+            if self.state.auth_max_scroll() <= 0.0 {
+                return;
+            }
+            let had_grab = self.state.auth_scroll_drag.is_some();
+            self.state.clear_auth_scrollbar_drag();
+            let pressed_bar = matches!(
+                self.state.pressed,
+                Some(WidgetId::AuthScrollThumb | WidgetId::AuthScrollTrack)
+            );
+            if pressed_bar {
+                self.state.pressed = None;
+            }
+            let before = self.state.auth_scroll;
+            self.state.scroll_auth_by(delta_y);
+            if (self.state.auth_scroll - before).abs() > 1e-4 || had_grab || pressed_bar {
                 self.rebuild();
             }
             return;
@@ -211,48 +248,35 @@ impl SystemUi {
         if !self.state.open {
             if self.state.hover.is_some()
                 || self.state.pressed.is_some()
-                || self.state.settings_scroll_drag.is_some()
-                || self.state.organizing_scroll_drag.is_some()
-                || self.state.step1_scroll_drag.is_some()
+                || self.has_any_scrollbar_drag()
             {
                 self.state.hover = None;
                 self.state.pressed = None;
-                self.state.clear_settings_scrollbar_drag();
-                self.state.clear_organizing_scrollbar_drag();
-                self.state.clear_step1_scrollbar_drag();
+                self.clear_all_scrollbar_drags();
                 self.rebuild();
             }
             return;
         }
 
-        // Settings / Organizing scrollbars: keep tracking while primary is held even if
-        // the ray leaves the thumb (Resonite-style grab).
+        // Settings / Organizing / Step1 / Auth scrollbars: keep tracking while primary is held.
         let mut scroll_dirty = false;
-        if self.state.tab == DashTab::Settings {
-            if primary_down {
-                if self.state.settings_scroll_drag.is_some() {
-                    scroll_dirty = self.state.apply_settings_scrollbar_pointer(py);
-                } else {
-                    let hit = self.hit_test(px, py);
-                    match hit {
-                        Some(WidgetId::SettingsScrollThumb) => {
-                            scroll_dirty = self.state.begin_settings_scrollbar_drag(py, true);
-                        }
-                        Some(WidgetId::SettingsScrollTrack) => {
-                            scroll_dirty = self.state.begin_settings_scrollbar_drag(py, false);
-                        }
-                        _ => {}
-                    }
-                }
-            } else if self.state.settings_scroll_drag.is_some() {
-                self.state.clear_settings_scrollbar_drag();
-                scroll_dirty = true;
-            }
-        } else if self.state.settings_scroll_drag.is_some() {
-            self.state.clear_settings_scrollbar_drag();
-        }
-
-        // Same gate as the Organizing body paint; a modal (Report / ToS) owns the pointer.
+        let hit_for_drag = if primary_down {
+            self.hit_test(px, py)
+        } else {
+            None
+        };
+        scroll_dirty |= self.step_scrollbar_drag(
+            self.state.tab == DashTab::Settings,
+            primary_down,
+            py,
+            hit_for_drag,
+            WidgetId::SettingsScrollThumb,
+            WidgetId::SettingsScrollTrack,
+            |s| s.settings_scroll_drag.is_some(),
+            |s, y| s.apply_settings_scrollbar_pointer(y),
+            |s, y, thumb| s.begin_settings_scrollbar_drag(y, thumb),
+            |s| s.clear_settings_scrollbar_drag(),
+        );
         let organizing_active = self.state.connection.shell == OnboardingShell::MainHub
             && self.state.main_hub_tab == MainHubTab::Organizing
             && self.state.server_operator
@@ -260,55 +284,45 @@ impl SystemUi {
             && !self.state.session_shell_active()
             && self.state.report.modal.is_none()
             && self.state.room.tos_reconsent.is_none();
-        if organizing_active {
-            if primary_down {
-                if self.state.organizing_scroll_drag.is_some() {
-                    scroll_dirty |= self.state.apply_organizing_scrollbar_pointer(py);
-                } else {
-                    let hit = self.hit_test(px, py);
-                    match hit {
-                        Some(WidgetId::OrganizingScrollThumb) => {
-                            scroll_dirty |= self.state.begin_organizing_scrollbar_drag(py, true);
-                        }
-                        Some(WidgetId::OrganizingScrollTrack) => {
-                            scroll_dirty |= self.state.begin_organizing_scrollbar_drag(py, false);
-                        }
-                        _ => {}
-                    }
-                }
-            } else if self.state.organizing_scroll_drag.is_some() {
-                self.state.clear_organizing_scrollbar_drag();
-                scroll_dirty = true;
-            }
-        } else if self.state.organizing_scroll_drag.is_some() {
-            self.state.clear_organizing_scrollbar_drag();
-        }
-
+        scroll_dirty |= self.step_scrollbar_drag(
+            organizing_active,
+            primary_down,
+            py,
+            hit_for_drag,
+            WidgetId::OrganizingScrollThumb,
+            WidgetId::OrganizingScrollTrack,
+            |s| s.organizing_scroll_drag.is_some(),
+            |s, y| s.apply_organizing_scrollbar_pointer(y),
+            |s, y, thumb| s.begin_organizing_scrollbar_drag(y, thumb),
+            |s| s.clear_organizing_scrollbar_drag(),
+        );
         let step1_scroll_active =
             self.state.step1_picker_active() && self.state.report.modal.is_none();
-        if step1_scroll_active {
-            if primary_down {
-                if self.state.step1_scroll_drag.is_some() {
-                    scroll_dirty |= self.state.apply_step1_scrollbar_pointer(py);
-                } else {
-                    let hit = self.hit_test(px, py);
-                    match hit {
-                        Some(WidgetId::Step1ScrollThumb) => {
-                            scroll_dirty |= self.state.begin_step1_scrollbar_drag(py, true);
-                        }
-                        Some(WidgetId::Step1ScrollTrack) => {
-                            scroll_dirty |= self.state.begin_step1_scrollbar_drag(py, false);
-                        }
-                        _ => {}
-                    }
-                }
-            } else if self.state.step1_scroll_drag.is_some() {
-                self.state.clear_step1_scrollbar_drag();
-                scroll_dirty = true;
-            }
-        } else if self.state.step1_scroll_drag.is_some() {
-            self.state.clear_step1_scrollbar_drag();
-        }
+        scroll_dirty |= self.step_scrollbar_drag(
+            step1_scroll_active,
+            primary_down,
+            py,
+            hit_for_drag,
+            WidgetId::Step1ScrollThumb,
+            WidgetId::Step1ScrollTrack,
+            |s| s.step1_scroll_drag.is_some(),
+            |s, y| s.apply_step1_scrollbar_pointer(y),
+            |s, y, thumb| s.begin_step1_scrollbar_drag(y, thumb),
+            |s| s.clear_step1_scrollbar_drag(),
+        );
+        let auth_scroll_active = self.state.auth_view_active() && self.state.report.modal.is_none();
+        scroll_dirty |= self.step_scrollbar_drag(
+            auth_scroll_active,
+            primary_down,
+            py,
+            hit_for_drag,
+            WidgetId::AuthScrollThumb,
+            WidgetId::AuthScrollTrack,
+            |s| s.auth_scroll_drag.is_some(),
+            |s, y| s.apply_auth_scrollbar_pointer(y),
+            |s, y, thumb| s.begin_auth_scrollbar_drag(y, thumb),
+            |s| s.clear_auth_scrollbar_drag(),
+        );
 
         let hit = self.hit_test(px, py);
         let pressed = if primary_down {
@@ -319,6 +333,8 @@ impl SystemUi {
                 Some(WidgetId::OrganizingScrollThumb)
             } else if self.state.step1_scroll_drag.is_some() {
                 Some(WidgetId::Step1ScrollThumb)
+            } else if self.state.auth_scroll_drag.is_some() {
+                Some(WidgetId::AuthScrollThumb)
             } else {
                 hit
             }
@@ -339,20 +355,55 @@ impl SystemUi {
             return;
         }
         let kb_dirty = self.keyboard.set_pointer(px, py);
-        let had_scroll_drag = self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some()
-            || self.state.step1_scroll_drag.is_some();
+        let had_scroll_drag = self.has_any_scrollbar_drag();
         if self.state.hover.is_some() || self.state.pressed.is_some() || had_scroll_drag {
             self.state.hover = None;
             self.state.pressed = None;
-            self.state.clear_settings_scrollbar_drag();
-            self.state.clear_organizing_scrollbar_drag();
-            self.state.clear_step1_scrollbar_drag();
+            self.clear_all_scrollbar_drags();
             if self.state.open {
                 self.rebuild();
             }
         } else if kb_dirty {
             self.sync_keyboard_view();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_scrollbar_drag(
+        &mut self,
+        active: bool,
+        primary_down: bool,
+        py: f32,
+        hit: Option<WidgetId>,
+        thumb: WidgetId,
+        track: WidgetId,
+        is_dragging: fn(&DashState) -> bool,
+        apply: fn(&mut DashState, f32) -> bool,
+        begin: fn(&mut DashState, f32, bool) -> bool,
+        clear: fn(&mut DashState),
+    ) -> bool {
+        if !active {
+            if is_dragging(&self.state) {
+                clear(&mut self.state);
+            }
+            return false;
+        }
+        if primary_down {
+            if is_dragging(&self.state) {
+                return apply(&mut self.state, py);
+            }
+            if hit == Some(thumb) {
+                return begin(&mut self.state, py, true);
+            }
+            if hit == Some(track) {
+                return begin(&mut self.state, py, false);
+            }
+            false
+        } else if is_dragging(&self.state) {
+            clear(&mut self.state);
+            true
+        } else {
+            false
         }
     }
 
@@ -384,22 +435,16 @@ impl SystemUi {
     pub fn clear_pointer_without_rebuild(&mut self) -> bool {
         let had_state = self.state.hover.is_some()
             || self.state.pressed.is_some()
-            || self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some()
-            || self.state.step1_scroll_drag.is_some();
+            || self.has_any_scrollbar_drag();
         self.state.hover = None;
         self.state.pressed = None;
-        self.state.clear_settings_scrollbar_drag();
-        self.state.clear_organizing_scrollbar_drag();
-        self.state.clear_step1_scrollbar_drag();
+        self.clear_all_scrollbar_drags();
         had_state
     }
 
     pub fn clear_pointer(&mut self) {
         let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
-        let had_scroll_drag = self.state.settings_scroll_drag.is_some()
-            || self.state.organizing_scroll_drag.is_some()
-            || self.state.step1_scroll_drag.is_some();
+        let had_scroll_drag = self.has_any_scrollbar_drag();
         let kb_cleared = self.keyboard.clear_pointer();
         let cand_cleared = self.candidates.clear_pointer();
         if cand_cleared {
@@ -408,9 +453,7 @@ impl SystemUi {
         if had_widget || had_scroll_drag {
             self.state.hover = None;
             self.state.pressed = None;
-            self.state.clear_settings_scrollbar_drag();
-            self.state.clear_organizing_scrollbar_drag();
-            self.state.clear_step1_scrollbar_drag();
+            self.clear_all_scrollbar_drags();
             if self.state.open {
                 self.rebuild();
             } else if kb_cleared {

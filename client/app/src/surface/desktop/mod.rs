@@ -188,6 +188,8 @@ struct App {
     viewport_pointer_cleared: bool,
     /// `Ime::Commit` → KeyEvent echo suppress (Commit-only note · x00fa).
     ime_suppress_key_text: Option<(String, std::time::Instant)>,
+    /// One-shot Enter suppress right after `Ime::Commit` so composition-confirm Enter never submits (s-978).
+    ime_suppress_enter_at: Option<std::time::Instant>,
     /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with OpenXR).
     /// Toggle with `I` or Context Radial `Inspector`; activate row with `F`.
     lens: SpatialLensController,

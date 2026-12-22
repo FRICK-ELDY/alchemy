@@ -226,6 +226,7 @@ pub fn run(
         viewport: DesktopViewportController::new(DesktopDashViewportMode::Responsive),
         viewport_pointer_cleared: false,
         ime_suppress_key_text: None,
+        ime_suppress_enter_at: None,
         lens: SpatialLensController::new(),
         tools: crate::tools::ToolEquipState::new(),
         gizmo_mesh_visible: false,

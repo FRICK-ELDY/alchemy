@@ -39,19 +39,21 @@ fn mainhub_left_pane_logout_returns_auth_logout_action() {
 }
 
 #[test]
-fn home_left_pane_shows_profile_stub_when_signed_out() {
+fn signed_out_auth_omits_guest_and_friends_rail() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.connection.shell = OnboardingShell::Step2Auth;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    // Auth form on the main board is the entry; left pane is profile + friends stub.
+    // s-978: signed-out auth uses a single-column view without Guest/Friends placeholders.
     assert!(!page_has_hit(&ui, WidgetId::ChromeLoginRegister));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
     assert!(page_has_hit(&ui, WidgetId::HomeSubmit));
-    assert!(page_label_contains(&ui, "Friends"));
-    assert!(page_label_contains(&ui, "alchemy"));
+    assert!(page_has_hit(&ui, WidgetId::Step2Back));
+    assert!(!page_label_contains(&ui, "Friends"));
+    assert!(!page_label_contains(&ui, "Guest"));
+    assert!(page_label_contains(&ui, "Server: FRICK public"));
 }
 
 #[test]

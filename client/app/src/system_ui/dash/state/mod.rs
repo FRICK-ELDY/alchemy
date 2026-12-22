@@ -6,6 +6,7 @@
 //! Guarantees: public state shape and chrome/form CAS helpers match pre-split.
 //! Non-guarantees: UI art; further field renaming.
 
+mod auth_focus;
 mod connection;
 mod form_input;
 mod model;

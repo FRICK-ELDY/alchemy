@@ -52,18 +52,26 @@ impl SystemUi {
             }
             WidgetId::HomeRememberMe => {
                 self.state.connection.home_remember_me = !self.state.connection.home_remember_me;
+                self.state.auth_control_focus = Some(WidgetId::HomeRememberMe);
+                self.state.connection.home_focus = None;
+                self.state.ensure_auth_focus_visible();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::HomeTosAgreed => {
                 self.state.connection.home_tos_agreed = !self.state.connection.home_tos_agreed;
+                self.state.auth_control_focus = Some(WidgetId::HomeTosAgreed);
+                self.state.connection.home_focus = None;
+                self.state.ensure_auth_focus_visible();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::HomeModeLogin => {
                 self.state.connection.home_mode = HomeMode::Login;
+                self.state.auth_scroll = 0.0;
+                self.state.clear_auth_scrollbar_drag();
                 self.state.focus_home_field(HomeField::Identifier);
                 // Do not carry Register checkbox / confirm password across mode switches.
                 self.state.connection.home_tos_agreed = false;
@@ -76,6 +84,8 @@ impl SystemUi {
             }
             WidgetId::HomeModeRegister => {
                 self.state.connection.home_mode = HomeMode::Register;
+                self.state.auth_scroll = 0.0;
+                self.state.clear_auth_scrollbar_drag();
                 self.state.focus_home_field(HomeField::Username);
                 self.state.connection.home_tos_agreed = false;
                 self.state.connection.home_password_confirm.clear();
@@ -116,24 +126,15 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::HomeLogout | WidgetId::ChromeLogout => {
-                self.state.room.home_create_open = false;
-                self.state.connection.shell = OnboardingShell::Step1Operator;
-                self.state.connection.home_focus = None;
-                self.state.connection.custom_host_focus = false;
-                self.state.connection.custom_endpoint_focus = None;
-                self.state.connection.field_select_all = false;
-                self.state.clear_home_field_error();
+                self.state.reset_auth_to_step1_login();
+                self.state.connection.home_status = "Signed out — choose where to connect".into();
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
             }
             WidgetId::OperatorMismatchReset => {
-                self.state.room.home_create_open = false;
-                self.state.connection.shell = OnboardingShell::Step1Operator;
-                self.state.connection.home_focus = None;
-                self.state.connection.custom_host_focus = false;
-                self.state.connection.custom_endpoint_focus = None;
-                self.state.connection.field_select_all = false;
-                self.state.clear_home_field_error();
+                self.state.reset_auth_to_step1_login();
+                self.state.connection.home_status =
+                    "Operator binding reset - confirm endpoint and sign in again".into();
                 self.mark_dash_logic_dirty();
                 UiAction::ResetOperatorMismatch
             }

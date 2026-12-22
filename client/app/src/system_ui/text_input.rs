@@ -156,7 +156,30 @@ impl SystemUi {
     }
 
     pub fn on_home_tab_key(&mut self) {
+        self.on_home_tab_key_dir(false);
+    }
+
+    /// Shift+Tab reverse keyboard focus cycle for Auth and ToS re-consent dialogs (s-978).
+    pub fn on_home_shift_tab_key(&mut self) {
+        self.on_home_tab_key_dir(true);
+    }
+
+    fn on_home_tab_key_dir(&mut self, reverse: bool) {
         if !self.state.open || self.state.report.modal.is_some() {
+            return;
+        }
+        if self.state.tos_reconsent_active() {
+            self.state.cycle_tos_focus(reverse);
+            self.rebuild();
+            return;
+        }
+        if self.state.auth_view_active() {
+            let prev_focus = self.state.connection.home_focus;
+            self.state.cycle_auth_focus(reverse);
+            // Tab → Password must cancel composition just like Password click (P0-1).
+            self.maybe_enter_secret_focus(prev_focus);
+            self.mark_dash_form_dirty();
+            self.rebuild();
             return;
         }
         if !matches!(
@@ -176,11 +199,82 @@ impl SystemUi {
         self.rebuild();
     }
 
-    /// Enter on Home/Step2: login/register when signed out; Start session on create panel.
-    pub fn on_home_enter(&mut self) -> UiAction {
-        // Enter must not fire a page action hidden under the report dialog (x0154).
-        if !self.state.open || self.state.report.modal.is_some() {
+    /// True when pressing Space will activate a focused non-text Auth/ToS control (s-978).
+    pub fn has_space_activatable_focus(&self) -> bool {
+        if !self.state.open
+            || self.state.report.modal.is_some()
+            || !self.ime_preedit.is_empty()
+            || self.accepts_text_input()
+        {
+            return false;
+        }
+        if self.state.tos_reconsent_active() {
+            return true;
+        }
+        self.state.auth_view_active() && self.state.auth_control_focus.is_some()
+    }
+
+    /// Space key on focused non-text controls (Auth checkboxes/buttons, ToS dialog; s-978).
+    /// Ignored while editing a text field or composing with IME.
+    pub fn on_home_space_key(&mut self) -> UiAction {
+        if !self.has_space_activatable_focus() {
             return UiAction::None;
+        }
+        if self.state.tos_reconsent_active() {
+            return self.activate_tos_keyboard_focus();
+        }
+        if self.state.auth_view_active() {
+            if let Some(widget) = self.state.auth_control_focus {
+                return self.activate_auth_control(widget);
+            }
+        }
+        UiAction::None
+    }
+
+    fn activate_tos_keyboard_focus(&mut self) -> UiAction {
+        let can_accept = self
+            .state
+            .room
+            .tos_reconsent
+            .as_ref()
+            .is_some_and(|p| p.can_accept());
+        match self.state.tos_control_focus {
+            Some(WidgetId::TosReconsentClose) => {
+                self.dispatch_widget_click(WidgetId::TosReconsentClose)
+            }
+            Some(WidgetId::TosReconsentAgree) | None => {
+                if can_accept {
+                    UiAction::TosReconsentAccept
+                } else {
+                    UiAction::None
+                }
+            }
+            _ => UiAction::None,
+        }
+    }
+
+    fn activate_auth_control(&mut self, widget: WidgetId) -> UiAction {
+        match widget {
+            WidgetId::Step2Back
+            | WidgetId::HomeRememberMe
+            | WidgetId::HomeTosAgreed
+            | WidgetId::HomeSubmit
+            | WidgetId::HomeModeLogin
+            | WidgetId::HomeModeRegister
+            | WidgetId::OperatorMismatchReset => self.dispatch_widget_click(widget),
+            _ => UiAction::None,
+        }
+    }
+
+    /// Enter on Home/Step2/ToS: never submits while IME preedit is active (s-978).
+    pub fn on_home_enter(&mut self) -> UiAction {
+        // Enter must not fire a page action hidden under the report dialog (x0154)
+        // or while an OS IME composition is active (s-978).
+        if !self.state.open || self.state.report.modal.is_some() || !self.ime_preedit.is_empty() {
+            return UiAction::None;
+        }
+        if self.state.tos_reconsent_active() {
+            return self.activate_tos_keyboard_focus();
         }
         if self.state.step1_shows_welcome() {
             // Welcome Enter must match the primary "はじめる" CTA (FRICK public, never stale localhost).
@@ -199,6 +293,12 @@ impl SystemUi {
             }
             // Same Official/Custom cleanup + Apply as Connect buttons (x0127).
             return self.advance_step1_operator();
+        }
+        if self.state.auth_view_active() {
+            if let Some(widget) = self.state.auth_control_focus {
+                return self.activate_auth_control(widget);
+            }
+            return self.home_submit_action();
         }
         if !matches!(
             self.state.connection.shell,
@@ -222,7 +322,7 @@ impl SystemUi {
             }
             return UiAction::None;
         }
-        self.home_submit_action()
+        UiAction::None
     }
 
     /// Signed-out Submit / Enter: Login, or Register once both password fields agree (#503).
@@ -247,12 +347,13 @@ impl SystemUi {
                     self.state.connection.home_password.clear();
                     self.state.connection.home_password_confirm.clear();
                     let prev_focus = self.state.connection.home_focus;
-                    self.state.focus_home_field(HomeField::Password);
-                    self.maybe_enter_secret_focus(prev_focus);
+                    // Set error before focusing so auto-scroll accounts for the extra error line.
                     self.state.set_home_field_error(
                         HomeField::Password,
                         "Passwords do not match".to_string(),
                     );
+                    self.state.focus_home_field(HomeField::Password);
+                    self.maybe_enter_secret_focus(prev_focus);
                     self.state.connection.home_status =
                         "Passwords do not match - enter both password fields again".into();
                     self.mark_dash_form_dirty();
