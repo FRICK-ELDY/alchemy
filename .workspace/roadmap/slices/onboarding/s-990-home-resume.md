@@ -1,7 +1,7 @@
 ---
 id: s-990
 slug: home-resume
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-989, s-965]
@@ -27,10 +27,10 @@ depends_on: [s-989, s-965]
 
 ## 完了条件
 
-- [ ] 入室成立時の最小参照保存と、再訪時の現在一覧との照合による「前回の続きを楽しむ」表示・明示 Join を実装する
-- [ ] 別運営の同名ユーザー・同名部屋・権限消失・削除済み・未確認・ログアウトで履歴が漏れないこと、認証情報や Room Token が保存されないことをテストで固定する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を必要に応じて同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #990`
+- [x] 入室成立時の最小参照保存と、再訪時の現在一覧との照合による「前回の続きを楽しむ」表示・明示 Join を実装する
+- [x] 別運営の同名ユーザー・同名部屋・権限消失・削除済み・未確認・ログアウトで履歴が漏れないこと、認証情報や Room Token が保存されないことをテストで固定する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を必要に応じて同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #990`
 
 ## 主変更境界
 

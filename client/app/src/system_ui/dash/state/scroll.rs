@@ -408,17 +408,30 @@ impl DashState {
         Rect::new(main.x + pad, y, (main.w - pad * 2.0).max(1.0), h)
     }
 
+    /// Vertical space reserved by the Home resume banner above the Participation header (s-990).
+    fn worlds_resume_banner_h(&self) -> f32 {
+        if super::super::worlds::active_resume_room(self).is_some() {
+            super::super::worlds::RESUME_CARD_BLOCK_H
+        } else {
+            0.0
+        }
+    }
+
     /// Participation catalog list height (same offsets as `build_main_hub_participation_view`).
     pub fn worlds_catalog_list_h(&self) -> f32 {
         let content = self.worlds_participation_content_rect();
         let body_h = (content.h - Self::WORLDS_HUB_CHROME_H).max(80.0);
-        (body_h - Self::WORLDS_CATALOG_HEADER_H - Self::WORLDS_CATALOG_JOIN_RESERVE).max(72.0)
+        (body_h
+            - self.worlds_resume_banner_h()
+            - Self::WORLDS_CATALOG_HEADER_H
+            - Self::WORLDS_CATALOG_JOIN_RESERVE)
+            .max(72.0)
     }
 
     pub fn worlds_catalog_list_rect(&self) -> Rect {
         let content = self.worlds_participation_content_rect();
         let body_y = content.y + Self::WORLDS_HUB_CHROME_H;
-        let list_y = body_y + Self::WORLDS_CATALOG_HEADER_H;
+        let list_y = body_y + self.worlds_resume_banner_h() + Self::WORLDS_CATALOG_HEADER_H;
         Rect::new(content.x, list_y, content.w, self.worlds_catalog_list_h())
     }
 

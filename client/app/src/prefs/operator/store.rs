@@ -14,6 +14,7 @@ use super::endpoints::{
     display_name_for_connection, endpoints_for, profile_id_for_auth_url, ConnectionProfile,
     Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST, OFFICIAL_AUTH_URL, RECENT_PROFILE_STORE_CAP,
 };
+use super::resume::LastRoomRef;
 use super::vault_sync::bump_remember_clear_epoch;
 use std::collections::BTreeMap;
 
@@ -177,6 +178,10 @@ pub struct OnboardingPrefs {
     /// Per-`auth_url` confirmed operator map (covers env-only URLs and evicted Recent rows · s-965).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub confirmed_operators: BTreeMap<String, ConfirmedOperatorRecord>,
+    /// Per-member `(operator_id, user_id)` last entered room reference (s-990).
+    /// Keyed by `v1:blake3(operator_id \0 user_id)`; stores no credentials or Room Tokens.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_rooms: BTreeMap<String, LastRoomRef>,
 }
 
 impl Default for OnboardingPrefs {
@@ -211,6 +216,7 @@ impl Default for OnboardingPrefs {
             operator_mismatch: None,
             operator_mismatches: Vec::new(),
             confirmed_operators: BTreeMap::new(),
+            last_rooms: BTreeMap::new(),
         }
     }
 }

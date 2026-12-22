@@ -8,6 +8,8 @@ mod step1;
 mod welcome;
 
 pub(crate) use self::federation::build_federation_stub_view;
+pub(crate) use self::home_copy::active_resume_room;
+pub(super) use self::home_copy::RESUME_CARD_BLOCK_H;
 pub(crate) use self::main_hub::build_main_hub_view;
 pub(super) use self::organizing::{organizing_shows_rows, ORGANIZING_STATE_CARD_H};
 pub(crate) use self::step1::{

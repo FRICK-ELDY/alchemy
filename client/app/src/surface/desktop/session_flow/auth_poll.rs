@@ -96,6 +96,7 @@ pub(in crate::surface::desktop) fn poll_auth_job(
                 {
                     ui.state.room.worlds_catalog_state =
                         crate::system_ui::WorldsCatalogState::Failed;
+                    ui.state.room.home_resume_room = None;
                     ui.state.room.worlds_status = "Catalog failed: worker disconnected".into();
                     publish_worlds_mirror_from_ui(ui, shared);
                 }
@@ -315,11 +316,12 @@ fn apply_auth_outcome(
                             ui.state.room.worlds_selected = None;
                         }
                     }
-                    ui.state.clamp_worlds_catalog_scroll();
                     ui.state.room.worlds_catalog_state =
                         crate::system_ui::WorldsCatalogState::Ready;
                     ui.state.room.worlds_status =
                         format!("{} visible room(s)", ui.state.room.worlds_rooms.len());
+                    super::resume::refresh_home_resume_room(ui, shared);
+                    ui.state.clamp_worlds_catalog_scroll();
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
@@ -332,6 +334,7 @@ fn apply_auth_outcome(
                     ui.state.room.worlds_catalog_scroll_accum = 0.0;
                     ui.state.room.worlds_catalog_state =
                         crate::system_ui::WorldsCatalogState::AuthExpired;
+                    ui.state.room.home_resume_room = None;
                     ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
@@ -346,6 +349,7 @@ fn apply_auth_outcome(
                     ui.state.room.worlds_catalog_scroll_accum = 0.0;
                     ui.state.room.worlds_catalog_state =
                         crate::system_ui::WorldsCatalogState::Failed;
+                    ui.state.room.home_resume_room = None;
                     ui.state.room.worlds_status = format!("Catalog failed: {err}");
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();

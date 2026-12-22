@@ -200,6 +200,17 @@ impl AffiliationState {
         }
     }
 
+    /// Return the confirmed `(operator_id, user_id)` member scope only when affiliation is
+    /// [`Self::Confirmed`] (s-990).
+    pub fn confirmed_member_scope(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Confirmed(member) => {
+                Some((member.member_id.operator_id(), member.member_id.user_id()))
+            }
+            _ => None,
+        }
+    }
+
     /// True when post-hoc mismatch detection halted this session.
     pub fn is_operator_mismatch(&self) -> bool {
         matches!(self, Self::OperatorMismatch { .. })

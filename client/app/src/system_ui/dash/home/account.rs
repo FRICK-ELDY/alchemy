@@ -132,6 +132,9 @@ fn home_signed_in_content_height(
         crate::api::auth::AffiliationState::Pending => 0.0,
     };
     y += if show_auth_entry_inline { 44.0 } else { 8.0 };
+    if super::super::worlds::home_copy::active_resume_room(state).is_some() {
+        y += super::super::worlds::home_copy::RESUME_CARD_H + 12.0;
+    }
     let hub_w = 240.0_f32.min(fw);
     let create_w = 200.0_f32.min(fw);
     let side_by_side = fw >= hub_w + 16.0 + create_w;
@@ -297,6 +300,11 @@ fn build_home_main_pane(
 
     // Side-by-side needs hub(240)+gap(16)+create(200)=456; else stack within `fw`.
     let locale = state.locale;
+    if let Some(resume_room) = super::super::worlds::home_copy::active_resume_room(state) {
+        let card = Rect::new(x, y, fw, super::super::worlds::home_copy::RESUME_CARD_H);
+        super::super::worlds::home_copy::paint_resume_room_card(view, state, card, resume_room);
+        y += super::super::worlds::home_copy::RESUME_CARD_H + 12.0;
+    }
     let hub_w = 240.0_f32.min(fw);
     let create_w = 200.0_f32.min(fw);
     let side_by_side = fw >= hub_w + 16.0 + create_w;

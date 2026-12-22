@@ -335,6 +335,8 @@ pub enum WidgetId {
     MainHubTryGarden,
     /// Home / MainHub auth-expired card: clear stale session and return to sign-in (s-989).
     MainHubSignInAgain,
+    /// Home / MainHub: explicitly join the verified last-entered room (s-990).
+    MainHubResumeRoom,
     /// Participation: Join selected public session as guest.
     MainHubJoin,
     /// Organizing: open create-world flow.

@@ -8,7 +8,7 @@
 //! - Lays out action buttons inside the card without overlap on both wide and narrow viewports.
 //!
 //! Non-guarantees:
-//! - Resuming a prior room across restarts (s-990) or rich world metadata/thumbnails (s-991+).
+//! - Rich world metadata/thumbnails (s-991+) or automatic room join without explicit click.
 
 use super::super::gateway_i18n::translate_or_fallback;
 use super::super::*;
@@ -209,6 +209,99 @@ pub(crate) fn home_create_cta(locale: GatewayLocale, server_operator: bool) -> &
     } else {
         tr(locale, "世界をつくる (設定)", "Create world (Settings)")
     }
+}
+
+pub(crate) fn resume_title(locale: GatewayLocale) -> &'static str {
+    tr(locale, "前回の続きを楽しむ", "Continue where you left off")
+}
+
+pub(crate) fn btn_resume(locale: GatewayLocale) -> &'static str {
+    tr(locale, "戻って入室", "Resume")
+}
+
+/// Height of the verified Home resume card (s-990).
+pub(in super::super) const RESUME_CARD_H: f32 = 54.0;
+/// Total vertical block reserved by the resume card + gap above the catalog header (s-990).
+pub(in super::super) const RESUME_CARD_BLOCK_H: f32 = RESUME_CARD_H + 8.0;
+
+/// Defense-in-depth UI gate for the "Continue where you left off" card (s-990).
+///
+/// Returns `Some(room_id)` strictly when signed in, operator+member affiliation is confirmed,
+/// not currently inside a room, catalog is `Ready`, and the resume room exists in `worlds_rooms`.
+pub(crate) fn active_resume_room(state: &DashState) -> Option<&str> {
+    if state.connection.home_logged_in_as.is_none()
+        || state
+            .connection
+            .home_affiliation
+            .confirmed_member_scope()
+            .is_none()
+        || state.session_shell_active()
+        || state.room.worlds_catalog_state != crate::system_ui::WorldsCatalogState::Ready
+    {
+        return None;
+    }
+    let room_id = state
+        .room
+        .home_resume_room
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    state
+        .room
+        .worlds_rooms
+        .iter()
+        .any(|(id, ..)| id == room_id)
+        .then_some(room_id)
+}
+
+/// Paint the verified "Continue where you left off" resume banner with explicit Join CTA (s-990).
+pub(in super::super) fn paint_resume_room_card(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    card: Rect,
+    room_id: &str,
+) {
+    let locale = state.locale;
+    view.push_rect(card, Color::rgba(0.14, 0.17, 0.23, 1.0));
+    view.with_clip(card, |view| {
+        let pad_x = 12.0;
+        let pad_y = 8.0;
+        let gap = 10.0;
+        let inner_w = (card.w - pad_x * 2.0).max(1.0);
+        let btn_w = 132.0_f32.min((inner_w * 0.42).max(84.0)).min(inner_w);
+        let btn_h = (card.h - pad_y * 2.0).clamp(24.0, 34.0);
+        let btn_x = card.x + card.w - pad_x - btn_w;
+        let btn_y = card.y + (card.h - btn_h) * 0.5;
+        let text_w = (btn_x - (card.x + pad_x) - gap).max(1.0);
+
+        view.push_label(
+            Rect::new(card.x + pad_x, card.y + pad_y, text_w, 18.0),
+            resume_title(locale),
+            TEXT,
+            1.1,
+        );
+        view.push_label(
+            Rect::new(card.x + pad_x, card.y + pad_y + 20.0, text_w, 16.0),
+            room_id,
+            MUTED,
+            1.0,
+        );
+
+        let btn = Rect::new(btn_x, btn_y, btn_w, btn_h);
+        view.push_rect(btn, state.interact(WidgetId::MainHubResumeRoom, ACCENT));
+        view.push_label(
+            Rect::new(
+                btn.x + 8.0,
+                btn.y + (btn.h - 16.0).max(0.0) * 0.5,
+                (btn.w - 16.0).max(0.0),
+                16.0,
+            ),
+            btn_resume(locale),
+            TEXT,
+            1.05,
+        );
+        view.register_hit(WidgetId::MainHubResumeRoom, btn);
+    });
 }
 
 /// One action button rendered inside a catalog state card.

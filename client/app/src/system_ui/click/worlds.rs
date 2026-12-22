@@ -249,6 +249,16 @@ impl SystemUi {
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
             }
+            WidgetId::MainHubResumeRoom => {
+                // Explicit resume join (s-990): fail-closed unless signed in, operator confirmed,
+                // pre-room, catalog is Ready, and the resume room still exists in the live catalog.
+                let Some(room_id) = dash::active_resume_room(&self.state).map(str::to_string)
+                else {
+                    return Some(UiAction::None);
+                };
+                self.state.room.worlds_selected = Some(room_id);
+                UiAction::WorldsJoinGuest
+            }
             WidgetId::MainHubJoin => UiAction::WorldsJoinGuest,
             WidgetId::MainHubHostWorld => UiAction::WorldsHostRoom,
             WidgetId::MainPublicRow0

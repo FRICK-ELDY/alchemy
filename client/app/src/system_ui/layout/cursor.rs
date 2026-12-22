@@ -234,6 +234,7 @@ impl WidgetId {
             | Self::MainHubRetry
             | Self::MainHubTryGarden
             | Self::MainHubSignInAgain
+            | Self::MainHubResumeRoom
             | Self::MainHubJoin
             | Self::MainHubCreateWorld
             | Self::MainHubHostWorld

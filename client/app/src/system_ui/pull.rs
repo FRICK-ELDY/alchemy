@@ -52,6 +52,7 @@ impl SystemUi {
             rematch_worlds_selection(&self.state.room.worlds_rooms, prev_sel.as_deref());
         self.state.room.worlds_status = m.status.clone();
         self.state.room.worlds_catalog_state = m.catalog_state;
+        self.state.room.home_resume_room = m.resume_room_id.clone();
         self.state.clamp_worlds_catalog_scroll();
         self.worlds_mirror_rev = m.revision;
         true
