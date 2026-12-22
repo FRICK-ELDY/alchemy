@@ -199,8 +199,8 @@ impl DashState {
     pub const WORLDS_CATALOG_HEADER_H: f32 = 24.0 + 40.0 + 28.0; // title + friends + public header
     /// Gap above Join + Join button height (bottom pane pad is [`HOME_PANE_PAD`], not here).
     pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 8.0 + 36.0;
-    /// MainHub chrome above Participation body: status + tabs + gap (matches `build_main_hub_view_inner`).
-    pub const WORLDS_HUB_CHROME_H: f32 = 80.0;
+    /// MainHub chrome above Participation body: status + affiliation + tabs + gap (matches `build_main_hub_view_inner`).
+    pub const WORLDS_HUB_CHROME_H: f32 = 100.0;
     /// Narrow MainHub logout strip when the left rail is collapsed.
     pub const WORLDS_NARROW_LOGOUT_STRIP_H: f32 = 36.0;
 

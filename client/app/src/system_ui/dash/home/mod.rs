@@ -5,6 +5,7 @@
 //! Non-guarantees: create-panel art swap; friends list / storage meter.
 
 mod account;
+mod affiliation;
 mod create;
 mod exit;
 

@@ -88,8 +88,27 @@ fn build_main_hub_view_inner(
         MUTED,
         1.0,
     );
+    match &state.connection.home_affiliation {
+        crate::api::auth::AffiliationState::Confirmed(member) => {
+            let line = format!(
+                "所属: {} ({})  {}",
+                member.operator.display_name,
+                member.badge.label(),
+                member.full_handle()
+            );
+            view.push_label(Rect::new(cx, cy0 + 22.0, cw, 18.0), line, TEXT, 1.0);
+        }
+        crate::api::auth::AffiliationState::Unconfirmed { endpoint } => {
+            let line = format!(
+                "{}  接続先: {endpoint}",
+                crate::api::auth::AffiliationState::UNCONFIRMED_LABEL
+            );
+            view.push_label(Rect::new(cx, cy0 + 22.0, cw, 18.0), line, MUTED, 1.0);
+        }
+        crate::api::auth::AffiliationState::Pending => {}
+    }
 
-    let tab_y = cy0 + 28.0;
+    let tab_y = cy0 + 48.0;
     let tab_h = 36.0;
     let tab_gap = 12.0;
     let tab_w = ((cw - tab_gap) * 0.5).max(120.0);

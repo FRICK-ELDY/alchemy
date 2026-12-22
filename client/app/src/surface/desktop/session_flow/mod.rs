@@ -9,6 +9,7 @@
 //! Non-guarantee: host claim / lease / ACL authority stays on world / auth servers; this
 //! module only mirrors their results into `SystemUi`.
 
+mod affiliation_fetch;
 mod auth_actions;
 mod auth_poll;
 mod enter_join;
@@ -20,6 +21,7 @@ mod tests;
 mod worlds_catalog;
 mod worlds_host;
 
+pub(super) use affiliation_fetch::{start_affiliation_fetch, AffiliationJob};
 pub(super) use auth_actions::{auth_login, auth_logout, auth_register, sync_viewer_age_tier};
 pub(super) use auth_poll::poll_auth_job;
 pub(super) use enter_join::{join_room, start_session, worlds_join_guest};

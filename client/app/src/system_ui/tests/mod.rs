@@ -1,5 +1,6 @@
 //! `SystemUi` behavior tests, split by screen. Shared hit / label helpers live here.
 
+mod affiliation;
 mod auth_form;
 mod chrome;
 mod click_coverage;

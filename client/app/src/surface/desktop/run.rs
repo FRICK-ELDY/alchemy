@@ -179,6 +179,7 @@ pub fn run(
         hud_toast: hud_toast::HudToastState::default(),
         hud_help: hud_help::HudHelpState::default(),
         auth_job: None,
+        affiliation_job: None,
         waiting_session_job: None,
         last_owns_input,
         mesh_epoch: 0,
@@ -195,6 +196,9 @@ pub fn run(
     // silent / remember-me MainHub entry — same catalog load as LoginOk / RegisterOk.
     if boot_catalog {
         session_flow::start_worlds_catalog_refresh(&mut app.ui, &app.shared, &mut app.auth_job);
+    }
+    if authenticated {
+        session_flow::start_affiliation_fetch(&mut app.ui, &app.shared, &mut app.affiliation_job);
     }
     event_loop.run_app(&mut app)?;
     Ok(())

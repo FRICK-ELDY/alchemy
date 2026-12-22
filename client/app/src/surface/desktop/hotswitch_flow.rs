@@ -93,6 +93,7 @@ pub(super) fn poll_presentation_requests(
         let key = prefs::operator::clear_session_rmw();
         prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
         ui.state.connection.home_logged_in_as = None;
+        ui.state.connection.home_affiliation = crate::api::auth::AffiliationState::Pending;
         ui.state.room.home_create_open = false;
         ui.state.connection.shell = OnboardingShell::Step1Operator;
         ui.state.connection.home_status = if had_zenoh {

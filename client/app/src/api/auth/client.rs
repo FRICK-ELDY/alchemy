@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use super::super::tos_gate::TosInfo;
+use super::affiliation::{parse_me_affiliation, MeAffiliation};
 use super::session::{AuthSession, AuthUser};
 
 /// Auth HTTP failure with a human message and the original status (#527).
@@ -268,6 +269,20 @@ pub enum TosAccept {
     /// The Terms changed after the client displayed them (`409`): nothing was recorded.
     /// Carries the latest version + URL to show again.
     Stale(TosInfo),
+}
+
+/// `GET /api/v1/auth/me`: fetch minimal self-declared operator affiliation for the signed-in user.
+///
+/// Discards `email`, `verified`, and any raw response fields outside the minimal affiliation model.
+pub fn fetch_me(auth_url: &str, access_token: &str) -> Result<MeAffiliation> {
+    let base = auth_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/me");
+    let resp = ureq::get(&url)
+        .set("authorization", &format!("Bearer {access_token}"))
+        .call()
+        .context("auth me failed")?;
+    let body = resp.into_string().context("read auth me body")?;
+    parse_me_affiliation(&body).context("parse auth me JSON")
 }
 
 /// `GET /api/v1/auth/tos`: the currently published Terms version and its version-fixed URL.

@@ -55,6 +55,7 @@ pub struct SharedDashLogic {
     pub home_tos_agreed: bool,
     pub home_status: String,
     pub home_logged_in_as: Option<String>,
+    pub home_affiliation: crate::api::auth::AffiliationState,
     pub home_create_open: bool,
     pub home_session_name: String,
     pub home_access_level: AccessLevel,
@@ -195,6 +196,7 @@ impl SharedDashLogic {
             home_tos_agreed: s.connection.home_tos_agreed,
             home_status: s.connection.home_status.clone(),
             home_logged_in_as: s.connection.home_logged_in_as.clone(),
+            home_affiliation: s.connection.home_affiliation.clone(),
             home_create_open: s.room.home_create_open,
             home_session_name: s.room.home_session_name.clone(),
             home_access_level: s.room.home_access_level,
@@ -308,6 +310,7 @@ impl SharedDashLogic {
             && self.home_tos_agreed == s.connection.home_tos_agreed
             && self.home_status == s.connection.home_status
             && self.home_logged_in_as == s.connection.home_logged_in_as
+            && self.home_affiliation == s.connection.home_affiliation
             && self.home_create_open == s.room.home_create_open
             && self.home_session_name == s.room.home_session_name
             && self.home_access_level == s.room.home_access_level
@@ -375,6 +378,7 @@ impl SharedDashLogic {
         self.home_tos_agreed = s.connection.home_tos_agreed;
         self.home_status = s.connection.home_status.clone();
         self.home_logged_in_as = s.connection.home_logged_in_as.clone();
+        self.home_affiliation = s.connection.home_affiliation.clone();
         self.home_create_open = s.room.home_create_open;
         self.home_session_name = s.room.home_session_name.clone();
         self.home_access_level = s.room.home_access_level;

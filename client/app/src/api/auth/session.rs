@@ -30,6 +30,7 @@ pub struct AuthSession {
 pub struct AuthGate {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
+    pub user_id: Option<String>,
     pub username: Option<String>,
     pub room_token: Option<String>,
     /// Compute-host path: JWT `role=host` for Intent re-bind (non-owner takeover · x0081).
@@ -71,6 +72,7 @@ impl AuthGate {
     pub fn clear_session(&mut self) {
         self.access_token = None;
         self.refresh_token = None;
+        self.user_id = None;
         self.username = None;
         self.room_token = None;
         self.allow_p2p = false;
@@ -89,6 +91,7 @@ impl AuthGate {
         self.access_hard_expire = hard_expire_deadline(session.expires_in);
         self.access_token = Some(session.access_token);
         self.refresh_token = session.refresh_token;
+        self.user_id = Some(session.user.user_id);
         self.username = Some(session.user.username);
     }
 

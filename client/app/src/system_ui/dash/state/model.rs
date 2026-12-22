@@ -5,6 +5,7 @@ use super::navigation::{
     CustomEndpointField, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
     SettingsCategory,
 };
+use crate::api::auth::AffiliationState;
 use crate::prefs::access_level::AccessLevel;
 use crate::prefs::content_rating::{AgeTier, ContentRating};
 use crate::prefs::operator::{
@@ -70,6 +71,9 @@ pub struct ConnectionEdit {
     pub home_field_error: Option<(HomeField, String)>,
     pub home_status: String,
     pub home_logged_in_as: Option<String>,
+    /// Minimal operator affiliation fetched from `GET /api/v1/auth/me` (s-964).
+    /// Cleared immediately on sign-out / operator switch; synced via `SharedDashLogic`.
+    pub home_affiliation: AffiliationState,
     /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
     pub operator: OperatorKind,
@@ -119,6 +123,7 @@ impl Default for ConnectionEdit {
             home_field_error: None,
             home_status: "Sign in to create or join a world".into(),
             home_logged_in_as: None,
+            home_affiliation: AffiliationState::Pending,
             shell: OnboardingShell::Step1Operator,
             operator: OperatorKind::Official,
             custom_host: CUSTOM_DEFAULT_HOST.into(),

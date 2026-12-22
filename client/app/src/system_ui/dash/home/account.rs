@@ -1,6 +1,7 @@
 //! Home account shell: split left profile rail + Login/Register/Hub main pane.
 
 use super::super::*;
+use super::affiliation::{push_left_pane_affiliation, push_main_pane_affiliation};
 use super::create::build_home_create_view;
 
 /// Home Login/Register checkbox row widths (Register inlines both when `fw` allows).
@@ -104,6 +105,7 @@ pub(in super::super) fn build_home_left_pane(
             0.9,
         );
         y += avatar + 12.0;
+        y = push_left_pane_affiliation(view, state, x, y, iw);
         let logout = Rect::new(x, y, iw, 32.0);
         view.push_rect(logout, state.interact(WidgetId::HomeLogout, BTN_DANGER));
         view.push_label(
@@ -212,7 +214,8 @@ fn build_home_main_pane(
                 TEXT,
                 1.5,
             );
-            y += 28.0;
+            y += 24.0;
+            y = push_main_pane_affiliation(view, state, x, y, fw);
             let logout = Rect::new(x, y, 140.0, 32.0);
             view.push_rect(logout, state.interact(WidgetId::HomeLogout, BTN_DANGER));
             view.push_label(
@@ -230,7 +233,9 @@ fn build_home_main_pane(
                 TEXT,
                 1.5,
             );
-            y += 36.0;
+            y += 24.0;
+            y = push_main_pane_affiliation(view, state, x, y, fw);
+            y += 8.0;
         }
 
         // Side-by-side needs hub(240)+gap(16)+create(200)=456; else stack within `fw`.

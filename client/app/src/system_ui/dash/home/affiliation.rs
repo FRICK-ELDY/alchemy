@@ -1,0 +1,98 @@
+//! Home profile affiliation display helpers (s-964).
+//!
+//! Guarantees:
+//! - Renders confirmed operator display name + trust badge (`ラボ` / `自己申告`) and handle
+//!   (`@username@handle_domain`, domain-first truncation in the narrow left rail).
+//! - Renders full, untruncated affiliation and handle in the Home main pane so narrow viewports
+//!   (where the left rail collapses) still expose the complete address.
+//! - Renders `"所属未確認"` separately from the endpoint when `/me` fails or is unconfigured.
+//! - Never displays `email` or raw `/me` response text.
+//!
+//! Non-guarantees:
+//! - Multi-line text wrapping beyond single-row clipped labels.
+
+use super::super::*;
+use crate::api::auth::AffiliationState;
+
+/// Estimate character budget for the left profile rail at scale `0.95`.
+fn left_rail_handle_budget(width: f32) -> usize {
+    ((width / 8.5).floor() as usize).clamp(12, 28)
+}
+
+/// Push affiliation summary into the Home / MainHub left profile rail.
+pub(super) fn push_left_pane_affiliation(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    x: f32,
+    mut y: f32,
+    iw: f32,
+) -> f32 {
+    match &state.connection.home_affiliation {
+        AffiliationState::Pending => y,
+        AffiliationState::Confirmed(member) => {
+            let org_line = format!(
+                "{} ({})",
+                member.operator.display_name,
+                member.badge.label()
+            );
+            view.push_label(Rect::new(x, y, iw, 16.0), org_line, TEXT, 0.95);
+            y += 18.0;
+            let handle = member.truncated_handle(left_rail_handle_budget(iw));
+            view.push_label(Rect::new(x, y, iw, 16.0), handle, MUTED, 0.95);
+            y + 20.0
+        }
+        AffiliationState::Unconfirmed { endpoint } => {
+            view.push_label(
+                Rect::new(x, y, iw, 16.0),
+                AffiliationState::UNCONFIRMED_LABEL,
+                TEXT,
+                0.95,
+            );
+            y += 18.0;
+            view.push_label(Rect::new(x, y, iw, 16.0), endpoint.as_str(), MUTED, 0.9);
+            y + 20.0
+        }
+    }
+}
+
+/// Push full (untruncated) affiliation details into the Home main pane.
+///
+/// Always reachable on both wide and narrow viewports (when the left rail is collapsed).
+pub(super) fn push_main_pane_affiliation(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    x: f32,
+    mut y: f32,
+    fw: f32,
+) -> f32 {
+    match &state.connection.home_affiliation {
+        AffiliationState::Pending => y,
+        AffiliationState::Confirmed(member) => {
+            let org_line = format!(
+                "所属: {} ({})",
+                member.operator.display_name,
+                member.badge.label()
+            );
+            view.push_label(Rect::new(x, y, fw, 18.0), org_line, TEXT, 1.0);
+            y += 20.0;
+            view.push_label(Rect::new(x, y, fw, 18.0), member.full_handle(), MUTED, 1.0);
+            y + 24.0
+        }
+        AffiliationState::Unconfirmed { endpoint } => {
+            view.push_label(
+                Rect::new(x, y, fw, 18.0),
+                AffiliationState::UNCONFIRMED_LABEL,
+                TEXT,
+                1.0,
+            );
+            y += 20.0;
+            view.push_label(
+                Rect::new(x, y, fw, 18.0),
+                format!("接続先: {endpoint}"),
+                MUTED,
+                1.0,
+            );
+            y + 24.0
+        }
+    }
+}
