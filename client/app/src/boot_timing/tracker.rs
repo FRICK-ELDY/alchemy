@@ -197,12 +197,6 @@ impl BootTiming {
         false
     }
 
-    /// Record `T_menu` at `Instant::now()` (convenience wrapper over [`Self::mark_menu_ready_at`]).
-    #[allow(dead_code)]
-    pub fn mark_menu_ready(&self) -> bool {
-        self.mark_menu_ready_at(Instant::now())
-    }
-
     /// Record `T_menu` at an explicit instant (shared clock with `T_touch` in `redraw.rs` and tests).
     pub fn mark_menu_ready_at(&self, at: Instant) -> bool {
         let us = dur_to_us(at.saturating_duration_since(self.t0));
@@ -213,12 +207,6 @@ impl BootTiming {
             }
         }
         false
-    }
-
-    /// Record `T_touch` at `Instant::now()` (convenience wrapper over [`Self::mark_touch_ready_at`]).
-    #[allow(dead_code)]
-    pub fn mark_touch_ready(&self) -> bool {
-        self.mark_touch_ready_at(Instant::now())
     }
 
     /// Record `T_touch` at an explicit instant (shared clock with `T_menu` in `redraw.rs` and tests; s-982).
