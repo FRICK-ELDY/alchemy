@@ -109,6 +109,16 @@ impl<'a> UiBuilder<'a> {
         self.button_ex_max_w(key, text, variant, None);
     }
 
+    /// Disabled neutral button (visually distinct fill/text, non-hittable · s-986).
+    pub fn button_disabled(&mut self, key: NodeKey, text: &str) {
+        self.button_ex_disabled(key, text, ButtonVariant::Neutral);
+    }
+
+    /// Disabled button preserving layout geometry of `variant` with disabled tokens and no hit (s-986).
+    pub fn button_ex_disabled(&mut self, key: NodeKey, text: &str, variant: ButtonVariant) {
+        self.button_impl(key, text, variant, None, true);
+    }
+
     /// Like [`Self::button_ex`] with an optional width cap (narrow `field_with_action` rows).
     ///
     /// Also respects [`Self::button_cap_remaining`] when set by `list_row_ex` trail.
@@ -118,6 +128,17 @@ impl<'a> UiBuilder<'a> {
         text: &str,
         variant: ButtonVariant,
         max_w: Option<f32>,
+    ) {
+        self.button_impl(key, text, variant, max_w, false);
+    }
+
+    fn button_impl(
+        &mut self,
+        key: NodeKey,
+        text: &str,
+        variant: ButtonVariant,
+        max_w: Option<f32>,
+        disabled: bool,
     ) {
         let size = self.text_size_dp(TextSize::Sm);
         let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
@@ -146,21 +167,38 @@ impl<'a> UiBuilder<'a> {
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];
         let start = self.paint.prims.len();
-        let fill = self.button_fill(variant);
-        let interactive = !matches!(variant, ButtonVariant::Ghost);
-        self.emit_rect(RectSpec {
-            key,
-            rect,
-            color: fill,
-            radius_dp: self.button_radius(variant),
-            border_dp: if matches!(variant, ButtonVariant::Ghost) {
-                0.0
+        let fill = if disabled {
+            if matches!(variant, ButtonVariant::Ghost) {
+                Color::new(0.0, 0.0, 0.0, 0.0)
             } else {
-                self.theme.shell.control_border_t
+                self.theme.colors.disabled_fill
+            }
+        } else {
+            self.button_fill(variant)
+        };
+        let interactive = !disabled;
+        let role = if disabled {
+            crate::paint::ControlRole::None
+        } else {
+            Self::button_control_role(variant)
+        };
+        self.emit_rect_with_role(
+            RectSpec {
+                key,
+                rect,
+                color: fill,
+                radius_dp: self.button_radius(variant),
+                border_dp: if matches!(variant, ButtonVariant::Ghost) {
+                    0.0
+                } else {
+                    self.theme.shell.control_border_t
+                },
+                hit: !disabled,
+                interactive_control: interactive,
             },
-            hit: true,
-            interactive_control: interactive,
-        });
+            role,
+            None,
+        );
         let label_w = (w - 2.0 * pad_x).max(0.0).min(metrics.width);
         let label_rect = [
             ox + pad_x.min(w * 0.5),
@@ -168,10 +206,15 @@ impl<'a> UiBuilder<'a> {
             label_w,
             metrics.line_height,
         ];
+        let label_color = if disabled {
+            self.text_color(TextColor::Disabled)
+        } else {
+            self.button_text_color(variant)
+        };
         self.emit_glyph_run(
             key,
             label_rect,
-            self.text_color(TextColor::Content),
+            label_color,
             PaintExtra::Label(PaintLabel {
                 text: text.to_string(),
                 size_dp: size,

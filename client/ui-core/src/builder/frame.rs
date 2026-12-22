@@ -3,11 +3,13 @@
 use crate::color::Color;
 use crate::interaction::InteractionState;
 use crate::node::NodeKey;
-use crate::paint::{HitList, HitRect, PaintExtra, PaintKind, PaintList, PaintPrim, PrimRange};
+use crate::paint::{
+    ControlRole, HitList, HitRect, PaintExtra, PaintKind, PaintList, PaintPrim, PrimRange,
+};
 use crate::resp::PanelSize;
 use crate::style::{Align, ButtonVariant, Justify, TextColor, TextSize};
 use crate::text::TextShaper;
-use crate::theme::Theme;
+use crate::theme::{ColorRoles, Theme};
 use crate::tween::TweenTable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,10 +102,18 @@ impl UiFrame {
         }
     }
 
-    /// Patch interactive control fills from current [`InteractionState`].
+    /// Patch interactive control fills and focus rings from current [`InteractionState`].
     ///
     /// Call after [`InteractionState::apply_pointer`] when it returns true.
     /// Does not re-run `view` (foundation §4).
+    ///
+    /// Distinguishes Idle / Hover / Press / Focus per [`ControlRole`]:
+    /// - Press takes precedence over Hover (Primary → `accent_press`, Neutral → `control_press`,
+    ///   Danger → darkened `control_danger`, Ghost → translucent `control_press`).
+    /// - Hover retints Primary → `accent_hot`, Neutral → `control_hot`, Danger → lightened
+    ///   `control_danger`, Ghost → translucent `control_hot`.
+    /// - Focus adds `focus_ring` border color + `border_2_dp` thickness (restoring idle border
+    ///   when focus leaves).
     ///
     /// Walks [`PaintList::ranges`] (not a flat prim scan). Within each range only
     /// prims whose `key` equals the range key are updated, so nested parent spans
@@ -116,7 +126,10 @@ impl UiFrame {
     pub fn resolve_interactive_colors(&mut self, keys: Option<&[NodeKey]>) {
         let hover = self.interaction.hover;
         let press = self.interaction.press;
-        let hot = self.theme.colors.control_hot;
+        let focus = self.interaction.focus;
+        let colors = &self.theme.colors;
+        let focus_border_dp = self.theme.border_2_dp;
+        self.paint.sync_state_sidecars();
         for range in &self.paint.ranges {
             if let Some(filter) = keys {
                 if !filter.contains(&range.key) {
@@ -127,17 +140,48 @@ impl UiFrame {
             let end = (range.start + range.count) as usize;
             let end = end.min(self.paint.prims.len());
             let start = start.min(end);
-            for p in &mut self.paint.prims[start..end] {
+            for i in start..end {
+                let p = &mut self.paint.prims[i];
                 if p.key != range.key || !p.interactive_control || p.kind != PaintKind::Rect {
                     continue;
                 }
-                p.color = if press == Some(p.key) || hover == Some(p.key) {
-                    hot
+                let role = self.paint.control_roles[i];
+                p.color = if press == Some(p.key) {
+                    resolve_press_color(role, p.base_color, colors)
+                } else if hover == Some(p.key) {
+                    resolve_hover_color(role, p.base_color, colors)
                 } else {
                     p.base_color
                 };
+                if focus == Some(p.key) {
+                    self.paint.border_colors[i] = Some(colors.focus_ring);
+                    p.border_dp = focus_border_dp;
+                } else {
+                    self.paint.border_colors[i] = None;
+                    p.border_dp = self.paint.base_border_dp[i];
+                }
             }
         }
+    }
+}
+
+#[inline]
+fn resolve_hover_color(role: ControlRole, base: Color, colors: &ColorRoles) -> Color {
+    match role {
+        ControlRole::Primary => colors.accent_hot,
+        ControlRole::Danger => base.with_state_layer(0.14),
+        ControlRole::Ghost => colors.control_hot.with_alpha(0.35),
+        ControlRole::Neutral | ControlRole::None => colors.control_hot,
+    }
+}
+
+#[inline]
+fn resolve_press_color(role: ControlRole, base: Color, colors: &ColorRoles) -> Color {
+    match role {
+        ControlRole::Primary => colors.accent_press,
+        ControlRole::Danger => base.scaled_rgb(0.72),
+        ControlRole::Ghost => colors.control_press.with_alpha(0.55),
+        ControlRole::Neutral | ControlRole::None => colors.control_press,
     }
 }
 
@@ -230,7 +274,9 @@ impl<'a> UiBuilder<'a> {
             TextColor::Content => c.text,
             TextColor::Muted => c.muted,
             TextColor::Accent => c.accent,
+            TextColor::OnAccent => c.on_accent,
             TextColor::Danger => c.danger,
+            TextColor::Disabled => c.disabled_text,
         }
     }
 
@@ -241,6 +287,24 @@ impl<'a> UiBuilder<'a> {
             ButtonVariant::Neutral => c.control_idle,
             ButtonVariant::Danger => c.control_danger,
             ButtonVariant::Ghost => Color::new(0.0, 0.0, 0.0, 0.0),
+        }
+    }
+
+    pub(super) fn button_text_color(&self, variant: ButtonVariant) -> Color {
+        match variant {
+            ButtonVariant::Primary => self.text_color(TextColor::OnAccent),
+            ButtonVariant::Neutral | ButtonVariant::Danger | ButtonVariant::Ghost => {
+                self.text_color(TextColor::Content)
+            }
+        }
+    }
+
+    pub(super) fn button_control_role(variant: ButtonVariant) -> ControlRole {
+        match variant {
+            ButtonVariant::Primary => ControlRole::Primary,
+            ButtonVariant::Neutral => ControlRole::Neutral,
+            ButtonVariant::Danger => ControlRole::Danger,
+            ButtonVariant::Ghost => ControlRole::Ghost,
         }
     }
 
@@ -263,6 +327,15 @@ impl<'a> UiBuilder<'a> {
     }
 
     pub(super) fn emit_rect(&mut self, spec: RectSpec) {
+        self.emit_rect_with_role(spec, ControlRole::None, None);
+    }
+
+    pub(super) fn emit_rect_with_role(
+        &mut self,
+        spec: RectSpec,
+        role: ControlRole,
+        border_color: Option<Color>,
+    ) {
         self.paint.prims.push(PaintPrim {
             key: spec.key,
             kind: PaintKind::Rect,
@@ -274,6 +347,13 @@ impl<'a> UiBuilder<'a> {
             base_color: spec.color,
         });
         self.paint.extras.push(PaintExtra::None);
+        self.paint.sync_state_sidecars();
+        if let Some(last) = self.paint.control_roles.last_mut() {
+            *last = role;
+        }
+        if let Some(last) = self.paint.border_colors.last_mut() {
+            *last = border_color;
+        }
         if spec.hit {
             self.hits.rects.push(HitRect {
                 key: spec.key,

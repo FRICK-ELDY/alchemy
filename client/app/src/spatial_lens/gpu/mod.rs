@@ -35,6 +35,8 @@ mod upload;
 mod upload_plan;
 
 #[cfg(test)]
+mod color_pipeline_tests;
+#[cfg(test)]
 mod tests;
 
 pub use atlas::Tier2GpuSlot;

@@ -80,12 +80,33 @@ impl PrimRange {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlRole {
+    /// Non-interactive or legacy prim (falls back to `control_hot` / `control_press`).
+    #[default]
+    None,
+    /// Standard neutral button / interactive control.
+    Neutral,
+    /// Primary accent CTA (retints via `accent_hot` / `accent_press`, keeping `on_accent` contrast).
+    Primary,
+    /// Danger-tinted interactive control.
+    Danger,
+    /// Text-only ghost control (subtle wash on hover/press).
+    Ghost,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaintList {
     pub prims: Vec<PaintPrim>,
     /// Index-aligned with [`Self::prims`].
     pub extras: Vec<PaintExtra>,
     pub ranges: Vec<PrimRange>,
+    /// Optional SoA sidecar: interactive control role per prim (s-986).
+    pub control_roles: Vec<ControlRole>,
+    /// Optional SoA sidecar: explicit border color override (e.g. `focus_ring` · s-986).
+    pub border_colors: Vec<Option<Color>>,
+    /// Optional SoA sidecar: idle border thickness restored when focus leaves (s-986).
+    pub base_border_dp: Vec<f32>,
 }
 
 impl PaintList {
@@ -93,6 +114,9 @@ impl PaintList {
         self.prims.clear();
         self.extras.clear();
         self.ranges.clear();
+        self.control_roles.clear();
+        self.border_colors.clear();
+        self.base_border_dp.clear();
     }
 
     /// Keep [`Self::extras`] length ≥ [`Self::prims`] (host paths that push prims only).
@@ -100,6 +124,36 @@ impl PaintList {
         while self.extras.len() < self.prims.len() {
             self.extras.push(PaintExtra::None);
         }
+    }
+
+    /// Ensure SoA state sidecars (`control_roles`, `border_colors`, `base_border_dp`) match `prims.len()`.
+    pub fn sync_state_sidecars(&mut self) {
+        let len = self.prims.len();
+        if self.control_roles.len() < len {
+            self.control_roles.resize(len, ControlRole::None);
+        }
+        if self.border_colors.len() < len {
+            self.border_colors.resize(len, None);
+        }
+        while self.base_border_dp.len() < len {
+            let idx = self.base_border_dp.len();
+            self.base_border_dp.push(self.prims[idx].border_dp);
+        }
+    }
+
+    /// Explicit border color override for prim `index` (e.g. `Some(theme.colors.focus_ring)`).
+    #[inline]
+    pub fn border_color(&self, index: usize) -> Option<Color> {
+        self.border_colors.get(index).copied().flatten()
+    }
+
+    /// Interactive control role for prim `index`.
+    #[inline]
+    pub fn control_role(&self, index: usize) -> ControlRole {
+        self.control_roles
+            .get(index)
+            .copied()
+            .unwrap_or(ControlRole::None)
     }
 
     /// Stable fingerprint for snapshot tests (no floats-as-bits surprises beyond Debug).
