@@ -237,6 +237,8 @@ pub fn run(
         ime_cursor_area_latched: None,
         viewport: DesktopViewportController::new(),
         viewport_pointer_cleared: false,
+        catalog_thumbnails: crate::system_ui::catalog_thumbnails::CatalogThumbnailCache::new(),
+        last_thumb_scope: None,
         garden: crate::gateway_scene::GardenInteractionState::default(),
         garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
         garden_scenery: crate::gateway_scene::GardenSceneryController::new(),

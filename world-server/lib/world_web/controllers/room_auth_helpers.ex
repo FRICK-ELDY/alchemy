@@ -102,7 +102,8 @@ defmodule WorldWeb.RoomAuthHelpers do
         CatalogPreview.sanitize_for_catalog(
           room.description,
           CatalogPreview.max_description_chars()
-        )
+        ),
+      thumbnail_uri: CatalogPreview.sanitize_thumbnail_uri_for_catalog(room.thumbnail_uri)
     }
   end
 

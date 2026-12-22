@@ -16,6 +16,8 @@ pub struct DrawMeta {
     pub direct_number: Option<DirectNumberRun>,
     /// Official Alchemy mark → [`UiPrimKind::ImageQuad`] (x0137).
     pub brand_mark: bool,
+    /// Dynamic catalog thumbnail atlas UV `[u0, v0, u1, v1]` → [`UiPrimKind::ImageQuad`] (flags=1 · s-992).
+    pub thumbnail_uv: Option<[f32; 4]>,
     /// Override RoundedBox payload (`radius` / `border_t` / `glow`); `None` → paint radius/border.
     pub rounded_payload: Option<[u32; 4]>,
     /// GPU `border_rgba`; `None` → 0.

@@ -277,6 +277,7 @@ pub(super) fn create_main_pipelines(
             sampled_d2_entry(5),
             sampled_d2_entry(6),
             sampled_d2_entry(7),
+            sampled_d2_entry(8),
         ],
     });
 

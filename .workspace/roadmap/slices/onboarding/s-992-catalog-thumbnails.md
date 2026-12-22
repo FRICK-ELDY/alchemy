@@ -1,7 +1,7 @@
 ---
 id: s-992
 slug: catalog-thumbnails
-status: planned
+status: done
 area: [client, world, assets, docs]
 surface: [desktop, vr]
 depends_on: [s-991]
@@ -27,10 +27,10 @@ depends_on: [s-991]
 
 ## 完了条件
 
-- [ ] 許可済み参照のみを可視カードから遅延取得し、寸法・バイト数・キャッシュ上限を守る実装とテストを追加する
-- [ ] 画像なし・破損・遅延でも Join 可能であること、未知外部 URL を拒否すること、スクロール・接続変更・ログアウトで別カード／別会員へ残留しないことをテストで固定する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
-- [ ] 関連テスト・フォーマット・clippy（および Elixir 変更時は `mix format` / `mix test`）が通る。完了 PR で `status: done`・`Closes #992`
+- [x] 許可済み参照のみを可視カードから遅延取得し、寸法・バイト数・キャッシュ上限を守る実装とテストを追加する
+- [x] 画像なし・破損・遅延でも Join 可能であること、未知外部 URL を拒否すること、スクロール・接続変更・ログアウトで別カード／別会員へ残留しないことをテストで固定する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
+- [x] 関連テスト・フォーマット・clippy（および Elixir 変更時は `mix format` / `mix test`）が通る。完了 PR で `status: done`・`Closes #992`
 
 ## 主変更境界
 

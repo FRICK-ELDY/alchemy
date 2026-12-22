@@ -86,6 +86,21 @@ pub fn pack_paint_to_gpu(
                         border_rgba: 0,
                         binding_id: prim.key.0,
                     });
+                } else if let Some(uv) = meta.thumbnail_uv {
+                    out.push(GpuUiPrim {
+                        rect: board_rect,
+                        clip_rect: clip,
+                        payload: [
+                            uv[0].to_bits(),
+                            uv[1].to_bits(),
+                            uv[2].to_bits(),
+                            uv[3].to_bits(),
+                        ],
+                        panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::ImageQuad, 1),
+                        color_rgba: prim.color.packed(),
+                        border_rgba: 0,
+                        binding_id: prim.key.0,
+                    });
                 } else {
                     let payload = meta.rounded_payload.unwrap_or_else(|| {
                         rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0)

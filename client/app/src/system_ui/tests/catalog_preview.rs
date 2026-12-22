@@ -93,6 +93,7 @@ fn s991_control_chars_and_long_text_stay_sanitized_and_disjoint_across_viewports
                 owner_sub: "host-a".into(),
                 display_name: Some("Dawn\r\n\t\0\u{202E}Garden".into()),
                 description: Some("First\nSecond\u{001B}[31m\tThird".into()),
+                thumbnail_uri: None,
             },
             // Control-only display_name must fall back to room_id.
             WorldsCatalogRow {
@@ -102,6 +103,7 @@ fn s991_control_chars_and_long_text_stay_sanitized_and_disjoint_across_viewports
                 owner_sub: "host-b".into(),
                 display_name: Some("\r\n\t\0\u{202E}   ".into()),
                 description: Some("   \0\n ".into()),
+                thumbnail_uri: None,
             },
             WorldsCatalogRow::new("long-room", "public", "joinable", "host-c")
                 .with_preview(Some(&long_name), Some(&long_desc)),

@@ -22,6 +22,7 @@
 //! IME preedit underline / caret rect polish; user-authored KB mount (Fc/U2);
 //! macOS/Linux XR IME / TSF-only parity.
 
+pub mod catalog_thumbnails;
 mod click;
 mod connection;
 mod dash;
@@ -147,6 +148,14 @@ pub struct SystemUi {
 }
 
 impl SystemUi {
+    /// True iff the Home / MainHub catalog page is the currently active top-most page overlay (s-992).
+    ///
+    /// Returns `false` when Dash is closed, in-room, or covered by modals (`VoiceReport`,
+    /// `GatewayPrefs`, `TosReconsent`, `SessionEnter`).
+    pub fn main_hub_catalog_visible(&self) -> bool {
+        page_overlay_kind(&self.state) == Some(PageOverlayKind::MainHub)
+    }
+
     pub fn new() -> Self {
         Self {
             state: DashState::default(),

@@ -40,6 +40,7 @@ struct FrameUniforms {
 @group(0) @binding(5) var raster_atlas: texture_2d<f32>;
 @group(0) @binding(6) var tier2_atlas: texture_2d<f32>;
 @group(0) @binding(7) var tier2_dash_atlas: texture_2d<f32>;
+@group(0) @binding(8) var thumbnail_atlas: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -367,7 +368,8 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
         let a = fill.a * g;
         color = vec4(fill.rgb * a, a);
     } else if (kind == 4u) {
-        // Brand / ImageQuad: full RGBA from MSDF atlas (mark quadrant · x0137).
+        // ImageQuad: flags == 0 -> MSDF atlas (brand mark · x0137), flags == 1 -> thumbnail atlas (s-992).
+        let flags = (prim.panel_and_kind >> 24u) & 0xffu;
         let uv_rect = vec4(
             bitcast<f32>(prim.payload.x),
             bitcast<f32>(prim.payload.y),
@@ -376,7 +378,12 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
         );
         let uv = vec2(in.local_uv.x, 1.0 - in.local_uv.y);
         let atlas_uv = mix(uv_rect.xy, uv_rect.zw, clamp(uv, vec2(0.0), vec2(1.0)));
-        let s = textureSampleLevel(msdf_atlas, msdf_samp, atlas_uv, 0.0);
+        var s: vec4<f32>;
+        if (flags == 1u) {
+            s = textureSampleLevel(thumbnail_atlas, msdf_samp, atlas_uv, 0.0);
+        } else {
+            s = textureSampleLevel(msdf_atlas, msdf_samp, atlas_uv, 0.0);
+        }
         color = vec4(s.rgb * s.a, s.a);
     } else if (kind == 5u) {
         // Axis-aligned solid fill without rounded SDF / border / glow (#574).

@@ -153,6 +153,7 @@ impl SpatialLensGpu {
                 raster_view: &self.raster_view,
                 tier2_view: &self.tier2_view,
                 tier2_dash_view: &self.tier2_dash_view,
+                thumbnail_view: &self.thumbnail_view,
             };
             self.bind_group = make_bind_group(
                 device,
@@ -223,6 +224,69 @@ impl SpatialLensGpu {
                 wgpu::Extent3d {
                     width: d.w,
                     height: d.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    /// Zero-clear the entire RGBA8 catalog thumbnail atlas on logout / operator switch (s-992).
+    pub fn clear_thumbnail_atlas(&self, queue: &wgpu::Queue) {
+        let size = super::atlas::THUMBNAIL_ATLAS_SIZE;
+        let zeros = vec![0u8; (size * size * 4) as usize];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.thumbnail_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &zeros,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Upload dirty RGBA8 tiles into the catalog thumbnail atlas (s-992).
+    pub fn upload_thumbnail_dirty(
+        &self,
+        queue: &wgpu::Queue,
+        dirty: &[(u32, u32, u32, u32, &[u8])],
+    ) {
+        let atlas = super::atlas::THUMBNAIL_ATLAS_SIZE;
+        for &(x, y, w, h, rgba) in dirty {
+            if w == 0
+                || h == 0
+                || x.saturating_add(w) > atlas
+                || y.saturating_add(h) > atlas
+                || rgba.len() < (w as usize).saturating_mul(h as usize).saturating_mul(4)
+            {
+                continue;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.thumbnail_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
                     depth_or_array_layers: 1,
                 },
             );

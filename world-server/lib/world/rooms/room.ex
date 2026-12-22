@@ -69,6 +69,12 @@ defmodule World.Rooms.Room do
       public? true
     end
 
+    # s-992: optional `alch://` blob URI for lazy catalog thumbnail rendering.
+    attribute :thumbnail_uri, :string do
+      allow_nil? true
+      public? true
+    end
+
     # x004e: Zenoh key segment secret (base64url-ish [A-Za-z0-9_-]+).
     attribute :wire_cap, :string do
       allow_nil? false
@@ -188,6 +194,7 @@ defmodule World.Rooms.Room do
         :content_rating,
         :display_name,
         :description,
+        :thumbnail_uri,
         :wire_cap,
         :room_key,
         :room_key_epoch,

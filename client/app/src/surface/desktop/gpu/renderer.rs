@@ -109,6 +109,24 @@ impl DesktopGpu {
         })
     }
 
+    pub(in crate::surface::desktop) fn apply_thumbnail_updates(
+        &self,
+        clear: bool,
+        dirty: &[crate::system_ui::catalog_thumbnails::ThumbnailDirtyTile],
+    ) {
+        if clear {
+            self.spatial_lens.clear_thumbnail_atlas(&self.scene.queue);
+        }
+        if !dirty.is_empty() {
+            let slices: Vec<(u32, u32, u32, u32, &[u8])> = dirty
+                .iter()
+                .map(|t| (t.x, t.y, t.w, t.h, t.rgba.as_slice()))
+                .collect();
+            self.spatial_lens
+                .upload_thumbnail_dirty(&self.scene.queue, &slices);
+        }
+    }
+
     pub(in crate::surface::desktop) fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;

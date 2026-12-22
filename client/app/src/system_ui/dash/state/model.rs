@@ -177,6 +177,9 @@ pub struct RoomSession {
     pub home_session_actions_enabled: bool,
     /// Worlds catalog rows (x007c / s-991).
     pub worlds_rooms: Vec<crate::system_ui::WorldsCatalogRow>,
+    /// Ready catalog thumbnail atlas UVs keyed by `room_id -> (thumbnail_uri, [u0, v0, u1, v1])` (s-992).
+    /// Cleared immediately on catalog clear, logout, or operator switch.
+    pub worlds_thumbnail_uvs: std::collections::HashMap<String, (String, [f32; 4])>,
     /// Selected catalog room_id (stable across Refresh reorder).
     pub worlds_selected: Option<String>,
     pub worlds_mine_only: bool,
@@ -250,6 +253,7 @@ impl Default for RoomSession {
             home_room_id: "local".into(),
             home_session_actions_enabled: true,
             worlds_rooms: Vec::new(),
+            worlds_thumbnail_uvs: std::collections::HashMap::new(),
             worlds_selected: None,
             worlds_mine_only: false,
             worlds_catalog_scroll: 0,

@@ -54,6 +54,7 @@ defmodule World.Rooms do
              | :invalid_content_rating
              | :invalid_display_name
              | :invalid_description
+             | :invalid_thumbnail_uri
              | :owner_room_cap_exceeded
              | storage_error()}
   defdelegate create(

@@ -62,6 +62,8 @@ pub struct WorldsCatalogRow {
     pub owner_sub: String,
     pub display_name: Option<String>,
     pub description: Option<String>,
+    /// Optional `alch://` blob URI for lazy catalog thumbnail (s-992).
+    pub thumbnail_uri: Option<String>,
 }
 
 impl WorldsCatalogRow {
@@ -79,6 +81,7 @@ impl WorldsCatalogRow {
             owner_sub: owner_sub.into(),
             display_name: None,
             description: None,
+            thumbnail_uri: None,
         }
     }
 
@@ -95,10 +98,25 @@ impl WorldsCatalogRow {
         self
     }
 
+    /// Attach an optional `thumbnail_uri` for lazy catalog thumbnail loading (s-992).
+    pub fn with_thumbnail_uri(mut self, thumbnail_uri: Option<&str>) -> Self {
+        self.thumbnail_uri = thumbnail_uri
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self
+    }
+
     /// Convert a `RoomSummary` from `GET /api/v1/rooms`, sanitizing optional preview text.
     pub fn from_summary(summary: crate::api::world::RoomSummary) -> Self {
         let display_name = summary.sanitized_display_name();
         let description = summary.sanitized_description();
+        let thumbnail_uri = summary
+            .thumbnail_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Self {
             room_id: summary.room_id,
             visibility: summary.visibility,
@@ -106,6 +124,7 @@ impl WorldsCatalogRow {
             owner_sub: summary.owner_sub,
             display_name,
             description,
+            thumbnail_uri,
         }
     }
 }

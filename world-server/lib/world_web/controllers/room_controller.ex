@@ -125,10 +125,13 @@ defmodule WorldWeb.RoomController do
          :ok <- authorize_content_rating(conn, rating),
          {:ok, display_name} <- CatalogPreview.parse_display_name(Map.get(params, "display_name")),
          {:ok, description} <- CatalogPreview.parse_description(Map.get(params, "description")),
+         {:ok, thumbnail_uri} <-
+           CatalogPreview.parse_thumbnail_uri(Map.get(params, "thumbnail_uri")),
          {:ok, id, stored_visibility, wire_cap} <-
            Rooms.create(room_id, owner_sub, visibility, rating,
              display_name: display_name,
-             description: description
+             description: description,
+             thumbnail_uri: thumbnail_uri
            ) do
       conn
       |> put_status(:created)
@@ -139,6 +142,7 @@ defmodule WorldWeb.RoomController do
         content_rating: rating,
         display_name: display_name,
         description: description,
+        thumbnail_uri: thumbnail_uri,
         wire_cap: wire_cap
       })
     end

@@ -40,6 +40,7 @@ fn summary(
         content_rating: None,
         display_name: None,
         description: None,
+        thumbnail_uri: None,
     }
 }
 

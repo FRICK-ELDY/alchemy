@@ -15,6 +15,73 @@ use crate::system_ui::UiAction;
 use crate::surface::desktop::{session_flow, App};
 
 impl App {
+    /// Synchronize bounded lazy catalog thumbnails with the active session boundary and visible rows (s-992).
+    fn sync_catalog_thumbnails(&mut self) {
+        let assets_url = self.shared.get_assets_url();
+        let world_url = self.shared.get_world_url();
+        let logged_in = self.ui.state.connection.home_logged_in_as.as_deref();
+        let scope_matches = match (logged_in, self.last_thumb_scope.as_ref()) {
+            (None, None) => true,
+            (Some(u), Some((lu, la, lw))) => u == lu && assets_url == *la && world_url == *lw,
+            _ => false,
+        };
+
+        if !scope_matches {
+            // Do not pre-clear `worlds_thumbnail_uvs` here; let `apply_to_dash_state` below
+            // observe the non-empty -> empty diff and trigger `self.ui.rebuild()` reliably.
+            self.catalog_thumbnails.clear_for_boundary_change();
+            self.last_thumb_scope =
+                logged_in.map(|u| (u.to_string(), assets_url.clone(), world_url));
+        }
+
+        let _ = self.catalog_thumbnails.poll_completed();
+
+        let allow_fetch = self.ui.main_hub_catalog_visible()
+            && self.ui.state.connection.home_logged_in_as.is_some()
+            && self.ui.state.room.worlds_catalog_state
+                == crate::system_ui::WorldsCatalogState::Ready;
+
+        if allow_fetch {
+            let access_token = self
+                .shared
+                .auth
+                .lock()
+                .ok()
+                .and_then(|g| g.access_token.clone());
+            let visible = if self.ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing
+                && self.ui.state.server_operator
+            {
+                crate::system_ui::DashState::WORLDS_ORGANIZING_VISIBLE_ROWS
+            } else {
+                crate::system_ui::DashState::worlds_catalog_visible_rows(
+                    self.ui.state.worlds_catalog_list_h(),
+                )
+            };
+            let max_scroll = self
+                .ui
+                .state
+                .room
+                .worlds_rooms
+                .len()
+                .saturating_sub(visible);
+            let start = self.ui.state.room.worlds_catalog_scroll.min(max_scroll);
+            let end = (start + visible).min(self.ui.state.room.worlds_rooms.len());
+            self.catalog_thumbnails.sync_visible_rows(
+                &self.ui.state.room.worlds_rooms[start..end],
+                &assets_url,
+                access_token.as_deref(),
+                true,
+            );
+        }
+
+        if self
+            .catalog_thumbnails
+            .apply_to_dash_state(&mut self.ui.state.room)
+        {
+            self.ui.rebuild();
+        }
+    }
+
     pub(super) fn handle_redraw_requested(&mut self, event_loop: &ActiveEventLoop) {
         if !self.commit_pending_viewport_for_frame() {
             return;
@@ -42,6 +109,7 @@ impl App {
         // After pull_dash_logic above — never from about_to_wait (stale operator/host).
         self.poll_presentation_auth_requests();
         self.poll_auth_job();
+        self.sync_catalog_thumbnails();
         self.sync_garden_handoff();
         // LoginOk / RegisterOk clear editable focus without a key/pointer event.
         self.sync_ime_allowed();
@@ -276,6 +344,8 @@ impl App {
             );
             let commit_token = garden_scenery_frame.commit_token;
             if let Some(gpu) = self.gpu.as_mut() {
+                let (thumb_clear, thumb_dirty) = self.catalog_thumbnails.take_gpu_updates();
+                gpu.apply_thumbnail_updates(thumb_clear, &thumb_dirty);
                 #[cfg(feature = "xr-emulator")]
                 let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
                 match gpu.render(
