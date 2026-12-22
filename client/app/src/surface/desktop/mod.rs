@@ -69,7 +69,7 @@ use crate::mesh::CpuMesh;
 use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::surface::hotswitch::DesktopRole;
-use crate::system_ui::dash_panel::DashPanelPack;
+use crate::system_ui::dash_panel::{DashPanelPack, DesktopViewportController};
 use crate::system_ui::SystemUi;
 
 use gpu::DesktopGpu;
@@ -180,6 +180,12 @@ struct App {
     room_bind_progress_painted: bool,
     /// Last `set_ime_allowed` value (avoid redundant winit calls · x00fa).
     ime_allowed_latched: bool,
+    /// Last `set_ime_cursor_area` physical `(pos, size)` sent to winit (s-975).
+    ime_cursor_area_latched: Option<([f32; 2], [f32; 2])>,
+    /// Coalesced Desktop viewport snapshot + resize/DPI commit state (s-975).
+    viewport: DesktopViewportController,
+    /// True when queued resize/DPI cleared Dash hover/pressed without rebuilding yet (s-975).
+    viewport_pointer_cleared: bool,
     /// `Ime::Commit` → KeyEvent echo suppress (Commit-only note · x00fa).
     ime_suppress_key_text: Option<(String, std::time::Instant)>,
     /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with OpenXR).

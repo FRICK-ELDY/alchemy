@@ -6,7 +6,7 @@
 use super::*;
 
 impl SystemUi {
-    /// Set logical **Dash** canvas size for layout / hit (x00f8 S3: fixed board px, not window).
+    /// Set logical **Dash** canvas size for layout / hit (XR fixed board px or tests).
     /// Official KB keeps its own [`crate::virtual_keyboard::KB_CANVAS_*`] (XR board · x0101).
     pub fn set_canvas_size(&mut self, width: u32, height: u32) {
         self.state.canvas_w = width.max(1) as f32;
@@ -14,6 +14,57 @@ impl SystemUi {
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         self.rebuild();
+    }
+
+    /// Apply Desktop variable logical viewport size (dp) and rebuild at most once when changed (s-975).
+    ///
+    /// Clears stale hover/pressed/scrollbar drags before rebuilding so no hit remains on the
+    /// previous layout geometry. Returns `true` when a rebuild was performed.
+    pub fn set_logical_canvas_size(&mut self, width_dp: f32, height_dp: f32) -> bool {
+        let w = if width_dp.is_finite() {
+            width_dp.max(1.0)
+        } else {
+            1.0
+        };
+        let h = if height_dp.is_finite() {
+            height_dp.max(1.0)
+        } else {
+            1.0
+        };
+        let unchanged = (self.state.canvas_w - w).abs() < 1e-4
+            && (self.state.canvas_h - h).abs() < 1e-4
+            && !self.chrome_view.paint.prims.is_empty();
+        if unchanged {
+            return false;
+        }
+        self.state.canvas_w = w;
+        self.state.canvas_h = h;
+        self.state.hover = None;
+        self.state.pressed = None;
+        self.state.clear_settings_scrollbar_drag();
+        self.state.clear_organizing_scrollbar_drag();
+        self.state.clamp_settings_scroll();
+        self.state.clamp_organizing_scroll();
+        self.rebuild();
+        true
+    }
+
+    /// Logical `[x, y, w, h]` rect of the currently focused non-secret IME text field (s-975).
+    pub fn focused_ime_rect(&self) -> Option<[f32; 4]> {
+        let target = focus::focused_ime_widget(&self.state)?;
+        self.page_view
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.widget == target)
+            .or_else(|| {
+                self.chrome_view
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.widget == target)
+            })
+            .map(|h| h.rect)
     }
 
     pub fn toggle(&mut self) {
@@ -265,6 +316,22 @@ impl SystemUi {
         if self.keyboard.clear_pointer() {
             self.sync_keyboard_view();
         }
+    }
+
+    /// Clear Dash hover/pressed/scrollbar-drag state without triggering a rebuild (s-975).
+    ///
+    /// Used on queued resize/DPI/minimize events so relayout stays bounded to at most once
+    /// per frame when the viewport snapshot commits. Returns `true` if any state was cleared.
+    pub fn clear_pointer_without_rebuild(&mut self) -> bool {
+        let had_state = self.state.hover.is_some()
+            || self.state.pressed.is_some()
+            || self.state.settings_scroll_drag.is_some()
+            || self.state.organizing_scroll_drag.is_some();
+        self.state.hover = None;
+        self.state.pressed = None;
+        self.state.clear_settings_scrollbar_drag();
+        self.state.clear_organizing_scrollbar_drag();
+        had_state
     }
 
     pub fn clear_pointer(&mut self) {

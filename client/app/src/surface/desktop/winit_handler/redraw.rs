@@ -14,10 +14,14 @@ use crate::system_ui::UiAction;
 
 use super::ui_action::handle_ui_action;
 use crate::surface::desktop::session_flow::RoomBindDefer;
-use crate::surface::desktop::{session_flow, App, UI_CANVAS_H, UI_CANVAS_W};
+use crate::surface::desktop::{session_flow, App};
 
 impl App {
     pub(super) fn handle_redraw_requested(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.commit_pending_viewport_for_frame() {
+            return;
+        }
+        let viewport = self.viewport.active();
         self.ui.pull_dash_logic(&self.shared);
         if self.ui.pull_voice(&self.shared) {
             self.ui.rebuild();
@@ -220,7 +224,7 @@ impl App {
         let hud_toast_layout = (!self.ui.state.open && owns_input)
             .then(|| {
                 self.hud_toast
-                    .layout_at(now, UI_CANVAS_W as f32, UI_CANVAS_H as f32)
+                    .layout_at(now, viewport.canvas_w, viewport.canvas_h)
             })
             .flatten();
         let hud_help_eligible = !self.ui.state.open
@@ -230,12 +234,9 @@ impl App {
             && self.keys_down.is_empty()
             && !self.primary_down
             && !self.grab_down;
-        let hud_help_layout = self.hud_help.layout_at(
-            hud_help_eligible,
-            now,
-            UI_CANVAS_W as f32,
-            UI_CANVAS_H as f32,
-        );
+        let hud_help_layout =
+            self.hud_help
+                .layout_at(hud_help_eligible, now, viewport.canvas_w, viewport.canvas_h);
         // Re-sync shared SceneInspector Slot pose after `rebuild_intent()` updated current-frame
         // Grab prediction so GPU packing renders with zero 1-frame lag (s-886).
         if let Some(cmd) =
@@ -279,6 +280,7 @@ impl App {
             match gpu.render(
                 &mut self.ui,
                 &self.shared,
+                viewport,
                 highlight,
                 &frame_pair,
                 &self.lens.state,

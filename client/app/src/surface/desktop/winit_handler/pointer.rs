@@ -22,6 +22,9 @@ use crate::surface::desktop::App;
 
 impl App {
     pub(super) fn handle_cursor_moved(&mut self, x: f64, y: f64) {
+        if self.viewport.is_suspended() {
+            return;
+        }
         if self.ui.state.open {
             self.cursor = (x, y);
             if let Some((px, py)) = self.dash_pointer_from_cursor() {
@@ -48,6 +51,9 @@ impl App {
     }
 
     pub(super) fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.viewport.is_suspended() {
+            return;
+        }
         if !self.ui.state.open {
             self.hud_help.note_activity(std::time::Instant::now());
         }
@@ -126,7 +132,18 @@ impl App {
     }
 
     pub(super) fn handle_mouse_left(&mut self, state: ElementState, event_loop: &ActiveEventLoop) {
+        if self.viewport.is_suspended() {
+            self.primary_down = false;
+            return;
+        }
         let pressed = state == ElementState::Pressed;
+        if self.ui.state.open && self.viewport.has_pending_update() {
+            self.primary_down = false;
+            if self.ui.clear_pointer_without_rebuild() {
+                self.viewport_pointer_cleared = true;
+            }
+            return;
+        }
         self.primary_down = pressed;
         #[cfg(feature = "xr-emulator")]
         let desktop_input_active = self.owns_input() || self.forward_emu_input();
@@ -391,6 +408,9 @@ impl App {
     }
 
     pub(super) fn handle_mouse_middle(&mut self, state: ElementState) {
+        if self.viewport.is_suspended() {
+            return;
+        }
         if !self.ui.state.open {
             self.hud_help.note_activity(std::time::Instant::now());
         }
@@ -400,6 +420,10 @@ impl App {
     }
 
     pub(super) fn handle_mouse_right(&mut self, state: ElementState) {
+        if self.viewport.is_suspended() {
+            self.grab_down = false;
+            return;
+        }
         #[cfg(feature = "xr-emulator")]
         if self.forward_emu_input() {
             if let Some(emu) = self.emu.as_ref() {

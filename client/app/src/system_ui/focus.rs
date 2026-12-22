@@ -3,7 +3,11 @@
 //! Guarantees: secret detection and IME-want are pure over Dash focus fields.
 //! Non-guarantees: which widgets may become focused (SystemUi click / Tab own that).
 
-use super::dash::{DashState, DashTab, HomeField, OnboardingShell, RoomSubTab, SettingsCategory};
+use super::dash::{
+    CustomEndpointField, DashState, DashTab, HomeField, OnboardingShell, RoomSubTab,
+    SettingsCategory,
+};
+use super::layout::WidgetId;
 
 /// True when Active Focus is a secret field (password) — no IME / SendInput (P0-1).
 pub fn focus_is_secret(home_focus: Option<HomeField>) -> bool {
@@ -82,6 +86,40 @@ fn allows_settings_room_edit(state: &DashState) -> bool {
 /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa / P0-1).
 pub fn wants_ime(state: &DashState) -> bool {
     accepts_text_input(state) && !focus_is_secret(state.connection.home_focus)
+}
+
+/// Active non-secret text widget for OS IME cursor area positioning (s-975).
+pub fn focused_ime_widget(state: &DashState) -> Option<WidgetId> {
+    if !wants_ime(state) {
+        return None;
+    }
+    if state.connection.shell == OnboardingShell::Step1Operator {
+        if state.connection.custom_host_focus {
+            return Some(WidgetId::OperatorCustomHost);
+        }
+        return state
+            .connection
+            .custom_endpoint_focus
+            .map(CustomEndpointField::widget_id);
+    }
+    if state.connection.shell == OnboardingShell::Dash && state.connection_endpoint_edit_active() {
+        if state.connection.custom_host_focus {
+            return Some(WidgetId::SettingsConnHost);
+        }
+        if let Some(f) = state.connection.custom_endpoint_focus {
+            return Some(f.settings_widget_id());
+        }
+    }
+    match state.connection.home_focus? {
+        HomeField::Identifier => Some(WidgetId::HomeFieldIdentifier),
+        HomeField::Username => Some(WidgetId::HomeFieldUsername),
+        HomeField::Email => Some(WidgetId::HomeFieldEmail),
+        HomeField::Birthday => Some(WidgetId::HomeFieldBirthday),
+        HomeField::SessionName => Some(WidgetId::HomeCreateName),
+        HomeField::RoomId => Some(WidgetId::SettingsRoomId),
+        HomeField::KickSub => Some(WidgetId::RoomKickSubField),
+        HomeField::Password | HomeField::PasswordConfirm => None,
+    }
 }
 
 #[cfg(test)]

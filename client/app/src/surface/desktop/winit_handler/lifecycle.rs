@@ -14,10 +14,11 @@ use winit::keyboard::ModifiersState;
 use winit::window::{CustomCursor, Window, WindowId};
 
 use crate::surface::hotswitch::DesktopRole;
+use crate::system_ui::dash_panel::compute_initial_desktop_window_logical_size;
 use crate::system_ui::DashTab;
 
 use crate::surface::desktop::gpu::DesktopGpu;
-use crate::surface::desktop::{session_flow, App, UI_CANVAS_H, UI_CANVAS_W};
+use crate::surface::desktop::{session_flow, App};
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -32,9 +33,19 @@ impl ApplicationHandler for App {
                 Err(err) => log::warn!("blank cursor rgba failed: {err}"),
             }
         }
+        let monitor = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next());
+        let (init_w_dp, init_h_dp) = compute_initial_desktop_window_logical_size(
+            monitor.as_ref().map(|m| {
+                let sz = m.size();
+                (sz.width, sz.height)
+            }),
+            monitor.as_ref().map_or(1.0, |m| m.scale_factor()),
+        );
         let attrs = Window::default_attributes()
             .with_title(self.window_title())
-            .with_inner_size(LogicalSize::new(960.0, 540.0));
+            .with_inner_size(LogicalSize::new(init_w_dp, init_h_dp));
         let t_win = std::time::Instant::now();
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.shared
@@ -59,7 +70,18 @@ impl ApplicationHandler for App {
         self.shared
             .boot_timing
             .record_span(crate::boot_timing::BootSpan::GpuInit, t_gpu);
-        self.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        let inner = window.inner_size();
+        let scale = window.scale_factor();
+        let mut gpu = gpu;
+        if inner.width > 0
+            && inner.height > 0
+            && (gpu.config.width != inner.width || gpu.config.height != inner.height)
+        {
+            gpu.resize(inner.width, inner.height);
+        }
+        let _ = self
+            .viewport
+            .apply_immediate(inner.width, inner.height, scale);
         self.sync_context_canvas_size();
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -72,7 +94,13 @@ impl ApplicationHandler for App {
         self.sync_ime_allowed();
         self.sync_hotswitch_ui();
         let t_ui_rebuild = std::time::Instant::now();
-        self.ui.rebuild();
+        let snap = self.viewport.active();
+        if !snap.suspended {
+            let _ = self
+                .ui
+                .set_logical_canvas_size(snap.canvas_w, snap.canvas_h);
+        }
+        self.sync_ime_cursor_area();
         self.shared
             .boot_timing
             .record_span(crate::boot_timing::BootSpan::UiInitialRebuild, t_ui_rebuild);
@@ -145,52 +173,66 @@ impl ApplicationHandler for App {
                 self.sync_ime_allowed();
                 self.rebuild_intent();
             }
-            WindowEvent::Ime(ime) => match ime {
-                Ime::Enabled => {
-                    self.sync_ime_allowed();
+            WindowEvent::Ime(ime) => {
+                if self.viewport.is_suspended() {
+                    return;
                 }
-                Ime::Preedit(text, cursor) => {
-                    if !text.is_empty() && self.ui.accepts_text_input() {
-                        session_flow::cancel_boot_restore_for_manual_action(
-                            &mut self.ui,
-                            &self.shared,
-                        );
+                match ime {
+                    Ime::Enabled => {
+                        self.sync_ime_allowed();
                     }
-                    self.ui.on_ime_preedit(&text, cursor);
-                    self.publish_ime_snapshot_from_ui();
-                    self.ui.push_dash_logic(&self.shared);
-                }
-                Ime::Commit(text) => {
-                    // One-shot echo arm for the next matching KeyEvent (cleared on take or
-                    // timeout). Intentional second key of the same char within 100ms is rare
-                    // and may be dropped — accepted · x00fa.
-                    self.note_ime_commit_echo(&text);
-                    if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
-                        self.lens.on_text_input(&text);
-                    } else {
+                    Ime::Preedit(text, cursor) => {
                         if !text.is_empty() && self.ui.accepts_text_input() {
                             session_flow::cancel_boot_restore_for_manual_action(
                                 &mut self.ui,
                                 &self.shared,
                             );
                         }
-                        self.ui.on_ime_commit(&text);
+                        self.ui.on_ime_preedit(&text, cursor);
+                        self.publish_ime_snapshot_from_ui();
+                        self.ui.push_dash_logic(&self.shared);
+                    }
+                    Ime::Commit(text) => {
+                        // One-shot echo arm for the next matching KeyEvent (cleared on take or
+                        // timeout). Intentional second key of the same char within 100ms is rare
+                        // and may be dropped — accepted · x00fa.
+                        self.note_ime_commit_echo(&text);
+                        if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
+                            self.lens.on_text_input(&text);
+                        } else {
+                            if !text.is_empty() && self.ui.accepts_text_input() {
+                                session_flow::cancel_boot_restore_for_manual_action(
+                                    &mut self.ui,
+                                    &self.shared,
+                                );
+                            }
+                            self.ui.on_ime_commit(&text);
+                            self.shared.ime_bridge.clear_snapshot();
+                            self.ui.push_dash_logic(&self.shared);
+                        }
+                    }
+                    Ime::Disabled => {
+                        self.ui.on_ime_disabled();
+                        self.ime_suppress_key_text = None;
                         self.shared.ime_bridge.clear_snapshot();
                         self.ui.push_dash_logic(&self.shared);
                     }
                 }
-                Ime::Disabled => {
-                    self.ui.on_ime_disabled();
-                    self.ime_suppress_key_text = None;
-                    self.shared.ime_bridge.clear_snapshot();
-                    self.ui.push_dash_logic(&self.shared);
-                }
-            },
+            }
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = self.gpu.as_mut() {
-                    gpu.resize(size.width, size.height);
-                }
-                // Dash/Context canvas stays fixed 960×540 (spatial plate · x00f8 S3).
+                let was_suspended = self.viewport.is_suspended();
+                self.viewport.queue_resize(size.width, size.height);
+                self.on_viewport_event_queued(was_suspended);
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let was_suspended = self.viewport.is_suspended();
+                let fallback_physical = self.window.as_ref().map(|w| {
+                    let sz = w.inner_size();
+                    (sz.width, sz.height)
+                });
+                self.viewport
+                    .queue_scale_factor(scale_factor, fallback_physical);
+                self.on_viewport_event_queued(was_suspended);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x, position.y);
@@ -299,7 +341,12 @@ impl ApplicationHandler for App {
             // Publish before next Redraw so XR cannot interleave an older push.
             self.ui.push_dash_logic(&self.shared);
         }
-        if let Some(interval) = self.frame_interval {
+        if self.viewport.is_suspended() {
+            // Avoid spinning CPU while minimized; keep low-rate polling for XR companion / exit signals.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                std::time::Instant::now() + std::time::Duration::from_millis(100),
+            ));
+        } else if let Some(interval) = self.frame_interval {
             let now = std::time::Instant::now();
             match self.next_redraw_at {
                 Some(deadline) if now < deadline => {
@@ -314,13 +361,70 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-        } else if let Some(window) = self.window.as_ref() {
-            window.request_redraw();
+        } else {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
         }
     }
 }
 
 impl App {
+    /// Unified post-queue handling for `Resized` and `ScaleFactorChanged` (s-975).
+    fn on_viewport_event_queued(&mut self, was_suspended: bool) {
+        self.primary_down = false;
+        if self.ui.clear_pointer_without_rebuild() {
+            self.viewport_pointer_cleared = true;
+        }
+        if self.viewport.is_suspended() {
+            self.grab_down = false;
+            self.keys_down.clear();
+            self.modifiers = ModifiersState::default();
+            self.shared.voice.control.release_ptt();
+            self.set_look_capture(false);
+            self.sync_ime_allowed();
+        } else if was_suspended {
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+    }
+
+    /// Commit at most one coalesced resize/DPI viewport update at the start of a frame (s-975).
+    ///
+    /// Returns `false` when the viewport is suspended (0-size / minimized) and rendering must pause.
+    pub(in crate::surface::desktop) fn commit_pending_viewport_for_frame(&mut self) -> bool {
+        let outcome = self.viewport.commit_pending();
+        let snap = self.viewport.active();
+        if outcome.suspended || snap.suspended {
+            self.primary_down = false;
+            self.grab_down = false;
+            if self.ui.clear_pointer_without_rebuild() {
+                self.viewport_pointer_cleared = true;
+            }
+            self.sync_ime_allowed();
+            return false;
+        }
+        let pointer_cleared = std::mem::take(&mut self.viewport_pointer_cleared);
+        if outcome.physical_changed {
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.resize(snap.physical_w, snap.physical_h);
+            }
+        }
+        if outcome.logical_changed {
+            let rebuilt = self
+                .ui
+                .set_logical_canvas_size(snap.canvas_w, snap.canvas_h);
+            if !rebuilt && pointer_cleared && self.ui.state.open {
+                self.ui.rebuild();
+            }
+            self.ime_cursor_area_latched = None;
+        } else if pointer_cleared && self.ui.state.open {
+            self.ui.rebuild();
+        }
+        true
+    }
     /// Manifest remount / Leave empty shell (x007d).
     pub(in crate::surface::desktop) fn apply_pending_world_mesh(&mut self) {
         let Some(state) = self.shared.pending_mesh_if_newer(&mut self.mesh_epoch) else {

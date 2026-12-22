@@ -1,7 +1,7 @@
 ---
 id: s-975
 slug: desktop-viewport
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [x00fa]
@@ -34,11 +34,11 @@ retires: [desktop-fixed-dash-canvas]
 
 ## 完了条件
 
-- [ ] Desktop のウィンドウ作成・`Resized`・`ScaleFactorChanged` を一つの寸法更新に集約し、論理サイズ（物理 px ÷ OS 倍率）を描画・hit・クリップ・IME・静的キャッシュへ共有する
-- [ ] 100 / 125 / 150 / 200% の DPI、モニター間移動、最小化復帰、連続リサイズで四隅・中央の座標往復誤差が 1 物理 px 以内であることをテストで固定する
-- [ ] 再配置が 1 フレーム最大 1 回であり、古い描画位置に hit が残らないことを確認する
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #975`
+- [x] Desktop のウィンドウ作成・`Resized`・`ScaleFactorChanged` を一つの寸法更新に集約し、論理サイズ（物理 px ÷ OS 倍率）を描画・hit・クリップ・IME・静的キャッシュへ共有する
+- [x] 100 / 125 / 150 / 200% の DPI、モニター間移動、最小化復帰、連続リサイズで四隅・中央の座標往復誤差が 1 物理 px 以内であることをテストで固定する
+- [x] 再配置が 1 フレーム最大 1 回であり、古い描画位置に hit が残らないことを確認する
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #975`
 
 ## 主変更境界
 

@@ -6,6 +6,8 @@
 //! Non-guarantees: async `focus_window` latency (leading keys may fail-closed); macOS/Linux
 //! parity beyond CancelComposition drain.
 
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+
 use crate::surface::hotswitch::DesktopRole;
 
 use super::App;
@@ -14,35 +16,74 @@ use super::App;
 use super::ime_bridge_win;
 
 impl App {
-    /// Sync winit IME allow with focus (input + async LoginOk/Redraw · x00fa / P0-1).
+    /// Sync winit IME allow and cursor area with focus and active viewport snapshot (x00fa / P0-1 / s-975).
     pub(super) fn sync_ime_allowed(&mut self) {
-        let want = self.ui.wants_ime() || (!self.ui.state.open && self.lens.is_editing_text());
-        if want == self.ime_allowed_latched {
+        let want = !self.viewport.is_suspended()
+            && (self.ui.wants_ime() || (!self.ui.state.open && self.lens.is_editing_text()));
+        if want != self.ime_allowed_latched {
+            if let Some(window) = self.window.as_ref() {
+                window.set_ime_allowed(want);
+                // Companion: keep OS focus so XR-injected keys reach IME (x0102 · best-effort).
+                if want && self.role == DesktopRole::Companion {
+                    window.focus_window();
+                }
+            }
+            // Update latch even if window is not ready yet so a later window matches `want`.
+            self.ime_allowed_latched = want;
+            if !want {
+                self.ime_cursor_area_latched = None;
+                self.ime_suppress_key_text = None;
+                self.shared.ime_bridge.clear_snapshot();
+                // Secret focus / blur: Imm-cancel immediately so Solo Desktop does not wait
+                // for XR drain; late Commit is still dropped by SystemUi secret gate.
+                #[cfg(windows)]
+                if let Some(hwnd) = self
+                    .window
+                    .as_ref()
+                    .and_then(|w| ime_bridge_win::hwnd_from_window(w))
+                {
+                    ime_bridge_win::cancel_composition(hwnd);
+                }
+                self.ui.on_ime_disabled();
+            }
+        }
+        if want {
+            self.sync_ime_cursor_area();
+        }
+    }
+
+    /// Push focused text field physical rect to OS IME using the active viewport snapshot (s-975).
+    pub(super) fn sync_ime_cursor_area(&mut self) {
+        if !self.ime_allowed_latched
+            || self.viewport.is_suspended()
+            || self.viewport.has_pending_update()
+        {
+            if !self.ime_allowed_latched || self.viewport.is_suspended() {
+                self.ime_cursor_area_latched = None;
+            }
+            return;
+        }
+        let Some(logical_rect) = self.ui.focused_ime_rect() else {
+            self.ime_cursor_area_latched = None;
+            return;
+        };
+        let Some(area) = self
+            .viewport
+            .active()
+            .ime_cursor_area_physical(logical_rect)
+        else {
+            self.ime_cursor_area_latched = None;
+            return;
+        };
+        if self.ime_cursor_area_latched == Some(area) {
             return;
         }
         if let Some(window) = self.window.as_ref() {
-            window.set_ime_allowed(want);
-            // Companion: keep OS focus so XR-injected keys reach IME (x0102 · best-effort).
-            if want && self.role == DesktopRole::Companion {
-                window.focus_window();
-            }
-        }
-        // Update latch even if window is not ready yet so a later window matches `want`.
-        self.ime_allowed_latched = want;
-        if !want {
-            self.ime_suppress_key_text = None;
-            self.shared.ime_bridge.clear_snapshot();
-            // Secret focus / blur: Imm-cancel immediately so Solo Desktop does not wait
-            // for XR drain; late Commit is still dropped by SystemUi secret gate.
-            #[cfg(windows)]
-            if let Some(hwnd) = self
-                .window
-                .as_ref()
-                .and_then(|w| ime_bridge_win::hwnd_from_window(w))
-            {
-                ime_bridge_win::cancel_composition(hwnd);
-            }
-            self.ui.on_ime_disabled();
+            window.set_ime_cursor_area(
+                PhysicalPosition::new(area.0[0], area.0[1]),
+                PhysicalSize::new(area.1[0], area.1[1]),
+            );
+            self.ime_cursor_area_latched = Some(area);
         }
     }
 

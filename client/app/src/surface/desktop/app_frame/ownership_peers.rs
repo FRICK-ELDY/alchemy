@@ -8,13 +8,10 @@
 use winit::event_loop::ActiveEventLoop;
 
 use crate::surface::hotswitch::DesktopRole;
-use crate::system_ui::dash_panel::desktop_dash_pointer_from_cursor;
 
 use crate::surface::desktop::session_flow::RoomBindDefer;
 use crate::surface::desktop::winit_handler::handle_ui_action;
-use crate::surface::desktop::{
-    hotswitch_flow, inventory_flow, session_flow, App, UI_CANVAS_H, UI_CANVAS_W,
-};
+use crate::surface::desktop::{hotswitch_flow, inventory_flow, session_flow, App};
 
 impl App {
     pub(in crate::surface::desktop) fn owns_input(&self) -> bool {
@@ -88,17 +85,18 @@ impl App {
         }
     }
 
-    /// Map screen cursor → Dash canvas pixels (screen-space rect · x00fa). None = miss.
+    /// Map physical screen cursor → logical Dash canvas dp using the active viewport snapshot (s-975).
+    ///
+    /// Returns `None` while suspended (0-size) or while a resize/DPI update is pending commit so
+    /// stale layout geometry cannot receive hits.
     pub(in crate::surface::desktop) fn dash_pointer_from_cursor(&self) -> Option<(f32, f32)> {
-        let gpu = self.gpu.as_ref()?;
-        desktop_dash_pointer_from_cursor(
-            self.cursor.0 as f32,
-            self.cursor.1 as f32,
-            gpu.config.width as f32,
-            gpu.config.height as f32,
-            UI_CANVAS_W as f32,
-            UI_CANVAS_H as f32,
-        )
+        if self.gpu.is_none() || self.viewport.is_suspended() || self.viewport.has_pending_update()
+        {
+            return None;
+        }
+        self.viewport
+            .active()
+            .physical_to_logical(self.cursor.0 as f32, self.cursor.1 as f32)
     }
 
     pub(in crate::surface::desktop) fn ime_commit_echo_window() -> std::time::Duration {
