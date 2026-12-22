@@ -194,4 +194,29 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 
 ---
 
+## 8. Phase B — `system_ui`（`AdaptedLayout`）→ UIX 移行順と引退条件
+
+Context Radial（Wave 5 / [s-870](../slices/world-editing/s-870-context-radial-local-uix-rebuild.md)）の UIX 化完了後、`client/app/src/system_ui/`（手書き `AdaptedLayout`）と `client/app/src/world_ui/`（UIX `UixEngine`）の並走を常態化させないため、Phase B の移行順・引退条件・目標レビュー期日をここに固定する（s-947）。
+
+### 8.1 移行順
+
+| 段階 | 内容 | 主変更境界 |
+|:---|:---|:---|
+| **Step 1: Phase B コンポーネント整備** | `TextField`（OS IME・仮想キーボード連携）、`ModalOverlay`、`GridLayout` / `ContentSizeFitter` をローカル UIX へ追加 | `shared-sim/scene_store` · `world_ui` · `surface/{desktop,xr}` |
+| **Step 2: Dash ページ群の段階移植** | 軽量タブ（`settings` / `exit` / `room`）→ 一覧・認証タブ（`worlds` / `inventory` / `home`）→ `chrome`・オンボーディング・通報／入室モーダルの順でローカル `SceneStore` + `UixEngine` へ置換（`UiAction` 契約維持） | `system_ui/dash/` · `world_ui` |
+| **Step 3: `AdaptedLayout` 廃止** | `system_ui` の `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` / `paint/` 手書き描画経路を削除し、描画を UIX + `spatial_lens` へ一本化（スライス frontmatter に `retires: [system_ui/AdaptedLayout]` を明記） | `system_ui/` · `surface/{desktop,xr}` · `architecture/current/10_client_app.md` |
+
+### 8.2 `AdaptedLayout` 引退条件（すべて満たすまで削除しない）
+
+1. Dash 全タブ・Chrome・オンボーディング・入室／通報モーダルがローカル UIX（`SceneStore` + `UixEngine`）で動作している
+2. Desktop / OpenXR 両サーフェスで OS IME・仮想キーボード・秘密欄保護・音声／通報 UI を含む既存ユニットテストが UIX 実装上で全緑
+3. `client/app/src/system_ui/` 配下および `surface/` からの `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` 参照がゼロ
+4. `UiAction` の責務分離（`system_ui` は HTTP / Zenoh / host spawn を持たない）が維持されている
+
+### 8.3 目標レビュー期日
+
+- **2027-06-30**: Phase B の進捗レビュー（Step 1 着手可否、または `AdaptedLayout` 廃止スライスの着手／明示延期を本節へ記録する）
+
+---
+
 ← [`README.md`](../README.md) · [Spatial UI アーキテクチャ](../alchemy_zero_base_spatial_ui_lens_uix_architecture.md)

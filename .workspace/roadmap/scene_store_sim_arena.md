@@ -453,7 +453,7 @@ Phase 1–3 枠クローズ後も、既定 host tick は **EpochSheet（f64・Ri
 
 ### 9.0 Sheet sync × SimPatch 実行順（host `step_dt` publish 経路）
 
-正本コメント: `client/host-server/src/sim/epoch.rs` モジュール文書。テスト: `sim_patch_wins_over_same_tick_sheet_arena_sync`。
+正本コメント: `client/host-server/src/sim/epoch/mod.rs` モジュール文書。テスト: `sim_patch_wins_over_same_tick_sheet_arena_sync`。
 
 | 段階 | 書き手 | 対象列 | 同一列競合時 |
 |:---|:---|:---|:---|
@@ -463,7 +463,7 @@ Phase 1–3 枠クローズ後も、既定 host tick は **EpochSheet（f64・Ri
 | 4 | `pending_teleport_rows` / enabled rising | TELEPORT ビット | `write_teleport(..., true)` の再主張のみ |
 
 - 未マップ / 高 wire ID の patch は remap で fail-closed スキップ（Arena 非リサイズ）。
-- Facade の `apply_sparse` は引き続き SimPatch を積まない（密 Reparent/SetField は FrameBridge）。drain 経路自体は本番結線済み。
+- **Sheet sync の残範囲（s-947 明文化）**: (1) `EpochSheet` dirty 行 → `SimArena` Work 面への `pos`/`rot` 写し（`sync_dirty_sheet_to_arena_work`）、(2) Facade の `apply_sparse` 経由の構造編集（密 Reparent/SetField は FrameBridge 経由で Sheet を更新し SimPatch を積まない；drain 経路自体は S26 で本番結線済み）、(3) `EpochSnapshotPair` / 30Hz dirty 配送が Sheet Arc を直接読む Ring3 出力経路。これらは §9.2 の条件ゲート（x0117–x0119）で段階的に SimPatch / Arena 正本へ一本化する。
 
 ### 9.1 期日
 
