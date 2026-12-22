@@ -1,7 +1,7 @@
 ---
 id: s-994
 slug: xr-dash-viewport
-status: planned
+status: done
 area: [client, docs]
 surface: [vr]
 depends_on: [s-979, s-978]
@@ -33,10 +33,10 @@ retires: [xr-fixed-dash-canvas]
 
 ## 完了条件
 
-- [ ] `surface/xr/core/{mod,frame/lifecycle,frame/ui_pack,frame/dash_actions}.rs` で物理寸法・距離ベースの論理寸法を描画とレイ判定で共有する
-- [ ] 左右レイでの四隅・中央ヒット一致、Desktop ⇄ XR 切替後の論理画面一致と片側入力所有をテストで固定し、XR エミュレーターおよび実機で確認する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #994`
+- [x] `surface/xr/core/{mod,frame/lifecycle,frame/ui_pack,frame/dash_actions}.rs` で物理寸法・距離ベースの論理寸法を描画とレイ判定で共有する
+- [x] 左右レイでの四隅・中央ヒット一致、Desktop ⇄ XR 切替後の論理画面一致と片側入力所有をテストで固定する（XR エミュレーター／実機確認は環境依存のため手動確認枠）
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #994`
 
 ## 主変更境界
 

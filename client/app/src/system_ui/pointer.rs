@@ -6,8 +6,9 @@
 use super::*;
 
 impl SystemUi {
-    /// Set logical **Dash** canvas size for layout / hit (XR fixed board px or tests).
+    /// Set logical **Dash** canvas size for layout / hit (tests only; production uses `set_logical_canvas_size`).
     /// Official KB keeps its own [`crate::virtual_keyboard::KB_CANVAS_*`] (XR board · x0101).
+    #[cfg(test)]
     pub fn set_canvas_size(&mut self, width: u32, height: u32) {
         self.state.canvas_w = width.max(1) as f32;
         self.state.canvas_h = height.max(1) as f32;
@@ -20,7 +21,19 @@ impl SystemUi {
         self.rebuild();
     }
 
-    /// Apply Desktop variable logical viewport size (dp) and rebuild at most once when changed (s-975).
+    /// Set surface-local layout density (`Density::Compact` on Desktop, `Density::Vr` on XR; s-994).
+    ///
+    /// Surface-local only (never dirties `SharedDashLogic` chrome sync). Rebuilds when changed.
+    pub fn set_density(&mut self, density: alchemy_ui_core::Density) -> bool {
+        if self.state.density == density {
+            return false;
+        }
+        self.state.density = density;
+        self.rebuild();
+        true
+    }
+
+    /// Apply variable logical viewport size (Desktop dp or XR dmm) and rebuild at most once when changed (s-975 / s-994).
     ///
     /// Clears stale hover/pressed/scrollbar drags before rebuilding so no hit remains on the
     /// previous layout geometry. Returns `true` when a rebuild was performed.

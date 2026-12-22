@@ -33,3 +33,23 @@ pub use self::navigation::{
 #[cfg(test)]
 pub(crate) use self::shared_logic::fold_chrome_ascii_punct;
 pub use self::shared_logic::{SharedDashLogic, SharedDashStore};
+
+impl DashState {
+    /// Surface-local theme with this state's [`alchemy_ui_core::Density`] applied (s-994).
+    #[inline]
+    pub fn theme(&self) -> alchemy_ui_core::Theme {
+        alchemy_ui_core::Theme {
+            density: self.density,
+            ..alchemy_ui_core::Theme::DEFAULT
+        }
+    }
+
+    /// Surface-local Gateway theme with this state's [`alchemy_ui_core::Density`] applied (s-994).
+    #[inline]
+    pub fn gateway_theme(&self) -> alchemy_ui_core::Theme {
+        alchemy_ui_core::Theme {
+            density: self.density,
+            ..alchemy_ui_core::Theme::GATEWAY
+        }
+    }
+}

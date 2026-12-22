@@ -8,6 +8,7 @@ use crate::spatial_lens::Tier2GpuSlot;
 use super::super::paint::{pack_paint_to_gpu, snap_adapted_layout_pixels, AdaptedLayout};
 use super::pack::{restamp_panel_index, DashHudCache, DashHudKey, DashPackKey, DashPanelPack};
 use super::screen_fit::{dash_board_world_matrix_at, QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH};
+use super::xr_viewport::XrDashViewport;
 
 impl DashPanelPack {
     /// Ensure the Desktop static Dash layer (`chrome + page + popup`) is packed into `dash_cache`
@@ -142,8 +143,7 @@ impl DashPanelPack {
     pub fn pack_dash_with_hud_into(
         &mut self,
         chrome: &AdaptedLayout,
-        canvas_w: f32,
-        canvas_h: f32,
+        viewport: XrDashViewport,
         head_pos: Vec3,
         head_orient: Quat,
         page: Option<&AdaptedLayout>,
@@ -156,14 +156,17 @@ impl DashPanelPack {
         upload_headers: &mut Vec<GpuPanelHeader>,
         upload_prims: &mut Vec<GpuUiPrim>,
     ) {
-        let world = dash_board_world_matrix_at(head_pos, head_orient, QUAD_DISTANCE);
+        let canvas_w = viewport.logical_w_dmm;
+        let canvas_h = viewport.logical_h_dmm;
+        let mut header = viewport.header(head_pos, head_orient);
+        let world = Mat4::from_cols_array_2d(&header.world_matrix);
         if !self.can_reuse_dash(static_key) {
             self.pack_adapted_with_pose(
                 chrome,
                 canvas_w,
                 canvas_h,
-                QUAD_WIDTH,
-                QUAD_HEIGHT,
+                viewport.width_m,
+                viewport.height_m,
                 world,
                 page,
                 popup,
@@ -228,14 +231,9 @@ impl DashPanelPack {
             .as_ref()
             .map_or(&[][..], |c| c.prims.as_slice());
         let total = (static_slice.len() + hud_slice.len()) as u32;
-        upload_headers.push(GpuPanelHeader {
-            world_matrix: world.to_cols_array_2d(),
-            dimensions: [canvas_w, canvas_h, QUAD_WIDTH, QUAD_HEIGHT],
-            prim_start_index: prim_start,
-            prim_count: total,
-            lod_level: 0,
-            _pad: 0,
-        });
+        header.prim_start_index = prim_start;
+        header.prim_count = total;
+        upload_headers.push(header);
         upload_prims.extend_from_slice(static_slice);
         upload_prims.extend_from_slice(hud_slice);
     }

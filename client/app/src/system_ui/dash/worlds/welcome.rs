@@ -24,14 +24,14 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
     let layout = welcome_layout_rects(state.canvas_w, state.canvas_h);
     let shell = layout.card;
     let body = step1_content_rect(shell);
-    let theme = Theme::GATEWAY;
+    let theme = state.gateway_theme();
     let surface_bg = glass_color(theme.colors.surface);
 
     {

@@ -9,7 +9,10 @@
 use glam::{Quat, Vec3};
 
 use crate::spatial_lens::{ray_dash_canvas_uv, GpuPanelHeader};
+#[cfg(test)]
 use crate::system_ui::dash_panel::dash_board_world_matrix_at;
+use crate::system_ui::dash_panel::XrDashViewport;
+#[cfg(test)]
 pub use crate::system_ui::dash_panel::{
     DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH, QUAD_DISTANCE, QUAD_HEIGHT,
     QUAD_WIDTH,
@@ -63,13 +66,13 @@ pub fn nearest_ui_board_hit(
     best
 }
 
-/// Ray-pick Dash / official KB / candidate strip (shared by pointer + click · x0102).
+/// Ray-pick Dash / official KB / candidate strip using the shared [`XrDashViewport`]
+/// (pointer + click + draw share the exact same board · x0102 / s-994).
 pub fn pick_open_dash_ui_board(
     head_pos: Vec3,
     head_orient: Quat,
     ray: Ray,
-    canvas_w: f32,
-    canvas_h: f32,
+    viewport: XrDashViewport,
     keyboard_visible: bool,
     candidates_visible: bool,
 ) -> Option<NearestUiBoardHit> {
@@ -83,8 +86,20 @@ pub fn pick_open_dash_ui_board(
     } else {
         None
     };
-    let dash = ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h);
+    let dash = ray_hit_dash_quad_viewport(head_pos, head_orient, ray, viewport);
     nearest_ui_board_hit(cand, kb, dash)
+}
+
+/// Ray vs head-locked XR Dash board using [`XrDashViewport`] (hit ↔ draw contract · s-994).
+pub fn ray_hit_dash_quad_viewport(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    viewport: XrDashViewport,
+) -> Option<DashQuadHit> {
+    let header = viewport.header(head_pos, head_orient);
+    let (t, px, py) = ray_dash_canvas_uv(ray, &header)?;
+    Some(DashQuadHit { t, px, py })
 }
 
 /// Plane hit of aim ray vs dash quad. `t` is ray distance; `(px,py)` are canvas pixels if in bounds.
@@ -96,7 +111,7 @@ pub struct DashQuadHit {
 }
 
 /// Intersect ray with the dash quad plane. Returns canvas pixel coords if hit (front face).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn ray_hit_dash_quad(
     head_pos: Vec3,
     head_orient: Quat,
@@ -108,7 +123,7 @@ pub fn ray_hit_dash_quad(
 }
 
 /// Desktop-sized spatial-board hit (legacy meters; Desktop Dash is screen-space · x00fa).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn ray_hit_desktop_dash_quad(
     head_pos: Vec3,
     head_orient: Quat,
@@ -130,6 +145,7 @@ pub fn ray_hit_desktop_dash_quad(
 }
 
 /// Same as [`ray_hit_dash_quad`] but also returns ray distance `t` (XR meters).
+#[cfg(test)]
 pub fn ray_hit_dash_quad_full(
     head_pos: Vec3,
     head_orient: Quat,
@@ -150,6 +166,7 @@ pub fn ray_hit_dash_quad_full(
 }
 
 /// Build the same head-locked header Dash pack uses (hit ↔ draw contract · x00fa).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn dash_hit_header(
     head_pos: Vec3,
@@ -172,6 +189,7 @@ pub fn dash_hit_header(
 }
 
 /// Ray vs head-locked dash plane with explicit board meters (via shared `hit.rs`).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn ray_hit_dash_quad_meters(
     head_pos: Vec3,

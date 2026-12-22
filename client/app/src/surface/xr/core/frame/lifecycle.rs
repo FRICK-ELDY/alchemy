@@ -22,7 +22,7 @@ use super::super::{XrFrameCore, CONTEXT_SAVE_TIMEOUT, UI_CANVAS_H, UI_CANVAS_W};
 use crate::context_radial::{ContextRadialState, ContextRadialUix, HandSide};
 use crate::scene::{MoveIntent, SharedState};
 use crate::spatial_lens::SpatialLensController;
-use crate::system_ui::dash_panel::DashPanelPack;
+use crate::system_ui::dash_panel::{DashPanelPack, XrDashViewport};
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
@@ -63,8 +63,10 @@ impl XrFrameCore {
             ui.mark_dash_logic_dirty();
         }
         ui.pull_dash_logic(shared);
-        ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
-        ui.rebuild();
+        let dash_viewport = XrDashViewport::default();
+        let _ = ui.set_density(alchemy_ui_core::Density::Vr);
+        let _ =
+            ui.set_logical_canvas_size(dash_viewport.logical_w_dmm, dash_viewport.logical_h_dmm);
 
         let mut context_radial = ContextRadialState::default();
         context_radial.canvas_w = UI_CANVAS_W as f32;
@@ -74,6 +76,7 @@ impl XrFrameCore {
         let initial_room_save_live = ui.state.room_save_live();
         Self {
             ui,
+            dash_viewport,
             dash_pack: DashPanelPack::default(),
             nameplate_cache: crate::nameplate::NameplateCache::default(),
             world_ui: crate::world_ui::UixEngine::new(),
@@ -121,6 +124,23 @@ impl XrFrameCore {
             user_scale_base: 1.0,
             exit_requested: false,
         }
+    }
+
+    /// Update the physical-dimensions-based XR Dash viewport and relayout Dash if logical dmm changed (s-994).
+    ///
+    /// Keeps layout, GPU panel packing, and ray hit-testing synchronized to the same board.
+    /// Returns `true` when the viewport changed (including same-ratio physical/distance changes).
+    // 公開API (s-994): XR Dash の物理寸法・距離変更時のビューポート更新境界
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_dash_viewport(&mut self, viewport: XrDashViewport) -> bool {
+        if self.dash_viewport == viewport {
+            return false;
+        }
+        self.dash_viewport = viewport;
+        let _ = self
+            .ui
+            .set_logical_canvas_size(viewport.logical_w_dmm, viewport.logical_h_dmm);
+        true
     }
 
     /// Dash / IME / KeyStale / inventory / Context Save settle (runs even when session not focused).

@@ -15,13 +15,15 @@ mod layers;
 mod pack;
 mod screen_fit;
 mod viewport;
+mod xr_viewport;
 
 pub use self::pack::{DashHudKey, DashPackKey, DashPanelPack};
 #[allow(unused_imports)] // public re-export matching pre-split dash_panel surface
 pub use self::screen_fit::{
-    context_board_world_matrix, dash_board_world_matrix_at, DESKTOP_QUAD_DISTANCE,
-    DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH, QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH,
+    context_board_world_matrix, dash_board_world_matrix_at, QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH,
 };
+#[cfg(test)]
+pub use self::screen_fit::{DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH};
 #[allow(unused_imports)]
 pub use self::viewport::{
     compute_initial_desktop_window_logical_size, sanitize_scale_factor, DesktopViewportController,
@@ -29,6 +31,7 @@ pub use self::viewport::{
     DEFAULT_DESKTOP_WINDOW_W_DP, FALLBACK_DESKTOP_WINDOW_H_DP, FALLBACK_DESKTOP_WINDOW_W_DP,
     MIN_DESKTOP_WINDOW_H_DP, MIN_DESKTOP_WINDOW_W_DP,
 };
+pub use self::xr_viewport::XrDashViewport;
 
 #[cfg(test)]
 mod tests;

@@ -11,10 +11,13 @@ pub const QUAD_WIDTH: f32 = 1.2;
 pub const QUAD_HEIGHT: f32 = 0.675; // 16:9
 pub const QUAD_DISTANCE: f32 = 1.4;
 
-/// Legacy Desktop spatial-board meters (pre-F3). Kept for XR-sized helpers / tests;
+/// Legacy Desktop spatial-board meters (pre-F3). Kept for tests only;
 /// Desktop Dash draw+hit no longer use these (screen-space · x00fa).
+#[cfg(test)]
 pub const DESKTOP_QUAD_WIDTH: f32 = 2.4;
+#[cfg(test)]
 pub const DESKTOP_QUAD_HEIGHT: f32 = 1.35;
+#[cfg(test)]
 pub const DESKTOP_QUAD_DISTANCE: f32 = 1.2;
 
 /// Unscaled board pose (center + orientation). Scale lives in `GpuPanelHeader.dimensions`.

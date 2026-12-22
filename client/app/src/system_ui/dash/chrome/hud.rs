@@ -1,6 +1,5 @@
 //! Dynamic top-bar HUD overlay: clock, FPS readout, and voice input level meter + sparkline.
 
-use alchemy_ui_core::Theme;
 use alchemy_ui_text::measure_line;
 
 use super::super::super::paint::{AdaptedLayout, AdaptedViewBuilder};
@@ -40,10 +39,8 @@ pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) 
     }
     let hud = TopBarHudLayout::compute(state);
     let mode = MicVoiceMode::from_mic_muted(state.voice.mic_muted);
-    let base_dp = Theme::DEFAULT
-        .text
-        .base
-        .max(Theme::DEFAULT.density.min_text_dp());
+    let theme = state.theme();
+    let base_dp = theme.text.base.max(theme.density.min_text_dp());
     let scale = (base_dp / 12.0).max(0.5);
 
     let mut view = AdaptedViewBuilder::new(out);

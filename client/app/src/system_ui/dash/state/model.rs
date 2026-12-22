@@ -299,6 +299,9 @@ pub struct DashState {
     pub fps_label: String,
     pub canvas_w: f32,
     pub canvas_h: f32,
+    /// Surface-local layout density (`Density::Compact` on Desktop, `Density::Vr` on XR; s-994).
+    /// Never synced via [`SharedDashLogic`].
+    pub density: alchemy_ui_core::Density,
     /// Personal max move speed (m/s). Displayed in Settings; edit via virtual keyboard later.
     pub max_speed: f32,
     pub max_speed_label: String,
@@ -419,6 +422,7 @@ impl Default for DashState {
             fps_label: "0 FPS".into(),
             canvas_w: 960.0,
             canvas_h: 540.0,
+            density: alchemy_ui_core::Density::Compact,
             max_speed,
             max_speed_label: format!("Max speed: {max_speed:.1} m/s"),
             turn,

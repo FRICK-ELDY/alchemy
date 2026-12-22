@@ -10,23 +10,22 @@ use glam::{Mat4, Quat, Vec3};
 use super::super::super::input::{pose_to_ray, LASER_TIP_GAP};
 use super::super::grab_scale::hand_index;
 use super::super::laser::{ray_to_world, DashClickTarget, UiStickySurface};
-use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
+use super::super::XrFrameCore;
 use crate::context_radial::HandSide;
 use crate::scene::SharedState;
 use crate::spatial_lens::{canvas_uv_to_world_pos, InteractionLaserConfig, LaserCursorKind};
-use crate::system_ui::dash_panel::{QUAD_HEIGHT, QUAD_WIDTH};
 use crate::virtual_keyboard::{apply_keyboard_hover_colors, build_keyboard_view, PaintDirty};
 use crate::world_hit::BoxHit;
 
-pub(super) struct UiPackOutput {
-    pub(super) draw_ui_panels: bool,
+pub(in crate::surface::xr::core) struct UiPackOutput {
+    pub(in crate::surface::xr::core) draw_ui_panels: bool,
     pub(super) xr_world_ui_hit: Option<crate::world_ui::WorldUiHit>,
     pub(super) xr_world_ui_tip_stage: Option<(Vec3, LaserCursorKind)>,
 }
 
 impl XrFrameCore {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pack_ui_and_world_panels(
+    pub(in crate::surface::xr::core) fn pack_ui_and_world_panels(
         &mut self,
         head_pos: Vec3,
         head_orient: Quat,
@@ -47,10 +46,19 @@ impl XrFrameCore {
     ) -> UiPackOutput {
         self.ui_upload_headers.clear();
         self.ui_upload_prims.clear();
-        let ui_cw = UI_CANVAS_W as f32;
-        let ui_ch = UI_CANVAS_H as f32;
-        let dash_key = self.ui.dash_pack_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
-        let dash_hud_key = self.ui.dash_hud_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
+        let dash_vp = self.dash_viewport;
+        let dash_key = self.ui.dash_pack_key(
+            dash_vp.logical_w_dmm,
+            dash_vp.logical_h_dmm,
+            dash_vp.width_m,
+            dash_vp.height_m,
+        );
+        let dash_hud_key = self.ui.dash_hud_key(
+            dash_vp.logical_w_dmm,
+            dash_vp.logical_h_dmm,
+            dash_vp.width_m,
+            dash_vp.height_m,
+        );
         let boards_tier2 = self.ui.keyboard_overlay().is_some()
             || self.ui.candidates_overlay().is_some()
             || self.context_radial.open
@@ -76,8 +84,7 @@ impl XrFrameCore {
             let hud = self.ui.dash_hud_ref();
             self.dash_pack.pack_dash_with_hud_into(
                 chrome,
-                ui_cw,
-                ui_ch,
+                dash_vp,
                 head_pos,
                 head_orient,
                 page,

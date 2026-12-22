@@ -9,7 +9,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
@@ -26,7 +26,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
 
     let locale = state.locale;
     let stepper_labels = gateway_i18n::step1_stepper_labels(locale);
-    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut frame = UiFrame::new(state.theme());
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     {

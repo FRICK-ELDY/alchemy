@@ -106,12 +106,12 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
     let locale = state.locale;
-    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut frame = UiFrame::new(state.theme());
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     let panel = PanelSize::new(body.w, header_h.max(STEP1_HEADER_H));
@@ -256,11 +256,11 @@ fn build_scroll_body_layout(
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
-    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut frame = UiFrame::new(state.theme());
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     let panel = PanelSize::new(list_w, content_h.max(viewport.h));
