@@ -1,12 +1,15 @@
 use glam::Vec4;
 
+use crate::spatial_lens::gpu::{
+    clamp_surface_cache_dims, surface_cache_slot_matches, SURFACE_CACHE_MAX_EDGE,
+};
 use crate::system_ui::{DashTab, HomeField, OnboardingShell, SystemUi, WidgetId};
 
-use super::screen_fit::desktop_dash_view_proj;
+use super::pack::DashPanelPack;
 use super::viewport::{
-    compute_initial_desktop_window_logical_size, sanitize_scale_factor, DesktopDashViewportMode,
-    DesktopViewportController, DesktopViewportSnapshot, DEFAULT_DESKTOP_WINDOW_H_DP,
-    DEFAULT_DESKTOP_WINDOW_W_DP, FALLBACK_DESKTOP_WINDOW_H_DP, FALLBACK_DESKTOP_WINDOW_W_DP,
+    compute_initial_desktop_window_logical_size, sanitize_scale_factor, DesktopViewportController,
+    DesktopViewportSnapshot, DEFAULT_DESKTOP_WINDOW_H_DP, DEFAULT_DESKTOP_WINDOW_W_DP,
+    FALLBACK_DESKTOP_WINDOW_H_DP, FALLBACK_DESKTOP_WINDOW_W_DP,
 };
 
 /// Project logical canvas `(lx, ly)` (top-left, y-down) through the GPU `view_proj` matrix
@@ -30,8 +33,8 @@ fn project_logical_via_gpu_view_proj(
 /// and center round-trip within `< 1.0` physical px across both `view_proj` and `logical_to_physical`.
 fn assert_corners_and_center_round_trip(snap: &DesktopViewportSnapshot, label: &str) {
     assert!(!snap.suspended, "{label}: snapshot must not be suspended");
-    let eps_x = 0.5 * (snap.canvas_w / snap.placement.pw.max(1.0));
-    let eps_y = 0.5 * (snap.canvas_h / snap.placement.ph.max(1.0));
+    let eps_x = 0.5 * (snap.canvas_w / (snap.physical_w as f32).max(1.0));
+    let eps_y = 0.5 * (snap.canvas_h / (snap.physical_h as f32).max(1.0));
     let samples = [
         ("top-left", eps_x, eps_y),
         ("top-right", snap.canvas_w - eps_x, eps_y),
@@ -109,20 +112,10 @@ fn initial_window_size_fits_monitor_work_area_across_dpis() {
     assert_eq!(sanitize_scale_factor(1e-308), 0.25);
     assert_eq!(sanitize_scale_factor(1e308), 16.0);
     // Extreme scale factors never yield non-finite snapshot dimensions.
-    let extreme_lo = DesktopViewportSnapshot::from_physical(
-        1920,
-        1080,
-        1e-308,
-        DesktopDashViewportMode::Responsive,
-    );
+    let extreme_lo = DesktopViewportSnapshot::from_physical(1920, 1080, 1e-308);
     assert!(extreme_lo.canvas_w.is_finite() && extreme_lo.canvas_h.is_finite());
     assert_corners_and_center_round_trip(&extreme_lo, "extreme-lo-scale");
-    let extreme_hi = DesktopViewportSnapshot::from_physical(
-        1920,
-        1080,
-        1e308,
-        DesktopDashViewportMode::Responsive,
-    );
+    let extreme_hi = DesktopViewportSnapshot::from_physical(1920, 1080, 1e308);
     assert!(extreme_hi.canvas_w.is_finite() && extreme_hi.canvas_h.is_finite());
     assert_corners_and_center_round_trip(&extreme_hi, "extreme-hi-scale");
 }
@@ -142,12 +135,7 @@ fn round_trip_within_one_physical_px_across_100_125_150_200_dpi() {
         ("200%-960x540", 960, 540, 2.0),
     ];
     for (name, pw, ph, dpi) in cases {
-        let snap = DesktopViewportSnapshot::from_physical(
-            pw,
-            ph,
-            dpi,
-            DesktopDashViewportMode::Responsive,
-        );
+        let snap = DesktopViewportSnapshot::from_physical(pw, ph, dpi);
         assert_corners_and_center_round_trip(&snap, name);
         assert_eq!(snap.surface_cache_dims(), Some((pw, ph)));
         assert_eq!(
@@ -161,7 +149,7 @@ fn round_trip_within_one_physical_px_across_100_125_150_200_dpi() {
 #[test]
 fn monitor_move_both_event_orders_converge_and_stay_within_one_physical_px() {
     // Order A: ScaleFactorChanged -> Resized (100% -> 150% -> 200% -> 125%).
-    let mut ctrl_a = DesktopViewportController::new(DesktopDashViewportMode::Responsive);
+    let mut ctrl_a = DesktopViewportController::new();
     ctrl_a.apply_immediate(1280, 720, 1.0);
     ctrl_a.queue_scale_factor(1.5, Some((1280, 720)));
     ctrl_a.queue_resize(1920, 1080);
@@ -169,7 +157,7 @@ fn monitor_move_both_event_orders_converge_and_stay_within_one_physical_px() {
     assert!(out_a.changed && out_a.physical_changed && out_a.logical_changed);
 
     // Order B: Resized -> ScaleFactorChanged.
-    let mut ctrl_b = DesktopViewportController::new(DesktopDashViewportMode::Responsive);
+    let mut ctrl_b = DesktopViewportController::new();
     ctrl_b.apply_immediate(1280, 720, 1.0);
     ctrl_b.queue_resize(1920, 1080);
     ctrl_b.queue_scale_factor(1.5, Some((1920, 1080)));
@@ -194,7 +182,7 @@ fn monitor_move_both_event_orders_converge_and_stay_within_one_physical_px() {
 
 #[test]
 fn minimize_suspends_safely_and_restore_recovers_accuracy() {
-    let mut ctrl = DesktopViewportController::new(DesktopDashViewportMode::Responsive);
+    let mut ctrl = DesktopViewportController::new();
     ctrl.apply_immediate(1600, 900, 1.25);
     assert!(!ctrl.is_suspended());
 
@@ -228,35 +216,38 @@ fn minimize_suspends_safely_and_restore_recovers_accuracy() {
     assert_corners_and_center_round_trip(&ctrl.active(), "minimize-restore-150");
 }
 
-#[test]
-fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
-    let mut ctrl = DesktopViewportController::new(DesktopDashViewportMode::Responsive);
+fn open_dash_home(shell: OnboardingShell) -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.tab = DashTab::Home;
-    ui.state.connection.shell = OnboardingShell::Dash;
-    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = shell;
+    if shell == OnboardingShell::Dash {
+        ui.state.connection.home_logged_in_as = Some("alice".into());
+    }
+    ui
+}
+
+/// Locate a widget's hit rect center in Dash chrome.
+fn find_chrome_widget_center(ui: &SystemUi, widget: WidgetId, label: &str) -> (f32, f32) {
+    let (chrome, _, _) = ui.dash_pack_ref();
+    let rect = match chrome.hits.iter().rev().find(|h| h.widget == widget) {
+        Some(h) => h.rect,
+        None => panic!("{label}: {widget:?} hit missing from chrome"),
+    };
+    (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5)
+}
+
+#[test]
+fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
+    let mut ctrl = DesktopViewportController::default();
+    let mut ui = open_dash_home(OnboardingShell::Dash);
 
     ctrl.apply_immediate(960, 540, 1.0);
     let snap0 = ctrl.active();
     assert!(ui.set_logical_canvas_size(snap0.canvas_w, snap0.canvas_h));
 
-    let find_settings_center = |ui: &SystemUi| -> (f32, f32) {
-        let (chrome, _, _) = ui.dash_pack_ref();
-        let rect = match chrome
-            .hits
-            .iter()
-            .rev()
-            .find(|h| h.widget == WidgetId::TabSettings)
-        {
-            Some(h) => h.rect,
-            None => panic!("TabSettings hit missing from chrome"),
-        };
-        (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5)
-    };
-
     // Locate Settings button (top-right chrome) at 960x540.
-    let (old_cx, old_cy) = find_settings_center(&ui);
+    let (old_cx, old_cy) = find_chrome_widget_center(&ui, WidgetId::TabSettings, "960x540");
     let old_settings_hit = ui.hit_test_with_rect(old_cx, old_cy);
     assert!(
         matches!(old_settings_hit, Some((WidgetId::TabSettings, _))),
@@ -266,14 +257,11 @@ fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
     ui.on_pointer(old_cx, old_cy, false);
     assert_eq!(ui.state.hover, Some(WidgetId::TabSettings));
 
-    let epoch_before_resize = ui
-        .dash_pack_key(
-            snap0.canvas_w,
-            snap0.canvas_h,
-            snap0.canvas_w,
-            snap0.canvas_h,
-        )
-        .chrome_epoch;
+    let chrome_epoch = |ui: &SystemUi, s: &DesktopViewportSnapshot| {
+        ui.dash_pack_key(s.canvas_w, s.canvas_h, s.canvas_w, s.canvas_h)
+            .chrome_epoch
+    };
+    let epoch_before_resize = chrome_epoch(&ui, &snap0);
 
     // Burst 100 resize events within a single frame (mirroring lifecycle.rs queue + pointer clear).
     for i in 0..100u32 {
@@ -285,15 +273,8 @@ fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
     ctrl.queue_resize(2400, 1350); // final logical = 1600x900
     ui.clear_pointer_without_rebuild();
     assert!(ctrl.has_pending_update());
-    // Queued events must not have triggered any rebuild yet.
     assert_eq!(
-        ui.dash_pack_key(
-            snap0.canvas_w,
-            snap0.canvas_h,
-            snap0.canvas_w,
-            snap0.canvas_h,
-        )
-        .chrome_epoch,
+        chrome_epoch(&ui, &snap0),
         epoch_before_resize,
         "queued resize/DPI events must not rebuild before frame commit"
     );
@@ -303,20 +284,11 @@ fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
     assert!(out.changed && out.logical_changed);
     let snap1 = ctrl.active();
     assert!(ui.set_logical_canvas_size(snap1.canvas_w, snap1.canvas_h));
-    let epoch_after = ui
-        .dash_pack_key(
-            snap1.canvas_w,
-            snap1.canvas_h,
-            snap1.canvas_w,
-            snap1.canvas_h,
-        )
-        .chrome_epoch;
     assert_eq!(
-        epoch_after - epoch_before_resize,
+        chrome_epoch(&ui, &snap1) - epoch_before_resize,
         1,
         "burst resize must relayout at most once per frame"
     );
-    // Repeat with unchanged dimensions must not rebuild again.
     assert!(!ui.set_logical_canvas_size(snap1.canvas_w, snap1.canvas_h));
     assert_eq!(
         ui.state.hover, None,
@@ -328,98 +300,186 @@ fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
         Some(p) => p,
         None => panic!("old physical point should still be inside new 2400x1350 window"),
     };
-    let stale_hit = ui.hit_test_with_rect(mapped_old.0, mapped_old.1);
     assert!(
-        !matches!(stale_hit, Some((WidgetId::TabSettings, _))),
-        "old draw position must not retain TabSettings hit: {stale_hit:?}"
+        !matches!(
+            ui.hit_test_with_rect(mapped_old.0, mapped_old.1),
+            Some((WidgetId::TabSettings, _))
+        ),
+        "old draw position must not retain TabSettings hit"
     );
 
     // New top-right logical position mapped to physical and back hits TabSettings accurately.
-    let (new_cx, new_cy) = find_settings_center(&ui);
+    let (new_cx, new_cy) = find_chrome_widget_center(&ui, WidgetId::TabSettings, "2400x1350");
     assert!(
         (new_cx - old_cx).abs() > 100.0,
         "TabSettings must have relocated on wider viewport (old={old_cx}, new={new_cx})"
     );
-    let (new_phys_x, new_phys_y) = match snap1.logical_to_physical(new_cx, new_cy) {
+    let (new_px, new_py) = match snap1.logical_to_physical(new_cx, new_cy) {
         Some(p) => p,
         None => panic!("logical_to_physical failed"),
     };
-    let (new_lx, new_ly) = match snap1.physical_to_logical(new_phys_x, new_phys_y) {
+    let (new_lx, new_ly) = match snap1.physical_to_logical(new_px, new_py) {
         Some(p) => p,
         None => panic!("physical_to_logical failed"),
     };
-    let new_hit = ui.hit_test_with_rect(new_lx, new_ly);
     assert!(
-        matches!(new_hit, Some((WidgetId::TabSettings, _))),
-        "expected TabSettings at new top-right ({new_lx},{new_ly}), got {new_hit:?}"
+        matches!(
+            ui.hit_test_with_rect(new_lx, new_ly),
+            Some((WidgetId::TabSettings, _))
+        ),
+        "expected TabSettings at new top-right ({new_lx},{new_ly})"
     );
     assert_corners_and_center_round_trip(&snap1, "burst-resize-final");
 }
 
 #[test]
-fn ime_cursor_area_and_clip_share_viewport_snapshot_and_exclude_secrets() {
-    let mut ui = SystemUi::new();
-    ui.state.open = true;
-    ui.state.tab = DashTab::Home;
-    ui.state.connection.shell = OnboardingShell::Step2Auth;
-    ui.state.connection.home_focus = Some(HomeField::Identifier);
+fn fractional_dpi_draw_ime_and_click_align_and_exclude_secrets() {
+    let cases = [
+        ("125%-1080p", 1920u32, 1080u32, 1.25f64),
+        ("125%-720p", 1280, 720, 1.25),
+        ("125%-odd", 1001, 703, 1.25),
+        ("150%-1080p", 1920, 1080, 1.5),
+        ("150%-1366x768", 1366, 768, 1.5),
+        ("960x540-100%-regression", 960, 540, 1.0),
+        ("960x540-125%-regression", 960, 540, 1.25),
+        ("960x540-150%-regression", 960, 540, 1.5),
+    ];
 
-    let snap = DesktopViewportSnapshot::from_physical(
-        1920,
-        1080,
-        1.5,
-        DesktopDashViewportMode::Responsive,
-    );
-    assert!(ui.set_logical_canvas_size(snap.canvas_w, snap.canvas_h));
+    for (label, pw, ph, dpi) in cases {
+        let snap = DesktopViewportSnapshot::from_physical(pw, ph, dpi);
+        let mut ui = open_dash_home(OnboardingShell::Step2Auth);
+        ui.state.connection.home_focus = Some(HomeField::Identifier);
+        assert!(ui.set_logical_canvas_size(snap.canvas_w, snap.canvas_h));
 
-    let focused = match ui.focused_ime_rect() {
-        Some(r) => r,
-        None => panic!("expected focused IME rect for Identifier field"),
-    };
-    let (pos, size) = match snap.ime_cursor_area_physical(focused) {
-        Some(a) => a,
-        None => panic!("expected physical IME cursor area"),
-    };
-    assert!((pos[0] - (focused[0] * 1.5).round()).abs() <= 1.0);
-    assert!((pos[1] - (focused[1] * 1.5).round()).abs() <= 1.0);
-    assert!((size[0] - (focused[2] * 1.5).round()).abs() <= 1.0);
-    assert!((size[1] - (focused[3] * 1.5).round()).abs() <= 1.0);
+        let focused = match ui.focused_ime_rect() {
+            Some(r) => r,
+            None => panic!("{label}: expected focused IME rect for Identifier field"),
+        };
+        let (ime_pos, ime_size) = match snap.ime_cursor_area_physical(focused) {
+            Some(a) => a,
+            None => panic!("{label}: expected physical IME cursor area"),
+        };
+        let (dx0, dy0) = project_logical_via_gpu_view_proj(&snap, focused[0], focused[1]);
+        let (dx1, dy1) = project_logical_via_gpu_view_proj(
+            &snap,
+            focused[0] + focused[2],
+            focused[1] + focused[3],
+        );
+        assert!(
+            (ime_pos[0] - dx0).abs() <= 1.0 && (ime_pos[1] - dy0).abs() <= 1.0,
+            "{label}: IME pos {ime_pos:?} diverged from draw origin ({dx0},{dy0})"
+        );
+        assert!(
+            (ime_size[0] - (dx1 - dx0)).abs() <= 1.0 && (ime_size[1] - (dy1 - dy0)).abs() <= 1.0,
+            "{label}: IME size {ime_size:?} diverged from draw extent ({},{})",
+            dx1 - dx0,
+            dy1 - dy0
+        );
 
-    // Password field is secret: must never expose an IME rect.
-    ui.state.connection.home_focus = Some(HomeField::Password);
-    assert_eq!(ui.focused_ime_rect(), None);
+        // Clicking the physical center of the rendered field hits HomeFieldIdentifier.
+        let (hit_lx, hit_ly) = match snap.physical_to_logical((dx0 + dx1) * 0.5, (dy0 + dy1) * 0.5)
+        {
+            Some(p) => p,
+            None => panic!("{label}: physical_to_logical returned None for field center"),
+        };
+        assert!(
+            matches!(
+                ui.hit_test_with_rect(hit_lx, hit_ly),
+                Some((WidgetId::HomeFieldIdentifier, _))
+            ),
+            "{label}: expected HomeFieldIdentifier click hit at ({hit_lx},{hit_ly})"
+        );
+
+        // Password field is secret: must never expose an IME rect.
+        ui.state.connection.home_focus = Some(HomeField::Password);
+        assert_eq!(ui.focused_ime_rect(), None, "{label}: secret IME leak");
+
+        // Dash chrome button click alignment at the same non-integer DPI.
+        ui.state.connection.shell = OnboardingShell::Dash;
+        ui.state.connection.home_logged_in_as = Some("alice".into());
+        ui.rebuild();
+        let (cx, cy) = find_chrome_widget_center(&ui, WidgetId::TabSettings, label);
+        let (sx, sy) = project_logical_via_gpu_view_proj(&snap, cx, cy);
+        let (slx, sly) = match snap.physical_to_logical(sx, sy) {
+            Some(p) => p,
+            None => panic!("{label}: TabSettings physical_to_logical failed"),
+        };
+        assert!(
+            matches!(
+                ui.hit_test_with_rect(slx, sly),
+                Some((WidgetId::TabSettings, _))
+            ),
+            "{label}: TabSettings draw-to-click mismatch"
+        );
+    }
 }
 
 #[test]
-fn fixed_canvas_compatibility_mode_preserves_round_trip_and_rejects_letterbox() {
-    let snap = DesktopViewportSnapshot::from_physical(
-        1920,
-        1080,
-        1.5,
-        DesktopDashViewportMode::FixedCanvas {
-            canvas_w: 960.0,
-            canvas_h: 540.0,
-        },
-    );
-    assert_eq!(snap.canvas_w, 960.0);
-    assert_eq!(snap.canvas_h, 540.0);
-    assert_eq!(
-        snap.view_proj(),
-        desktop_dash_view_proj(1920.0, 1080.0, 960.0, 540.0)
-    );
-    assert_corners_and_center_round_trip(&snap, "fixed-canvas-1920x1080");
+fn max_viewport_surface_cache_respects_cap_and_clean_frames_skip_rebake() {
+    let cases = [
+        ("960x540-regression", 960u32, 540u32, 1.0f64),
+        ("ultrawide-3440x1440", 3440, 1440, 1.0),
+        ("4k-150%", 3840, 2160, 1.5),
+        ("5k-200%", 5120, 2880, 2.0),
+        ("8k-200%", 7680, 4320, 2.0),
+    ];
 
-    // Non-16:9 window produces letterbox margins outside placement rect -> None.
-    let ultra = DesktopViewportSnapshot::from_physical(
-        2560,
-        1080,
-        1.0,
-        DesktopDashViewportMode::FixedCanvas {
-            canvas_w: 960.0,
-            canvas_h: 540.0,
-        },
-    );
-    assert!(ultra.placement.ox > 0.0);
-    assert_eq!(ultra.physical_to_logical(0.0, 540.0), None);
-    assert_corners_and_center_round_trip(&ultra, "fixed-canvas-ultrawide");
+    for (label, pw, ph, dpi) in cases {
+        let snap = DesktopViewportSnapshot::from_physical(pw, ph, dpi);
+        let (cache_pw, cache_ph) = match snap.surface_cache_dims() {
+            Some(d) => d,
+            None => panic!("{label}: active viewport must yield surface_cache_dims"),
+        };
+        let (alloc_w, alloc_h) = match clamp_surface_cache_dims(cache_pw, cache_ph) {
+            Some(d) => d,
+            None => panic!("{label}: clamp_surface_cache_dims returned None"),
+        };
+        let valid_edge = 1..=SURFACE_CACHE_MAX_EDGE;
+        assert!(
+            valid_edge.contains(&alloc_w) && valid_edge.contains(&alloc_h),
+            "{label}: allocation ({alloc_w}x{alloc_h}) exceeded SURFACE_CACHE_MAX_EDGE"
+        );
+
+        let mut ui = open_dash_home(OnboardingShell::Dash);
+        assert!(ui.set_logical_canvas_size(snap.canvas_w, snap.canvas_h));
+
+        let mut pack = DashPanelPack::default();
+        let (cw, ch) = (snap.canvas_w, snap.canvas_h);
+        let static_key = ui.dash_pack_key(cw, ch, cw, ch);
+        let surface_key = ui.dash_static_surface_key(cw, ch, cache_pw, cache_ph);
+        assert!(
+            !pack.can_reuse_dash(static_key),
+            "{label}: cold pack must bake once"
+        );
+        pack.begin_dash_tier2_frame();
+        let _ = ui.ensure_dash_static_screen(&mut pack, cw, ch);
+        let cached = Some((surface_key, alloc_w, alloc_h));
+
+        // Clean frame (unchanged) and dynamic HUD-only tick must both skip static repack & rebake.
+        for phase in ["clean-frame", "hud-only-tick"] {
+            if phase == "hud-only-tick" {
+                ui.rebuild_hud_only();
+            }
+            let s_key = ui.dash_pack_key(cw, ch, cw, ch);
+            let c_key = ui.dash_static_surface_key(cw, ch, cache_pw, cache_ph);
+            assert!(pack.can_reuse_dash(s_key), "{label}/{phase}: must reuse");
+            assert!(
+                surface_cache_slot_matches(cached, c_key),
+                "{label}/{phase}: must not rebake static surface cache"
+            );
+        }
+
+        // Viewport resize invalidates cache so new dimensions bake cleanly.
+        let resized = DesktopViewportSnapshot::from_physical(pw + 16, ph, dpi);
+        let (r_pw, r_ph) = match resized.surface_cache_dims() {
+            Some(d) => d,
+            None => panic!("{label}: resized viewport must yield surface_cache_dims"),
+        };
+        let resized_key =
+            ui.dash_static_surface_key(resized.canvas_w, resized.canvas_h, r_pw, r_ph);
+        assert!(
+            !surface_cache_slot_matches(cached, resized_key),
+            "{label}: viewport resize must invalidate surface cache"
+        );
+    }
 }

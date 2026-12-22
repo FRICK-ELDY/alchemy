@@ -1,7 +1,7 @@
 ---
 id: s-980
 slug: retire-fixed-desktop-dash
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-978, s-979]
@@ -33,10 +33,10 @@ retires: [desktop-fixed-dash-canvas]
 
 ## 完了条件
 
-- [ ] Desktop Dash 経路から固定 `UI_CANVAS_*` と旧 `desktop_dash_screen_fit` 二重変換を撤去する
-- [ ] 非整数 DPI での表示・IME・クリック一致、最大寸法でのキャッシュ上限、クリーンフレームでの再ベイクゼロをテストで固定する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #980`
+- [x] Desktop Dash 経路から固定 `UI_CANVAS_*` と旧 `desktop_dash_screen_fit` 二重変換を撤去する
+- [x] 非整数 DPI での表示・IME・クリック一致、最大寸法でのキャッシュ上限、クリーンフレームでの再ベイクゼロをテストで固定する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #980`
 
 ## 主変更境界
 

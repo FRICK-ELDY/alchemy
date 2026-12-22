@@ -1,25 +1,21 @@
-//! Desktop responsive viewport snapshot and single-commit resize controller (s-975).
+//! Desktop responsive viewport snapshot and single-commit resize controller (s-975 / s-980).
 //!
 //! Guarantees:
 //! - Computes initial Desktop window logical dimensions that fit inside the monitor work area.
 //! - Consolidates window creation, `Resized`, and `ScaleFactorChanged` into one update path,
 //!   limiting relayout to at most once per frame via [`DesktopViewportController::commit_pending`].
-//! - Shares one [`DesktopViewportSnapshot`] (physical px, OS scale factor, logical dp, placement
-//!   rect) across GPU projection, pointer inverse mapping, clip rects, IME cursor area, and the
-//!   static surface cache.
+//! - Shares one [`DesktopViewportSnapshot`] (physical px, OS scale factor, logical dp) across GPU
+//!   projection, pointer inverse mapping, clip rects, IME cursor area, and the static surface
+//!   cache without legacy fixed-canvas or integer-scale fit double transforms.
 //! - Safely suspends rendering, input, IME area, and surface cache when either physical axis is 0
 //!   (e.g. minimized window).
-//! - Explicitly keeps [`DesktopDashViewportMode::FixedCanvas`] side-by-side for unmigrated pages
-//!   until retirement in s-980.
 //!
 //! Non-guarantees:
-//! - Responsive redesign of individual Dash pages (s-976..s-979).
-//! - XR Dash variable viewport (s-994) or Context Radial / virtual keyboard coordinate systems.
+//! - XR Dash variable viewport (s-994) or independent coordinate systems for Context Radial /
+//!   virtual keyboard.
 
 use alchemy_ui_core::PanelSize;
 use glam::{Mat4, Vec4};
-
-use super::screen_fit::{desktop_dash_screen_fit, DesktopDashScreenFit};
 
 /// Preferred initial Desktop window logical width (dp) when the monitor work area permits.
 pub const DEFAULT_DESKTOP_WINDOW_W_DP: f64 = 1280.0;
@@ -89,18 +85,14 @@ pub fn compute_initial_desktop_window_logical_size(
     (w, h)
 }
 
-/// Coordinate-mapping mode for Desktop Dash (s-975 transition boundary; `FixedCanvas` retires in s-980).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DesktopDashViewportMode {
-    /// Variable viewport: logical dp = physical px / OS scale factor, 1:1 full-window placement.
-    Responsive,
-    /// Explicit fixed-canvas compatibility boundary (legacy integer-fit centered board).
-    // 公開API (s-980): 固定キャンバス並走境界（s-980 で撤去予定）
-    #[cfg_attr(not(test), allow(dead_code))]
-    FixedCanvas { canvas_w: f32, canvas_h: f32 },
-}
-
 /// Single immutable snapshot shared by Desktop Dash draw, hit, clip, IME, and surface cache.
+///
+/// Desktop Dash always maps logical dp (`physical_px / scale_factor`) 1:1 across the full
+/// physical framebuffer with no fixed-canvas letterbox or integer-scale fit intermediate layer.
+///
+/// Invariant: while `!suspended`, `canvas_w == logical_w_dp` and `canvas_h == logical_h_dp`.
+/// While `suspended`, `logical_{w,h}_dp` are `0.0` whereas `canvas_{w,h}` stay clamped to `1.0`
+/// so callers dividing by canvas dimensions never encounter `0.0`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopViewportSnapshot {
     pub physical_w: u32,
@@ -109,30 +101,17 @@ pub struct DesktopViewportSnapshot {
     pub logical_w_dp: f32,
     pub logical_h_dp: f32,
     pub panel_size: PanelSize,
-    pub mode: DesktopDashViewportMode,
     pub canvas_w: f32,
     pub canvas_h: f32,
-    pub placement: DesktopDashScreenFit,
     pub suspended: bool,
 }
 
 impl DesktopViewportSnapshot {
-    /// Build a snapshot from physical framebuffer dimensions, OS DPI scale, and viewport mode.
-    pub fn from_physical(
-        physical_w: u32,
-        physical_h: u32,
-        scale_factor: f64,
-        mode: DesktopDashViewportMode,
-    ) -> Self {
+    /// Build a snapshot from physical framebuffer dimensions and OS DPI scale factor.
+    pub fn from_physical(physical_w: u32, physical_h: u32, scale_factor: f64) -> Self {
         let scale = sanitize_scale_factor(scale_factor);
         let suspended = physical_w == 0 || physical_h == 0;
         if suspended {
-            let (canvas_w, canvas_h) = match mode {
-                DesktopDashViewportMode::Responsive => (1.0, 1.0),
-                DesktopDashViewportMode::FixedCanvas { canvas_w, canvas_h } => {
-                    (canvas_w.max(1.0), canvas_h.max(1.0))
-                }
-            };
             return Self {
                 physical_w,
                 physical_h,
@@ -140,45 +119,15 @@ impl DesktopViewportSnapshot {
                 logical_w_dp: 0.0,
                 logical_h_dp: 0.0,
                 panel_size: PanelSize::new(0.0, 0.0),
-                mode,
-                canvas_w,
-                canvas_h,
-                placement: DesktopDashScreenFit {
-                    ox: 0.0,
-                    oy: 0.0,
-                    pw: 0.0,
-                    ph: 0.0,
-                    scale: scale as f32,
-                },
+                canvas_w: 1.0,
+                canvas_h: 1.0,
                 suspended: true,
             };
         }
 
-        let fb_w = physical_w as f32;
-        let fb_h = physical_h as f32;
-        let logical_w_dp = ((f64::from(physical_w)) / scale).max(1.0) as f32;
-        let logical_h_dp = ((f64::from(physical_h)) / scale).max(1.0) as f32;
+        let logical_w_dp = (f64::from(physical_w) / scale).max(1.0) as f32;
+        let logical_h_dp = (f64::from(physical_h) / scale).max(1.0) as f32;
         let panel_size = PanelSize::new(logical_w_dp, logical_h_dp);
-
-        let (canvas_w, canvas_h, placement) = match mode {
-            DesktopDashViewportMode::Responsive => (
-                logical_w_dp,
-                logical_h_dp,
-                DesktopDashScreenFit {
-                    ox: 0.0,
-                    oy: 0.0,
-                    pw: fb_w,
-                    ph: fb_h,
-                    scale: scale as f32,
-                },
-            ),
-            DesktopDashViewportMode::FixedCanvas { canvas_w, canvas_h } => {
-                let cw = canvas_w.max(1.0);
-                let ch = canvas_h.max(1.0);
-                let fit = desktop_dash_screen_fit(fb_w, fb_h, cw, ch);
-                (cw, ch, fit)
-            }
-        };
 
         Self {
             physical_w,
@@ -187,10 +136,8 @@ impl DesktopViewportSnapshot {
             logical_w_dp,
             logical_h_dp,
             panel_size,
-            mode,
-            canvas_w,
-            canvas_h,
-            placement,
+            canvas_w: logical_w_dp,
+            canvas_h: logical_h_dp,
             suspended: false,
         }
     }
@@ -200,21 +147,15 @@ impl DesktopViewportSnapshot {
         if self.suspended || self.physical_w == 0 || self.physical_h == 0 {
             return Mat4::IDENTITY;
         }
-        let fw = self.physical_w as f32;
-        let fh = self.physical_h as f32;
-        let cw = self.canvas_w.max(1.0);
-        let ch = self.canvas_h.max(1.0);
-        let fit = self.placement;
-        let sx = 2.0 * fit.pw / (fw * cw);
-        let tx = 2.0 * (fit.ox + 0.5 * fit.pw) / fw - 1.0;
-        let sy = 2.0 * fit.ph / (fh * ch);
-        let ty = 1.0 - 2.0 * (fit.oy + 0.5 * fit.ph) / fh;
+        let sx = 2.0 / self.canvas_w.max(1.0);
+        let sy = 2.0 / self.canvas_h.max(1.0);
+        // Near depth in clip (wgpu 0..1): keep Dash in front of world without Dual path.
         let z = 0.01;
         Mat4::from_cols(
             Vec4::new(sx, 0.0, 0.0, 0.0),
             Vec4::new(0.0, sy, 0.0, 0.0),
             Vec4::new(0.0, 0.0, 0.0, 0.0),
-            Vec4::new(tx, ty, z, 1.0),
+            Vec4::new(0.0, 0.0, z, 1.0),
         )
     }
 
@@ -225,32 +166,22 @@ impl DesktopViewportSnapshot {
         }
         let u = lx / self.canvas_w.max(1.0);
         let v = ly / self.canvas_h.max(1.0);
-        Some((
-            self.placement.ox + u * self.placement.pw,
-            self.placement.oy + v * self.placement.ph,
-        ))
+        Some((u * self.physical_w as f32, v * self.physical_h as f32))
     }
 
     /// Inverse-map physical cursor pixels (top-left, y-down) to logical canvas coordinates.
     ///
-    /// Returns `None` while suspended or when the cursor lies outside the placement rect.
+    /// Returns `None` while suspended or when the cursor lies outside `[0, physical_w) × [0, physical_h)`.
     pub fn physical_to_logical(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         if self.suspended || !px.is_finite() || !py.is_finite() {
             return None;
         }
-        let fit = self.placement;
-        if fit.pw <= 0.0
-            || fit.ph <= 0.0
-            || px < fit.ox
-            || py < fit.oy
-            || px >= fit.ox + fit.pw
-            || py >= fit.oy + fit.ph
-        {
+        let fw = self.physical_w as f32;
+        let fh = self.physical_h as f32;
+        if fw <= 0.0 || fh <= 0.0 || px < 0.0 || py < 0.0 || px >= fw || py >= fh {
             return None;
         }
-        let u = (px - fit.ox) / fit.pw;
-        let v = (py - fit.oy) / fit.ph;
-        Some((u * self.canvas_w, v * self.canvas_h))
+        Some(((px / fw) * self.canvas_w, (py / fh) * self.canvas_h))
     }
 
     /// Full viewport clip rectangle in logical canvas coordinates `[x, y, w, h]`.
@@ -263,7 +194,7 @@ impl DesktopViewportSnapshot {
         }
     }
 
-    /// Full placement clip rectangle in physical framebuffer pixels `[x, y, w, h]`.
+    /// Full viewport clip rectangle in physical framebuffer pixels `[x, y, w, h]`.
     // 公開API (s-975): 物理 px クリップ矩形（描画・テスト共有境界）
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
@@ -271,12 +202,7 @@ impl DesktopViewportSnapshot {
         if self.suspended {
             [0.0, 0.0, 0.0, 0.0]
         } else {
-            [
-                self.placement.ox,
-                self.placement.oy,
-                self.placement.pw,
-                self.placement.ph,
-            ]
+            [0.0, 0.0, self.physical_w as f32, self.physical_h as f32]
         }
     }
 
@@ -309,15 +235,14 @@ impl DesktopViewportSnapshot {
     }
 
     /// Target 1:1 physical pixel dimensions for the static surface cache (`None` while suspended).
+    ///
+    /// Backing GPU texture allocation is clamped by `SpatialLensGpu`'s `SURFACE_CACHE_MAX_EDGE`.
     #[inline]
     pub fn surface_cache_dims(&self) -> Option<(u32, u32)> {
-        if self.suspended || self.placement.pw <= 0.0 || self.placement.ph <= 0.0 {
+        if self.suspended || self.physical_w == 0 || self.physical_h == 0 {
             return None;
         }
-        Some((
-            (self.placement.pw.round() as u32).max(1),
-            (self.placement.ph.round() as u32).max(1),
-        ))
+        Some((self.physical_w, self.physical_h))
     }
 }
 
@@ -335,16 +260,24 @@ pub struct ViewportCommitResult {
 pub struct DesktopViewportController {
     active: DesktopViewportSnapshot,
     pending: Option<(u32, u32, f64)>,
-    mode: DesktopDashViewportMode,
+}
+
+impl Default for DesktopViewportController {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DesktopViewportController {
-    /// Create a controller seeded with a safe default snapshot until the window is created.
-    pub fn new(mode: DesktopDashViewportMode) -> Self {
+    /// Create a controller seeded with the fallback logical window size until the window is created.
+    pub fn new() -> Self {
         Self {
-            active: DesktopViewportSnapshot::from_physical(960, 540, 1.0, mode),
+            active: DesktopViewportSnapshot::from_physical(
+                FALLBACK_DESKTOP_WINDOW_W_DP as u32,
+                FALLBACK_DESKTOP_WINDOW_H_DP as u32,
+                1.0,
+            ),
             pending: None,
-            mode,
         }
     }
 
@@ -406,7 +339,7 @@ impl DesktopViewportController {
             };
         };
         let prev = self.active;
-        let next = DesktopViewportSnapshot::from_physical(w, h, scale, self.mode);
+        let next = DesktopViewportSnapshot::from_physical(w, h, scale);
         let physical_changed = prev.physical_w != next.physical_w
             || prev.physical_h != next.physical_h
             || prev.suspended != next.suspended;

@@ -77,10 +77,6 @@ use grab_laser::DesktopHeldGrab;
 use job::AuthJobOutcome;
 use session_flow::{PendingRoomBind, WaitingSessionSnapshot};
 
-/// Logical Dash / Context board pixels (same contract as XR · x00f8 S3).
-const UI_CANVAS_W: u32 = 960;
-const UI_CANVAS_H: u32 = 540;
-
 /// Radians per pixel (fixed; Settings Facet deferred).
 const LOOK_SENSITIVITY: f32 = 0.0025;
 /// Match `SceneGpu::desktop_view_proj` pitch clamp (~±88°).

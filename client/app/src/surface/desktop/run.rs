@@ -18,9 +18,7 @@ use crate::prefs;
 use crate::scene::{DesktopPov, SharedState};
 use crate::spatial_lens::SpatialLensController;
 use crate::surface::hotswitch::DesktopRole;
-use crate::system_ui::dash_panel::{
-    DashPanelPack, DesktopDashViewportMode, DesktopViewportController,
-};
+use crate::system_ui::dash_panel::{DashPanelPack, DesktopViewportController};
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
 use super::{hud_help, hud_toast, session_flow, App};
@@ -223,7 +221,7 @@ pub fn run(
         room_bind_progress_painted: false,
         ime_allowed_latched: false,
         ime_cursor_area_latched: None,
-        viewport: DesktopViewportController::new(DesktopDashViewportMode::Responsive),
+        viewport: DesktopViewportController::new(),
         viewport_pointer_cleared: false,
         ime_suppress_key_text: None,
         ime_suppress_enter_at: None,

@@ -20,7 +20,12 @@ use crate::system_ui::UiAction;
 use crate::tools::{resolve_grabbed_common_tool, CommonToolKind};
 use crate::world_hit::{desktop_look_orient, desktop_look_ray, screen_cursor_ray, Ray};
 
-use crate::surface::desktop::{inventory_flow, App, UI_CANVAS_H, UI_CANVAS_W};
+use crate::surface::desktop::{inventory_flow, App};
+
+/// Independent Context Radial world-board canvas dimensions (shared with XR; intentionally
+/// separate from Desktop Dash's variable viewport contract · s-980).
+const CONTEXT_BOARD_CANVAS_W: f32 = 960.0;
+const CONTEXT_BOARD_CANVAS_H: f32 = 540.0;
 
 /// Cycle `lens_state.gizmo_mode` (`Translate -> Rotate -> Scale -> Translate`) and update the
 /// Context Radial status line (s-935).
@@ -100,8 +105,8 @@ impl App {
     }
 
     pub(in crate::surface::desktop) fn sync_context_canvas_size(&mut self) {
-        self.context_radial.canvas_w = UI_CANVAS_W as f32;
-        self.context_radial.canvas_h = UI_CANVAS_H as f32;
+        self.context_radial.canvas_w = CONTEXT_BOARD_CANVAS_W;
+        self.context_radial.canvas_h = CONTEXT_BOARD_CANVAS_H;
     }
 
     pub(in crate::surface::desktop) fn freeze_desktop_context_board(&mut self) {
@@ -367,8 +372,8 @@ impl App {
             center,
             orient,
             ray,
-            UI_CANVAS_W as f32,
-            UI_CANVAS_H as f32,
+            CONTEXT_BOARD_CANVAS_W,
+            CONTEXT_BOARD_CANVAS_H,
         ))
     }
 
