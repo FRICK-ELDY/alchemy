@@ -216,6 +216,12 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                             });
                         let (hint, hint_color) = match state.cleartext_remote_warning() {
                             Some(warning) => (warning, TextColor::Danger),
+                            None if !state.connection.home_status.is_empty()
+                                && state.connection.home_status
+                                    != "Sign in to create or join a world" =>
+                            {
+                                (state.connection.home_status.as_str(), TextColor::Muted)
+                            }
                             None => ("You can change this later in Settings.", TextColor::Muted),
                         };
                         ui.text(NodeKey::new(11), hint)

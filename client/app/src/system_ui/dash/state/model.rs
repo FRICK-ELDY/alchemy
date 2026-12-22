@@ -360,6 +360,15 @@ pub struct DashState {
     pub step1_scroll: f32,
     /// Grab offset from Step1 picker scrollbar thumb top while dragging (`None` = idle).
     pub step1_scroll_drag: Option<f32>,
+    /// Signed-out Auth form body scroll offset (px; s-978).
+    pub auth_scroll: f32,
+    /// Grab offset from Auth form scrollbar thumb top while dragging (`None` = idle).
+    pub auth_scroll_drag: Option<f32>,
+    /// Keyboard focus on a non-text Auth control (checkbox, submit, mode tab, back, reset; s-978).
+    /// Mutually exclusive with `connection.home_focus` when navigating Auth via keyboard.
+    pub auth_control_focus: Option<WidgetId>,
+    /// Keyboard focus on ToS re-consent dialog buttons (`TosReconsentAgree` / `TosReconsentClose`; s-978).
+    pub tos_control_focus: Option<WidgetId>,
 }
 
 impl Default for DashState {
@@ -415,6 +424,10 @@ impl Default for DashState {
             organizing_scroll_drag: None,
             step1_scroll: 0.0,
             step1_scroll_drag: None,
+            auth_scroll: 0.0,
+            auth_scroll_drag: None,
+            auth_control_focus: None,
+            tos_control_focus: None,
         }
     }
 }

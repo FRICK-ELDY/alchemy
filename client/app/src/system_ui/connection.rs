@@ -49,10 +49,24 @@ impl SystemUi {
         }
         self.state.connection.custom_host_focus = false;
         self.state.connection.custom_endpoint_focus = None;
+        // Never carry secret fields or prior-server ToS agreement across operator transitions (s-978).
+        self.state.clear_auth_secrets();
+        self.state.clear_home_field_error();
+        self.state.connection.home_tos_agreed = false;
+        self.state.auth_scroll = 0.0;
+        self.state.clear_auth_scrollbar_drag();
+        self.state.auth_control_focus = None;
         self.state.connection.shell = OnboardingShell::Step2Auth;
         self.state.tab = DashTab::Home;
-        self.state.focus_home_field(HomeField::Identifier);
-        self.state.connection.home_status = "Sign in to continue".into();
+        let initial_field = match self.state.connection.home_mode {
+            HomeMode::Login => HomeField::Identifier,
+            HomeMode::Register => HomeField::Username,
+        };
+        self.state.focus_home_field(initial_field);
+        self.state.connection.home_status = match self.state.connection.home_mode {
+            HomeMode::Login => "Sign in to continue".into(),
+            HomeMode::Register => "Create an account (* required)".into(),
+        };
         self.mark_dash_logic_dirty();
         self.rebuild();
         UiAction::ApplyOperatorEndpoints
@@ -147,6 +161,15 @@ impl SystemUi {
         }
         self.state.connection.custom_host_focus = false;
         self.state.connection.custom_endpoint_focus = None;
+        // Never carry secret fields or Register ToS across server changes (s-978).
+        self.state.clear_auth_secrets();
+        self.state.clear_home_field_error();
+        self.state.connection.home_mode = HomeMode::Login;
+        self.state.connection.home_tos_agreed = false;
+        self.state.auth_scroll = 0.0;
+        self.state.clear_auth_scrollbar_drag();
+        self.state.auth_control_focus = None;
+        self.state.tos_control_focus = None;
         let need_reauth = self.state.connection.home_logged_in_as.is_some();
         if need_reauth {
             self.state.connection.home_logged_in_as = None;

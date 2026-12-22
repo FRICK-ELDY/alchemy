@@ -40,6 +40,7 @@ pub(super) fn note_join_error(ui: &mut SystemUi, err: &str) -> bool {
     }
     if ui.state.room.tos_reconsent.is_none() {
         ui.state.room.tos_reconsent = Some(TosPrompt::pending());
+        ui.state.tos_control_focus = None;
     }
     ui.state.connection.home_status = PROMPT_STATUS.into();
     ui.state.room.worlds_status = PROMPT_STATUS.into();
@@ -73,6 +74,7 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
 pub(super) fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
     if prompt_orphaned(ui) {
         ui.state.room.tos_reconsent = None;
+        ui.state.tos_control_focus = None;
         refresh_ui(ui);
         return true;
     }
@@ -206,6 +208,7 @@ pub(super) fn apply_accepted(ui: &mut SystemUi, result: Result<TosAcceptOutcome,
         Ok(TosAcceptOutcome::Accepted) => {
             // No prompt = it was dropped (sign-out / endpoint switch): stay silent.
             if ui.state.room.tos_reconsent.take().is_some() {
+                ui.state.tos_control_focus = None;
                 let status = "Terms accepted - join the room again";
                 ui.state.connection.home_status = status.into();
                 ui.state.room.worlds_status = status.into();

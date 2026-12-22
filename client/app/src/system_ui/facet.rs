@@ -275,6 +275,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::OperatorCustomAdvanced
         | WidgetId::Step1ScrollTrack
         | WidgetId::Step1ScrollThumb
+        | WidgetId::AuthScrollTrack
+        | WidgetId::AuthScrollThumb
         | WidgetId::OperatorCustomAuth
         | WidgetId::OperatorCustomWorld
         | WidgetId::OperatorCustomAssets

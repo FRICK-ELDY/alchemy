@@ -13,7 +13,7 @@ use crate::leave_room;
 use crate::prefs;
 use crate::prefs::operator::{endpoints_for, OperatorKind};
 use crate::scene::SharedState;
-use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
+use crate::system_ui::{DashTab, SystemUi};
 
 use super::room_bind::RoomBindDefer;
 use super::session_tick::clear_worlds_session_shell;
@@ -449,7 +449,7 @@ pub(in crate::surface::desktop) fn auth_logout(
                 observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
             };
     }
-    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.reset_auth_to_step1_login();
     ui.state.connection.home_status = "Signed out — choose where to connect".into();
     ui.state.tab = DashTab::Home;
     ui.state.reload_connection_profiles();

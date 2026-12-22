@@ -62,6 +62,16 @@ impl SystemUi {
         self.hit_test_with_rect(px, py).map(|(id, _)| id)
     }
 
+    /// Dispatch a known widget click directly (used by keyboard activation; s-978).
+    pub(super) fn dispatch_widget_click(&mut self, hit: WidgetId) -> UiAction {
+        for handler in CLICK_HANDLERS {
+            if let Some(action) = handler(self, hit) {
+                return action;
+            }
+        }
+        UiAction::None
+    }
+
     pub fn on_click(&mut self, px: f32, py: f32) -> UiAction {
         if !self.state.open {
             return UiAction::None;
@@ -132,6 +142,14 @@ impl SystemUi {
             if hit == WidgetId::Step1ScrollTrack && self.state.step1_scroll_drag.is_none() {
                 let _ = self.state.begin_step1_scrollbar_drag(py, false);
                 self.state.clear_step1_scrollbar_drag();
+                self.rebuild();
+            }
+            return UiAction::None;
+        }
+        if matches!(hit, WidgetId::AuthScrollTrack | WidgetId::AuthScrollThumb) {
+            if hit == WidgetId::AuthScrollTrack && self.state.auth_scroll_drag.is_none() {
+                let _ = self.state.begin_auth_scrollbar_drag(py, false);
+                self.state.clear_auth_scrollbar_drag();
                 self.rebuild();
             }
             return UiAction::None;

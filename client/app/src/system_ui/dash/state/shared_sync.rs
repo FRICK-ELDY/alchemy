@@ -113,6 +113,11 @@ impl SharedDashLogic {
         }
         if s.connection.shell != self.shell {
             s.connection.shell = self.shell;
+            if self.shell == super::navigation::OnboardingShell::Step1Operator {
+                s.clear_auth_secrets();
+                s.auth_control_focus = None;
+                s.auth_scroll = 0.0;
+            }
         }
         if s.connection.step1_picker_open != self.step1_picker_open {
             s.connection.step1_picker_open = self.step1_picker_open;
@@ -159,6 +164,7 @@ impl SharedDashLogic {
             s.clear_settings_scrollbar_drag();
             s.clear_organizing_scrollbar_drag();
             s.clear_step1_scrollbar_drag();
+            s.clear_auth_scrollbar_drag();
         }
         changed
     }
@@ -166,14 +172,20 @@ impl SharedDashLogic {
     /// Apply Home / onboarding form fields (not password).
     pub fn apply_form_to(&self, s: &mut DashState) -> bool {
         let mut changed = false;
+        let mut auth_height_changed = false;
         if s.connection.home_mode != self.home_mode {
             s.connection.home_mode = self.home_mode;
             // Same rule as the local Login/Register buttons: confirm never survives a switch (#503).
             s.connection.home_password_confirm.clear();
+            s.auth_control_focus = None;
             changed = true;
+            auth_height_changed = true;
         }
         if s.connection.home_focus != self.home_focus {
             s.connection.home_focus = self.home_focus;
+            if self.home_focus.is_some() {
+                s.auth_control_focus = None;
+            }
             // Selection is local-only; drop it when peer focus moves (#362).
             s.connection.field_select_all = false;
             changed = true;
@@ -207,7 +219,14 @@ impl SharedDashLogic {
             changed = true;
         }
         if s.connection.home_logged_in_as != self.home_logged_in_as {
+            let signed_out =
+                s.connection.home_logged_in_as.is_some() && self.home_logged_in_as.is_none();
             s.connection.home_logged_in_as = self.home_logged_in_as.clone();
+            if signed_out {
+                s.clear_auth_secrets();
+                s.auth_control_focus = None;
+                s.tos_control_focus = None;
+            }
             changed = true;
         }
         let mut step1_height_changed = false;
@@ -215,6 +234,7 @@ impl SharedDashLogic {
             s.connection.home_affiliation = self.home_affiliation.clone();
             changed = true;
             step1_height_changed = true;
+            auth_height_changed = true;
         }
         if s.room.home_create_open != self.home_create_open {
             s.room.home_create_open = self.home_create_open;
@@ -245,7 +265,7 @@ impl SharedDashLogic {
             changed = true;
         }
         // A peer surface changed the connection fields: a pending cleartext confirmation
-        // was for the old values.
+        // was for the old values, and secrets must never carry across servers (s-978).
         if s.connection.operator != self.operator
             || s.connection.custom_host != self.custom_host
             || s.connection.custom_endpoints_manual != self.custom_endpoints_manual
@@ -255,6 +275,8 @@ impl SharedDashLogic {
             || s.connection.custom_zenoh_connect != self.custom_zenoh_connect
         {
             s.connection.cleartext_remote_pending = None;
+            s.clear_auth_secrets();
+            s.auth_control_focus = None;
         }
         if s.connection.operator != self.operator {
             s.connection.operator = self.operator;
@@ -306,6 +328,9 @@ impl SharedDashLogic {
         }
         if step1_height_changed {
             s.clamp_step1_scroll();
+        }
+        if auth_height_changed {
+            s.clamp_auth_scroll();
         }
         changed
     }

@@ -280,15 +280,26 @@ fn register_mode_status_is_not_sign_in_prompt() {
 
 #[test]
 fn register_labels_mark_required_fields() {
-    let ui = register_ui();
-    let labels: Vec<&str> = ui
-        .page_overlay()
-        .expect("register overlay")
-        .meta
-        .iter()
-        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
-        .collect();
-    for needle in ["Email *", "Username *", "Password *", "Birthday *"] {
+    let mut ui = register_ui();
+    // Verify required markers remain reachable on 960x540 via focus auto-scroll (single-column s-978).
+    let expected = [
+        (HomeField::Username, "Username *"),
+        (HomeField::Email, "Email *"),
+        (HomeField::Password, "Password *"),
+        (HomeField::PasswordConfirm, "Confirm password *"),
+        (HomeField::Birthday, "Birthday *"),
+    ];
+    for (field, needle) in expected {
+        ui.state.focus_home_field(field);
+        ui.rebuild();
+        let Some(overlay) = ui.page_overlay() else {
+            panic!("register overlay");
+        };
+        let labels: Vec<&str> = overlay
+            .meta
+            .iter()
+            .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+            .collect();
         assert!(
             labels.iter().any(|t| t.contains(needle)),
             "missing required marker {needle} in {labels:?}"

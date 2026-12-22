@@ -108,6 +108,16 @@ pub(super) fn push_left_pane_affiliation(
     }
 }
 
+/// Exact vertical height consumed by [`push_main_pane_affiliation`] (SSoT for Auth scroll).
+pub(super) fn main_pane_affiliation_height(state: &DashState) -> f32 {
+    match &state.connection.home_affiliation {
+        AffiliationState::Pending => 0.0,
+        AffiliationState::Confirmed(_) => 20.0 + 24.0,
+        AffiliationState::Unconfirmed { .. } => 20.0 + 24.0,
+        AffiliationState::OperatorMismatch { .. } => 20.0 + 18.0 + 20.0 + 38.0,
+    }
+}
+
 /// Push full (untruncated) affiliation details into the Home main pane.
 ///
 /// Always reachable on both wide and narrow viewports (when the left rail is collapsed).
@@ -178,10 +188,17 @@ pub(super) fn push_main_pane_affiliation(
             );
             y += 20.0;
             let reset = Rect::new(x, y, 220.0_f32.min(fw), 30.0);
-            view.push_rect(
-                reset,
-                state.interact(WidgetId::OperatorMismatchReset, BTN_DANGER),
-            );
+            let reset_color = state.interact(WidgetId::OperatorMismatchReset, BTN_DANGER);
+            if state.auth_control_focus == Some(WidgetId::OperatorMismatchReset) {
+                view.push_rect_styled(
+                    reset,
+                    reset_color,
+                    Some(crate::spatial_lens::glass::card_selected_payload()),
+                    Some(crate::spatial_lens::glass::select_ring_border_packed()),
+                );
+            } else {
+                view.push_rect(reset, reset_color);
+            }
             view.push_label(
                 Rect::new(
                     reset.x + 12.0,

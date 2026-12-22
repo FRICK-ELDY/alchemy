@@ -33,6 +33,7 @@ impl App {
             if !want {
                 self.ime_cursor_area_latched = None;
                 self.ime_suppress_key_text = None;
+                self.ime_suppress_enter_at = None;
                 self.shared.ime_bridge.clear_snapshot();
                 // Secret focus / blur: Imm-cancel immediately so Solo Desktop does not wait
                 // for XR drain; late Commit is still dropped by SystemUi secret gate.

@@ -525,29 +525,27 @@ fn home_register_fits_panel_and_does_not_cover_bottom_tabs() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    let tab = chrome_hit_rect(&ui, WidgetId::TabHome).expect("TabHome");
+    let Some(tab) = chrome_hit_rect(&ui, WidgetId::TabHome) else {
+        panic!("TabHome");
+    };
     let tab_top = tab.y;
     {
         let body = ui.state.settings_panel_rect();
-        let panel_h = body.h.min(420.0);
-        let panel_bottom = body.y + panel_h;
-        let overlay = ui.page_overlay().expect("home overlay");
-        let submit = overlay
+        let panel_bottom = body.y + body.h;
+        let Some(overlay) = ui.page_overlay() else {
+            panic!("home overlay");
+        };
+        let Some(submit) = overlay
             .hits
             .iter()
             .find(|hit| hit.widget == WidgetId::HomeSubmit)
-            .expect("Create account must remain hittable on default 960x540");
+        else {
+            panic!("Create account must remain hittable on default 960x540");
+        };
         let submit_bottom = submit.rect[1] + submit.rect[3];
         assert!(
             submit_bottom <= panel_bottom + 0.5,
             "Submit must fit in panel: bottom={submit_bottom} panel_bottom={panel_bottom}"
-        );
-        assert!(
-            overlay
-                .hits
-                .iter()
-                .any(|hit| hit.widget == WidgetId::HomeTosAgreed),
-            "TOS must remain hittable on default 960x540"
         );
         for hit in &overlay.hits {
             let y1 = hit.rect[1] + hit.rect[3];
@@ -563,6 +561,17 @@ fn home_register_fits_panel_and_does_not_cover_bottom_tabs() {
             );
         }
     }
+    // Scrolling to the bottom exposes ToS without overlapping Submit or bottom tabs (s-978).
+    ui.state.scroll_auth_by(1000.0);
+    ui.rebuild();
+    assert!(
+        page_has_hit(&ui, WidgetId::HomeTosAgreed),
+        "TOS must remain reachable via scroll on default 960x540"
+    );
+    assert!(
+        page_has_hit(&ui, WidgetId::HomeSubmit),
+        "Submit must stay pinned in footer while scrolled"
+    );
     assert_eq!(
         ui.on_click(tab.x + 1.0, tab.y + 1.0),
         UiAction::None,
@@ -574,35 +583,40 @@ fn home_register_fits_panel_and_does_not_cover_bottom_tabs() {
 
 #[test]
 fn register_confirm_field_and_checkbox_row_fit_default_panel() {
-    let ui = register_ui();
+    let mut ui = register_ui();
     let body = ui.state.settings_panel_rect();
-    let panel_bottom = body.y + body.h.min(420.0);
-    let confirm = hit_rect(&ui, WidgetId::HomeFieldPasswordConfirm);
+    let panel_bottom = body.y + body.h;
+    // Single-column layout (s-978): Submit is always pinned in the footer without clipping.
+    let submit = hit_rect(&ui, WidgetId::HomeSubmit);
+    assert!((submit[3] - 42.0).abs() < 0.5, "Submit clipped: {submit:?}");
+    assert!(
+        submit[1] + submit[3] <= panel_bottom + 0.5,
+        "submit past panel: {submit:?} bottom={panel_bottom}"
+    );
+    // Focus auto-scrolls Confirm password into view directly below Password (single column).
+    ui.state.focus_home_field(HomeField::PasswordConfirm);
+    ui.rebuild();
     let password = hit_rect(&ui, WidgetId::HomeFieldPassword);
+    let confirm = hit_rect(&ui, WidgetId::HomeFieldPasswordConfirm);
+    assert!((confirm[0] - password[0]).abs() < 0.5);
+    assert!(confirm[1] >= password[1] + password[3]);
+    // Scrolling down exposes Remember me and ToS stacked single-column without overlap.
+    ui.state.scroll_auth_by(1000.0);
+    ui.rebuild();
     let remember = hit_rect(&ui, WidgetId::HomeRememberMe);
     let tos = hit_rect(&ui, WidgetId::HomeTosAgreed);
-    let submit = hit_rect(&ui, WidgetId::HomeSubmit);
-    // Confirm sits beside Password (same row), not overlapping it.
-    assert!((confirm[1] - password[1]).abs() < 0.5);
-    assert!(confirm[0] >= password[0] + password[2]);
-    // Remember me and ToS share one row without overlap.
-    assert!((remember[1] - tos[1]).abs() < 0.5);
-    assert!(tos[0] >= remember[0] + remember[2]);
-    // Hits are registered after clip: a clipped Submit would lose height.
-    assert!((submit[3] - 44.0).abs() < 0.5, "Submit clipped: {submit:?}");
-    for (name, r) in [("tos", tos), ("submit", submit), ("confirm", confirm)] {
-        assert!(
-            r[1] + r[3] <= panel_bottom + 0.5,
-            "{name} past panel: {r:?} bottom={panel_bottom}"
-        );
-    }
+    assert!((remember[0] - tos[0]).abs() < 0.5);
+    assert!(tos[1] >= remember[1] + remember[3]);
+    assert!(tos[1] + tos[3] <= submit[1] + 0.5);
+
     // Login keeps a single password field.
     let mut login = register_ui();
     login.state.connection.home_mode = HomeMode::Login;
     login.rebuild();
-    assert!(!login
-        .page_overlay()
-        .expect("login overlay")
+    let Some(login_overlay) = login.page_overlay() else {
+        panic!("login overlay");
+    };
+    assert!(!login_overlay
         .hits
         .iter()
         .any(|h| h.widget == WidgetId::HomeFieldPasswordConfirm));
@@ -617,45 +631,58 @@ fn step2_auth_overlay_hits_match_paint_and_not_settings() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    let overlay = ui.page_overlay().expect("step2 overlay");
-    assert!(!overlay.hits.is_empty());
-    assert!(
-        overlay
-            .hits
-            .iter()
-            .any(|hit| hit.widget == WidgetId::HomeSubmit),
-        "Step2 Register must keep Create & Start hittable"
-    );
-    for hit in &overlay.hits {
-        assert!(
-            overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
-            "step2 hit {:?} {:?}",
-            hit.widget,
-            hit.rect
-        );
-    }
-    // x0131: push_field hit rects paint as control_payload.
     let control = crate::spatial_lens::glass::control_payload();
-    for id in [
-        WidgetId::HomeFieldUsername,
-        WidgetId::HomeFieldEmail,
-        WidgetId::HomeFieldPassword,
-        WidgetId::HomeFieldPasswordConfirm,
-        WidgetId::HomeFieldBirthday,
+    // Initial view: Submit is pinned and all visible hits match painted prims.
+    {
+        let Some(overlay) = ui.page_overlay() else {
+            panic!("step2 overlay");
+        };
+        assert!(!overlay.hits.is_empty());
+        assert!(
+            overlay
+                .hits
+                .iter()
+                .any(|hit| hit.widget == WidgetId::HomeSubmit),
+            "Step2 Register must keep Create & Start hittable"
+        );
+        for hit in &overlay.hits {
+            assert!(
+                overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "step2 hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+    }
+    // x0131 / s-978: each single-column field scrolls into view on focus and paints as G0 control.
+    for (field, id) in [
+        (HomeField::Username, WidgetId::HomeFieldUsername),
+        (HomeField::Email, WidgetId::HomeFieldEmail),
+        (HomeField::Password, WidgetId::HomeFieldPassword),
+        (
+            HomeField::PasswordConfirm,
+            WidgetId::HomeFieldPasswordConfirm,
+        ),
+        (HomeField::Birthday, WidgetId::HomeFieldBirthday),
     ] {
-        let hit = overlay
-            .hits
-            .iter()
-            .find(|h| h.widget == id)
-            .unwrap_or_else(|| panic!("{id:?} hit"));
-        let meta = overlay
+        ui.state.focus_home_field(field);
+        ui.rebuild();
+        let Some(overlay) = ui.page_overlay() else {
+            panic!("step2 overlay for {id:?}");
+        };
+        let Some(hit) = overlay.hits.iter().find(|h| h.widget == id) else {
+            panic!("{id:?} hit");
+        };
+        let Some(meta) = overlay
             .paint
             .prims
             .iter()
             .zip(overlay.meta.iter())
             .find(|(p, _)| p.rect == hit.rect)
             .map(|(_, m)| m)
-            .unwrap_or_else(|| panic!("{id:?} paint"));
+        else {
+            panic!("{id:?} paint");
+        };
         assert_eq!(
             meta.rounded_payload,
             Some(control),
