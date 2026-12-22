@@ -44,24 +44,24 @@ defmodule World.Rooms.CatalogPreview do
   def parse_thumbnail_uri(nil), do: {:ok, nil}
 
   def parse_thumbnail_uri(value) when is_binary(value) do
-    if not String.valid?(value) do
-      {:error, :invalid_thumbnail_uri}
+    if String.valid?(value) do
+      value |> String.trim() |> normalize_trimmed_thumbnail_uri()
     else
-      trimmed = String.trim(value)
-
-      if trimmed == "" do
-        {:ok, nil}
-      else
-        case AssetUri.normalize(trimmed) do
-          {:ok, ""} -> {:ok, nil}
-          {:ok, normalized} -> {:ok, normalized}
-          {:error, _} -> {:error, :invalid_thumbnail_uri}
-        end
-      end
+      {:error, :invalid_thumbnail_uri}
     end
   end
 
   def parse_thumbnail_uri(_other), do: {:error, :invalid_thumbnail_uri}
+
+  defp normalize_trimmed_thumbnail_uri(""), do: {:ok, nil}
+
+  defp normalize_trimmed_thumbnail_uri(trimmed) do
+    case AssetUri.normalize(trimmed) do
+      {:ok, ""} -> {:ok, nil}
+      {:ok, normalized} -> {:ok, normalized}
+      {:error, _} -> {:error, :invalid_thumbnail_uri}
+    end
+  end
 
   @doc """
   Defense-in-depth sanitizer for catalog / session-summary `thumbnail_uri` output (s-992).
