@@ -4,6 +4,7 @@
 //! dispatches `UiAction`s to flow modules (`session_flow`, `inventory_flow`, `hotswitch_flow`).
 //! Non-guarantees: wgpu rendering details (see `gpu` / `app_frame`).
 
+mod garden_input;
 mod hotkeys;
 mod keyboard;
 mod lifecycle;

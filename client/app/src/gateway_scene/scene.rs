@@ -1,17 +1,25 @@
-//! Pure CPU scene layout, bundled shape list, dawn palette, and camera framing for `gateway_scene` (s-981).
+//! Pure CPU scene layout, bundled shape list, dawn palette, and camera framing for `gateway_scene` (s-981 / s-982).
 //!
 //! Guarantees:
 //! - Uses only client-bundled simple shapes (`Cube`, `Octahedron`, `Cone`, `Sphere`) and static
 //!   linear RGB colors — no external files, no network, no shared `SceneStore`.
 //! - Produces finite camera matrices and clamps focus NDC offsets so narrow/wide viewports keep
 //!   the crystal and pedestal framed without NaN/Inf.
+//! - Reflects [`GardenVisualState`] (crystal hover/press/focus feedback and first scaffold appearance)
+//!   deterministically via [`fill_garden_objects`] with zero per-frame allocations.
 //!
 //! Non-guarantees:
-//! - Interactive crystal hit-testing or scaffold animation (s-982 / s-983).
+//! - Multi-step bridge completion or drag placement (s-983).
 
 #![forbid(unsafe_code)]
 
 use glam::{Mat4, Quat, Vec3};
+
+use super::interaction::{GardenTouchPhase, GardenVisualState};
+
+/// Maximum number of simple-shape objects emitted by [`fill_garden_objects`] (pre-allocated in GPU
+/// uniform buffer so spawning/undoing the first scaffold never reallocates GPU buffers).
+pub const MAX_GARDEN_OBJECTS: usize = 16;
 
 /// Linear RGB fallback clear color matching the lower dawn sky.
 pub const DAWN_SKY_CLEAR: [f64; 4] = [0.05, 0.04, 0.11, 1.0];
@@ -25,9 +33,7 @@ pub enum GardenShape {
     Sphere,
 }
 
-/// Semantic role of each static object in the minimal onboarding garden.
-// 未結線 (s-982): 結晶タッチ等の役割識別で使用（s-981 ではテスト検証のみ）
-#[cfg_attr(not(test), allow(dead_code))]
+/// Semantic role of each object in the minimal onboarding garden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GardenRole {
     NearIsland,
@@ -35,14 +41,14 @@ pub enum GardenRole {
     Pedestal,
     PedestalRing,
     Crystal,
+    FirstScaffold,
     GuideDot,
     FarBeacon,
 }
 
-/// One static simple-shape draw item in the minimal onboarding garden.
+/// One simple-shape draw item in the minimal onboarding garden.
 #[derive(Clone, Copy, Debug)]
 pub struct GardenObject {
-    // 未結線 (s-982): 結晶タッチ等の役割識別で使用（s-981 ではテスト検証のみ）
     #[cfg_attr(not(test), allow(dead_code))]
     pub role: GardenRole,
     pub shape: GardenShape,
@@ -172,116 +178,198 @@ pub fn garden_view_proj(aspect: f32, focus_ndc_offset: [f32; 2]) -> (Mat4, Mat4,
     (view, proj, view_proj)
 }
 
-/// Build the static minimal onboarding garden object list:
-/// near island + far island + pedestal + glowing crystal + broken light guide toward the far island.
+/// Build the crystal [`GardenObject`] for the given [`GardenVisualState`] (SSoT for both GPU
+/// rendering and 3D ray hit-testing).
+pub fn crystal_object_for_state(visual: GardenVisualState) -> GardenObject {
+    let highlighted = visual.hovered || visual.keyboard_focused;
+    let spawned = visual.phase == GardenTouchPhase::FirstScaffoldSpawned;
+
+    let (pos_y, rot_y, scale_mul) = if visual.pressed {
+        (0.68, 0.58, 0.96)
+    } else if highlighted {
+        (0.77, 0.56, 1.10)
+    } else if spawned {
+        (0.75, 0.50, 1.04)
+    } else {
+        (0.72, 0.42, 1.0)
+    };
+
+    let (base_color, emissive) = if visual.pressed {
+        ([0.78, 0.92, 1.0], [0.52, 0.68, 0.92])
+    } else if highlighted {
+        ([0.72, 0.80, 1.0], [0.42, 0.50, 0.84])
+    } else if spawned {
+        ([0.58, 0.78, 1.0], [0.30, 0.46, 0.78])
+    } else {
+        ([0.68, 0.46, 0.98], [0.28, 0.16, 0.52])
+    };
+
+    GardenObject {
+        role: GardenRole::Crystal,
+        shape: GardenShape::Octahedron,
+        position: [0.0, pos_y, 0.25],
+        rotation_euler_y: rot_y,
+        scale: [0.68 * scale_mul, 1.08 * scale_mul, 0.68 * scale_mul],
+        base_color,
+        emissive,
+    }
+}
+
+/// Populate `out` in-place (zero heap allocation when capacity >= [`MAX_GARDEN_OBJECTS`]) with
+/// the onboarding garden objects for `visual`.
+pub fn fill_garden_objects(out: &mut Vec<GardenObject>, visual: GardenVisualState) {
+    out.clear();
+    let highlighted = visual.hovered || visual.keyboard_focused;
+    let spawned = visual.phase == GardenTouchPhase::FirstScaffoldSpawned;
+
+    let (ring_base, ring_emissive) = if highlighted {
+        ([0.46, 0.82, 1.0], [0.26, 0.54, 0.82])
+    } else if spawned {
+        ([0.38, 0.74, 0.96], [0.18, 0.42, 0.66])
+    } else {
+        ([0.30, 0.56, 0.78], [0.10, 0.22, 0.36])
+    };
+
+    // Near island: dark navy-slate floating platform + tapered under-rock.
+    out.push(GardenObject {
+        role: GardenRole::NearIsland,
+        shape: GardenShape::Cube,
+        position: [0.0, -0.45, 0.15],
+        rotation_euler_y: 0.18,
+        scale: [3.2, 0.38, 2.7],
+        base_color: [0.14, 0.17, 0.28],
+        emissive: [0.01, 0.015, 0.03],
+    });
+    out.push(GardenObject {
+        role: GardenRole::NearIsland,
+        shape: GardenShape::Cone,
+        position: [0.0, -1.25, 0.15],
+        rotation_euler_y: 0.18,
+        // Negative Y scale flips the unit cone upside-down for a floating-island spire.
+        scale: [2.75, -1.25, 2.35],
+        base_color: [0.09, 0.11, 0.20],
+        emissive: [0.0, 0.0, 0.0],
+    });
+    // Pedestal sitting on the near island.
+    out.push(GardenObject {
+        role: GardenRole::Pedestal,
+        shape: GardenShape::Cube,
+        position: [0.0, -0.10, 0.25],
+        rotation_euler_y: 0.18,
+        scale: [1.05, 0.34, 1.05],
+        base_color: [0.22, 0.25, 0.38],
+        emissive: [0.02, 0.03, 0.06],
+    });
+    // Glowing accent trim atop the pedestal (brightens on hover/focus/spawn).
+    out.push(GardenObject {
+        role: GardenRole::PedestalRing,
+        shape: GardenShape::Cube,
+        position: [0.0, 0.09, 0.25],
+        rotation_euler_y: 0.18,
+        scale: [0.82, 0.05, 0.82],
+        base_color: ring_base,
+        emissive: ring_emissive,
+    });
+    // Floating glowing crystal above the pedestal.
+    out.push(crystal_object_for_state(visual));
+
+    // First touch-spawned scaffold bridging the initial gap toward the far island (s-982).
+    if spawned {
+        out.push(GardenObject {
+            role: GardenRole::FirstScaffold,
+            shape: GardenShape::Cube,
+            position: [0.0, -0.18, -1.05],
+            rotation_euler_y: 0.0,
+            scale: [1.42, 0.18, 0.92],
+            base_color: [0.22, 0.30, 0.46],
+            emissive: [0.06, 0.14, 0.24],
+        });
+        out.push(GardenObject {
+            role: GardenRole::FirstScaffold,
+            shape: GardenShape::Cube,
+            position: [0.0, -0.07, -1.05],
+            rotation_euler_y: 0.0,
+            scale: [1.20, 0.04, 0.72],
+            base_color: [0.46, 0.84, 1.0],
+            emissive: [0.24, 0.50, 0.76],
+        });
+    }
+
+    // Broken light guide leading from the pedestal toward the unreachable far island.
+    out.push(GardenObject {
+        role: GardenRole::GuideDot,
+        shape: GardenShape::Cube,
+        position: [0.0, -0.02, -0.95],
+        rotation_euler_y: 0.0,
+        scale: [0.30, 0.04, 0.42],
+        base_color: if spawned {
+            [0.54, 0.88, 1.0]
+        } else {
+            [0.40, 0.72, 0.95]
+        },
+        emissive: if spawned {
+            [0.28, 0.52, 0.78]
+        } else {
+            [0.18, 0.34, 0.52]
+        },
+    });
+    out.push(GardenObject {
+        role: GardenRole::GuideDot,
+        shape: GardenShape::Cube,
+        position: [0.0, 0.01, -1.70],
+        rotation_euler_y: 0.0,
+        scale: [0.26, 0.04, 0.36],
+        base_color: [0.44, 0.64, 0.92],
+        emissive: [0.14, 0.24, 0.42],
+    });
+    out.push(GardenObject {
+        role: GardenRole::GuideDot,
+        shape: GardenShape::Cube,
+        position: [0.0, 0.04, -2.40],
+        rotation_euler_y: 0.0,
+        scale: [0.20, 0.035, 0.28],
+        base_color: [0.48, 0.52, 0.86],
+        emissive: [0.09, 0.14, 0.28],
+    });
+    // Far island across the gap.
+    out.push(GardenObject {
+        role: GardenRole::FarIsland,
+        shape: GardenShape::Cube,
+        position: [0.0, -0.25, -5.2],
+        rotation_euler_y: -0.22,
+        scale: [2.6, 0.34, 2.2],
+        base_color: [0.13, 0.15, 0.26],
+        emissive: [0.01, 0.01, 0.025],
+    });
+    out.push(GardenObject {
+        role: GardenRole::FarIsland,
+        shape: GardenShape::Cone,
+        position: [0.0, -0.95, -5.2],
+        rotation_euler_y: -0.22,
+        scale: [2.15, -1.08, 1.85],
+        base_color: [0.08, 0.10, 0.18],
+        emissive: [0.0, 0.0, 0.0],
+    });
+    // Dormant beacon orb on the far island (lights up in s-983).
+    out.push(GardenObject {
+        role: GardenRole::FarBeacon,
+        shape: GardenShape::Sphere,
+        position: [0.0, 0.32, -5.2],
+        rotation_euler_y: 0.0,
+        scale: [0.42, 0.42, 0.42],
+        base_color: [0.36, 0.38, 0.58],
+        emissive: [0.06, 0.08, 0.16],
+    });
+}
+
+/// Build the onboarding garden object list for a specific [`GardenVisualState`].
+pub fn build_garden_objects_for_state(visual: GardenVisualState) -> Vec<GardenObject> {
+    let mut out = Vec::with_capacity(MAX_GARDEN_OBJECTS);
+    fill_garden_objects(&mut out, visual);
+    out
+}
+
+/// Build the default idle minimal onboarding garden object list.
 pub fn build_minimal_garden_objects() -> Vec<GardenObject> {
-    vec![
-        // Near island: dark navy-slate floating platform + tapered under-rock.
-        GardenObject {
-            role: GardenRole::NearIsland,
-            shape: GardenShape::Cube,
-            position: [0.0, -0.45, 0.15],
-            rotation_euler_y: 0.18,
-            scale: [3.2, 0.38, 2.7],
-            base_color: [0.14, 0.17, 0.28],
-            emissive: [0.01, 0.015, 0.03],
-        },
-        GardenObject {
-            role: GardenRole::NearIsland,
-            shape: GardenShape::Cone,
-            position: [0.0, -1.25, 0.15],
-            rotation_euler_y: 0.18,
-            // Negative Y scale flips the unit cone upside-down for a floating-island spire.
-            scale: [2.75, -1.25, 2.35],
-            base_color: [0.09, 0.11, 0.20],
-            emissive: [0.0, 0.0, 0.0],
-        },
-        // Pedestal sitting on the near island.
-        GardenObject {
-            role: GardenRole::Pedestal,
-            shape: GardenShape::Cube,
-            position: [0.0, -0.10, 0.25],
-            rotation_euler_y: 0.18,
-            scale: [1.05, 0.34, 1.05],
-            base_color: [0.22, 0.25, 0.38],
-            emissive: [0.02, 0.03, 0.06],
-        },
-        // Subtle glowing accent trim atop the pedestal.
-        GardenObject {
-            role: GardenRole::PedestalRing,
-            shape: GardenShape::Cube,
-            position: [0.0, 0.09, 0.25],
-            rotation_euler_y: 0.18,
-            scale: [0.82, 0.05, 0.82],
-            base_color: [0.30, 0.56, 0.78],
-            emissive: [0.10, 0.22, 0.36],
-        },
-        // Floating glowing violet crystal above the pedestal.
-        GardenObject {
-            role: GardenRole::Crystal,
-            shape: GardenShape::Octahedron,
-            position: [0.0, 0.72, 0.25],
-            rotation_euler_y: 0.42,
-            scale: [0.68, 1.08, 0.68],
-            base_color: [0.68, 0.46, 0.98],
-            emissive: [0.28, 0.16, 0.52],
-        },
-        // Broken light guide leading from the pedestal toward the unreachable far island.
-        GardenObject {
-            role: GardenRole::GuideDot,
-            shape: GardenShape::Cube,
-            position: [0.0, -0.02, -0.95],
-            rotation_euler_y: 0.0,
-            scale: [0.30, 0.04, 0.42],
-            base_color: [0.40, 0.72, 0.95],
-            emissive: [0.18, 0.34, 0.52],
-        },
-        GardenObject {
-            role: GardenRole::GuideDot,
-            shape: GardenShape::Cube,
-            position: [0.0, 0.01, -1.70],
-            rotation_euler_y: 0.0,
-            scale: [0.26, 0.04, 0.36],
-            base_color: [0.44, 0.64, 0.92],
-            emissive: [0.14, 0.24, 0.42],
-        },
-        GardenObject {
-            role: GardenRole::GuideDot,
-            shape: GardenShape::Cube,
-            position: [0.0, 0.04, -2.40],
-            rotation_euler_y: 0.0,
-            scale: [0.20, 0.035, 0.28],
-            base_color: [0.48, 0.52, 0.86],
-            emissive: [0.09, 0.14, 0.28],
-        },
-        // Far island across the gap.
-        GardenObject {
-            role: GardenRole::FarIsland,
-            shape: GardenShape::Cube,
-            position: [0.0, -0.25, -5.2],
-            rotation_euler_y: -0.22,
-            scale: [2.6, 0.34, 2.2],
-            base_color: [0.13, 0.15, 0.26],
-            emissive: [0.01, 0.01, 0.025],
-        },
-        GardenObject {
-            role: GardenRole::FarIsland,
-            shape: GardenShape::Cone,
-            position: [0.0, -0.95, -5.2],
-            rotation_euler_y: -0.22,
-            scale: [2.15, -1.08, 1.85],
-            base_color: [0.08, 0.10, 0.18],
-            emissive: [0.0, 0.0, 0.0],
-        },
-        // Dormant beacon orb on the far island (lights up in s-983).
-        GardenObject {
-            role: GardenRole::FarBeacon,
-            shape: GardenShape::Sphere,
-            position: [0.0, 0.32, -5.2],
-            rotation_euler_y: 0.0,
-            scale: [0.42, 0.42, 0.42],
-            base_color: [0.36, 0.38, 0.58],
-            emissive: [0.06, 0.08, 0.16],
-        },
-    ]
+    build_garden_objects_for_state(GardenVisualState::default())
 }

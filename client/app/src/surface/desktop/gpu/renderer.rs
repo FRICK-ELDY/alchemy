@@ -147,9 +147,9 @@ impl DesktopGpu {
         gizmo_mesh: Option<&alchemy_client_core::gizmo::GizmoMeshData>,
         desktop_pov: DesktopPov,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if viewport.suspended {
-            return Ok(());
+            return Ok(false);
         }
         let frame = self
             .surface
@@ -171,7 +171,7 @@ impl DesktopGpu {
             self.scene.queue.submit(Some(encoder.finish()));
             frame.present();
             shared.boot_timing.mark_present();
-            return Ok(());
+            return Ok(false);
         }
 
         self.scene.maybe_log_pose();
@@ -346,6 +346,7 @@ impl DesktopGpu {
                 garden.visibility,
                 aspect,
                 garden.focus_ndc_offset,
+                garden.visual,
             ),
             GardenRenderOutcome::Drawn { .. }
         );
@@ -459,6 +460,6 @@ impl DesktopGpu {
         self.scene.queue.submit(Some(encoder.finish()));
         frame.present();
         shared.boot_timing.mark_present();
-        Ok(())
+        Ok(drew_garden)
     }
 }

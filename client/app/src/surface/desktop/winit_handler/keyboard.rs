@@ -340,6 +340,10 @@ impl App {
             {
                 self.toggle_context_radial();
             }
+            if self.try_handle_garden_key(code, pressed, event.repeat, is_synthetic, shortcut_chord)
+            {
+                return;
+            }
             if pressed {
                 match code {
                     KeyCode::Backspace

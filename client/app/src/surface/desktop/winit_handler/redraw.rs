@@ -220,6 +220,7 @@ impl App {
                 self.world_ui_volatile.cancel_drags();
             }
         }
+        let (garden_input, garden_interactive) = self.build_garden_frame_input();
         let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
         let hud_toast_layout = (!self.ui.state.open && owns_input)
             .then(|| {
@@ -273,29 +274,8 @@ impl App {
             };
         }
         let show_local_context_fallback = show_context_radial && !shared_radial_live;
-        let in_room = self.ui.state.room.worlds_in_room
-            || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined());
-        let garden_focus = if self.ui.state.open && self.ui.state.step1_shows_welcome() {
-            let g =
-                crate::system_ui::welcome_layout_rects(viewport.canvas_w, viewport.canvas_h).garden;
-            crate::gateway_scene::garden_focus_ndc_offset(
-                viewport.canvas_w,
-                viewport.canvas_h,
-                Some([g.x, g.y, g.w, g.h]),
-            )
-        } else {
-            [0.0, 0.0]
-        };
-        let garden_input = crate::gateway_scene::GardenFrameInput {
-            visibility: crate::gateway_scene::GardenVisibilityInput {
-                session_enter_active: self.ui.state.room.session_enter_active,
-                in_room,
-                pending_room_bind: self.pending_room_bind.is_some(),
-            },
-            focus_ndc_offset: garden_focus,
-        };
         let t_render = std::time::Instant::now();
-        let rendered = if let Some(gpu) = self.gpu.as_mut() {
+        let (rendered, drew_garden) = if let Some(gpu) = self.gpu.as_mut() {
             #[cfg(feature = "xr-emulator")]
             let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
             match gpu.render(
@@ -328,20 +308,37 @@ impl App {
                 #[cfg(feature = "xr-emulator")]
                 emu_sbs,
             ) {
-                Ok(()) => true,
+                Ok(drew_garden) => (true, drew_garden),
                 Err(err) => {
                     log::error!("render failed: {err:#}");
-                    false
+                    (false, false)
                 }
             }
         } else {
-            false
+            (false, false)
         };
         if rendered {
-            self.shared
-                .boot_timing
-                .record_span(crate::boot_timing::BootSpan::FirstRender, t_render);
-            if self.ui.state.open && owns_input && self.shared.boot_timing.mark_menu_ready() {
+            let ready_at = std::time::Instant::now();
+            self.shared.boot_timing.record_span_at(
+                crate::boot_timing::BootSpan::FirstRender,
+                t_render,
+                ready_at,
+            );
+            if drew_garden {
+                if let Some(reaction_ms) = self.garden.complete_visual_change(ready_at) {
+                    log::info!(
+                        "gateway_scene_reaction: phase={:?} reaction_ms={reaction_ms:.3}",
+                        self.garden.phase()
+                    );
+                }
+                if garden_interactive {
+                    self.shared.boot_timing.mark_touch_ready_at(ready_at);
+                }
+            }
+            if self.ui.state.open
+                && owns_input
+                && self.shared.boot_timing.mark_menu_ready_at(ready_at)
+            {
                 self.shared.boot_timing.emit_summary_once();
                 if crate::boot_timing::BootTiming::exit_after_menu_enabled() {
                     event_loop.exit();

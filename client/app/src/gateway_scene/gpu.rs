@@ -21,9 +21,11 @@ use crate::mesh::{
     unit_cone_cpu_mesh, unit_cube_cpu_mesh, unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, CpuMesh,
 };
 
+use super::interaction::GardenVisualState;
 use super::lifecycle::{should_render_garden, GardenRenderOutcome, GardenVisibilityInput};
 use super::scene::{
-    build_minimal_garden_objects, garden_view_proj, GardenObject, GardenShape, DAWN_SKY_CLEAR,
+    build_minimal_garden_objects, fill_garden_objects, garden_view_proj, GardenObject, GardenShape,
+    DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
 };
 use super::shaders::{validate_garden_wgsl, FS_MESH, FS_SKY, GARDEN_WGSL, VS_MESH, VS_SKY};
 
@@ -91,7 +93,7 @@ pub struct GatewaySceneGpu {
     uniform_stride: u32,
     uniform_bg: wgpu::BindGroup,
     uniform_staging: Vec<u8>,
-    last_camera_key: Option<(u32, u32, u32)>,
+    last_state_key: Option<(u32, u32, u32, u8)>,
     cube: GardenMeshBuffers,
     octahedron: GardenMeshBuffers,
     cone: GardenMeshBuffers,
@@ -263,7 +265,8 @@ impl GatewaySceneGpu {
         let align = device.limits().min_uniform_buffer_offset_alignment.max(1);
         let raw_size = std::mem::size_of::<GardenDrawUniform>() as u32;
         let uniform_stride = raw_size.div_ceil(align) * align;
-        let total_bytes = u64::from(uniform_stride) * (objects.len() as u64);
+        let slot_capacity = MAX_GARDEN_OBJECTS.max(objects.len());
+        let total_bytes = u64::from(uniform_stride) * (slot_capacity as u64);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gateway-mesh-uniforms"),
@@ -297,7 +300,7 @@ impl GatewaySceneGpu {
             uniform_stride,
             uniform_bg,
             uniform_staging,
-            last_camera_key: None,
+            last_state_key: None,
             cube,
             octahedron,
             cone,
@@ -315,6 +318,7 @@ impl GatewaySceneGpu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         queue: &wgpu::Queue,
@@ -323,16 +327,23 @@ impl GatewaySceneGpu {
         depth_view: &wgpu::TextureView,
         aspect: f32,
         focus_ndc_offset: [f32; 2],
+        visual: GardenVisualState,
     ) -> usize {
-        let camera_key = (
+        let state_key = (
             aspect.to_bits(),
             focus_ndc_offset[0].to_bits(),
             focus_ndc_offset[1].to_bits(),
+            visual.cache_key(),
         );
-        if self.last_camera_key != Some(camera_key) {
+        if self.last_state_key != Some(state_key) {
+            fill_garden_objects(&mut self.objects, visual);
             let (_view, _proj, view_proj) = garden_view_proj(aspect, focus_ndc_offset);
             let stride = self.uniform_stride as usize;
             let u_size = std::mem::size_of::<GardenDrawUniform>();
+            let max_slots = self.uniform_staging.len() / stride.max(1);
+            if self.objects.len() > max_slots {
+                self.objects.truncate(max_slots);
+            }
             for (i, obj) in self.objects.iter().enumerate() {
                 let mvp = view_proj * obj.model_matrix();
                 let uniform = GardenDrawUniform {
@@ -347,7 +358,7 @@ impl GatewaySceneGpu {
                 }
             }
             queue.write_buffer(&self.uniform_buffer, 0, &self.uniform_staging);
-            self.last_camera_key = Some(camera_key);
+            self.last_state_key = Some(state_key);
         }
 
         let clear = wgpu::Color {
@@ -434,7 +445,6 @@ impl GatewaySceneRenderer {
     }
 
     /// True when the garden GPU pipelines are ready; false when degraded to fallback.
-    #[cfg(test)]
     #[inline]
     pub fn is_ready(&self) -> bool {
         matches!(self.inner, RendererInner::Ready(_))
@@ -455,6 +465,7 @@ impl GatewaySceneRenderer {
         visibility: GardenVisibilityInput,
         aspect: f32,
         focus_ndc_offset: [f32; 2],
+        visual: GardenVisualState,
     ) -> GardenRenderOutcome {
         if !should_render_garden(visibility) {
             return GardenRenderOutcome::SkippedHidden;
@@ -468,6 +479,7 @@ impl GatewaySceneRenderer {
                     depth_view,
                     aspect,
                     focus_ndc_offset,
+                    visual,
                 );
                 GardenRenderOutcome::Drawn { draw_calls }
             }
