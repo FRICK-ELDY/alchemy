@@ -458,3 +458,24 @@ fn glb_without_normals_falls_back_to_computed_normals_and_defaults() {
     zero_px.max_image_pixels = 0;
     assert!(load_mesh_from_glb_with_budget(&bytes, &mut zero_px).is_err());
 }
+
+#[test]
+fn unit_octahedron_has_outward_ccw_winding_and_unit_normals() {
+    let m = unit_octahedron_cpu_mesh();
+    assert_eq!(m.positions.len(), 24);
+    assert_eq!(m.indices.len(), 24);
+    assert!(m.base_color.is_none());
+    for &[i0, i1, i2] in m.indices.as_chunks::<3>().0 {
+        let p0 = glam::Vec3::from_array(m.positions[i0 as usize]);
+        let p1 = glam::Vec3::from_array(m.positions[i1 as usize]);
+        let p2 = glam::Vec3::from_array(m.positions[i2 as usize]);
+        let face_n = (p1 - p0).cross(p2 - p0).normalize();
+        let center = (p0 + p1 + p2) / 3.0;
+        assert!(
+            face_n.dot(center) > 0.0,
+            "octahedron face must face outward"
+        );
+        let stored_n = glam::Vec3::from_array(m.normals[i0 as usize]);
+        assert!((stored_n - face_n).length() < 1e-5);
+    }
+}

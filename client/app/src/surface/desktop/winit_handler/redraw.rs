@@ -273,6 +273,27 @@ impl App {
             };
         }
         let show_local_context_fallback = show_context_radial && !shared_radial_live;
+        let in_room = self.ui.state.room.worlds_in_room
+            || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined());
+        let garden_focus = if self.ui.state.open && self.ui.state.step1_shows_welcome() {
+            let g =
+                crate::system_ui::welcome_layout_rects(viewport.canvas_w, viewport.canvas_h).garden;
+            crate::gateway_scene::garden_focus_ndc_offset(
+                viewport.canvas_w,
+                viewport.canvas_h,
+                Some([g.x, g.y, g.w, g.h]),
+            )
+        } else {
+            [0.0, 0.0]
+        };
+        let garden_input = crate::gateway_scene::GardenFrameInput {
+            visibility: crate::gateway_scene::GardenVisibilityInput {
+                session_enter_active: self.ui.state.room.session_enter_active,
+                in_room,
+                pending_room_bind: self.pending_room_bind.is_some(),
+            },
+            focus_ndc_offset: garden_focus,
+        };
         let t_render = std::time::Instant::now();
         let rendered = if let Some(gpu) = self.gpu.as_mut() {
             #[cfg(feature = "xr-emulator")]
@@ -281,6 +302,7 @@ impl App {
                 &mut self.ui,
                 &self.shared,
                 viewport,
+                garden_input,
                 highlight,
                 &frame_pair,
                 &self.lens.state,

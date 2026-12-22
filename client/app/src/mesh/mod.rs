@@ -27,8 +27,8 @@ pub use glb_decode::load_mesh_from_glb;
 pub use glb_rig::load_textured_rigged_from_glb;
 pub use primitives::{
     blake3_hex, empty_shell_mesh, placeholder_error_mesh, unit_cone_cpu_mesh, unit_cube_cpu_mesh,
-    unit_sphere_cpu_mesh, verify_blake3, CpuMesh, CpuSubmesh, CpuTexturedMesh, RigNode,
-    COIN_BLAKE3_HEX, DEFAULT_NORMAL, DEFAULT_TANGENT,
+    unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, verify_blake3, CpuMesh, CpuSubmesh,
+    CpuTexturedMesh, RigNode, COIN_BLAKE3_HEX, DEFAULT_NORMAL, DEFAULT_TANGENT,
 };
 
 #[cfg(test)]

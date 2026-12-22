@@ -371,6 +371,60 @@ pub fn unit_cone_cpu_mesh(sides: u32) -> CpuMesh {
     }
 }
 
+/// Regular octahedron centered at origin (vertices at `±0.5` along X/Y/Z, radius `0.5`)
+/// with flat per-face CCW outward winding, unit normals, tangents, and UV0 (s-981).
+pub fn unit_octahedron_cpu_mesh() -> CpuMesh {
+    const R: f32 = 0.5;
+    let top = [0.0, R, 0.0];
+    let bot = [0.0, -R, 0.0];
+    let px = [R, 0.0, 0.0];
+    let nx = [-R, 0.0, 0.0];
+    let pz = [0.0, 0.0, R];
+    let nz = [0.0, 0.0, -R];
+
+    // 8 triangular faces, CCW when viewed from outside: (v1 - v0) × (v2 - v0) points outward.
+    let tris: [[[f32; 3]; 3]; 8] = [
+        [top, pz, px],
+        [top, px, nz],
+        [top, nz, nx],
+        [top, nx, pz],
+        [bot, px, pz],
+        [bot, nz, px],
+        [bot, nx, nz],
+        [bot, pz, nx],
+    ];
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut tangents = Vec::with_capacity(24);
+    let mut uv0 = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(24);
+
+    for tri in tris {
+        let base = positions.len() as u32;
+        let v0 = Vec3::from_array(tri[0]);
+        let v1 = Vec3::from_array(tri[1]);
+        let v2 = Vec3::from_array(tri[2]);
+        let n = sanitize_normal((v1 - v0).cross(v2 - v0).to_array());
+        let t_dir = sanitize_normal((v1 - v0).to_array());
+        let tangent = [t_dir[0], t_dir[1], t_dir[2], 1.0];
+        positions.extend_from_slice(&tri);
+        normals.extend_from_slice(&[n; 3]);
+        tangents.extend_from_slice(&[tangent; 3]);
+        uv0.extend_from_slice(&[[0.5, 0.0], [0.0, 1.0], [1.0, 1.0]]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    CpuMesh {
+        positions,
+        normals,
+        tangents,
+        uv0,
+        indices,
+        base_color: None,
+        radius: R,
+    }
+}
+
 /// Unit cube (half-extent 0.5) used when authenticated assets GET / blake3 fails (x0048).
 ///
 /// Guarantees: never the Coin fixture bytes — failure stays visually obvious.
