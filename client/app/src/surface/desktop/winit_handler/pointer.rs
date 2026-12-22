@@ -129,6 +129,15 @@ impl App {
         let pressed = state == ElementState::Pressed;
         self.primary_down = pressed;
         #[cfg(feature = "xr-emulator")]
+        let desktop_input_active = self.owns_input() || self.forward_emu_input();
+        #[cfg(not(feature = "xr-emulator"))]
+        let desktop_input_active = self.owns_input();
+        if pressed && desktop_input_active {
+            self.shared
+                .boot_timing
+                .mark_first_input(crate::boot_timing::BootInputKind::Pointer);
+        }
+        #[cfg(feature = "xr-emulator")]
         if self.forward_emu_input() {
             if let Some(emu) = self.emu.as_ref() {
                 if let Ok(mut input) = emu.input.lock() {

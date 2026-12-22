@@ -85,19 +85,21 @@ impl DesktopGpu {
         shared: Arc<SharedState>,
         #[cfg(feature = "xr-emulator")] emu: Option<&crate::surface::xr_emu::EmuShared>,
     ) -> Result<Self> {
+        let boot_timing = Arc::clone(&shared.boot_timing);
+        let t_wgpu = std::time::Instant::now();
         let (instance, surface, _adapter, device, queue, config, format) =
             create_wgpu_for_window(Arc::clone(&window)).await?;
+        boot_timing.record_span(crate::boot_timing::BootSpan::WgpuDeviceInit, t_wgpu);
+        let t_pipe = std::time::Instant::now();
         #[cfg(feature = "xr-emulator")]
-        let emu_blit = if emu.is_some() {
-            if let Some(shared_emu) = emu {
-                shared_emu
-                    .handoff
-                    .publish(crate::surface::xr_emu::EmuGpuOffer {
-                        device: device.clone(),
-                        queue: queue.clone(),
-                        format,
-                    });
-            }
+        let emu_blit = if let Some(shared_emu) = emu {
+            shared_emu
+                .handoff
+                .publish(crate::surface::xr_emu::EmuGpuOffer {
+                    device: device.clone(),
+                    queue: queue.clone(),
+                    format,
+                });
             Some(crate::surface::xr_emu::EmuBlitPipeline::new(
                 &device, format,
             )?)
@@ -112,6 +114,7 @@ impl DesktopGpu {
             DualEditorRenderer::new(&scene.device, scene.surface_format, msdf_view, msdf_samp);
         let laser = LaserBeamOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         let gizmo = GizmoOverlay::new(&scene.device, &scene.queue, scene.surface_format);
+        boot_timing.record_span(crate::boot_timing::BootSpan::GpuPipelinesInit, t_pipe);
         Ok(Self {
             surface,
             dual_editor,
@@ -186,6 +189,7 @@ impl DesktopGpu {
             blit.blit(&self.scene.device, &mut encoder, src, &frame_view);
             self.scene.queue.submit(Some(encoder.finish()));
             frame.present();
+            shared.boot_timing.mark_present();
             return Ok(());
         }
 
@@ -287,11 +291,7 @@ impl DesktopGpu {
             );
         }
 
-        // Transient in-world HUD overlays (Desktop 3D view only):
-        // - Toast (Grab host reject / miss hint · #407)
-        // - Idle controls hint (`[Esc] Menu` after 3s idle · #361)
-        // Both are mutually exclusive with Dash (`ui.state.open`) and use dedicated
-        // screen-space override slots so they never collide with each other.
+        // Transient in-world HUD overlays (Desktop 3D view only, mutually exclusive with Dash: #407 / #361).
         if !ui.state.open {
             if let Some(toast) = hud_toast {
                 dash_hud_storage = push_screen_overlay_panel(
@@ -357,12 +357,16 @@ impl DesktopGpu {
             world_ui.append_to_upload(upload_headers, upload_prims);
         }
 
-        let mut encoder =
-            self.scene
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("desktop-encoder"),
-                });
+        let enc_desc = wgpu::CommandEncoderDescriptor {
+            label: Some("desktop-encoder"),
+        };
+        let mut encoder = self.scene.device.create_command_encoder(&enc_desc);
+        let clear = wgpu::Color {
+            r: 0.05,
+            g: 0.06,
+            b: 0.09,
+            a: 1.0,
+        };
 
         // Once per frame (not inside draw_world — XR shares that path per-eye).
         self.scene.sync_epoch_gpu(&mut encoder);
@@ -373,12 +377,7 @@ impl DesktopGpu {
             &self.depth_view,
             view,
             proj,
-            wgpu::LoadOp::Clear(wgpu::Color {
-                r: 0.05,
-                g: 0.06,
-                b: 0.09,
-                a: 1.0,
-            }),
+            wgpu::LoadOp::Clear(clear),
             highlight_entity,
         );
 
@@ -495,6 +494,7 @@ impl DesktopGpu {
 
         self.scene.queue.submit(Some(encoder.finish()));
         frame.present();
+        shared.boot_timing.mark_present();
         Ok(())
     }
 }

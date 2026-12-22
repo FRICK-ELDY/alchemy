@@ -19,6 +19,7 @@
 
 mod api;
 mod asset_decode_budget;
+mod boot_timing;
 mod bus;
 mod clipboard;
 mod context_radial;
@@ -134,8 +135,11 @@ fn main() -> Result<()> {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    let boot_timing = Arc::new(boot_timing::BootTiming::start_now());
+    let t_prefs_load = std::time::Instant::now();
     let prefs = prefs::operator::load();
     let boot_ep = prefs::operator::boot_endpoints(&prefs);
+    boot_timing.add_span_segment(boot_timing::BootSpan::PrefsVault, t_prefs_load);
     let auth_url = boot_ep.auth_url.clone();
     let world_url = boot_ep.world_url.clone();
     let zenoh_connect = boot_ep.zenoh_connect.clone();
@@ -144,24 +148,36 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid ROOM_ID={room_id_raw:?}: {e}"))?
         .to_string();
 
+    let t_silent = std::time::Instant::now();
     let silent = api::auth::try_silent_session(&auth_url).context("silent auth")?;
+    boot_timing.add_span_segment(boot_timing::BootSpan::OperatorRestore, t_silent);
     let auth_mode = if silent.is_some() { "silent" } else { "ui" };
+    boot_timing.set_auth_mode(if silent.is_some() {
+        boot_timing::BootAuthMode::Silent
+    } else {
+        boot_timing::BootAuthMode::Ui
+    });
 
     // x00cf: strip legacy plaintext refresh from prefs (migrate into OS vault when possible).
     let mut prefs = prefs;
     let vault = api::refresh_vault::OsRefreshVault;
+    let t_vault_mig = std::time::Instant::now();
     if prefs::operator::migrate_legacy_refresh(&mut prefs, &vault) {
         prefs::operator::save(&prefs);
     }
+    boot_timing.add_span_segment(boot_timing::BootSpan::PrefsVault, t_vault_mig);
 
     let mut gate = AuthGate::default();
     let mut boot_pre_connect_notice: Option<(u64, u64, api::operator::PreConnectNotice)> = None;
+    let t_restore = std::time::Instant::now();
     if let Some(session) = silent {
         gate.apply_auth_session(session);
+        boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Silent);
     } else if prefs.is_auto_resend_blocked_for(&auth_url) {
         log::warn!(
             "onboarding: remember-me auto-restore halted for {auth_url} due to prior operator_id mismatch"
         );
+        boot_timing.set_restore_kind(boot_timing::BootRestoreKind::HaltedMismatch);
     } else if prefs.can_auto_restore_for(&auth_url, prefs::operator::now_unix_secs()) {
         // s-966: verify Auth + World `GET /api/v1/operator` before sending saved refresh token.
         match api::operator::gate_boot_auto_restore(
@@ -175,6 +191,7 @@ fn main() -> Result<()> {
             api::operator::BootRestoreOutcome::Restored(session) => {
                 log::info!("onboarding: restored session via refresh vault (pre-connect verified)");
                 gate.apply_auth_session(session);
+                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Restored);
             }
             api::operator::BootRestoreOutcome::Blocked(notice) => {
                 log::info!(
@@ -183,15 +200,21 @@ fn main() -> Result<()> {
                     notice.status_line
                 );
                 boot_pre_connect_notice = Some((0, 0, notice));
+                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Blocked);
             }
             api::operator::BootRestoreOutcome::VaultEmpty => {
                 log::info!("onboarding: remember-me key present but vault empty — scrub");
+                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::VaultEmpty);
             }
             api::operator::BootRestoreOutcome::RefreshFailed(err) => {
                 log::info!("onboarding: refresh restore failed ({err:#}) — UI login");
+                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Failed);
             }
         }
+    } else {
+        boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Skipped);
     }
+    boot_timing.add_span_segment(boot_timing::BootSpan::OperatorRestore, t_restore);
 
     let client_metrics = Arc::new(metrics::ClientMetrics::default());
     metrics::maybe_spawn_from_env(Arc::clone(&client_metrics));
@@ -200,9 +223,14 @@ fn main() -> Result<()> {
     jwks.set_metrics(Arc::clone(&client_metrics) as Arc<dyn alchemy_client_trust::JwksMetrics>);
     // Boot may not have world up yet (silent MainHub or UI onboarding); soft-fail and retry
     // on Join/Host / connection select.
+    let t_jwks = std::time::Instant::now();
     if let Err(err) = jwks.refresh() {
         log::warn!("initial world JWKS deferred ({auth_mode}): {err:#}");
+        boot_timing.set_jwks_outcome(boot_timing::BootJwksOutcome::Err);
+    } else {
+        boot_timing.set_jwks_outcome(boot_timing::BootJwksOutcome::Ok);
     }
+    boot_timing.record_span(boot_timing::BootSpan::JwksRefresh, t_jwks);
     jwks.spawn_background_refresh();
     let seal = Arc::new(ManifestSealVerifier::new(Arc::clone(&jwks), &room_id));
     let attest = Arc::new(HostAttestationVerifier::new(Arc::clone(&jwks), &room_id));
@@ -249,6 +277,7 @@ fn main() -> Result<()> {
         world: Mutex::new(scene::WorldView::default()),
         last_host_alive_at: Mutex::new(None),
         metrics: Arc::clone(&client_metrics),
+        boot_timing: Arc::clone(&boot_timing),
         box_defs: Mutex::new(Arc::new(scene::BoxDefs::default())),
         mesh_entity_id: AtomicU32::new(0),
         scene_meshes: Mutex::new(Vec::new()),
@@ -341,6 +370,12 @@ fn main() -> Result<()> {
     log::info!("mesh ready: empty shell");
 
     let kind = surface::choose();
+    shared.boot_timing.set_surface_kind(match kind {
+        surface::SurfaceKind::Desktop => boot_timing::BootSurfaceKind::Desktop,
+        surface::SurfaceKind::OpenXr => boot_timing::BootSurfaceKind::OpenXr,
+        #[cfg(feature = "xr-emulator")]
+        surface::SurfaceKind::XrEmulator => boot_timing::BootSurfaceKind::XrEmulator,
+    });
     // Zenoh session is opened later on Worlds Join/Host (None at boot).
     surface::run(kind, mesh, shared, None)?;
     Ok(())

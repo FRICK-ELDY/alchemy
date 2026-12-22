@@ -103,6 +103,8 @@ pub struct SharedState {
     pub last_host_alive_at: Mutex<Option<Instant>>,
     /// Optional localhost Prometheus metrics (x0049); always present, server off unless env.
     pub metrics: Arc<crate::metrics::ClientMetrics>,
+    /// Single-clock boot phase & milestone timing tracker (s-972).
+    pub boot_timing: Arc<crate::boot_timing::BootTiming>,
     /// Manifest cuboid defs (Grab flags + half_extents); Arc-swapped on apply (x0027).
     pub box_defs: Mutex<Arc<BoxDefs>>,
     /// Primary mesh entity id from Manifest (`blake3` entry); 0 until set.
@@ -333,6 +335,7 @@ impl SharedState {
             world: Mutex::new(WorldView::default()),
             last_host_alive_at: Mutex::new(None),
             metrics: Arc::new(crate::metrics::ClientMetrics::default()),
+            boot_timing: Arc::new(crate::boot_timing::BootTiming::start_now()),
             box_defs: Mutex::new(Arc::new(BoxDefs::default())),
             mesh_entity_id: AtomicU32::new(0),
             scene_meshes: Mutex::new(Vec::new()),

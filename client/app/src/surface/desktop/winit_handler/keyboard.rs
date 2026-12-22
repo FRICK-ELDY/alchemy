@@ -31,6 +31,15 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) {
         let pressed = event.state == ElementState::Pressed;
+        #[cfg(feature = "xr-emulator")]
+        let desktop_input_active = self.owns_input() || self.forward_emu_input();
+        #[cfg(not(feature = "xr-emulator"))]
+        let desktop_input_active = self.owns_input();
+        if pressed && !is_synthetic && !event.repeat && desktop_input_active {
+            self.shared
+                .boot_timing
+                .mark_first_input(crate::boot_timing::BootInputKind::Keyboard);
+        }
         if !is_synthetic && !self.ui.state.open {
             self.hud_help.note_activity(std::time::Instant::now());
         }

@@ -35,7 +35,12 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(960.0, 540.0));
+        let t_win = std::time::Instant::now();
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        self.shared
+            .boot_timing
+            .record_span(crate::boot_timing::BootSpan::WindowCreate, t_win);
+        let t_gpu = std::time::Instant::now();
         #[cfg(feature = "xr-emulator")]
         let gpu = pollster::block_on(DesktopGpu::new(
             Arc::clone(&window),
@@ -51,6 +56,9 @@ impl ApplicationHandler for App {
             Arc::clone(&self.shared),
         ))
         .expect("init gpu");
+        self.shared
+            .boot_timing
+            .record_span(crate::boot_timing::BootSpan::GpuInit, t_gpu);
         self.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         self.sync_context_canvas_size();
         self.window = Some(window);
@@ -63,7 +71,11 @@ impl ApplicationHandler for App {
         self.ime_allowed_latched = !self.ui.wants_ime();
         self.sync_ime_allowed();
         self.sync_hotswitch_ui();
+        let t_ui_rebuild = std::time::Instant::now();
         self.ui.rebuild();
+        self.shared
+            .boot_timing
+            .record_span(crate::boot_timing::BootSpan::UiInitialRebuild, t_ui_rebuild);
         log::info!(
             "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F5 POV; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
@@ -230,6 +242,7 @@ impl ApplicationHandler for App {
         self.window = None;
         // XR may tear down only after companion Vulkan is gone.
         self.shared.presentation.request_exit();
+        self.shared.boot_timing.flush_on_exit();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
