@@ -267,6 +267,36 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
     }
 }
 
+/// Shared scrollbar painter (outside content clip so the thumb stays visible · s-979).
+pub(super) fn push_scrollbar(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    bar: self::metrics::SettingsScrollbarGeom,
+    track_id: WidgetId,
+    thumb_id: WidgetId,
+) {
+    let track_base = Color::rgba(0.22, 0.24, 0.28, 1.0);
+    let thumb_base = Color::rgba(0.88, 0.90, 0.92, 1.0);
+    let pill = |r: Rect| {
+        let radius = 0.5 * r.w.min(r.h);
+        crate::spatial_lens::prim::rounded_box_payload(radius, 0.0, 0.0)
+    };
+    view.push_rect_styled(
+        bar.track,
+        state.interact(track_id, track_base),
+        Some(pill(bar.track)),
+        None,
+    );
+    view.register_hit(track_id, bar.track);
+    view.push_rect_styled(
+        bar.thumb,
+        state.interact(thumb_id, thumb_base),
+        Some(pill(bar.thumb)),
+        None,
+    );
+    view.register_hit(thumb_id, bar.thumb);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageOverlayKind {
     Settings,

@@ -22,6 +22,7 @@ impl SystemUi {
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
+        self.state.clamp_page_scroll();
         // Heal itself lives in build_chrome_view; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
@@ -37,12 +38,17 @@ impl SystemUi {
             None => {
                 self.page_view.clear();
                 self.page_view_kind = None;
+                self.state.reset_page_scroll();
             }
             Some(kind)
                 if rebuild_page_overlay
                     || self.page_view.paint.prims.is_empty()
                     || self.page_view_kind != Some(kind) =>
             {
+                if self.page_view_kind != Some(kind) {
+                    self.state.reset_page_scroll();
+                }
+                self.state.clamp_page_scroll();
                 self.state.connection.ime_preedit_paint = self.ime_preedit.clone();
                 build_page_view(&mut self.page_view, &self.state, kind);
                 self.page_view_kind = Some(kind);

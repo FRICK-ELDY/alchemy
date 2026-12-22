@@ -79,6 +79,74 @@ impl SystemUi {
         let Some(hit) = self.hit_test(px, py) else {
             return UiAction::None;
         };
+        // Session-enter modal blocks every background element except Cancel / blocker (s-979).
+        if self.state.room.session_enter_active
+            && !matches!(
+                hit,
+                WidgetId::SessionEnterCancel | WidgetId::SessionEnterBlocker
+            )
+        {
+            return UiAction::None;
+        }
+        // The report dialog covers the page: a navigation press dismisses it rather than changing
+        // the tab hidden behind it (a second press then navigates, Exit included), while other
+        // background chrome (MicMode, Volume, Hearing, etc.) is blocked (s-979).
+        if self.state.report.modal.is_some() {
+            if matches!(
+                hit,
+                WidgetId::TabHome
+                    | WidgetId::TabInventory
+                    | WidgetId::TabRoom
+                    | WidgetId::TabSettings
+                    | WidgetId::TabWorlds
+                    | WidgetId::TabExit
+            ) {
+                return UiAction::Report(ReportOp::Close);
+            }
+            if !matches!(
+                hit,
+                WidgetId::ReportPick0
+                    | WidgetId::ReportPick1
+                    | WidgetId::ReportPick2
+                    | WidgetId::ReportPick3
+                    | WidgetId::ReportPick4
+                    | WidgetId::ReportPick5
+                    | WidgetId::ReportPagePrev
+                    | WidgetId::ReportPageNext
+                    | WidgetId::ReportReason0
+                    | WidgetId::ReportReason1
+                    | WidgetId::ReportReason2
+                    | WidgetId::ReportReason3
+                    | WidgetId::ReportToggleTarget
+                    | WidgetId::ReportToggleOwn
+                    | WidgetId::ReportKeepLeave
+                    | WidgetId::ReportDiscardDraft
+                    | WidgetId::ReportReview
+                    | WidgetId::ReportSend
+                    | WidgetId::ReportBack
+                    | WidgetId::ReportClose
+                    | WidgetId::PageScrollTrack
+                    | WidgetId::PageScrollThumb
+            ) {
+                return UiAction::None;
+            }
+        }
+        // ToS re-consent modal yields to Settings / Exit tabs (existing contract) but blocks
+        // all other background chrome elements (s-979).
+        if matches!(
+            page_overlay_kind(&self.state),
+            Some(PageOverlayKind::TosReconsent)
+        ) && !matches!(
+            hit,
+            WidgetId::TosReconsentAgree
+                | WidgetId::TosReconsentClose
+                | WidgetId::TabSettings
+                | WidgetId::TabExit
+                | WidgetId::PageScrollTrack
+                | WidgetId::PageScrollThumb
+        ) {
+            return UiAction::None;
+        }
         if let Some(level) = access_level_from_widget(hit) {
             self.state.room.home_access_level = level;
             self.mark_dash_form_dirty();
@@ -96,24 +164,17 @@ impl SystemUi {
             }
             return UiAction::None;
         }
-        // The report dialog covers the page: a navigation press dismisses it rather than changing
-        // the tab hidden behind it (a second press then navigates, Exit included).
-        if self.state.report.modal.is_some()
-            && matches!(
-                hit,
-                WidgetId::TabHome
-                    | WidgetId::TabInventory
-                    | WidgetId::TabRoom
-                    | WidgetId::TabSettings
-                    | WidgetId::TabWorlds
-                    | WidgetId::TabExit
-            )
-        {
-            return UiAction::Report(ReportOp::Close);
+        // Settings / Organizing / Step1 / Auth / shared page scrollbars need pointer Y.
+        // Desktop/XR fire `on_click` on press right after `on_pointer`; if pointer already began
+        // a Track/Thumb drag, leave it alive for move / release instead of clearing here.
+        if matches!(hit, WidgetId::PageScrollTrack | WidgetId::PageScrollThumb) {
+            if hit == WidgetId::PageScrollTrack && self.state.page_scroll_drag.is_none() {
+                let _ = self.state.jump_page_scrollbar_to(py);
+                self.state.clear_page_scrollbar_drag();
+                self.rebuild();
+            }
+            return UiAction::None;
         }
-        // Settings / Organizing scrollbars need pointer Y. Desktop/XR fire `on_click`
-        // on press right after `on_pointer`; if pointer already began a Track/Thumb
-        // drag, leave it alive for move / release instead of clearing here.
         if matches!(
             hit,
             WidgetId::SettingsScrollTrack | WidgetId::SettingsScrollThumb

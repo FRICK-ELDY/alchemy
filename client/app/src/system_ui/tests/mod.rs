@@ -10,6 +10,7 @@ mod layout;
 mod nav;
 mod report;
 mod responsive_auth;
+mod responsive_dash;
 mod settings;
 mod step1;
 mod step1_picker;

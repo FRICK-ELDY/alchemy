@@ -348,10 +348,16 @@ pub struct DashState {
     pub report: crate::voice::report::ReportSnapshot,
     /// Settings left-pane category (local per surface; not mirrored Desktop↔XR).
     pub settings_category: SettingsCategory,
+    /// Narrow Settings (<640dp): true when viewing a category detail with a Back header (s-979).
+    pub settings_narrow_detail: bool,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
     /// Grab offset from scrollbar thumb top while dragging (`None` = idle).
     pub settings_scroll_drag: Option<f32>,
+    /// Shared page-body scroll offset for Room / Inventory / Home / Report / ToS (s-979).
+    pub page_scroll: f32,
+    /// Grab offset from shared page-body scrollbar thumb top while dragging (s-979).
+    pub page_scroll_drag: Option<f32>,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
     pub organizing_scroll: f32,
     /// Grab offset from Organizing scrollbar thumb top while dragging (`None` = idle).
@@ -418,8 +424,11 @@ impl Default for DashState {
             mic_mode_menu_open: false,
             report: Default::default(),
             settings_category: SettingsCategory::Locomotion,
+            settings_narrow_detail: false,
             settings_scroll: 0.0,
             settings_scroll_drag: None,
+            page_scroll: 0.0,
+            page_scroll_drag: None,
             organizing_scroll: 0.0,
             organizing_scroll_drag: None,
             step1_scroll: 0.0,

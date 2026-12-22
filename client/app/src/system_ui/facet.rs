@@ -125,6 +125,7 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::SettingsDesktopHudHelpToggle
         | WidgetId::SettingsScrollTrack
         | WidgetId::SettingsScrollThumb
+        | WidgetId::SettingsBack
         | WidgetId::SettingsTalkModeToggle
         | WidgetId::SettingsMicTestToggle
         | WidgetId::SettingsInputDefault
@@ -327,6 +328,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::MainMyWorldRow7
         | WidgetId::TosReconsentAgree
         | WidgetId::TosReconsentClose
+        | WidgetId::PageScrollTrack
+        | WidgetId::PageScrollThumb
         | WidgetId::OperatorMismatchReset => FacetId::Home,
         WidgetId::Mic
         | WidgetId::MicOff

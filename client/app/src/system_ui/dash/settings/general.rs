@@ -384,8 +384,24 @@ pub(super) fn paint_settings_debug(
     }
 
     let btn_y = adv_y + 108.0;
-    let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
-    let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
+    let row_w = (cw - 48.0).max(1.0);
+    let side_by_side = row_w >= 356.0;
+    let join = Rect::new(cx + 24.0, btn_y, 160.0_f32.min(row_w), 40.0);
+    let start = if side_by_side {
+        Rect::new(
+            cx + 200.0,
+            btn_y,
+            180.0_f32.min((row_w - 176.0).max(1.0)),
+            40.0,
+        )
+    } else {
+        Rect::new(cx + 24.0, btn_y + 48.0, 180.0_f32.min(row_w), 40.0)
+    };
+    let status_y = if side_by_side {
+        btn_y + 48.0
+    } else {
+        btn_y + 96.0
+    };
     // Join / Start are PCVR-delegable (x0123 Start · x0124 Join); Desktop owns HTTP.
     let signed_in = state.connection.home_logged_in_as.is_some();
     let not_in_session = !state.session_shell_active();
@@ -443,7 +459,7 @@ pub(super) fn paint_settings_debug(
         );
     }
     view.push_label(
-        Rect::new(cx + 24.0, btn_y + 48.0, cw - 48.0, 18.0),
+        Rect::new(cx + 24.0, status_y, (cw - 48.0).max(1.0), 18.0),
         &state.connection.home_status,
         MUTED,
         1.0,

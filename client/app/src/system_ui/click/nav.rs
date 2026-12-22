@@ -109,27 +109,32 @@ impl SystemUi {
                 self.state.tab = DashTab::Room;
                 // Always land on Session sub so Leave / host CTA are visible.
                 self.state.room_sub_tab = RoomSubTab::Settings;
+                self.state.reset_page_scroll();
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::RoomSubSettings => {
                 self.state.room_sub_tab = RoomSubTab::Settings;
+                self.state.reset_page_scroll();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::RoomSubUsers => {
                 self.state.room_sub_tab = RoomSubTab::Users;
+                self.state.reset_page_scroll();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::RoomSubPermissions => {
                 self.state.room_sub_tab = RoomSubTab::Permissions;
+                self.state.reset_page_scroll();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::RoomSubVoice => {
                 self.state.room_sub_tab = RoomSubTab::Voice;
+                self.state.reset_page_scroll();
                 self.rebuild();
                 UiAction::None
             }
@@ -148,6 +153,7 @@ impl SystemUi {
                 self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Room;
                 self.state.room_sub_tab = RoomSubTab::Voice;
+                self.state.reset_page_scroll();
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
                 UiAction::None

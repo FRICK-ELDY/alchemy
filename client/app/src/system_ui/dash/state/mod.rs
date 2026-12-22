@@ -11,6 +11,7 @@ mod connection;
 mod form_input;
 mod model;
 mod navigation;
+mod page_scroll;
 mod scroll;
 mod session;
 mod shared_logic;

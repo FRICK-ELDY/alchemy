@@ -39,6 +39,7 @@ mod pointer;
 mod pull;
 mod rebuild;
 mod report_ui;
+mod scroll_input;
 mod text_input;
 mod ui_bridge;
 pub mod voice_ui;

@@ -1,6 +1,9 @@
-//! Settings split shell: left category rail, category dispatch, and right-pane scrollbar.
+//! Settings split shell: wide 2-pane rail+detail, narrow 1-pane list↔detail with Back, and scrollbar.
 
-use super::super::metrics::{settings_content_height, settings_split_rects};
+use super::super::metrics::{
+    settings_content_height, settings_is_narrow, settings_scrollbar_geom, settings_split_rects,
+    SETTINGS_NARROW_HEADER_H, SETTINGS_SCROLLBAR_GUTTER,
+};
 use super::super::*;
 use super::connection::paint_settings_connection;
 use super::general::{
@@ -9,10 +12,15 @@ use super::general::{
 };
 use super::voice::paint_settings_voice;
 
-fn paint_settings_left_rail(view: &mut PageViewBuilder<'_>, state: &DashState, left: Rect) {
+fn paint_settings_left_rail(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    left: Rect,
+    scroll: f32,
+) {
     let pad = 14.0;
     let btn_w = (left.w - pad * 2.0).max(1.0);
-    let mut y = left.y + 16.0;
+    let mut y = left.y + 16.0 - scroll;
     view.push_label(
         Rect::new(left.x + pad, y, btn_w, 22.0),
         "Settings",
@@ -44,24 +52,14 @@ fn paint_settings_left_rail(view: &mut PageViewBuilder<'_>, state: &DashState, l
     }
 }
 
-pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
-    let panel = state.settings_panel_rect();
-    let (left, right) = settings_split_rects(panel);
-    let content_h = settings_content_height(state);
-    let max_scroll = (content_h - right.h).max(0.0);
-    let scroll = state.settings_scroll.clamp(0.0, max_scroll);
-    let cx = right.x;
-    let cw = right.w;
-    let y0 = right.y + 16.0 - scroll;
-    let mut view = PageViewBuilder::new(out);
-
-    view.push_center_board(state, left);
-    view.with_clip(left, |view| {
-        paint_settings_left_rail(view, state, left);
-    });
-
-    view.push_center_board(state, right);
-    view.with_clip(right, |view| match state.settings_category {
+fn paint_settings_category_body(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    y0: f32,
+    cw: f32,
+) {
+    match state.settings_category {
         SettingsCategory::Locomotion => paint_settings_locomotion(view, state, cx, y0, cw),
         SettingsCategory::Interface => paint_settings_interface(view, state, cx, y0, cw),
         SettingsCategory::Laser => paint_settings_laser(view, state, cx, y0, cw),
@@ -72,29 +70,120 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         }
         SettingsCategory::Safety => paint_settings_safety(view, state, cx, y0, cw),
         SettingsCategory::Debug => paint_settings_debug(view, state, cx, y0, cw),
+    }
+}
+
+pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
+    let panel = state.settings_panel_rect();
+    let content_h = settings_content_height(state);
+    let mut view = PageViewBuilder::new(out);
+
+    if settings_is_narrow(panel) {
+        view.push_center_board(state, panel);
+        if !state.settings_narrow_detail {
+            let max_scroll = (content_h - panel.h).max(0.0);
+            let scroll = state.settings_scroll.clamp(0.0, max_scroll);
+            let bar = settings_scrollbar_geom(panel, content_h, scroll);
+            let list_w = if bar.is_some() {
+                (panel.w - SETTINGS_SCROLLBAR_GUTTER).max(1.0)
+            } else {
+                panel.w
+            };
+            let list_rect = Rect::new(panel.x, panel.y, list_w, panel.h);
+            view.with_clip(panel, |view| {
+                paint_settings_left_rail(view, state, list_rect, scroll);
+            });
+            if let Some(bar) = bar {
+                push_scrollbar(
+                    &mut view,
+                    state,
+                    bar,
+                    WidgetId::SettingsScrollTrack,
+                    WidgetId::SettingsScrollThumb,
+                );
+            }
+            return;
+        }
+
+        // Narrow detail: fixed Back header + scrollable category body (s-979).
+        let header = Rect::new(panel.x, panel.y, panel.w, SETTINGS_NARROW_HEADER_H);
+        let back_btn = Rect::new(header.x + 12.0, header.y + 6.0, 112.0, 32.0);
+        view.push_control(back_btn, state.interact(WidgetId::SettingsBack, BTN));
+        view.push_label(
+            Rect::new(back_btn.x + 10.0, back_btn.y + 7.0, 92.0, 18.0),
+            "< Settings",
+            TEXT,
+            1.1,
+        );
+        view.register_hit(WidgetId::SettingsBack, back_btn);
+        let title_x = back_btn.x + back_btn.w + 12.0;
+        let title_w = (header.x + header.w - title_x - 12.0).max(1.0);
+        view.push_label(
+            Rect::new(title_x, header.y + 11.0, title_w, 22.0),
+            state.settings_category.label(),
+            TEXT,
+            1.4,
+        );
+
+        let detail = Rect::new(
+            panel.x,
+            panel.y + SETTINGS_NARROW_HEADER_H,
+            panel.w,
+            (panel.h - SETTINGS_NARROW_HEADER_H).max(1.0),
+        );
+        let max_scroll = (content_h - detail.h).max(0.0);
+        let scroll = state.settings_scroll.clamp(0.0, max_scroll);
+        let bar = settings_scrollbar_geom(detail, content_h, scroll);
+        let cw = if bar.is_some() {
+            (detail.w - SETTINGS_SCROLLBAR_GUTTER).max(1.0)
+        } else {
+            detail.w
+        };
+        let y0 = detail.y + 16.0 - scroll;
+        view.with_clip(detail, |view| {
+            paint_settings_category_body(view, state, detail.x, y0, cw);
+        });
+        if let Some(bar) = bar {
+            push_scrollbar(
+                &mut view,
+                state,
+                bar,
+                WidgetId::SettingsScrollTrack,
+                WidgetId::SettingsScrollThumb,
+            );
+        }
+        return;
+    }
+
+    let (left, right) = settings_split_rects(panel);
+    let max_scroll = (content_h - right.h).max(0.0);
+    let scroll = state.settings_scroll.clamp(0.0, max_scroll);
+    let bar = settings_scrollbar_geom(right, content_h, scroll);
+    let cw = if bar.is_some() {
+        (right.w - SETTINGS_SCROLLBAR_GUTTER).max(1.0)
+    } else {
+        right.w
+    };
+    let cx = right.x;
+    let y0 = right.y + 16.0 - scroll;
+
+    view.push_center_board(state, left);
+    view.with_clip(left, |view| {
+        paint_settings_left_rail(view, state, left, 0.0);
     });
 
-    // Resonite-style scrollbar (outside content clip so the thumb stays visible).
-    if let Some(bar) = super::super::metrics::settings_scrollbar_geom(right, content_h, scroll) {
-        let track_base = Color::rgba(0.22, 0.24, 0.28, 1.0);
-        let thumb_base = Color::rgba(0.88, 0.90, 0.92, 1.0);
-        let pill = |r: Rect| {
-            let radius = 0.5 * r.w.min(r.h);
-            crate::spatial_lens::prim::rounded_box_payload(radius, 0.0, 0.0)
-        };
-        view.push_rect_styled(
-            bar.track,
-            state.interact(WidgetId::SettingsScrollTrack, track_base),
-            Some(pill(bar.track)),
-            None,
+    view.push_center_board(state, right);
+    view.with_clip(right, |view| {
+        paint_settings_category_body(view, state, cx, y0, cw);
+    });
+
+    if let Some(bar) = bar {
+        push_scrollbar(
+            &mut view,
+            state,
+            bar,
+            WidgetId::SettingsScrollTrack,
+            WidgetId::SettingsScrollThumb,
         );
-        view.register_hit(WidgetId::SettingsScrollTrack, bar.track);
-        view.push_rect_styled(
-            bar.thumb,
-            state.interact(WidgetId::SettingsScrollThumb, thumb_base),
-            Some(pill(bar.thumb)),
-            None,
-        );
-        view.register_hit(WidgetId::SettingsScrollThumb, bar.thumb);
     }
 }

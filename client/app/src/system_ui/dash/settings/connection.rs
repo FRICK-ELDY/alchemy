@@ -79,28 +79,29 @@ pub(super) fn paint_settings_connection(
         1.2,
     );
     conn_y += 20.0;
-    let row_w = (cw - 48.0).max(0.0);
-    let label_w = (row_w - SETTINGS_CONN_USE_W - SETTINGS_CONN_GAP).max(80.0);
+    let row_w = (cw - 48.0).max(1.0);
+    let use_w = SETTINGS_CONN_USE_W.min((row_w * 0.35).max(48.0));
+    let label_w = (row_w - use_w - SETTINGS_CONN_GAP - 8.0).max(40.0);
     // FRICK public
     {
         let row = Rect::new(cx + 24.0, conn_y, row_w, SETTINGS_CONN_SWITCH_ROW_H);
         view.push_card(row, CARD);
         view.push_label(
-            Rect::new(row.x + 12.0, row.y + 4.0, label_w - 12.0, 16.0),
+            Rect::new(row.x + 12.0, row.y + 4.0, (label_w - 12.0).max(1.0), 16.0),
             FRICK_PUBLIC_DISPLAY_NAME,
             TEXT,
             1.15,
         );
         view.push_label(
-            Rect::new(row.x + 12.0, row.y + 20.0, label_w - 12.0, 14.0),
+            Rect::new(row.x + 12.0, row.y + 20.0, (label_w - 12.0).max(1.0), 14.0),
             FRICK_PUBLIC_DISPLAY_HOST,
             MUTED,
             0.9,
         );
         let use_btn = Rect::new(
-            row.x + label_w + SETTINGS_CONN_GAP,
+            (row.x + row.w - use_w - 4.0).max(row.x + 4.0),
             row.y + 4.0,
-            SETTINGS_CONN_USE_W,
+            use_w,
             SETTINGS_CONN_SWITCH_ROW_H - 8.0,
         );
         view.push_control(
@@ -131,7 +132,7 @@ pub(super) fn paint_settings_connection(
         let row = Rect::new(cx + 24.0, conn_y, row_w, SETTINGS_CONN_SWITCH_ROW_H);
         view.push_card(row, CARD);
         view.push_label(
-            Rect::new(row.x + 12.0, row.y + 4.0, label_w - 12.0, 16.0),
+            Rect::new(row.x + 12.0, row.y + 4.0, (label_w - 12.0).max(1.0), 16.0),
             &profile.display_name,
             TEXT,
             1.15,
@@ -142,15 +143,15 @@ pub(super) fn paint_settings_connection(
             None => (profile.auth_url.as_str(), MUTED),
         };
         view.push_label(
-            Rect::new(row.x + 12.0, row.y + 20.0, label_w - 12.0, 14.0),
+            Rect::new(row.x + 12.0, row.y + 20.0, (label_w - 12.0).max(1.0), 14.0),
             sub_text,
             sub_color,
             0.9,
         );
         let use_btn = Rect::new(
-            row.x + label_w + SETTINGS_CONN_GAP,
+            (row.x + row.w - use_w - 4.0).max(row.x + 4.0),
             row.y + 4.0,
-            SETTINGS_CONN_USE_W,
+            use_w,
             SETTINGS_CONN_SWITCH_ROW_H - 8.0,
         );
         view.push_control(use_btn, state.interact(use_id, ACCENT));
@@ -177,12 +178,13 @@ pub(super) fn paint_settings_connection(
         );
     }
     conn_y += 24.0;
-    let host_field_w = (row_w - SETTINGS_CONN_APPLY_W - SETTINGS_CONN_GAP).max(120.0);
+    let apply_w = SETTINGS_CONN_APPLY_W.min((row_w * 0.40).max(72.0));
+    let host_field_w = (row_w - apply_w - SETTINGS_CONN_GAP).max(60.0);
     let host_field = Rect::new(cx + 24.0, conn_y, host_field_w, 36.0);
     let apply_btn = Rect::new(
-        host_field.x + host_field.w + SETTINGS_CONN_GAP,
+        (cx + 24.0 + row_w - apply_w).max(host_field.x + host_field.w + 4.0),
         conn_y,
-        SETTINGS_CONN_APPLY_W,
+        apply_w,
         36.0,
     );
     let host_focused = state.connection.custom_host_focus;

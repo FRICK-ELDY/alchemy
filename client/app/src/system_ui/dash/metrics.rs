@@ -7,6 +7,30 @@ use super::*;
 /// Settings left-pane rail width and horizontal gap to the content board.
 pub(super) const SETTINGS_LEFT_W: f32 = 200.0;
 pub(super) const SETTINGS_PANE_GAP: f32 = 12.0;
+/// Readable maximum width for centered Dash page bodies on ultrawide viewports (s-979).
+pub(crate) const PAGE_BODY_MAX_W: f32 = 1200.0;
+/// Shared narrow-layout breakpoint matching `alchemy_ui_core::Breakpoint::Base` (s-979).
+pub(crate) const NARROW_BREAKPOINT_W: f32 = 640.0;
+/// Narrow Settings detail view top header height (Back button + active category title · s-979).
+pub(crate) const SETTINGS_NARROW_HEADER_H: f32 = 44.0;
+
+/// True when a Dash page board uses single-column / back-header narrow presentation (s-979).
+#[inline]
+pub(crate) fn is_narrow_panel(width: f32) -> bool {
+    width < NARROW_BREAKPOINT_W
+}
+
+/// True when Settings switches from 2-pane rail+detail to 1-pane list↔detail with Back (s-979).
+#[inline]
+pub(crate) fn settings_is_narrow(panel: Rect) -> bool {
+    is_narrow_panel(panel.w)
+}
+
+/// Content height for the narrow Settings category list view (s-979).
+pub(crate) fn settings_list_content_height() -> f32 {
+    // top pad(16) + heading(32) + 8 categories * (34 + 6) + bottom pad(16)
+    16.0 + 32.0 + (SettingsCategory::ALL.len() as f32) * 40.0 + 16.0
+}
 
 /// Split Settings panel into `(left_rail, right_content)`.
 pub(crate) fn settings_split_rects(panel: Rect) -> (Rect, Rect) {
@@ -16,6 +40,21 @@ pub(crate) fn settings_split_rects(panel: Rect) -> (Rect, Rect) {
     let right_w = (panel.w - left_w - SETTINGS_PANE_GAP).max(1.0);
     let right = Rect::new(right_x, panel.y, right_w, panel.h);
     (left, right)
+}
+
+/// Active scrollable content rect for Settings across wide 2-pane and narrow 1-pane modes (s-979).
+pub(crate) fn settings_active_scroll_rect(state: &DashState) -> Rect {
+    let panel = page_body_rect(state);
+    if settings_is_narrow(panel) {
+        if state.settings_narrow_detail {
+            let h = (panel.h - SETTINGS_NARROW_HEADER_H).max(1.0);
+            Rect::new(panel.x, panel.y + SETTINGS_NARROW_HEADER_H, panel.w, h)
+        } else {
+            panel
+        }
+    } else {
+        settings_split_rects(panel).1
+    }
 }
 
 /// Settings Laser layout (single SSoT for rebuild + content height - x00ee).
@@ -98,6 +137,10 @@ pub(super) fn organizing_content_height(state: &DashState) -> f32 {
 
 /// Local content height for the active Settings category (from content board top).
 pub(super) fn settings_content_height(state: &DashState) -> f32 {
+    let panel = page_body_rect(state);
+    if settings_is_narrow(panel) && !state.settings_narrow_detail {
+        return settings_list_content_height();
+    }
     const TOP_PAD: f32 = 16.0;
     match state.settings_category {
         // Last row: hotswitch toggle at y0+168, 40px tall; y0 already includes TOP_PAD.
@@ -117,8 +160,12 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
         }
         SettingsCategory::Safety => TOP_PAD + SETTINGS_SAFETY_H + 16.0,
         SettingsCategory::Debug => {
+            let content_w =
+                (settings_active_scroll_rect(state).w - SETTINGS_SCROLLBAR_GUTTER).max(0.0);
+            let row_w = (content_w - 48.0).max(0.0);
+            let stacked_extra = if row_w < 356.0 { 48.0 } else { 0.0 };
             // Advanced room (title/hint/field/buttons/status) + pad.
-            TOP_PAD + 108.0 + 48.0 + 18.0 + 16.0
+            TOP_PAD + 108.0 + 48.0 + stacked_extra + 18.0 + 16.0
         }
     }
 }
@@ -189,10 +236,11 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let cy0 = top_gap;
     let cy1 = h - bot_gap;
     let ch = (cy1 - cy0).max(80.0);
-    // Float shells match top/bottom chrome bar width (x0142 follow-up).
+    // Float shells cap readable width on ultrawide viewports and stay centered (s-979).
     let (cx, cw) = if float {
-        let cw = (w - 2.0 * CHROME_EDGE).max(1.0);
-        (CHROME_EDGE, cw)
+        let cw = (w - 2.0 * CHROME_EDGE).clamp(1.0, PAGE_BODY_MAX_W);
+        let cx = ((w - cw) * 0.5).max(CHROME_EDGE);
+        (cx, cw)
     } else {
         (w * 0.12, w * 0.76)
     };
@@ -226,6 +274,9 @@ pub(super) const STEP1_SHELL_PAD: f32 = 12.0;
 pub(crate) const SETTINGS_SCROLLBAR_W: f32 = 14.0;
 pub(crate) const SETTINGS_SCROLLBAR_MARGIN: f32 = 8.0;
 pub(crate) const SETTINGS_SCROLLBAR_MIN_THUMB_H: f32 = 32.0;
+/// Right gutter reserved whenever a scrollbar is shown so controls never sit under the thumb.
+pub(crate) const SETTINGS_SCROLLBAR_GUTTER: f32 =
+    SETTINGS_SCROLLBAR_W + SETTINGS_SCROLLBAR_MARGIN * 2.0;
 
 /// Track + thumb geometry for Settings body overflow.
 #[derive(Clone, Copy, Debug)]
