@@ -70,7 +70,7 @@ flowchart LR
 
 | コントローラ | 主なドメイン |
 |:---|:---|
-| `controllers/auth_controller.ex` | `auth/accounts/` |
+| `controllers/auth_controller.ex` | `auth/accounts/` · `auth/operator.ex`（`/me` 自己申告運営情報・s-963） |
 | `controllers/social_controller.ex` | `auth/social/` |
 | `controllers/access_controller.ex` | `auth/access.ex`（可視性 S2S） |
 | `controllers/jwks_controller.ex` | `auth/token/keys.ex` |
@@ -82,6 +82,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     accounts["accounts/<br/>User · Refresh · Revocation · ToS"]
+    operator["operator.ex<br/>運営設定・起動時検証 (s-963)"]
     social["social/<br/>Follow · Friendship"]
     token["token/keys.ex<br/>RS256 JWKS"]
     access["access.ex<br/>visibility 回答"]

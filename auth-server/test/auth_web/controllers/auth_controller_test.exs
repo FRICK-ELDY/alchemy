@@ -1,5 +1,6 @@
 defmodule AuthWeb.AuthControllerTest do
-  use AuthWeb.ConnCase, async: true
+  # `async: false`: `/api/v1/auth/me` operator tests mutate global `:auth, :operator`.
+  use AuthWeb.ConnCase, async: false
 
   import Auth.AccountsFixtures
 
@@ -215,8 +216,15 @@ defmodule AuthWeb.AuthControllerTest do
       }
     end
 
-    test "GET /api/v1/auth/me includes username", %{auth_conn: conn} do
+    test "GET /api/v1/auth/me omits operator key when operator config is unset", %{
+      auth_conn: conn
+    } do
+      previous = Application.get_env(:auth, :operator)
+      on_exit(fn -> Application.put_env(:auth, :operator, previous) end)
+      Application.put_env(:auth, :operator, nil)
+
       conn = get(conn, ~p"/api/v1/auth/me")
+      body = json_response(conn, 200)
 
       assert %{
                "user_id" => _,
@@ -224,7 +232,60 @@ defmodule AuthWeb.AuthControllerTest do
                "email" => "me@example.com",
                "status" => "active",
                "email_verified" => false
-             } = json_response(conn, 200)
+             } = body
+
+      refute Map.has_key?(body, "operator")
+    end
+
+    test "GET /api/v1/auth/me includes operator when operator config is set", %{
+      auth_conn: conn
+    } do
+      previous = Application.get_env(:auth, :operator)
+      on_exit(fn -> Application.put_env(:auth, :operator, previous) end)
+
+      operator = %{
+        operator_id: "11111111-1111-4111-8111-111111111111",
+        display_name: "FRICK Lab A",
+        handle_domain: "a.example"
+      }
+
+      Application.put_env(:auth, :operator, operator)
+
+      conn = get(conn, ~p"/api/v1/auth/me")
+      body = json_response(conn, 200)
+
+      assert %{
+               "user_id" => _,
+               "username" => "me_user",
+               "email" => "me@example.com",
+               "status" => "active",
+               "email_verified" => false,
+               "operator" => %{
+                 "operator_id" => "11111111-1111-4111-8111-111111111111",
+                 "display_name" => "FRICK Lab A",
+                 "handle_domain" => "a.example"
+               }
+             } = body
+
+      assert Map.keys(body["operator"]) |> Enum.sort() == [
+               "display_name",
+               "handle_domain",
+               "operator_id"
+             ]
+    end
+
+    test "rejects missing bearer token even when operator config is set" do
+      previous = Application.get_env(:auth, :operator)
+      on_exit(fn -> Application.put_env(:auth, :operator, previous) end)
+
+      Application.put_env(:auth, :operator, %{
+        operator_id: "11111111-1111-4111-8111-111111111111",
+        display_name: "FRICK Lab A",
+        handle_domain: "a.example"
+      })
+
+      conn = get(build_conn(), ~p"/api/v1/auth/me")
+      assert %{"errors" => %{"detail" => "Unauthorized"}} = json_response(conn, 401)
     end
 
     test "POST /api/v1/auth/logout revokes the refresh token too", %{

@@ -24,6 +24,7 @@
 | Social mutate は IP + user の rate limit（x0043・429） | アクション別細粒度バケット |
 | 資格情報 HTTP（login / register / refresh / forgot / resend / reset / verify）は軸ごと短窓→長窓（x010f・429 + `retry-after`） | `/me`・logout・Social の短窓；分散共有カウンタ |
 | `GET /health` は liveness；`GET /ready` は Repo + Token.Keys（x008b・未認証）。e2e compose は auth のみ `/ready` healthcheck（world/assets の compose healthcheck は後回し） | メール送信経路・外部 IdP の疎通；`/ready` の公網レート制限 |
+| **s-963**: 運営設定（`OPERATOR_ID`＝UUID、`OPERATOR_DISPLAY_NAME`＝非空、`OPERATOR_HANDLE_DOMAIN`＝小文字 ASCII DNS 名・2 ラベル以上・253 文字以下・スキーム／`/`／`:`／IP／先頭ラベル `auth`・`world`・`assets`・`relay`・`www` を拒否）を起動時検証（不正・片欠けは fail-fast、全未設定は従来どおり起動）。設定有効時は `GET /api/v1/auth/me` に自己申告 `operator: %{operator_id, display_name, handle_domain}` を追加（未設定時はキー省略）。既存 `jwt_issuer`（`alchemy-auth`）不変 | DNS / ドメイン所有権の機械的検証・公認フラグ（`verified` 等）付与；サーバー永続データ側の `operator_id` 起動時照合；認証不要の `GET /api/v1/operator`（s-966） |
 
 
 ## 契約

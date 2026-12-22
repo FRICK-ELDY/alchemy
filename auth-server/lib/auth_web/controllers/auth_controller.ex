@@ -127,13 +127,21 @@ defmodule AuthWeb.AuthController do
   def me(conn, _params) do
     user = conn.assigns.current_user
 
-    json(conn, %{
+    payload = %{
       user_id: user.id,
       username: to_string(user.username),
       email: to_string(user.email),
       status: to_string(user.status),
       email_verified: not is_nil(user.email_verified_at)
-    })
+    }
+
+    payload =
+      case Auth.Operator.info() do
+        nil -> payload
+        operator -> Map.put(payload, :operator, operator)
+      end
+
+    json(conn, payload)
   end
 
   @doc """

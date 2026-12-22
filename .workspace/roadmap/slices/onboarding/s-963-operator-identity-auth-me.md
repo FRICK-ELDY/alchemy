@@ -1,7 +1,7 @@
 ---
 id: s-963
 slug: operator-identity-auth-me
-status: planned
+status: done
 area: [auth, docs]
 ---
 
@@ -27,13 +27,13 @@ area: [auth, docs]
 
 ## 完了条件
 
-- [ ] `auth-server/lib/auth/operator.ex`（新設）に運営設定の読み込みと検証（UUID 形式、上記ドメイン規則、非空表示名、片欠け拒否）を実装し、`@moduledoc` に保証・非保証を明記する
-- [ ] `auth-server/config/config.exs` / `auth-server/config/runtime.exs` で 3 つの環境変数を読み込める。未設定時は従来どおり起動する
-- [ ] 不正設定（UUID 不正、大文字・スキーム・ポート・末尾 `/`・IP・禁止先頭ラベルを含むドメイン、片欠け）で起動が失敗することを設定テストで固定する
-- [ ] `AuthWeb.AuthController.me/2` が設定ありのとき `operator: %{operator_id, display_name, handle_domain}` を返し、未設定時は `operator` キーを含めない（既存フォーマット互換）
-- [ ] コントローラテストで、正常設定・未設定・認証なし 401 の各ケースを固定する
-- [ ] [`auth-server.md`](../../../0_doc/architecture/auth-server.md)（保証表）・[`04_auth_server.md`](../../../0_doc/architecture/current/04_auth_server.md)（現行コード地図）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
-- [ ] `mix format`・`mix test`・CI チェックがすべて通り、完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #963` を記載する
+- [x] `auth-server/lib/auth/operator.ex`（新設）に運営設定の読み込みと検証（UUID 形式、上記ドメイン規則、非空表示名、片欠け拒否）を実装し、`@moduledoc` に保証・非保証を明記する
+- [x] `auth-server/config/config.exs` / `auth-server/config/runtime.exs` で 3 つの環境変数を読み込める。未設定時は従来どおり起動する
+- [x] 不正設定（UUID 不正、大文字・スキーム・ポート・末尾 `/`・IP・禁止先頭ラベルを含むドメイン、片欠け）で起動が失敗することを設定テストで固定する
+- [x] `AuthWeb.AuthController.me/2` が設定ありのとき `operator: %{operator_id, display_name, handle_domain}` を返し、未設定時は `operator` キーを含めない（既存フォーマット互換）
+- [x] コントローラテストで、正常設定・未設定・認証なし 401 の各ケースを固定する
+- [x] [`auth-server.md`](../../../0_doc/architecture/auth-server.md)（保証表）・[`04_auth_server.md`](../../../0_doc/architecture/current/04_auth_server.md)（現行コード地図）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
+- [x] `mix format`・`mix test`・CI チェックがすべて通り、完了 PR で本スライスの `status` を `done` にし PR 本文に `Closes #963` を記載する
 
 ## 主変更境界
 

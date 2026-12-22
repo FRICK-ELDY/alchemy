@@ -102,6 +102,20 @@ if config_env() != :test do
   end
 end
 
+# s-963: optional self-declared operator identity (fail-fast validated in Auth.Application.start/2).
+# `:test` ignores the shell so ExUnit expectations stay pinned to config.exs.
+if config_env() != :test do
+  operator_env = %{
+    operator_id: System.get_env("OPERATOR_ID"),
+    display_name: System.get_env("OPERATOR_DISPLAY_NAME"),
+    handle_domain: System.get_env("OPERATOR_HANDLE_DOMAIN")
+  }
+
+  if Enum.any?(operator_env, fn {_k, v} -> not is_nil(v) and v != "" end) do
+    config :auth, :operator, operator_env
+  end
+end
+
 config :auth, AuthWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4002"))]
 
 if config_env() != :test and System.get_env("DATABASE_URL") do
