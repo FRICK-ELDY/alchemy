@@ -66,6 +66,18 @@ pub struct OnboardingPrefs {
     /// Default on; XR mode ignores this setting.
     #[serde(default = "default_true")]
     pub show_desktop_hud_help: bool,
+    /// Reduce motion / skip sequential animations in pre-auth garden and UI (s-987).
+    /// Default off; persisted locally without network I/O or endpoint changes.
+    #[serde(default)]
+    pub reduced_motion: bool,
+    /// Lightweight display mode for constrained GPUs / low-power presentation (s-987).
+    /// Default off; persisted locally without network I/O or endpoint changes.
+    #[serde(default)]
+    pub lightweight_display: bool,
+    /// Show diagnostic FPS readout in top-bar HUD (s-987).
+    /// Default off so diagnostic metrics stay hidden unless explicitly enabled.
+    #[serde(default)]
+    pub show_fps_hud: bool,
     /// Recent connection profiles (x0128). Current selection remains the top-level
     /// Endpoints fields (x0127); this array is history only.
     #[serde(default)]
@@ -118,6 +130,9 @@ impl Default for OnboardingPrefs {
             last_login_at: None,
             server_operator: false,
             show_desktop_hud_help: true,
+            reduced_motion: false,
+            lightweight_display: false,
+            show_fps_hud: false,
             profiles: Vec::new(),
             confirmed_operator_id: None,
             confirmed_handle_domain: None,

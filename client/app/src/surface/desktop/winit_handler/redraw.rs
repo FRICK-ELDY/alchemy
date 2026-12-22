@@ -21,6 +21,10 @@ impl App {
         }
         let viewport = self.viewport.active();
         self.ui.pull_dash_logic(&self.shared);
+        let reduced_motion = self.ui.state.reduced_motion
+            || crate::surface::desktop::run::env_reduced_motion_enabled();
+        self.garden
+            .set_reduced_motion(reduced_motion, std::time::Instant::now());
         if self.ui.pull_voice(&self.shared) {
             self.ui.rebuild();
         }

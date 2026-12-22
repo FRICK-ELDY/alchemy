@@ -38,8 +38,9 @@ pub use self::state::interact_color;
 pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
     rating_from_widget, rating_widget, ConnectionEdit, CustomEndpointField, DashState, DashTab,
-    HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSession, RoomSubTab, SettingsCategory,
-    SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME, SESSION_NAME_MAX,
+    GatewayPrefsReturnFocus, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSession,
+    RoomSubTab, SettingsCategory, SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME,
+    SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -56,7 +57,8 @@ use self::room::room_save_status_is_progress;
 pub(crate) use self::room::{build_room_view, voice_peer_row_index};
 pub use self::room::{HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS};
 pub(crate) use self::settings::{
-    build_settings_view, settings_input_device_index, settings_output_device_index,
+    build_gateway_prefs_view, build_settings_view, settings_input_device_index,
+    settings_output_device_index,
 };
 pub(crate) use self::tos::build_tos_reconsent_view;
 pub(crate) use self::worlds::{
@@ -313,6 +315,8 @@ pub(crate) enum PageOverlayKind {
     TosReconsent,
     /// Party-initiated voice report dialog (x0154).
     VoiceReport,
+    /// Pre-auth display & lightweight preferences modal (s-987).
+    GatewayPrefs,
 }
 
 /// Which page body (if any) should occupy the single page overlay slot.
@@ -323,6 +327,10 @@ pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
     // x0154: an open report dialog owns the page slot (its own Cancel is always reachable).
     if state.report.modal.is_some() {
         return Some(PageOverlayKind::VoiceReport);
+    }
+    // s-987: pre-auth display preferences modal sits over Welcome / Sign-in without changing shell.
+    if state.gateway_prefs_open {
+        return Some(PageOverlayKind::GatewayPrefs);
     }
     // x014a: the prompt only makes sense for a signed-in user (consent needs their access JWT).
     // Settings (endpoint / sign-out) and Exit stay reachable while the prompt is open.
@@ -370,6 +378,7 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
         PageOverlayKind::Step1FederationStub => build_federation_stub_view(out, state),
         PageOverlayKind::TosReconsent => build_tos_reconsent_view(out, state),
         PageOverlayKind::VoiceReport => build_report_view(out, state),
+        PageOverlayKind::GatewayPrefs => build_gateway_prefs_view(out, state),
     }
 }
 

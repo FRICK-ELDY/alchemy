@@ -24,9 +24,9 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if !state.open {
         return false;
     }
-    // The report dialog (x0154) has no text field and covers the page behind it: nothing typed
-    // or composed may reach a field hidden under it.
-    if state.report.modal.is_some() {
+    // The report dialog (x0154) and pre-auth display preferences modal (s-987) have no text field
+    // and cover the page behind them: nothing typed or composed may reach a hidden field.
+    if state.report.modal.is_some() || state.gateway_prefs_open {
         return false;
     }
     if state.step1_shows_welcome() {

@@ -123,6 +123,15 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::SettingsCatSafety
         | WidgetId::SettingsCatDebug
         | WidgetId::SettingsDesktopHudHelpToggle
+        | WidgetId::SettingsReducedMotionToggle
+        | WidgetId::SettingsLightweightDisplayToggle
+        | WidgetId::SettingsShowFpsHudToggle
+        | WidgetId::GatewayPrefsOpen
+        | WidgetId::GatewayPrefsReducedMotion
+        | WidgetId::GatewayPrefsLightweightDisplay
+        | WidgetId::GatewayPrefsClose
+        | WidgetId::GatewayPrefsBackdrop
+        | WidgetId::GatewayPrefsPanel
         | WidgetId::SettingsScrollTrack
         | WidgetId::SettingsScrollThumb
         | WidgetId::SettingsBack

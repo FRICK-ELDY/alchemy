@@ -7,9 +7,10 @@ use super::super::metrics::{
 use super::super::*;
 use super::connection::paint_settings_connection;
 use super::general::{
-    paint_settings_debug, paint_settings_interface, paint_settings_laser,
-    paint_settings_locomotion, paint_settings_safety, paint_settings_server_operator,
+    paint_settings_debug, paint_settings_laser, paint_settings_locomotion, paint_settings_safety,
+    paint_settings_server_operator,
 };
+use super::interface::paint_settings_interface;
 use super::voice::paint_settings_voice;
 
 fn paint_settings_left_rail(

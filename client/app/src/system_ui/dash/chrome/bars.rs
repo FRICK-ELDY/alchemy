@@ -220,6 +220,7 @@ pub(crate) fn build_chrome_view(
 
     let modal_blocks_popup = state.room.session_enter_active
         || state.report.modal.is_some()
+        || state.gateway_prefs_open
         || matches!(
             page_overlay_kind(state),
             Some(PageOverlayKind::TosReconsent)
@@ -358,6 +359,9 @@ fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32,
                     },
                     ButtonVariant::Neutral,
                 );
+                let prefs_k = widget_key(WidgetId::GatewayPrefsOpen);
+                map.bind(prefs_k, WidgetId::GatewayPrefsOpen);
+                ui.button_ex(prefs_k, "表示設定", ButtonVariant::Neutral);
                 let exit_k = widget_key(WidgetId::TabExit);
                 map.bind(exit_k, WidgetId::TabExit);
                 ui.button_ex(exit_k, "終了", ButtonVariant::Neutral);

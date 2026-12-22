@@ -23,6 +23,16 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
 use super::{hud_help, hud_toast, session_flow, App};
 
+/// True when `ALCHEMY_REDUCED_MOTION` env explicitly requests reduced motion (cached once at boot).
+pub(in crate::surface::desktop) fn env_reduced_motion_enabled() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        std::env::var("ALCHEMY_REDUCED_MOTION")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    })
+}
+
 /// Parse optional `ALCHEMY_MAX_FPS` env value into a per-frame pacing interval (#574).
 ///
 /// Unset, empty, `0`, or non-numeric returns `None` (default uncapped `ControlFlow::Poll`).
@@ -75,6 +85,9 @@ pub fn run(
     }
     ui.state.server_operator = prefs.server_operator;
     ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
+    ui.state.reduced_motion = prefs.reduced_motion;
+    ui.state.lightweight_display = prefs.lightweight_display;
+    ui.state.show_fps_hud = prefs.show_fps_hud;
     ui.state.connection.connection_profiles = prefs.recent_profiles();
     let laser_cfg = crate::prefs::laser::load();
     ui.state.laser = laser_cfg;
@@ -233,10 +246,7 @@ pub fn run(
         frame_interval,
         next_redraw_at: None,
     };
-    if std::env::var("ALCHEMY_REDUCED_MOTION")
-        .ok()
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    {
+    if app.ui.state.reduced_motion || env_reduced_motion_enabled() {
         app.garden
             .set_reduced_motion(true, std::time::Instant::now());
     }

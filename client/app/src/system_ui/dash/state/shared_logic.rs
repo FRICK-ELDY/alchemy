@@ -76,6 +76,9 @@ pub struct SharedDashLogic {
     pub custom_endpoint_focus: Option<CustomEndpointField>,
     pub server_operator: bool,
     pub show_desktop_hud_help: bool,
+    pub reduced_motion: bool,
+    pub lightweight_display: bool,
+    pub show_fps_hud: bool,
     /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
     pub in_session: bool,
     /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
@@ -219,6 +222,9 @@ impl SharedDashLogic {
             custom_endpoint_focus: s.connection.custom_endpoint_focus,
             server_operator: s.server_operator,
             show_desktop_hud_help: s.show_desktop_hud_help,
+            reduced_motion: s.reduced_motion,
+            lightweight_display: s.lightweight_display,
+            show_fps_hud: s.show_fps_hud,
             in_session: dash_in_session_for_store(s),
             inventory_live: dash_inventory_live_for_store(s),
             room_save_enabled: s.room_save_enabled,
@@ -296,6 +302,9 @@ impl SharedDashLogic {
             && self.laser == s.laser
             && self.server_operator == s.server_operator
             && self.show_desktop_hud_help == s.show_desktop_hud_help
+            && self.reduced_motion == s.reduced_motion
+            && self.lightweight_display == s.lightweight_display
+            && self.show_fps_hud == s.show_fps_hud
             && self.in_session == dash_in_session_for_store(s)
             && self.inventory_live == dash_inventory_live_for_store(s)
             && self.room_save_enabled == s.room_save_enabled
@@ -351,6 +360,9 @@ impl SharedDashLogic {
         self.laser = s.laser;
         self.server_operator = s.server_operator;
         self.show_desktop_hud_help = s.show_desktop_hud_help;
+        self.reduced_motion = s.reduced_motion;
+        self.lightweight_display = s.lightweight_display;
+        self.show_fps_hud = s.show_fps_hud;
         self.in_session = dash_in_session_for_store(s);
         self.inventory_live = dash_inventory_live_for_store(s);
         self.room_save_enabled = s.room_save_enabled;

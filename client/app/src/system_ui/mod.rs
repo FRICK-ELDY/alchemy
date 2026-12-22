@@ -223,6 +223,8 @@ pub enum UiAction {
     ServerOperatorChanged,
     /// Settings: Desktop idle controls hint HUD toggled (persist to onboarding prefs - #361).
     DesktopHudHelpChanged,
+    /// Pre-auth or Settings Interface: display/lightweight prefs toggled (persist locally; no network - s-987).
+    DisplayPrefsChanged,
     /// Settings Laser knobs changed (persist to laser prefs - x00ee).
     LaserConfigChanged,
     /// Inventory: tab opened - Drive list + scene mesh sync (#431).

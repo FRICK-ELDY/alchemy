@@ -135,8 +135,13 @@ fn keyboard_only_completes_login_register_failure_back_and_tos_reconsent() {
     assert_eq!(ui.state.auth_control_focus, Some(WidgetId::HomeSubmit));
     assert_eq!(ui.on_home_enter(), UiAction::AuthRegister);
 
-    // 4. Back to server picker via keyboard (Tab to Step2Back -> Enter).
+    // 4. Back to server picker via keyboard (Tab to GatewayPrefsOpen -> Step2Back -> Enter).
     ui.on_home_tab_key(); // HomeModeLogin
+    ui.on_home_tab_key(); // GatewayPrefsOpen
+    assert_eq!(
+        ui.state.auth_control_focus,
+        Some(WidgetId::GatewayPrefsOpen)
+    );
     ui.on_home_tab_key(); // Step2Back
     assert_eq!(ui.state.auth_control_focus, Some(WidgetId::Step2Back));
     assert_eq!(ui.on_home_enter(), UiAction::None);

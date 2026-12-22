@@ -39,6 +39,7 @@ impl DashState {
                 AuthFocusStop::Control(WidgetId::HomeRememberMe),
                 AuthFocusStop::Control(WidgetId::HomeSubmit),
                 AuthFocusStop::Control(WidgetId::HomeModeRegister),
+                AuthFocusStop::Control(WidgetId::GatewayPrefsOpen),
                 AuthFocusStop::Control(WidgetId::Step2Back),
             ],
             HomeMode::Register => vec![
@@ -51,6 +52,7 @@ impl DashState {
                 AuthFocusStop::Control(WidgetId::HomeTosAgreed),
                 AuthFocusStop::Control(WidgetId::HomeSubmit),
                 AuthFocusStop::Control(WidgetId::HomeModeLogin),
+                AuthFocusStop::Control(WidgetId::GatewayPrefsOpen),
                 AuthFocusStop::Control(WidgetId::Step2Back),
             ],
         };
@@ -135,5 +137,40 @@ impl DashState {
             }
         };
         self.tos_control_focus = next;
+    }
+
+    /// Cycle keyboard focus across pre-auth display preferences controls (s-987).
+    pub fn cycle_gateway_prefs_focus(&mut self, reverse: bool) {
+        if !self.gateway_prefs_open {
+            self.gateway_prefs_focus = None;
+            return;
+        }
+        const STOPS: [WidgetId; 3] = [
+            WidgetId::GatewayPrefsReducedMotion,
+            WidgetId::GatewayPrefsLightweightDisplay,
+            WidgetId::GatewayPrefsClose,
+        ];
+        let next = match self
+            .gateway_prefs_focus
+            .and_then(|cur| STOPS.iter().position(|w| *w == cur))
+        {
+            None => {
+                if reverse {
+                    STOPS.last().copied()
+                } else {
+                    STOPS.first().copied()
+                }
+            }
+            Some(i) => {
+                let n = STOPS.len();
+                let next_i = if reverse {
+                    (i + n - 1) % n
+                } else {
+                    (i + 1) % n
+                };
+                Some(STOPS[next_i])
+            }
+        };
+        self.gateway_prefs_focus = next;
     }
 }

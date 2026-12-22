@@ -223,13 +223,29 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
     let inner_w = (panel.w - HOME_PANE_PAD * 2.0).max(1.0);
     let y0 = panel.y + 12.0;
 
-    let back_w = 132.0_f32.min((inner_w * 0.42).max(88.0));
-    let title_w = (inner_w - back_w - 8.0).max(80.0);
+    let back_w = 124.0_f32.min((inner_w * 0.34).max(76.0));
+    let prefs_w = 88.0_f32.min((inner_w * 0.26).max(68.0));
+    let title_w = (inner_w - back_w - prefs_w - 16.0).max(64.0);
     let title = match state.connection.home_mode {
         HomeMode::Login => "Sign in",
         HomeMode::Register => "Create account",
     };
     view.push_label(Rect::new(x, y0 + 2.0, title_w, 24.0), title, TEXT, 2.2);
+
+    let prefs = Rect::new(x + inner_w - back_w - 8.0 - prefs_w, y0, prefs_w, 28.0);
+    push_focusable_control(view, state, prefs, WidgetId::GatewayPrefsOpen, BTN);
+    view.push_label(
+        Rect::new(
+            prefs.x + 8.0,
+            prefs.y + 6.0,
+            (prefs.w - 16.0).max(0.0),
+            16.0,
+        ),
+        "表示設定",
+        TEXT,
+        1.0,
+    );
+    view.register_hit(WidgetId::GatewayPrefsOpen, prefs);
 
     let back = Rect::new(x + inner_w - back_w, y0, back_w, 28.0);
     push_focusable_control(view, state, back, WidgetId::Step2Back, BTN);

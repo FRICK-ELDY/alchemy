@@ -188,7 +188,23 @@ fn top_chrome_omits_synced_close_session_and_x() {
             "{shell:?}: close (×) icon must not remain on top chrome"
         );
         let hud = ui.hud_overlay().expect("hud");
-        let fps = hud
+        assert!(
+            !hud.meta.iter().any(|m| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str() == ui.state.fps_label)
+            }),
+            "{shell:?}: FPS diagnostic readout must stay hidden by default (s-987)"
+        );
+        ui.state.show_fps_hud = true;
+        ui.rebuild();
+        let Some(chrome) = ui.chrome_overlay() else {
+            panic!("{shell:?}: chrome overlay missing");
+        };
+        let Some(hud) = ui.hud_overlay() else {
+            panic!("{shell:?}: hud overlay missing");
+        };
+        let Some(fps) = hud
             .meta
             .iter()
             .zip(hud.paint.prims.iter())
@@ -198,7 +214,9 @@ fn top_chrome_omits_synced_close_session_and_x() {
                     .is_some_and(|l| l.text.as_str() == ui.state.fps_label)
             })
             .map(|(_, p)| p.rect)
-            .expect("fps label");
+        else {
+            panic!("{shell:?}: fps label missing when show_fps_hud enabled");
+        };
         let edge = if shell.float_chrome_bars() {
             super::dash::CHROME_EDGE
         } else {

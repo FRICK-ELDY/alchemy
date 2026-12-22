@@ -196,6 +196,24 @@ pub enum WidgetId {
     SettingsCatDebug,
     /// Settings Interface: toggle Desktop 3D idle controls hint HUD (#361).
     SettingsDesktopHudHelpToggle,
+    /// Settings Interface: toggle reduced motion (s-987).
+    SettingsReducedMotionToggle,
+    /// Settings Interface: toggle lightweight display mode (s-987).
+    SettingsLightweightDisplayToggle,
+    /// Settings Interface: toggle diagnostic FPS HUD readout (s-987).
+    SettingsShowFpsHudToggle,
+    /// Pre-auth Welcome / Sign-in: open display & lightweight preferences panel (s-987).
+    GatewayPrefsOpen,
+    /// Pre-auth preferences panel: toggle reduced motion (s-987).
+    GatewayPrefsReducedMotion,
+    /// Pre-auth preferences panel: toggle lightweight display mode (s-987).
+    GatewayPrefsLightweightDisplay,
+    /// Pre-auth preferences panel: close and return to prior screen & focus (s-987).
+    GatewayPrefsClose,
+    /// Pre-auth preferences panel: full-canvas backdrop behind card (s-987).
+    GatewayPrefsBackdrop,
+    /// Pre-auth preferences panel: modal card body hit sink so non-button clicks never dismiss (s-987).
+    GatewayPrefsPanel,
     /// Settings panel scrollbar track (overflow above bottom tabs).
     SettingsScrollTrack,
     /// Settings panel scrollbar thumb (drag to scroll).

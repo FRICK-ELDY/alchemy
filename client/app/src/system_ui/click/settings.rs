@@ -4,9 +4,48 @@
 //! dispatcher in `click` can try handlers in order. Exhaustiveness over `WidgetId` is not
 //! compiler-checked here: an unhandled id is a no-op click.
 
+use super::super::dash::GatewayPrefsReturnFocus;
 use super::super::*;
 
 impl SystemUi {
+    /// Open the pre-auth display preferences modal and snapshot current focus for restore (s-987).
+    pub(super) fn open_gateway_prefs(&mut self) {
+        if self.state.gateway_prefs_open {
+            return;
+        }
+        self.state.gateway_prefs_return_focus = Some(GatewayPrefsReturnFocus {
+            home_focus: self.state.connection.home_focus,
+            auth_control_focus: self.state.auth_control_focus,
+            custom_host_focus: self.state.connection.custom_host_focus,
+            custom_endpoint_focus: self.state.connection.custom_endpoint_focus,
+            field_select_all: self.state.connection.field_select_all,
+        });
+        self.clear_ime_paint();
+        self.state.mic_mode_menu_open = false;
+        self.state.gateway_prefs_open = true;
+        self.state.gateway_prefs_focus = Some(WidgetId::GatewayPrefsReducedMotion);
+        self.rebuild();
+    }
+
+    /// Close the pre-auth display preferences modal and restore prior screen & focus (s-987).
+    /// Returns `true` when the modal was open and closed.
+    pub fn close_gateway_prefs_panel(&mut self) -> bool {
+        if !self.state.gateway_prefs_open {
+            return false;
+        }
+        self.state.gateway_prefs_open = false;
+        self.state.gateway_prefs_focus = None;
+        if let Some(saved) = self.state.gateway_prefs_return_focus.take() {
+            self.state.connection.home_focus = saved.home_focus;
+            self.state.auth_control_focus = saved.auth_control_focus;
+            self.state.connection.custom_host_focus = saved.custom_host_focus;
+            self.state.connection.custom_endpoint_focus = saved.custom_endpoint_focus;
+            self.state.connection.field_select_all = saved.field_select_all;
+        }
+        self.rebuild();
+        true
+    }
+
     pub(super) fn click_settings(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
             WidgetId::SettingsCatLocomotion
@@ -65,6 +104,84 @@ impl SystemUi {
                     }
                 );
                 UiAction::DesktopHudHelpChanged
+            }
+            WidgetId::GatewayPrefsOpen => {
+                self.open_gateway_prefs();
+                UiAction::None
+            }
+            WidgetId::GatewayPrefsClose | WidgetId::GatewayPrefsBackdrop => {
+                let _ = self.close_gateway_prefs_panel();
+                UiAction::None
+            }
+            WidgetId::GatewayPrefsPanel => UiAction::None,
+            WidgetId::GatewayPrefsReducedMotion => {
+                self.state.reduced_motion = !self.state.reduced_motion;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "reduced motion -> {}",
+                    if self.state.reduced_motion {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                UiAction::DisplayPrefsChanged
+            }
+            WidgetId::SettingsReducedMotionToggle => {
+                self.clear_settings_connection_focus();
+                self.state.reduced_motion = !self.state.reduced_motion;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "reduced motion -> {}",
+                    if self.state.reduced_motion {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                UiAction::DisplayPrefsChanged
+            }
+            WidgetId::GatewayPrefsLightweightDisplay => {
+                self.state.lightweight_display = !self.state.lightweight_display;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "lightweight display -> {}",
+                    if self.state.lightweight_display {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                UiAction::DisplayPrefsChanged
+            }
+            WidgetId::SettingsLightweightDisplayToggle => {
+                self.clear_settings_connection_focus();
+                self.state.lightweight_display = !self.state.lightweight_display;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "lightweight display -> {}",
+                    if self.state.lightweight_display {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                UiAction::DisplayPrefsChanged
+            }
+            WidgetId::SettingsShowFpsHudToggle => {
+                self.clear_settings_connection_focus();
+                self.state.show_fps_hud = !self.state.show_fps_hud;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "show fps hud -> {}",
+                    if self.state.show_fps_hud { "ON" } else { "OFF" }
+                );
+                UiAction::DisplayPrefsChanged
             }
             WidgetId::TurnModeToggle => {
                 self.clear_settings_connection_focus();

@@ -16,6 +16,9 @@ impl SharedDashLogic {
             s.open = self.open;
             if !s.open {
                 s.mic_mode_menu_open = false;
+                s.gateway_prefs_open = false;
+                s.gateway_prefs_focus = None;
+                s.gateway_prefs_return_focus = None;
             }
             // Peer Menu/Esc toggled open during enter — Desktop must not auto-close on Live (#446).
             if s.room.home_session_actions_enabled && s.room.session_enter_active {
@@ -156,6 +159,18 @@ impl SharedDashLogic {
         }
         if s.show_desktop_hud_help != self.show_desktop_hud_help {
             s.show_desktop_hud_help = self.show_desktop_hud_help;
+            changed = true;
+        }
+        if s.reduced_motion != self.reduced_motion {
+            s.reduced_motion = self.reduced_motion;
+            changed = true;
+        }
+        if s.lightweight_display != self.lightweight_display {
+            s.lightweight_display = self.lightweight_display;
+            changed = true;
+        }
+        if s.show_fps_hud != self.show_fps_hud {
+            s.show_fps_hud = self.show_fps_hud;
             changed = true;
         }
         if layout_changed || !s.open {
