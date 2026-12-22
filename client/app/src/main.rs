@@ -25,6 +25,7 @@ mod clipboard;
 mod context_radial;
 mod dual_editor;
 mod friend_refresh;
+mod gateway_scene;
 mod host_supervisor;
 mod ime_candidates;
 mod inventory;

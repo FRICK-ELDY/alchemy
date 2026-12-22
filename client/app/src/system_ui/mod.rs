@@ -48,6 +48,7 @@ mod worlds_peer;
 /// Minimum spacing between voice-state re-reads in [`SystemUi::pull_voice`].
 const VOICE_PULL_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
+pub(crate) use dash::welcome_layout_rects;
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
 #[allow(unused_imports)] // public re-export (ConnectionEdit / RoomSession · P2-1)

@@ -1,8 +1,4 @@
-//! Desktop wgpu surface, depth buffer, and overlay pipelines (`DesktopGpu`).
-//!
-//! Guarantees: owns swapchain surface configuration, depth view, `SceneGpu`, `SpatialLensGpu`,
-//! `LaserBeamOverlay`, and `GizmoOverlay` for one Desktop window.
-//! Non-guarantees: winit event loop policy, input capture, or session/auth state.
+//! `DesktopGpu` swapchain, 3D world / pre-room garden, and SpatialLens/overlay frame rendering.
 
 use std::sync::Arc;
 
@@ -11,6 +7,7 @@ use winit::window::Window;
 
 use crate::context_radial;
 use crate::dual_editor::DualEditorRenderer;
+use crate::gateway_scene::{GardenFrameInput, GardenRenderOutcome, GatewaySceneRenderer};
 use crate::mesh::CpuMesh;
 use crate::scene::{
     create_depth_view, create_wgpu_for_window, desktop_camera_position, desktop_display_eye,
@@ -25,59 +22,38 @@ use crate::system_ui::dash_panel::{
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
 
+use super::overlay::{
+    append_fallback_static_dash_prims, push_screen_overlay_panel, screen_panel_header,
+};
+
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
 /// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
-pub(super) struct DesktopGpu {
-    pub(super) surface: wgpu::Surface<'static>,
+pub(in crate::surface::desktop) struct DesktopGpu {
+    pub(in crate::surface::desktop) surface: wgpu::Surface<'static>,
     /// Zero-SubSlot 3D instanced FormulaNode cards & Bezier wires (s-913; drops before `spatial_lens`).
-    pub(super) dual_editor: DualEditorRenderer,
+    pub(in crate::surface::desktop) dual_editor: DualEditorRenderer,
+    /// Client-local pre-room onboarding garden (s-981; independent lifecycle + fallback).
+    pub(in crate::surface::desktop) gateway_scene: GatewaySceneRenderer,
     /// Spatial Lens Uber-SDF pipeline (x00ba); personal panels only.
-    pub(super) spatial_lens: SpatialLensGpu,
+    pub(in crate::surface::desktop) spatial_lens: SpatialLensGpu,
     /// Desktop ShowInDesktop laser beam + tip cursor overlay (#556).
-    pub(super) laser: LaserBeamOverlay,
+    pub(in crate::surface::desktop) laser: LaserBeamOverlay,
     /// 3D Direct-Manipulation Gizmo overlay (S14).
-    pub(super) gizmo: GizmoOverlay,
-    pub(super) depth_view: wgpu::TextureView,
-    pub(super) config: wgpu::SurfaceConfiguration,
+    pub(in crate::surface::desktop) gizmo: GizmoOverlay,
+    pub(in crate::surface::desktop) depth_view: wgpu::TextureView,
+    pub(in crate::surface::desktop) config: wgpu::SurfaceConfiguration,
     /// Billboard nameplate pack cache (#574; pure CPU memory).
-    pub(super) nameplate_cache: crate::nameplate::NameplateCache,
+    pub(in crate::surface::desktop) nameplate_cache: crate::nameplate::NameplateCache,
     /// Outlives `surface` (must not be dropped at end of `new`).
-    pub(super) _instance: wgpu::Instance,
+    pub(in crate::surface::desktop) _instance: wgpu::Instance,
     /// Device/queue owner — declared last so it drops last.
-    pub(super) scene: SceneGpu,
+    pub(in crate::surface::desktop) scene: SceneGpu,
     #[cfg(feature = "xr-emulator")]
-    pub(super) emu_blit: Option<crate::surface::xr_emu::EmuBlitPipeline>,
-}
-
-fn push_screen_overlay_panel(
-    dash_pack: &mut DashPanelPack,
-    layout: &AdaptedLayout,
-    cw: f32,
-    ch: f32,
-    upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
-    upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
-) -> Option<u32> {
-    let panel_index = upload_headers.len() as u16;
-    let prim_start = upload_prims.len() as u32;
-    let prims = dash_pack.pack_screen_overlay(layout, cw, ch, panel_index);
-    if prims.is_empty() {
-        return None;
-    }
-    let storage_index = upload_headers.len() as u32;
-    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
-        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
-        dimensions: [cw, ch, cw, ch],
-        prim_start_index: prim_start,
-        prim_count: prims.len() as u32,
-        lod_level: 0,
-        _pad: 0,
-    });
-    upload_prims.extend_from_slice(prims);
-    Some(storage_index)
+    pub(in crate::surface::desktop) emu_blit: Option<crate::surface::xr_emu::EmuBlitPipeline>,
 }
 
 impl DesktopGpu {
-    pub(super) async fn new(
+    pub(in crate::surface::desktop) async fn new(
         window: Arc<Window>,
         mesh: &CpuMesh,
         shared: Arc<SharedState>,
@@ -110,12 +86,14 @@ impl DesktopGpu {
         let (msdf_view, msdf_samp) = spatial_lens.msdf_atlas();
         let dual_editor =
             DualEditorRenderer::new(&scene.device, scene.surface_format, msdf_view, msdf_samp);
+        let gateway_scene = GatewaySceneRenderer::new(&scene.device, scene.surface_format).await;
         let laser = LaserBeamOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         let gizmo = GizmoOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         boot_timing.record_span(crate::boot_timing::BootSpan::GpuPipelinesInit, t_pipe);
         Ok(Self {
             surface,
             dual_editor,
+            gateway_scene,
             spatial_lens,
             laser,
             gizmo,
@@ -129,7 +107,7 @@ impl DesktopGpu {
         })
     }
 
-    pub(super) fn resize(&mut self, width: u32, height: u32) {
+    pub(in crate::surface::desktop) fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
@@ -140,11 +118,12 @@ impl DesktopGpu {
     }
 
     #[allow(clippy::too_many_arguments)] // frame inputs: viewport + lens + dash/context packs + upload scratch
-    pub(super) fn render(
+    pub(in crate::surface::desktop) fn render(
         &mut self,
         ui: &mut SystemUi,
         shared: &crate::scene::SharedState,
         viewport: DesktopViewportSnapshot,
+        garden: GardenFrameInput,
         highlight_entity: Option<u32>,
         frame_pair: &FrameViewPair,
         lens: &SpatialLensState,
@@ -243,14 +222,7 @@ impl DesktopGpu {
             // Static layer composites from the 1:1 sRGB offscreen surface cache (1 quad;
             // clean frames skip static prim copy/upload/SDF shading — #574).
             dash_static_storage = Some(upload_headers.len() as u32);
-            upload_headers.push(crate::spatial_lens::GpuPanelHeader {
-                world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
-                dimensions: [cw, ch, cw, ch],
-                prim_start_index: 0,
-                prim_count: 0,
-                lod_level: 0,
-                _pad: 0,
-            });
+            upload_headers.push(screen_panel_header(cw, ch, 0, 0));
             // Dynamic top-bar HUD overlay (clock / FPS / voice meter): tiny direct overlay
             // composited on top without invalidating the static surface cache (#574).
             if ui.dash_hud_ref().is_some() {
@@ -259,14 +231,12 @@ impl DesktopGpu {
                 let hud_prims = ui.ensure_dash_hud_screen(dash_pack, cw, ch, hud_panel_index);
                 if !hud_prims.is_empty() {
                     dash_hud_storage = Some(upload_headers.len() as u32);
-                    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
-                        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
-                        dimensions: [cw, ch, cw, ch],
-                        prim_start_index: hud_prim_start,
-                        prim_count: hud_prims.len() as u32,
-                        lod_level: 0,
-                        _pad: 0,
-                    });
+                    upload_headers.push(screen_panel_header(
+                        cw,
+                        ch,
+                        hud_prim_start,
+                        hud_prims.len() as u32,
+                    ));
                     upload_prims.extend_from_slice(hud_prims);
                 }
             }
@@ -367,35 +337,47 @@ impl DesktopGpu {
             a: 1.0,
         };
 
-        // Once per frame (not inside draw_world — XR shares that path per-eye).
-        self.scene.sync_epoch_gpu(&mut encoder);
-        self.scene.apply_frame_material_light(frame_pair);
-        self.scene.draw_world(
-            &mut encoder,
-            &frame_view,
-            &self.depth_view,
-            view,
-            proj,
-            wgpu::LoadOp::Clear(clear),
-            highlight_entity,
+        let drew_garden = matches!(
+            self.gateway_scene.render_if_visible(
+                &self.scene.queue,
+                &mut encoder,
+                &frame_view,
+                &self.depth_view,
+                garden.visibility,
+                aspect,
+                garden.focus_ndc_offset,
+            ),
+            GardenRenderOutcome::Drawn { .. }
         );
-
-        self.dual_editor.sync_and_draw_desktop(
-            &self.scene,
-            shared,
-            frame_pair,
-            Some(dual_editor_inter),
-            &mut encoder,
-            &frame_view,
-            &self.depth_view,
-            view,
-            proj,
-        );
-
-        if let Some(mesh) = gizmo_mesh {
-            if self.gizmo.prepare(&self.scene.device, mesh) {
-                self.gizmo
-                    .draw(&mut encoder, &frame_view, &self.depth_view, proj * view);
+        if !drew_garden {
+            // Once per frame (not inside draw_world — XR shares that path per-eye).
+            self.scene.sync_epoch_gpu(&mut encoder);
+            self.scene.apply_frame_material_light(frame_pair);
+            self.scene.draw_world(
+                &mut encoder,
+                &frame_view,
+                &self.depth_view,
+                view,
+                proj,
+                wgpu::LoadOp::Clear(clear),
+                highlight_entity,
+            );
+            self.dual_editor.sync_and_draw_desktop(
+                &self.scene,
+                shared,
+                frame_pair,
+                Some(dual_editor_inter),
+                &mut encoder,
+                &frame_view,
+                &self.depth_view,
+                view,
+                proj,
+            );
+            if let Some(mesh) = gizmo_mesh {
+                if self.gizmo.prepare(&self.scene.device, mesh) {
+                    self.gizmo
+                        .draw(&mut encoder, &frame_view, &self.depth_view, proj * view);
+                }
             }
         }
 
@@ -425,24 +407,12 @@ impl DesktopGpu {
                 if baked {
                     dash_static_storage
                 } else {
-                    // Fallback to direct instanced rendering if offscreen baking failed (#574).
-                    if let Some(static_idx) = dash_static_storage {
-                        let fallback_prims = dash_pack.cached_dash_prims();
-                        if !fallback_prims.is_empty() {
-                            let prim_start = upload_prims.len() as u32;
-                            let panel_idx = static_idx as u16;
-                            upload_prims.extend(fallback_prims.iter().map(|p| {
-                                let mut q = *p;
-                                q.panel_and_kind =
-                                    (q.panel_and_kind & !0xffff) | u32::from(panel_idx);
-                                q
-                            }));
-                            if let Some(hdr) = upload_headers.get_mut(static_idx as usize) {
-                                hdr.prim_start_index = prim_start;
-                                hdr.prim_count = fallback_prims.len() as u32;
-                            }
-                        }
-                    }
+                    append_fallback_static_dash_prims(
+                        dash_pack,
+                        dash_static_storage,
+                        upload_headers,
+                        upload_prims,
+                    );
                     None
                 }
             } else {
@@ -457,15 +427,10 @@ impl DesktopGpu {
             let dash_vp = viewport.view_proj();
             let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 3];
             let mut override_len = 0usize;
-            if let Some(idx) = dash_static_storage {
-                screen_overrides[override_len] = (idx, dash_vp);
-                override_len += 1;
-            }
-            if let Some(idx) = dash_hud_storage {
-                screen_overrides[override_len] = (idx, dash_vp);
-                override_len += 1;
-            }
-            if let Some(idx) = hud_help_storage {
+            for idx in [dash_static_storage, dash_hud_storage, hud_help_storage]
+                .into_iter()
+                .flatten()
+            {
                 screen_overrides[override_len] = (idx, dash_vp);
                 override_len += 1;
             }
