@@ -49,12 +49,13 @@ impl BootRestoreKind {
     }
 }
 
-/// Low-cardinality outcome of initial synchronous World JWKS refresh.
+/// Low-cardinality outcome of boot-time World JWKS setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BootJwksOutcome {
     Ok,
     Err,
+    Deferred,
 }
 
 impl BootJwksOutcome {
@@ -62,6 +63,7 @@ impl BootJwksOutcome {
         match self {
             Self::Ok => "ok",
             Self::Err => "err",
+            Self::Deferred => "deferred",
         }
     }
 }

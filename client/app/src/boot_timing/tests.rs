@@ -203,6 +203,7 @@ fn output_contains_no_credentials_input_text_or_connection_history(
         "halted_mismatch",
         "ok",
         "err",
+        "deferred",
         "desktop",
         "openxr",
         "xr_emulator",
@@ -259,5 +260,20 @@ fn write_json_to_persists_valid_snapshot_with_null_missing(
     assert_eq!(parsed["t_present_ms"], serde_json::json!(42.0));
     assert!(parsed["t_menu_ms"].is_null());
     assert!(parsed["t_touch_ms"].is_null());
+    Ok(())
+}
+
+#[test]
+fn deferred_jwks_outcome_serializes_in_log_and_json() -> Result<(), Box<dyn std::error::Error>> {
+    let timing = BootTiming::with_t0(Instant::now());
+    timing.set_jwks_outcome(BootJwksOutcome::Deferred);
+
+    let line = timing.format_log_line();
+    assert!(
+        line.contains("jwks=deferred"),
+        "expected `jwks=deferred` in log line: {line}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&timing.to_json_pretty()?)?;
+    assert_eq!(parsed["jwks_outcome"], serde_json::json!("deferred"));
     Ok(())
 }
