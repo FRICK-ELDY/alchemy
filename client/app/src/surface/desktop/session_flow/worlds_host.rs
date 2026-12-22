@@ -44,14 +44,14 @@ pub(in crate::surface::desktop) fn worlds_host_room(
         ui.rebuild();
         return;
     }
-    let room_id = match ui
-        .state
-        .room
-        .worlds_selected
-        .as_ref()
-        .and_then(|sel| ui.state.room.worlds_rooms.iter().find(|(id, ..)| id == sel))
-    {
-        Some((id, _, role, _)) if role == "owner" => id.clone(),
+    let room_id = match ui.state.room.worlds_selected.as_ref().and_then(|sel| {
+        ui.state
+            .room
+            .worlds_rooms
+            .iter()
+            .find(|row| &row.room_id == sel)
+    }) {
+        Some(row) if row.role_hint == "owner" => row.room_id.clone(),
         Some(_) => {
             ui.state.room.worlds_status = "Only the owner can host this room".into();
             ui.rebuild();

@@ -81,18 +81,8 @@ fn s989_public_multiple_rooms_allow_selection_and_join_preserving_visibility() {
     let mut ui = signed_in_main_hub(GatewayLocale::En, false);
     ui.state.room.worlds_catalog_state = WorldsCatalogState::Ready;
     ui.state.room.worlds_rooms = vec![
-        (
-            "plaza".into(),
-            "public".into(),
-            "joinable".into(),
-            "host-a".into(),
-        ),
-        (
-            "studio".into(),
-            "public".into(),
-            "owner".into(),
-            "alice".into(),
-        ),
+        WorldsCatalogRow::new("plaza", "public", "joinable", "host-a"),
+        WorldsCatalogRow::new("studio", "public", "owner", "alice"),
     ];
     ui.rebuild();
 
@@ -204,18 +194,8 @@ fn s989_server_operator_and_owner_host_gates_are_not_bypassed() {
     ui.state.main_hub_tab = MainHubTab::Organizing;
     ui.state.room.worlds_catalog_state = WorldsCatalogState::Ready;
     ui.state.room.worlds_rooms = vec![
-        (
-            "guest-room".into(),
-            "private".into(),
-            "joinable".into(),
-            "bob".into(),
-        ),
-        (
-            "my-room".into(),
-            "private".into(),
-            "owner".into(),
-            "alice".into(),
-        ),
+        WorldsCatalogRow::new("guest-room", "private", "joinable", "bob"),
+        WorldsCatalogRow::new("my-room", "private", "owner", "alice"),
     ];
     ui.state.room.worlds_selected = Some("guest-room".into());
     ui.rebuild();

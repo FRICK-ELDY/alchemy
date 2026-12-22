@@ -43,8 +43,8 @@ defmodule World.Rooms do
 
   # ── Creation & lookup ────────────────────────────────────────────────────────
 
-  @doc "See `World.Rooms.Create.create/4`."
-  @spec create(room_id() | nil, owner_sub(), String.t(), String.t()) ::
+  @doc "See `World.Rooms.Create.create/5`."
+  @spec create(room_id() | nil, owner_sub(), String.t(), String.t(), keyword()) ::
           {:ok, room_id(), String.t(), String.t()}
           | {:error,
              :invalid_room_id
@@ -52,10 +52,18 @@ defmodule World.Rooms do
              | :missing_owner
              | :invalid_visibility
              | :invalid_content_rating
+             | :invalid_display_name
+             | :invalid_description
              | :owner_room_cap_exceeded
              | storage_error()}
-  defdelegate create(room_id, owner_sub, visibility \\ "public", content_rating \\ "all_ages"),
-    to: Create
+  defdelegate create(
+                room_id,
+                owner_sub,
+                visibility \\ "public",
+                content_rating \\ "all_ages",
+                opts \\ []
+              ),
+              to: Create
 
   @doc "Fetch room row once (owner + visibility + scene)."
   @spec get(room_id()) ::

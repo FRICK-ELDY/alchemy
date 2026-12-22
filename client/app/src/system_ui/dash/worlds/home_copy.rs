@@ -250,7 +250,7 @@ pub(crate) fn active_resume_room(state: &DashState) -> Option<&str> {
         .room
         .worlds_rooms
         .iter()
-        .any(|(id, ..)| id == room_id)
+        .any(|row| row.room_id == room_id)
         .then_some(room_id)
 }
 
@@ -280,9 +280,10 @@ pub(in super::super) fn paint_resume_room_card(
             TEXT,
             1.1,
         );
+        let subtitle = super::catalog_preview::format_resume_room_subtitle(state, room_id, text_w);
         view.push_label(
             Rect::new(card.x + pad_x, card.y + pad_y + 20.0, text_w, 16.0),
-            room_id,
+            subtitle,
             MUTED,
             1.0,
         );

@@ -67,7 +67,7 @@ pub use layout::{Color, Rect, WidgetId};
 pub use report_ui::ReportOp;
 pub use voice_ui::VoiceUiOp;
 pub use worlds_peer::{
-    rematch_worlds_selection, WorldsCatalogState, WorldsMirror, WorldsPeerRequest,
+    rematch_worlds_selection, WorldsCatalogRow, WorldsCatalogState, WorldsMirror, WorldsPeerRequest,
 };
 
 use std::sync::Mutex;

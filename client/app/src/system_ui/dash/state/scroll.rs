@@ -375,9 +375,8 @@ impl DashState {
 
     /// How many Participation rows fit in `list_h` (matches `build_main_hub_participation_view`).
     pub fn worlds_catalog_visible_rows(list_h: f32) -> usize {
-        const ROW_H: f32 = 36.0;
-        const GAP: f32 = 4.0;
-        (((list_h - 16.0) / (ROW_H + GAP)).floor() as usize).clamp(1, 8)
+        let stride = super::super::worlds::PUBLIC_ROW_H + super::super::worlds::PUBLIC_ROW_GAP;
+        (((list_h - 16.0) / stride).floor() as usize).clamp(1, 8)
     }
 
     pub fn worlds_catalog_max_scroll(&self, list_h: f32) -> usize {

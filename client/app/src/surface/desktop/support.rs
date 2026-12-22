@@ -38,8 +38,8 @@ pub(super) fn catalog_owner_sub_for_room(ui: &SystemUi, room_id: &str) -> Option
         .room
         .worlds_rooms
         .iter()
-        .find(|(id, ..)| id == room_id)
-        .map(|(_, _, _, owner)| owner.clone())
+        .find(|row| row.room_id == room_id)
+        .map(|row| row.owner_sub.clone())
         .filter(|s| !s.is_empty())
 }
 

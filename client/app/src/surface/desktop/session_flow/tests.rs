@@ -139,11 +139,8 @@ fn worlds_peer_refresh_sets_hub_tab_and_action() {
 #[test]
 fn worlds_peer_join_guest_copies_selection() {
     let mut ui = SystemUi::new();
-    ui.state.room.worlds_rooms = vec![(
-        "room-1".into(),
-        "public".into(),
-        "joinable".into(),
-        String::new(),
+    ui.state.room.worlds_rooms = vec![crate::system_ui::WorldsCatalogRow::new(
+        "room-1", "public", "joinable", "",
     )];
     let action = prepare_worlds_peer_ui(
         &mut ui,
@@ -382,11 +379,11 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     );
     ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.room.home_room_id = "shared-lobby".into();
-    ui.state.room.worlds_rooms = vec![(
-        "shared-lobby".into(),
-        "public".into(),
-        "owner".into(),
-        "owner-in-a".into(),
+    ui.state.room.worlds_rooms = vec![crate::system_ui::WorldsCatalogRow::new(
+        "shared-lobby",
+        "public",
+        "owner",
+        "owner-in-a",
     )];
     ui.state.room.worlds_selected = Some("shared-lobby".into());
     ui.state.inventory_nodes = vec![("node-a".into(), "blob".into(), "AssetA".into())];
@@ -424,11 +421,11 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     }
     // Same-named room in B starts with zero A metadata.
     ui.state.room.home_room_id = "shared-lobby".into();
-    ui.state.room.worlds_rooms = vec![(
-        "shared-lobby".into(),
-        "public".into(),
-        "guest".into(),
-        "owner-in-b".into(),
+    ui.state.room.worlds_rooms = vec![crate::system_ui::WorldsCatalogRow::new(
+        "shared-lobby",
+        "public",
+        "guest",
+        "owner-in-b",
     )];
 
     // 3. Switch B → A: B's same-named room cache is gone and A's saved operator_id returns.

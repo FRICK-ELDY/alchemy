@@ -175,8 +175,8 @@ pub struct RoomSession {
     /// When false (XR), local HTTP is off; Start/Join/Worlds/Kick delegate to Desktop
     /// (x0123 / x0124). Not a reason to hide those CTAs.
     pub home_session_actions_enabled: bool,
-    /// Worlds catalog rows (x007c): room_id, visibility, role_hint, owner_sub.
-    pub worlds_rooms: Vec<(String, String, String, String)>,
+    /// Worlds catalog rows (x007c / s-991).
+    pub worlds_rooms: Vec<crate::system_ui::WorldsCatalogRow>,
     /// Selected catalog room_id (stable across Refresh reorder).
     pub worlds_selected: Option<String>,
     pub worlds_mine_only: bool,

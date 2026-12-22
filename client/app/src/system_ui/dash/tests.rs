@@ -684,11 +684,8 @@ fn room_kick_ui_enabled_on_xr_when_in_room_owner() {
             home_session_actions_enabled: false,
             worlds_in_room: true,
             home_room_id: "room-a".into(),
-            worlds_rooms: vec![(
-                "room-a".into(),
-                "public".into(),
-                "owner".into(),
-                "alice".into(),
+            worlds_rooms: vec![crate::system_ui::WorldsCatalogRow::new(
+                "room-a", "public", "owner", "alice",
             )],
             ..Default::default()
         },
@@ -704,11 +701,8 @@ fn room_kick_ui_enabled_on_xr_when_in_room_owner() {
             home_session_actions_enabled: false,
             worlds_in_room: true,
             home_room_id: "room-a".into(),
-            worlds_rooms: vec![(
-                "room-a".into(),
-                "public".into(),
-                "joinable".into(),
-                "alice".into(),
+            worlds_rooms: vec![crate::system_ui::WorldsCatalogRow::new(
+                "room-a", "public", "joinable", "alice",
             )],
             ..Default::default()
         },

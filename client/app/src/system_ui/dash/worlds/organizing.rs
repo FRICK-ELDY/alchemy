@@ -1,6 +1,7 @@
 //! MainHub Organizing tab (My worlds catalog, Host/Create, state cards, scrollbar).
 
 use super::super::*;
+use super::catalog_preview::{self, ORGANIZING_ROW_GAP, ORGANIZING_ROW_H};
 use super::home_copy::{self, paint_catalog_state_card, CardAction};
 use crate::system_ui::WorldsCatalogState;
 
@@ -75,8 +76,8 @@ pub(super) fn build_main_hub_organizing_view(
         view.register_hit(WidgetId::MainHubRefresh, refresh);
         y += 28.0;
 
-        let row_h = 32.0;
-        let gap = 4.0;
+        let row_h = ORGANIZING_ROW_H;
+        let gap = ORGANIZING_ROW_GAP;
         let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
         debug_assert_eq!(visible, MAIN_MY_WORLD_ROW_IDS.len());
         let shows_rows = organizing_shows_rows(state);
@@ -189,23 +190,14 @@ pub(super) fn build_main_hub_organizing_view(
                 let start = state.room.worlds_catalog_scroll.min(max_scroll);
                 for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
                     let room_i = start + vis_i;
-                    let Some((room_id, visibility, _role, _owner)) =
-                        state.room.worlds_rooms.get(room_i)
-                    else {
+                    let Some(row) = state.room.worlds_rooms.get(room_i) else {
                         break;
                     };
                     let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
                     let r = Rect::new(cx + 8.0, ry, (content_w - 16.0).max(0.0), row_h);
-                    let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
-                    let base = if selected { ACCENT } else { BTN };
-                    view.push_rect(r, state.interact(id, base));
-                    view.push_label(
-                        Rect::new(r.x + 8.0, r.y + 8.0, (r.w - 16.0).max(0.0), 16.0),
-                        format!("{room_id} - {visibility}"),
-                        TEXT,
-                        1.0,
-                    );
-                    view.register_hit(id, r);
+                    let selected =
+                        state.room.worlds_selected.as_deref() == Some(row.room_id.as_str());
+                    catalog_preview::paint_catalog_row(view, state, id, r, row, selected, 1.0);
                 }
                 if max_scroll > 0 {
                     view.push_label(
@@ -231,14 +223,13 @@ pub(super) fn build_main_hub_organizing_view(
 
         if !auth_expired {
             let host = Rect::new(cx, y, content_w.min(280.0), 36.0);
-            // tuple: (room_id, visibility, role_hint, owner_sub)
             let host_enabled = shows_rows
                 && state.room.worlds_selected.as_ref().is_some_and(|sel| {
                     state
                         .room
                         .worlds_rooms
                         .iter()
-                        .any(|(id, _, role, _)| id == sel && role == "owner")
+                        .any(|row| &row.room_id == sel && row.role_hint == "owner")
                 });
             let host_c = if host_enabled { ACCENT } else { BTN };
             view.push_rect(host, state.interact(WidgetId::WorldsHostRoom, host_c));

@@ -50,12 +50,71 @@ pub enum WorldsCatalogState {
     AuthExpired,
 }
 
+/// One visible catalog row displayed on Home / MainHub and mirrored to XR (x007c / s-991).
+///
+/// `display_name` and `description` are optional and pre-sanitized (or `None` when omitted by
+/// older servers or blank), so UI renderers can fall back cleanly to `room_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldsCatalogRow {
+    pub room_id: String,
+    pub visibility: String,
+    pub role_hint: String,
+    pub owner_sub: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+}
+
+impl WorldsCatalogRow {
+    /// Build a row without preview metadata (older-server / legacy fallback shape).
+    pub fn new(
+        room_id: impl Into<String>,
+        visibility: impl Into<String>,
+        role_hint: impl Into<String>,
+        owner_sub: impl Into<String>,
+    ) -> Self {
+        Self {
+            room_id: room_id.into(),
+            visibility: visibility.into(),
+            role_hint: role_hint.into(),
+            owner_sub: owner_sub.into(),
+            display_name: None,
+            description: None,
+        }
+    }
+
+    /// Attach optional preview fields (sanitized via `api::world::sanitize_catalog_preview_text`).
+    pub fn with_preview(mut self, display_name: Option<&str>, description: Option<&str>) -> Self {
+        self.display_name = crate::api::world::sanitize_catalog_preview_text(
+            display_name,
+            crate::api::world::CATALOG_DISPLAY_NAME_MAX_CHARS,
+        );
+        self.description = crate::api::world::sanitize_catalog_preview_text(
+            description,
+            crate::api::world::CATALOG_DESCRIPTION_MAX_CHARS,
+        );
+        self
+    }
+
+    /// Convert a `RoomSummary` from `GET /api/v1/rooms`, sanitizing optional preview text.
+    pub fn from_summary(summary: crate::api::world::RoomSummary) -> Self {
+        let display_name = summary.sanitized_display_name();
+        let description = summary.sanitized_description();
+        Self {
+            room_id: summary.room_id,
+            visibility: summary.visibility,
+            role_hint: summary.role_hint,
+            owner_sub: summary.owner_sub,
+            display_name,
+            description,
+        }
+    }
+}
+
 /// Desktop → XR snapshot of Worlds catalog rows + status.
 #[derive(Clone, Debug, Default)]
 pub struct WorldsMirror {
     pub revision: u64,
-    /// `(room_id, visibility, role_hint, owner_sub)`.
-    pub rooms: Vec<(String, String, String, String)>,
+    pub rooms: Vec<WorldsCatalogRow>,
     pub status: String,
     pub catalog_state: WorldsCatalogState,
     /// Verified last-entered `room_id` for the current confirmed member and catalog (s-990).
@@ -64,14 +123,14 @@ pub struct WorldsMirror {
 
 /// Re-resolve catalog selection by `room_id` after list replace (not by stale index).
 pub fn rematch_worlds_selection(
-    rooms: &[(String, String, String, String)],
+    rooms: &[WorldsCatalogRow],
     prev_room_id: Option<&str>,
 ) -> Option<String> {
     let id = prev_room_id?;
     rooms
         .iter()
-        .find(|(rid, ..)| rid == id)
-        .map(|(rid, ..)| rid.clone())
+        .find(|row| row.room_id == id)
+        .map(|row| row.room_id.clone())
 }
 
 #[cfg(test)]
@@ -82,23 +141,13 @@ mod tests {
     fn rematch_worlds_keeps_room_id_across_reorder() {
         let prev = Some("b");
         let rooms = vec![
-            (
-                "a".into(),
-                "public".into(),
-                "joinable".into(),
-                String::new(),
-            ),
-            ("b".into(), "public".into(), "owner".into(), "sub".into()),
+            WorldsCatalogRow::new("a", "public", "joinable", ""),
+            WorldsCatalogRow::new("b", "public", "owner", "sub"),
         ];
         assert_eq!(rematch_worlds_selection(&rooms, prev).as_deref(), Some("b"));
         let reordered = vec![
-            ("b".into(), "public".into(), "owner".into(), "sub".into()),
-            (
-                "a".into(),
-                "public".into(),
-                "joinable".into(),
-                String::new(),
-            ),
+            WorldsCatalogRow::new("b", "public", "owner", "sub"),
+            WorldsCatalogRow::new("a", "public", "joinable", ""),
         ];
         assert_eq!(
             rematch_worlds_selection(&reordered, prev).as_deref(),
@@ -108,12 +157,7 @@ mod tests {
 
     #[test]
     fn rematch_worlds_clears_missing_room() {
-        let rooms = vec![(
-            "a".into(),
-            "public".into(),
-            "joinable".into(),
-            String::new(),
-        )];
+        let rooms = vec![WorldsCatalogRow::new("a", "public", "joinable", "")];
         assert_eq!(rematch_worlds_selection(&rooms, Some("gone")), None);
     }
 }

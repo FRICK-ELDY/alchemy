@@ -62,18 +62,8 @@ fn base_confirmed_hub(locale: GatewayLocale) -> SystemUi {
     ui.state.connection.home_affiliation = confirmed_aff();
     ui.state.room.worlds_catalog_state = WorldsCatalogState::Ready;
     ui.state.room.worlds_rooms = vec![
-        (
-            "plaza".into(),
-            "public".into(),
-            "joinable".into(),
-            "host-a".into(),
-        ),
-        (
-            "studio".into(),
-            "public".into(),
-            "owner".into(),
-            "alice".into(),
-        ),
+        WorldsCatalogRow::new("plaza", "public", "joinable", "host-a"),
+        WorldsCatalogRow::new("studio", "public", "owner", "alice"),
     ];
     ui.state.room.home_resume_room = Some("studio".into());
     ui.state.canvas_w = 960.0;
@@ -192,14 +182,7 @@ fn s990_resume_card_disjoint_from_refresh_and_rows_on_narrow_viewport() {
 fn s990_resume_banner_keeps_catalog_scroll_rect_and_row_clicks_aligned() {
     let mut ui = base_confirmed_hub(GatewayLocale::Ja);
     ui.state.room.worlds_rooms = (0..10)
-        .map(|i| {
-            (
-                format!("room-{i}"),
-                "public".into(),
-                "joinable".into(),
-                "host-a".into(),
-            )
-        })
+        .map(|i| WorldsCatalogRow::new(format!("room-{i}"), "public", "joinable", "host-a"))
         .collect();
     ui.state.room.home_resume_room = Some("room-0".into());
     ui.rebuild();

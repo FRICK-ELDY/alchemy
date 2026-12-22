@@ -57,7 +57,7 @@ pub(super) fn prepare_worlds_peer_ui(
                 .room
                 .worlds_rooms
                 .iter()
-                .any(|(id, ..)| id == room_id)
+                .any(|row| &row.room_id == room_id)
             {
                 ui.state.room.worlds_status =
                     "Select a room first (refresh catalog if empty)".into();
@@ -78,7 +78,7 @@ pub(super) fn prepare_worlds_peer_ui(
                 .room
                 .worlds_rooms
                 .iter()
-                .any(|(id, ..)| id == room_id)
+                .any(|row| &row.room_id == room_id)
             {
                 ui.state.room.worlds_status =
                     "Select a room to host (refresh catalog if empty)".into();
@@ -250,6 +250,8 @@ mod tests {
             active_host_sub: Some("owner-1".into()),
             handover_candidate_sub: None,
             content_rating: Some("all_ages".into()),
+            display_name: None,
+            description: None,
         }
     }
 
@@ -259,11 +261,11 @@ mod tests {
         let mut ui = SystemUi::new();
         ui.state.connection.shell = OnboardingShell::MainHub;
         ui.state.connection.home_logged_in_as = Some("alice".into());
-        ui.state.room.worlds_rooms = vec![(
-            "stale-room".into(),
-            "public".into(),
-            "joinable".into(),
-            "owner-1".into(),
+        ui.state.room.worlds_rooms = vec![crate::system_ui::WorldsCatalogRow::new(
+            "stale-room",
+            "public",
+            "joinable",
+            "owner-1",
         )];
         ui.state.room.worlds_selected = Some("stale-room".into());
 

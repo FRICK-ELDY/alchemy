@@ -15,7 +15,7 @@
 use crate::api::auth::AffiliationState;
 use crate::prefs::operator::{self, now_unix_secs, OnboardingPrefs};
 use crate::scene::SharedState;
-use crate::system_ui::{SystemUi, WorldsCatalogState};
+use crate::system_ui::{SystemUi, WorldsCatalogRow, WorldsCatalogState};
 
 /// Pure reconciliation of a saved `(operator_id, user_id)` last room against the live catalog.
 ///
@@ -31,7 +31,7 @@ pub(super) fn resolve_resume_room(
     auth_url: &str,
     world_url: &str,
     catalog_state: WorldsCatalogState,
-    catalog_rooms: &[(String, String, String, String)],
+    catalog_rooms: &[WorldsCatalogRow],
 ) -> Option<String> {
     let (op_id, user_id) = affiliation.confirmed_member_scope()?;
     if prefs.is_auto_resend_blocked_for(auth_url) {
@@ -43,8 +43,8 @@ pub(super) fn resolve_resume_room(
     let saved = prefs.last_room_for_member(op_id, user_id, world_url)?;
     catalog_rooms
         .iter()
-        .find(|(id, ..)| id == &saved.room_id)
-        .map(|(id, ..)| id.clone())
+        .find(|row| row.room_id == saved.room_id)
+        .map(|row| row.room_id.clone())
 }
 
 /// Re-evaluate `ui.state.room.home_resume_room` from persisted prefs and the live catalog.
@@ -179,13 +179,8 @@ mod tests {
         }
     }
 
-    fn row(room_id: &str) -> (String, String, String, String) {
-        (
-            room_id.into(),
-            "public".into(),
-            "joinable".into(),
-            "owner-1".into(),
-        )
+    fn row(room_id: &str) -> WorldsCatalogRow {
+        WorldsCatalogRow::new(room_id, "public", "joinable", "owner-1")
     }
 
     #[test]

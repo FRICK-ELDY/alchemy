@@ -34,6 +34,7 @@ defmodule WorldWeb.RoomController do
   alias World.ContentRating
   alias World.RoomAccess
   alias World.Rooms
+  alias World.Rooms.CatalogPreview
   alias World.Token
   alias WorldWeb.RoomTokenIssuer
 
@@ -115,15 +116,20 @@ defmodule WorldWeb.RoomController do
 
     # x0146: absent or JSON null → default `all_ages` (the most restrictive band).
     # Gate precedes room_id / visibility validation: a minor asking for an adult rating
-    # gets 403 before any 422 / 409 from `Rooms.create/4`.
+    # gets 403 before any 422 / 409 from `Rooms.create/5`.
     requested_rating = Map.get(params, "content_rating") || ContentRating.default()
 
     with {:ok, owner_sub} <- resolve_sub(conn, params),
          {:ok, rating} <- ContentRating.parse(requested_rating),
          # x0146: a minor cannot create an adult-rated room (Hard AccessGate; same as entry).
          :ok <- authorize_content_rating(conn, rating),
+         {:ok, display_name} <- CatalogPreview.parse_display_name(Map.get(params, "display_name")),
+         {:ok, description} <- CatalogPreview.parse_description(Map.get(params, "description")),
          {:ok, id, stored_visibility, wire_cap} <-
-           Rooms.create(room_id, owner_sub, visibility, rating) do
+           Rooms.create(room_id, owner_sub, visibility, rating,
+             display_name: display_name,
+             description: description
+           ) do
       conn
       |> put_status(:created)
       |> json(%{
@@ -131,6 +137,8 @@ defmodule WorldWeb.RoomController do
         owner_sub: owner_sub,
         visibility: stored_visibility,
         content_rating: rating,
+        display_name: display_name,
+        description: description,
         wire_cap: wire_cap
       })
     end

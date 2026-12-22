@@ -261,10 +261,10 @@ impl SharedState {
         true
     }
 
-    /// Desktop → XR: publish Worlds catalog rows + status + lifecycle state + verified resume room (x0124 / s-989 / s-990).
+    /// Desktop → XR: publish Worlds catalog rows + status + lifecycle state + verified resume room (x0124 / s-989 / s-990 / s-991).
     pub fn publish_worlds_mirror(
         &self,
-        rooms: Vec<(String, String, String, String)>,
+        rooms: Vec<crate::system_ui::WorldsCatalogRow>,
         status: String,
         catalog_state: crate::system_ui::WorldsCatalogState,
         resume_room_id: Option<String>,
