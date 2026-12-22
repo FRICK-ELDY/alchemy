@@ -15,6 +15,7 @@
 use super::quality::{MAX_SCENERY_RESIDENT_BYTES, MAX_SCENERY_UPLOAD_BYTES_PER_FRAME};
 
 /// Measurement phase for comparing minimal and decorated garden overhead under identical conditions.
+// テスト専用 (s-985): 同条件計測ハーネス（metrics_tests）で使用
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GardenPerfPhase {
@@ -97,6 +98,7 @@ pub fn evaluate_scenery_budget(
 
 /// Complete same-condition comparison report across Initial, Interacting, Decorated, and optional
 /// minimal re-evaluation.
+// テスト専用 (s-985): 同条件計測レポート（metrics_tests）で使用
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GardenSceneryMetricsReport {

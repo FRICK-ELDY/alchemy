@@ -41,6 +41,7 @@ pub struct GardenSceneryFrame<'a> {
     pub particles_upload_start: usize,
     pub particles_upload: &'a [ParticleInstanceGpu],
     pub particle_draw_count: usize,
+    // テスト専用 (s-985): 毎フレーム転送上限の検証ハーネスから参照
     #[cfg_attr(not(test), allow(dead_code))]
     pub upload_bytes_this_frame: usize,
     pub commit_token: SceneryCommitToken,

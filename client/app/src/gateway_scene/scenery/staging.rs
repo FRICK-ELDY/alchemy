@@ -117,6 +117,7 @@ impl GardenSceneryController {
     }
 
     /// Current resolved scenery mode.
+    // テスト専用 (s-985): モード遷移・予算降格の検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub const fn mode(&self) -> GardenSceneryMode {
@@ -124,6 +125,7 @@ impl GardenSceneryController {
     }
 
     /// True if performance budget enforcement has downgraded scenery to minimal static mode.
+    // テスト専用 (s-985): 予算超過フォールバックの検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub const fn is_budget_downgraded(&self) -> bool {
@@ -131,6 +133,7 @@ impl GardenSceneryController {
     }
 
     /// Number of stale/non-active chunks rejected fail-closed so far.
+    // テスト専用 (s-985): 世代不一致チャンク拒否の検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub const fn rejected_stale_chunks(&self) -> usize {
@@ -138,6 +141,7 @@ impl GardenSceneryController {
     }
 
     /// Highest per-frame GPU upload byte count scheduled so far.
+    // テスト専用 (s-985): 1 フレーム転送上限の検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub const fn peak_upload_bytes_per_frame(&self) -> usize {
@@ -145,6 +149,7 @@ impl GardenSceneryController {
     }
 
     /// Current resident scenery bytes across CPU-staged + GPU-committed buffers (unclamped).
+    // テスト専用 (s-985): 常駐メモリ上限の検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn resident_bytes(&self) -> usize {
         let sky = if self.sky_uploaded {
@@ -173,6 +178,7 @@ impl GardenSceneryController {
     }
 
     /// True when all available stages have finished both CPU preparation and GPU chunked upload.
+    // テスト専用 (s-985): 段階適用完了の検証テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_fully_staged(&self) -> bool {
         let sky_done = match self.sky_state {
@@ -195,6 +201,7 @@ impl GardenSceneryController {
 
     /// Evaluate a measured performance sample against `budget`. If exceeded, drops optional scenery
     /// immediately and marks `budget_downgraded = true` so minimal static mode is maintained.
+    // テスト専用 (s-985): 予算超過時の最小版降格・再評価テストで使用
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn enforce_budget(
         &mut self,
