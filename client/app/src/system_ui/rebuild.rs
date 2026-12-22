@@ -21,6 +21,7 @@ impl SystemUi {
         self.state.discard_cleartext_remote_if_off_screen();
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
+        self.state.clamp_step1_scroll();
         // Heal itself lives in build_chrome_view; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();

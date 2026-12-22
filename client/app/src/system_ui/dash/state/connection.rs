@@ -137,9 +137,15 @@ impl DashState {
             && self.connection.connection_profiles.is_empty()
     }
 
-    /// True when easy/Advanced connection fields accept text (Step1 picker or Settings Connection · x0129 / s-976).
+    /// True when the Step1 secondary connection picker is visible (s-977).
+    #[inline]
+    pub fn step1_picker_active(&self) -> bool {
+        self.connection.shell == OnboardingShell::Step1Operator && !self.step1_shows_welcome()
+    }
+
+    /// True when easy/Advanced connection fields accept text (Step1 picker or Settings Connection · x0129 / s-976 / s-977).
     pub fn connection_endpoint_edit_active(&self) -> bool {
-        (self.connection.shell == OnboardingShell::Step1Operator && !self.step1_shows_welcome())
+        (self.step1_picker_active() && self.connection.custom_direct_open)
             || (self.connection.shell == OnboardingShell::Dash
                 && self.tab == DashTab::Settings
                 && self.settings_category == SettingsCategory::Connection)
@@ -242,6 +248,7 @@ impl DashState {
             operator: self.connection.operator,
             custom_host: self.connection.custom_host.clone(),
             manual: self.connection.custom_endpoints_manual,
+            direct_open: self.connection.custom_direct_open,
             advanced_open: self.connection.custom_advanced_open,
             endpoints: self.custom_endpoints(),
         }
@@ -252,6 +259,7 @@ impl DashState {
         self.connection.operator = draft.operator;
         self.connection.custom_host = draft.custom_host;
         self.connection.custom_endpoints_manual = draft.manual;
+        self.connection.custom_direct_open = draft.direct_open;
         self.connection.custom_advanced_open = draft.advanced_open;
         self.set_custom_endpoints(&draft.endpoints);
     }

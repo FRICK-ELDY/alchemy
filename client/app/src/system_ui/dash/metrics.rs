@@ -199,13 +199,12 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
     Rect::new(cx, cy0, cw, ch)
 }
 
-/// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138).
-/// Width matches floating top/bottom chrome bars (`CHROME_EDGE` · x0142).
-/// Reserves floating chrome bars + stack gap (x0142; was TOP_H+20 / BOTTOM_H+4).
+/// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138 · responsive s-977).
+/// Width is bounded to a readable maximum (960dp) and centered on ultrawide viewports.
 pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let pw = (w - 2.0 * CHROME_EDGE).max(1.0);
+    let pw = (w - 2.0 * CHROME_EDGE).clamp(1.0, 960.0);
     let top_gap = CHROME_EDGE + TOP_H + CHROME_STACK_GAP;
     let bot_gap = if state.connection.shell.shows_bottom_tabs() {
         CHROME_EDGE + BOTTOM_H + CHROME_STACK_GAP
@@ -213,8 +212,8 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
         28.0
     };
     let avail = (h - top_gap - bot_gap).max(80.0);
-    let ph = avail.min(560.0).max(avail.min(300.0));
-    let px = CHROME_EDGE;
+    let ph = avail.min(640.0).max(avail.min(300.0));
+    let px = ((w - pw) * 0.5).max(CHROME_EDGE);
     let py = top_gap + (avail - ph) * 0.35;
     Rect::new(px, py, pw, ph)
 }

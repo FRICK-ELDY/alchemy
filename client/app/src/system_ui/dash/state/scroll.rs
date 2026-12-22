@@ -183,6 +183,93 @@ impl DashState {
         self.organizing_scroll_drag = None;
     }
 
+    /// Step1 connection picker scrollable body viewport (s-977).
+    pub fn step1_scroll_viewport_rect(&self) -> Rect {
+        super::super::worlds::step1_scroll_viewport_rect(self)
+    }
+
+    /// Max Step1 picker scroll for current canvas / expanded sections (s-977).
+    pub fn step1_max_scroll(&self) -> f32 {
+        let viewport_h = self.step1_scroll_viewport_rect().h;
+        (super::super::worlds::step1_scroll_content_height(self) - viewport_h).max(0.0)
+    }
+
+    /// Clamp `step1_scroll` after resize, profile delete, or section toggle (s-977).
+    pub fn clamp_step1_scroll(&mut self) {
+        let max = self.step1_max_scroll();
+        self.step1_scroll = self.step1_scroll.clamp(0.0, max);
+    }
+
+    /// `delta_y` > 0 scrolls Step1 picker content up (reveal lower profiles / Direct connect).
+    pub fn scroll_step1_by(&mut self, delta_y: f32) {
+        self.clamp_step1_scroll();
+        let max = self.step1_max_scroll();
+        self.step1_scroll = (self.step1_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// Current Step1 picker scrollbar geometry, if content overflows (s-977).
+    pub(crate) fn step1_scrollbar_geom(
+        &self,
+    ) -> Option<super::super::metrics::SettingsScrollbarGeom> {
+        let viewport = self.step1_scroll_viewport_rect();
+        super::super::metrics::settings_scrollbar_geom(
+            viewport,
+            super::super::worlds::step1_scroll_content_height(self),
+            self.step1_scroll,
+        )
+    }
+
+    /// Begin a Step1 picker scrollbar drag (s-977).
+    pub(crate) fn begin_step1_scrollbar_drag(&mut self, py: f32, on_thumb: bool) -> bool {
+        let Some(geom) = self.step1_scrollbar_geom() else {
+            self.step1_scroll_drag = None;
+            return false;
+        };
+        if geom.travel <= 0.0 {
+            self.step1_scroll_drag = None;
+            return false;
+        }
+        let grab = if on_thumb {
+            (py - geom.thumb.y).clamp(0.0, geom.thumb.h)
+        } else {
+            geom.thumb.h * 0.5
+        };
+        self.step1_scroll_drag = Some(grab);
+        self.apply_step1_scrollbar_pointer(py);
+        true
+    }
+
+    /// Update `step1_scroll` from pointer Y while a drag is active (s-977).
+    pub(crate) fn apply_step1_scrollbar_pointer(&mut self, py: f32) -> bool {
+        let Some(grab) = self.step1_scroll_drag else {
+            return false;
+        };
+        let Some(geom) = self.step1_scrollbar_geom() else {
+            self.step1_scroll_drag = None;
+            return false;
+        };
+        let Some(next) = super::super::metrics::settings_scroll_from_pointer_y(&geom, py, grab)
+        else {
+            self.step1_scroll_drag = None;
+            return false;
+        };
+        if (next - self.step1_scroll).abs() < 0.01 {
+            return false;
+        }
+        self.step1_scroll = next.clamp(0.0, geom.max_scroll);
+        true
+    }
+
+    /// End Step1 picker scrollbar drag (s-977).
+    pub(crate) fn clear_step1_scrollbar_drag(&mut self) {
+        self.step1_scroll_drag = None;
+    }
+
+    /// Base profile index mapped to `OperatorRecentConnect0` / `OperatorRecentDelete0` (s-977).
+    pub fn step1_recent_slot_base(&self) -> usize {
+        super::super::worlds::step1_recent_slot_base(self)
+    }
+
     /// How many Participation rows fit in `list_h` (matches `build_main_hub_participation_view`).
     pub fn worlds_catalog_visible_rows(list_h: f32) -> usize {
         const ROW_H: f32 = 36.0;

@@ -31,7 +31,9 @@ impl WidgetId {
             Self::SettingsScrollTrack
             | Self::SettingsScrollThumb
             | Self::OrganizingScrollTrack
-            | Self::OrganizingScrollThumb => LaserCursorKind::Slider,
+            | Self::OrganizingScrollThumb
+            | Self::Step1ScrollTrack
+            | Self::Step1ScrollThumb => LaserCursorKind::Slider,
 
             Self::SyncBadge
             | Self::SettingsPlaceholder
@@ -198,6 +200,7 @@ impl WidgetId {
             | Self::OperatorOfficial
             | Self::OperatorFederation
             | Self::Step1LocaleToggle
+            | Self::OperatorCustomToggle
             | Self::OperatorCustom
             | Self::OperatorCustomAdvanced
             | Self::OperatorRecentConnect0

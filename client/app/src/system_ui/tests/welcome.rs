@@ -87,11 +87,21 @@ fn welcome_other_server_and_back_preserves_connection_settings() {
     assert!(!ui.state.step1_shows_welcome());
     assert!(ui.state.step1_can_return_to_welcome());
     assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
+    assert!(page_has_hit(&ui, WidgetId::OperatorCustomToggle));
+    assert!(!page_has_hit(&ui, WidgetId::OperatorCustomHost));
+
+    // Expand Direct connect and edit host inside the picker without pressing Connect.
+    let Some(toggle_rect) = page_hit_rect(&ui, WidgetId::OperatorCustomToggle) else {
+        panic!("Picker must expose OperatorCustomToggle");
+    };
+    assert_eq!(
+        ui.on_click(toggle_rect.x + 2.0, toggle_rect.y + 2.0),
+        UiAction::None
+    );
     assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
     assert!(page_has_hit(&ui, WidgetId::OperatorCustomHost));
     assert!(page_has_hit(&ui, WidgetId::OperatorCustomAdvanced));
 
-    // Edit host inside the picker without pressing Connect.
     let Some(host_rect) = page_hit_rect(&ui, WidgetId::OperatorCustomHost) else {
         panic!("Picker must expose OperatorCustomHost");
     };
@@ -316,18 +326,24 @@ fn welcome_responsive_matrix_layout_warnings_exit_and_no_hidden_hits() {
 #[test]
 fn welcome_reaches_all_legacy_connection_paths_for_retirement() {
     // Retirement condition for `step1-primary-picker`: from Welcome, user can reach preset,
-    // direct connect, advanced 4 fields, federation stub, exit, and warning display.
+    // direct connect (progressively disclosed), advanced 4 fields, exit, and warning display.
+    // Unimplemented Federation stub is omitted from the primary picker path (s-977).
     let mut ui = welcome_ui(1280.0, 720.0);
     let Some(other) = page_hit_rect(&ui, WidgetId::WelcomeOtherServer) else {
         panic!("missing WelcomeOtherServer");
     };
     assert_eq!(ui.on_click(other.x + 2.0, other.y + 2.0), UiAction::None);
 
-    // Preset + Direct connect + Advanced 4 fields + Federation stub all reachable.
+    // Preset + progressive Direct toggle reachable; Federation stub excluded.
     assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
+    assert!(page_has_hit(&ui, WidgetId::OperatorCustomToggle));
+    assert!(!page_has_hit(&ui, WidgetId::OperatorFederation));
+    let Some(toggle) = page_hit_rect(&ui, WidgetId::OperatorCustomToggle) else {
+        panic!("missing OperatorCustomToggle");
+    };
+    assert_eq!(ui.on_click(toggle.x + 2.0, toggle.y + 2.0), UiAction::None);
     assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
     assert!(page_has_hit(&ui, WidgetId::OperatorCustomHost));
-    assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
     let Some(adv) = page_hit_rect(&ui, WidgetId::OperatorCustomAdvanced) else {
         panic!("missing OperatorCustomAdvanced");
     };
@@ -365,6 +381,10 @@ fn step2_back_then_picker_edit_and_step1_back_restores_connection_settings() {
     assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
     assert!(ui.state.step1_can_return_to_welcome());
 
+    let Some(toggle) = page_hit_rect(&ui, WidgetId::OperatorCustomToggle) else {
+        panic!("missing OperatorCustomToggle");
+    };
+    assert_eq!(ui.on_click(toggle.x + 2.0, toggle.y + 2.0), UiAction::None);
     let Some(host_rect) = page_hit_rect(&ui, WidgetId::OperatorCustomHost) else {
         panic!("missing OperatorCustomHost");
     };

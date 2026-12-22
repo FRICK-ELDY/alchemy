@@ -11,6 +11,7 @@ mod nav;
 mod report;
 mod settings;
 mod step1;
+mod step1_picker;
 mod sync;
 mod voice;
 mod welcome;

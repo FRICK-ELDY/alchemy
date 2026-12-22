@@ -253,12 +253,18 @@ pub enum WidgetId {
     OperatorFederation,
     /// Step1 EN/JA locale toggle mock (x0138; no string catalog yet).
     Step1LocaleToggle,
+    /// Direct connect progressive-disclosure toggle (s-977).
+    OperatorCustomToggle,
     /// Direct connect Connect button.
     OperatorCustom,
     /// Direct connect host / Auth URL field.
     OperatorCustomHost,
     /// Direct connect Advanced toggle (x0127).
     OperatorCustomAdvanced,
+    /// Step1 connection picker scrollbar track (s-977).
+    Step1ScrollTrack,
+    /// Step1 connection picker scrollbar thumb (s-977).
+    Step1ScrollThumb,
     /// Advanced Auth URL field.
     OperatorCustomAuth,
     /// Advanced World URL field.

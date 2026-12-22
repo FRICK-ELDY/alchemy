@@ -158,6 +158,7 @@ impl SharedDashLogic {
             s.pressed = None;
             s.clear_settings_scrollbar_drag();
             s.clear_organizing_scrollbar_drag();
+            s.clear_step1_scrollbar_drag();
         }
         changed
     }
@@ -209,9 +210,11 @@ impl SharedDashLogic {
             s.connection.home_logged_in_as = self.home_logged_in_as.clone();
             changed = true;
         }
+        let mut step1_height_changed = false;
         if s.connection.home_affiliation != self.home_affiliation {
             s.connection.home_affiliation = self.home_affiliation.clone();
             changed = true;
+            step1_height_changed = true;
         }
         if s.room.home_create_open != self.home_create_open {
             s.room.home_create_open = self.home_create_open;
@@ -266,9 +269,15 @@ impl SharedDashLogic {
             s.connection.field_select_all = false;
             changed = true;
         }
+        if s.connection.custom_direct_open != self.custom_direct_open {
+            s.connection.custom_direct_open = self.custom_direct_open;
+            changed = true;
+            step1_height_changed = true;
+        }
         if s.connection.custom_advanced_open != self.custom_advanced_open {
             s.connection.custom_advanced_open = self.custom_advanced_open;
             changed = true;
+            step1_height_changed = true;
         }
         if s.connection.custom_endpoints_manual != self.custom_endpoints_manual {
             s.connection.custom_endpoints_manual = self.custom_endpoints_manual;
@@ -294,6 +303,9 @@ impl SharedDashLogic {
             s.connection.custom_endpoint_focus = self.custom_endpoint_focus;
             s.connection.field_select_all = false;
             changed = true;
+        }
+        if step1_height_changed {
+            s.clamp_step1_scroll();
         }
         changed
     }

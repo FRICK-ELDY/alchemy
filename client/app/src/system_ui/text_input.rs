@@ -191,6 +191,12 @@ impl SystemUi {
         if self.state.connection.shell == OnboardingShell::Step1Operator
             && self.state.connection.operator != OperatorKind::Federation
         {
+            // While Direct connect is collapsed, never silently submit a hidden dev/custom host (s-977).
+            if self.state.connection.operator == OperatorKind::Custom
+                && !self.state.connection.custom_direct_open
+            {
+                return UiAction::None;
+            }
             // Same Official/Custom cleanup + Apply as Connect buttons (x0127).
             return self.advance_step1_operator();
         }

@@ -128,6 +128,14 @@ impl SystemUi {
             }
             return UiAction::None;
         }
+        if matches!(hit, WidgetId::Step1ScrollTrack | WidgetId::Step1ScrollThumb) {
+            if hit == WidgetId::Step1ScrollTrack && self.state.step1_scroll_drag.is_none() {
+                let _ = self.state.begin_step1_scrollbar_drag(py, false);
+                self.state.clear_step1_scrollbar_drag();
+                self.rebuild();
+            }
+            return UiAction::None;
+        }
         for handler in CLICK_HANDLERS {
             if let Some(action) = handler(self, hit) {
                 return action;
