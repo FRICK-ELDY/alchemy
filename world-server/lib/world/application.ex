@@ -9,6 +9,7 @@ defmodule World.Application do
 
   @impl true
   def start(_type, _args) do
+    World.Operator.validate_config!()
     World.Metrics.ensure_table()
     RoomKeyGrace.ensure_table()
     World.RoomParticipants.ensure_table!()

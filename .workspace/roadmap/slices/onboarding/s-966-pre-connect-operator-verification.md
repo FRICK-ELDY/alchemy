@@ -1,7 +1,7 @@
 ---
 id: s-966
 slug: pre-connect-operator-verification
-status: planned
+status: done
 area: [auth, world, assets, client, docs]
 surface: [desktop, vr]
 depends_on: [s-963, s-965]
@@ -47,17 +47,17 @@ depends_on: [s-963, s-965]
 
 ## 完了条件
 
-- [ ] `auth-server`・`world-server`・`assets-server` で運営設定を読み込み（[s-963](s-963-operator-identity-auth-me.md) の規則を共有）、`GET /api/v1/operator` を上記の契約どおりに実装する。未設定時は `404`、設定時は 4 項目のみを返す
-- [ ] コントローラテストで、応答項目に内部 URL・秘密情報・公認フラグが含まれないこと、未設定時の `404`、レート制限時の `429` を固定する
-- [ ] Client に接続前照合モジュール（`client/app/src/api/operator.rs`、新設）を実装し、自動復元・自動接続・切替で保存済み資格を送る前に照合する。手動ログイン経路は照合を待たない
-- [ ] 自動テストで次を固定する：
+- [x] `auth-server`・`world-server`・`assets-server` で運営設定を読み込み（[s-963](s-963-operator-identity-auth-me.md) の規則を共有）、`GET /api/v1/operator` を上記の契約どおりに実装する。未設定時は `404`、設定時は 4 項目のみを返す
+- [x] コントローラテストで、応答項目に内部 URL・秘密情報・公認フラグが含まれないこと、未設定時の `404`、レート制限時の `429` を固定する
+- [x] Client に接続前照合モジュール（`client/app/src/api/operator.rs`、新設）を実装し、自動復元・自動接続・切替で保存済み資格を送る前に照合する。手動ログイン経路は照合を待たない
+- [x] 自動テストで次を固定する：
   - 不一致：Auth と World の `operator_id` の食い違い、保存済み `operator_id` との食い違い、未知の `schema_version`
   - 未確認：`operator_not_configured` の `404`、旧サーバーの汎用 `404`、保存済み `operator_id` 未記録の旧プロファイルに対する `200`
   - 障害：タイムアウト・`5xx`・接続不能・`429`（不一致と区別して案内し、資格を削除しない）
   - 応答 URL への追従拒否
-- [ ] Elixir 側（`mix format`・`mix test`）と Rust 側（500 行以下・`cargo fmt`・`clippy --all-targets -D warnings`・関連テスト）がすべて通る
-- [ ] 次を同一 PR で更新する：[`auth-server.md`](../../../0_doc/architecture/auth-server.md)・[`world-server.md`](../../../0_doc/architecture/world-server.md)・[`assets-server.md`](../../../0_doc/architecture/assets-server.md)（保証表）、[`client.md`](../../../0_doc/architecture/client.md)、[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md)、現行コード地図（`04_auth_server.md`・`05_assets_server.md`・`06_world_server.md`・`10_client_app.md`）
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #966` を記載する
+- [x] Elixir 側（`mix format`・`mix test`）と Rust 側（500 行以下・`cargo fmt`・`clippy --all-targets -D warnings`・関連テスト）がすべて通る
+- [x] 次を同一 PR で更新する：[`auth-server.md`](../../../0_doc/architecture/auth-server.md)・[`world-server.md`](../../../0_doc/architecture/world-server.md)・[`assets-server.md`](../../../0_doc/architecture/assets-server.md)（保証表）、[`client.md`](../../../0_doc/architecture/client.md)、[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md)、現行コード地図（`04_auth_server.md`・`05_assets_server.md`・`06_world_server.md`・`10_client_app.md`）
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #966` を記載する
 
 ## 主変更境界
 

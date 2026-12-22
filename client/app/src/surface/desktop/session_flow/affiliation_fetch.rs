@@ -17,7 +17,7 @@
 //!   missing `operator` field (legacy/unconfigured server).
 //!
 //! Non-guarantees:
-//! - Pre-connect operator verification before sending credentials (s-966).
+//! - Pre-connect operator verification before sending credentials (handled in `crate::api::operator`, s-966).
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;

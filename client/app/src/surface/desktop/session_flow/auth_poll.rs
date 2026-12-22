@@ -35,6 +35,24 @@ pub(in crate::surface::desktop) fn poll_auth_job(
 ) {
     // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
     poll_affiliation_job(ui, shared, affiliation_job);
+    // Poll non-blocking pre-connect operator verification notice (s-966; never blocks manual login).
+    if ui.state.connection.home_logged_in_as.is_none() && auth_job.is_none() {
+        if let Some(notice) = shared.take_pre_connect_notice_if_current() {
+            if let Some(aff) = notice.affiliation_override {
+                let is_mismatch = matches!(
+                    aff,
+                    crate::api::auth::AffiliationState::OperatorMismatch { .. }
+                );
+                ui.state.connection.home_affiliation = aff;
+                if is_mismatch {
+                    ui.state.connection.shell = OnboardingShell::Step1Operator;
+                }
+            }
+            ui.state.connection.home_status = notice.status_line;
+            ui.mark_dash_logic_dirty();
+            ui.rebuild();
+        }
+    }
     // x014a: a prompt must not outlive its signed-in user, whatever the auth slot is doing.
     tos_flow::drop_prompt_if_signed_out(ui);
     let Some((epoch, _)) = auth_job.as_ref() else {

@@ -83,6 +83,7 @@ flowchart TB
         rel["POST /internal/v1/relation_changed"]
     end
 
+    opPub["GET /api/v1/operator（認証不要・IP RL・s-966）"]
     well["/health · /ready · jwks"]
 ```
 

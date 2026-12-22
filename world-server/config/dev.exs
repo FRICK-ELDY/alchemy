@@ -41,6 +41,9 @@ config :world, World.RateLimit,
     voice_report: %{
       ip: %{limit: 300, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}},
       user: %{limit: 300, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
+    },
+    operator_info: %{
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
     }
   }
 

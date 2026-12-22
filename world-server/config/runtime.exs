@@ -254,6 +254,20 @@ if config_env() != :test do
   end
 end
 
+# s-966: optional self-declared operator identity (fail-fast validated in World.Application.start/2).
+# `:test` ignores the shell so ExUnit expectations stay pinned to config.exs.
+if config_env() != :test do
+  operator_env = %{
+    operator_id: System.get_env("OPERATOR_ID"),
+    display_name: System.get_env("OPERATOR_DISPLAY_NAME"),
+    handle_domain: System.get_env("OPERATOR_HANDLE_DOMAIN")
+  }
+
+  if Enum.any?(operator_env, fn {_k, v} -> not is_nil(v) and v != "" end) do
+    config :world, :operator, operator_env
+  end
+end
+
 if bin = System.get_env("MANIFEST_SEAL_HASH_BIN") do
   config :world, manifest_seal_hash_bin: bin
 end
@@ -605,6 +619,20 @@ if config_env() == :prod or (config_env() != :test and rate_limit_env_present?) 
             "WORLD_RATE_LIMIT_VOICE_REPORT_USER_SHORT_LIMIT",
             "WORLD_RATE_LIMIT_VOICE_REPORT_USER_SHORT_PERIOD_MS",
             3,
+            10_000
+          )
+      },
+      # s-966: unauthenticated pre-connect operator metadata (IP only)
+      operator_info: %{
+        ip:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_LIMIT",
+            "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_PERIOD_MS",
+            60,
+            60_000,
+            "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_PERIOD_MS",
+            15,
             10_000
           )
       }

@@ -76,6 +76,9 @@ config :auth, Auth.RateLimit,
     verify_email: %{
       ip: %{limit: 30, period_ms: 3_600_000, short: %{limit: 10, period_ms: 10_000}}
     },
+    operator_info: %{
+      ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
+    },
     social_mutate: %{
       ip: %{limit: 60, period_ms: 60_000},
       user: %{limit: 30, period_ms: 60_000}

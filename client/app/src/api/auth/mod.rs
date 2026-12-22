@@ -15,19 +15,21 @@ mod tests;
 #[cfg(test)]
 pub use affiliation::{
     canonical_handle_key, classify_handle_domain, format_handle, parse_me_affiliation,
-    truncate_handle_prefer_domain, AffiliatedMember, AffiliationBadge, MemberId, OperatorIdentity,
+    truncate_handle_prefer_domain, AffiliatedMember, AffiliationBadge, MemberId,
 };
-pub use affiliation::{resolve_affiliation_outcome, AffiliationState, MeAffiliation};
+pub use affiliation::{
+    resolve_affiliation_outcome, AffiliationState, MeAffiliation, OperatorIdentity,
+};
 pub(crate) use client::is_http_status;
 pub use client::{
     accept_tos, fetch_me, fetch_tos_info, login, logout, refresh, register, try_silent_session,
     AuthHttpError, TosAccept,
 };
-pub use session::AuthGate;
+pub use session::{AuthGate, AuthSession};
 
 #[cfg(test)]
 pub(crate) use client::format_auth_http_error;
 #[cfg(test)]
 pub use client::parse_auth_http_error;
 #[cfg(test)]
-pub use session::{refresh_deadline, AuthSession, AuthUser};
+pub use session::{refresh_deadline, AuthUser};

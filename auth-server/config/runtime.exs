@@ -483,6 +483,19 @@ if config_env() == :prod or (config_env() != :test and rate_limit_env_present?) 
           10_000
         )
     },
+    operator_info: %{
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_OPERATOR_INFO_IP_LIMIT",
+          "AUTH_RATE_LIMIT_OPERATOR_INFO_IP_PERIOD_MS",
+          60,
+          60_000,
+          "AUTH_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_PERIOD_MS",
+          15,
+          10_000
+        )
+    },
     social_mutate: %{
       ip: %{
         limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_SOCIAL_MUTATE_IP_LIMIT", 60),

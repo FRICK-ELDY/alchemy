@@ -71,6 +71,7 @@ flowchart LR
 | コントローラ | 主なドメイン |
 |:---|:---|
 | `controllers/auth_controller.ex` | `auth/accounts/` · `auth/operator.ex`（`/me` 自己申告運営情報・s-963） |
+| `controllers/operator_controller.ex` | `auth/operator.ex`（認証不要 `GET /api/v1/operator`・IP レート制限・s-966） |
 | `controllers/social_controller.ex` | `auth/social/` |
 | `controllers/access_controller.ex` | `auth/access.ex`（可視性 S2S） |
 | `controllers/jwks_controller.ex` | `auth/token/keys.ex` |

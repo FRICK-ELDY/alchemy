@@ -191,7 +191,7 @@ pub(in crate::surface::desktop) fn room_kick(ui: &mut SystemUi, shared: &SharedS
 /// and remember-me so re-auth targets the new Auth URL (no hot-swap).
 pub(in crate::surface::desktop) fn apply_operator_endpoints(
     ui: &mut SystemUi,
-    shared: &SharedState,
+    shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
 ) {
     if ui.state.connection.operator == OperatorKind::Federation {
@@ -234,7 +234,7 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
     let custom_host = ui.state.connection.custom_host.clone();
     let custom_manual = ui.state.connection.custom_endpoints_manual;
     // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
-    let mismatch_record = prefs::operator::update_prefs(|prefs| {
+    let (mismatch_record, expected_op) = prefs::operator::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
@@ -248,7 +248,11 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         }
         // Sync active confirmed_operator_id from history for the new auth_url (never inherit old).
         prefs.sync_active_confirmed_operator_from_history(&ep.auth_url);
-        prefs.mismatch_record_for(&ep.auth_url).cloned()
+        let mismatch = prefs.mismatch_record_for(&ep.auth_url).cloned();
+        let expected = prefs
+            .expected_operator_id_for_auth_url(&ep.auth_url)
+            .map(str::to_string);
+        (mismatch, expected)
     });
     if let Some(rec) = mismatch_record {
         ui.state.connection.home_affiliation =
@@ -261,6 +265,54 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
             };
         ui.mark_dash_logic_dirty();
         ui.rebuild();
+    } else {
+        // s-966: non-blocking pre-connect Auth + World operator probe on switch.
+        // Manual login never waits on this probe; results are dropped if epoch advances or signed in.
+        #[cfg(not(test))]
+        {
+            let probe_epoch = shared.auth_work_epoch();
+            let probe_gen = shared.pre_connect_probe_gen();
+            let probe_shared = Arc::clone(shared);
+            let probe_auth = ep.auth_url.clone();
+            let probe_world = ep.world_url.clone();
+            crate::surface::desktop::job::spawn_auth_http(move || {
+                let decision = crate::api::operator::verify_pre_connect(
+                    &probe_auth,
+                    &probe_world,
+                    expected_op.as_deref(),
+                );
+                if !probe_shared.auth_work_is_current(probe_epoch)
+                    || probe_shared.pre_connect_probe_gen() != probe_gen
+                {
+                    return;
+                }
+                if let crate::api::operator::PreConnectDecision::Mismatch(
+                    crate::api::operator::PreConnectMismatch::SavedOperatorDisagree {
+                        expected_operator_id,
+                        observed_operator_id,
+                        observed_handle_domain,
+                        ..
+                    },
+                ) = &decision
+                {
+                    log::warn!(
+                        "pre-connect switch probe operator_id mismatch for {probe_auth}: expected={expected_operator_id} observed={observed_operator_id}; halting auto-resend"
+                    );
+                    crate::prefs::operator::halt_auto_resend_on_mismatch(
+                        &probe_auth,
+                        expected_operator_id,
+                        observed_operator_id,
+                        Some(observed_handle_domain.as_str()),
+                        &crate::api::refresh_vault::OsRefreshVault,
+                    );
+                }
+                if let Some(notice) = decision.notice(&probe_auth) {
+                    probe_shared.set_pre_connect_notice(probe_epoch, probe_gen, notice);
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = expected_op;
     }
     ui.state.reload_connection_profiles();
     log::info!(

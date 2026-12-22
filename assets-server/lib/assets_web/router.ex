@@ -6,8 +6,15 @@ defmodule AssetsWeb.Router do
   end
 
   # x00d9: IP×sub RL on heavy write paths only (must follow :user_auth for auth_sub).
+  # s-966: also enforces IP-only RL for unauthenticated GET /api/v1/operator.
   pipeline :rate_limited do
     plug AssetsWeb.Plugs.RateLimit
+  end
+
+  scope "/api/v1", AssetsWeb do
+    pipe_through [:rate_limited]
+
+    get "/operator", OperatorController, :show
   end
 
   scope "/api/v1", AssetsWeb do

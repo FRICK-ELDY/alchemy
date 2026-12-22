@@ -8,6 +8,8 @@
 //! - [`assets_fetch`] downloads authenticated assets with BLAKE3 verification before GLB decode.
 //! - [`jwt_sub`] extracts unverified `sub` / `jti` / `age_tier` claims (UI/logging only, never an
 //!   auth gate).
+//! - [`operator`] verifies Auth / World `GET /api/v1/operator` before sending saved
+//!   credentials (s-966), rejecting redirects and separating mismatch / unconfirmed / failure.
 //! - [`refresh_vault`] stores remember-me refresh secrets in the OS credential service.
 //! - [`tos_gate`] holds pure UI-free ToS re-consent prompt state and world error matching.
 //!
@@ -20,6 +22,7 @@
 pub mod assets_fetch;
 pub mod auth;
 pub mod jwt_sub;
+pub mod operator;
 pub mod refresh_vault;
 pub mod social;
 pub mod tos_gate;

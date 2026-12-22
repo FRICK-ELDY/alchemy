@@ -71,6 +71,7 @@ flowchart LR
 | `quota_controller` | `quota/` |
 | `spawn_ticket_controller` | `spawn_ticket/` |
 | `vcs_controller` | `vcs/` + `vcs_object/` |
+| `operator_controller` | `operator.ex`（認証不要 `GET /api/v1/operator`・IP レート制限・s-966） |
 
 ---
 

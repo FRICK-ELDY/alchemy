@@ -155,6 +155,7 @@ fn main() -> Result<()> {
     }
 
     let mut gate = AuthGate::default();
+    let mut boot_pre_connect_notice: Option<(u64, u64, api::operator::PreConnectNotice)> = None;
     if let Some(session) = silent {
         gate.apply_auth_session(session);
     } else if prefs.is_auto_resend_blocked_for(&auth_url) {
@@ -162,37 +163,32 @@ fn main() -> Result<()> {
             "onboarding: remember-me auto-restore halted for {auth_url} due to prior operator_id mismatch"
         );
     } else if prefs.can_auto_restore_for(&auth_url, prefs::operator::now_unix_secs()) {
-        // Restore remember-me session (≤7 days) bound to `(auth_url, operator_id)` from OS vault.
-        let expected_op = prefs
-            .expected_operator_id_for_auth_url(&auth_url)
-            .map(str::to_string);
-        match prefs::operator::load_refresh_secret(&prefs, &vault) {
-            Some(rt) => match api::auth::refresh(&auth_url, &rt) {
-                Ok(session) => {
-                    log::info!("onboarding: restored session via refresh vault");
-                    let username = session.user.username.clone();
-                    let rotated = session.refresh_token.clone().unwrap_or_else(|| rt.clone());
-                    // Same production path as UI remember-me (vault then locked prefs RMW).
-                    let _ = prefs::operator::persist_remember_me_for_binding(
-                        &auth_url,
-                        expected_op.as_deref(),
-                        &username,
-                        &rotated,
-                        &vault,
-                        |_| {},
-                    );
-                    gate.apply_auth_session(session);
-                }
-                Err(err) => {
-                    log::info!("onboarding: refresh restore failed ({err:#}) — UI login");
-                    prefs.clear_session_with_vault(&vault);
-                    prefs::operator::save(&prefs);
-                }
-            },
-            None => {
+        // s-966: verify Auth + World `GET /api/v1/operator` before sending saved refresh token.
+        match api::operator::gate_boot_auto_restore(
+            &mut prefs,
+            &auth_url,
+            &world_url,
+            &vault,
+            api::operator::verify_pre_connect,
+            api::auth::refresh,
+        ) {
+            api::operator::BootRestoreOutcome::Restored(session) => {
+                log::info!("onboarding: restored session via refresh vault (pre-connect verified)");
+                gate.apply_auth_session(session);
+            }
+            api::operator::BootRestoreOutcome::Blocked(notice) => {
+                log::info!(
+                    "onboarding: pre-connect verification blocked auto-restore ({:?}): {}",
+                    notice.category,
+                    notice.status_line
+                );
+                boot_pre_connect_notice = Some((0, 0, notice));
+            }
+            api::operator::BootRestoreOutcome::VaultEmpty => {
                 log::info!("onboarding: remember-me key present but vault empty — scrub");
-                prefs::operator::scrub_missing_refresh_secret(&mut prefs, &vault);
-                prefs::operator::save(&prefs);
+            }
+            api::operator::BootRestoreOutcome::RefreshFailed(err) => {
+                log::info!("onboarding: refresh restore failed ({err:#}) — UI login");
             }
         }
     }
@@ -264,6 +260,8 @@ fn main() -> Result<()> {
         remount_enqueued_static_uris: Mutex::new(std::collections::HashSet::new()),
         remount_generation: AtomicU64::new(0),
         auth_work_epoch: AtomicU64::new(0),
+        pre_connect_notice: Mutex::new(boot_pre_connect_notice),
+        pre_connect_probe_gen: AtomicU64::new(0),
         look: Mutex::new(Default::default()),
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),

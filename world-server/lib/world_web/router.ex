@@ -53,6 +53,9 @@ defmodule WorldWeb.Router do
   scope "/api/v1", WorldWeb do
     pipe_through [:api, :rate_limited]
 
+    # s-966: unauthenticated pre-connect operator metadata (IP rate-limited).
+    get "/operator", OperatorController, :show
+
     post "/rooms/:room_id/host_keys", RoomHostController, :create_host_key
     post "/rooms/:room_id/manifest_seal", RoomSceneController, :create_manifest_seal
     get "/rooms/:room_id/scene", RoomSceneController, :show_scene

@@ -139,6 +139,18 @@ if config_env() != :test do
       http: [ip: {0, 0, 0, 0}, port: port],
       server: true
   end
+
+  # s-966: optional self-declared operator identity (fail-fast validated in Assets.Application.start/2).
+  # `:test` ignores the shell so ExUnit expectations stay pinned to config.exs.
+  operator_env = %{
+    operator_id: System.get_env("OPERATOR_ID"),
+    display_name: System.get_env("OPERATOR_DISPLAY_NAME"),
+    handle_domain: System.get_env("OPERATOR_HANDLE_DOMAIN")
+  }
+
+  if Enum.any?(operator_env, fn {_k, v} -> not is_nil(v) and v != "" end) do
+    config :assets, :operator, operator_env
+  end
 end
 
 # x0075: same as world MANIFEST_SEAL_HASH_BIN — readable in test (CI) and runtime.
@@ -265,6 +277,14 @@ if config_env() != :test do
           limit: rate_limit_env_integer.("ASSETS_RATE_LIMIT_SPAWN_TICKET_USER_LIMIT", 30),
           period_ms:
             rate_limit_env_integer.("ASSETS_RATE_LIMIT_SPAWN_TICKET_USER_PERIOD_MS", 60_000)
+        }
+      },
+      # s-966: unauthenticated pre-connect operator metadata (IP only)
+      operator_info: %{
+        ip: %{
+          limit: rate_limit_env_integer.("ASSETS_RATE_LIMIT_OPERATOR_INFO_IP_LIMIT", 60),
+          period_ms:
+            rate_limit_env_integer.("ASSETS_RATE_LIMIT_OPERATOR_INFO_IP_PERIOD_MS", 60_000)
         }
       }
     }
