@@ -26,6 +26,7 @@ pub enum GardenShape {
 }
 
 /// Semantic role of each static object in the minimal onboarding garden.
+// 未結線 (s-982): 結晶タッチ等の役割識別で使用（s-981 ではテスト検証のみ）
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GardenRole {
@@ -41,6 +42,7 @@ pub enum GardenRole {
 /// One static simple-shape draw item in the minimal onboarding garden.
 #[derive(Clone, Copy, Debug)]
 pub struct GardenObject {
+    // 未結線 (s-982): 結晶タッチ等の役割識別で使用（s-981 ではテスト検証のみ）
     #[cfg_attr(not(test), allow(dead_code))]
     pub role: GardenRole,
     pub shape: GardenShape,
