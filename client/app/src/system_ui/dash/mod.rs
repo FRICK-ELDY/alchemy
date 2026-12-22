@@ -43,6 +43,7 @@ pub use self::state::{
     RoomSubTab, SettingsCategory, SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME,
     SESSION_NAME_MAX,
 };
+pub(crate) use self::worlds::active_resume_room;
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
 // be re-exported further; `allow` documents the intentional parent-namespace bridge.

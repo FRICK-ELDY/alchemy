@@ -15,6 +15,7 @@ mod auth_poll;
 mod boot_restore;
 mod enter_join;
 mod leave_rejoin;
+mod resume;
 mod room_bind;
 mod session_tick;
 #[cfg(test)]

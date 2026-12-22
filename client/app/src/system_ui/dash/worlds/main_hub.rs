@@ -219,6 +219,12 @@ fn build_main_hub_participation_view(
     let locale = state.locale;
     let mut y = y0;
 
+    if let Some(resume_room) = home_copy::active_resume_room(state) {
+        let card = Rect::new(cx, y, cw, home_copy::RESUME_CARD_H);
+        home_copy::paint_resume_room_card(view, state, card, resume_room);
+        y += home_copy::RESUME_CARD_BLOCK_H;
+    }
+
     view.push_label(
         Rect::new(cx, y, (cw - 108.0).max(40.0), 18.0),
         home_copy::heading_public_worlds(locale),

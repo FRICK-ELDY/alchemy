@@ -23,6 +23,7 @@ pub(in crate::surface::desktop) fn clear_worlds_catalog(ui: &mut SystemUi, share
     ui.state.room.worlds_catalog_scroll_accum = 0.0;
     ui.state.room.worlds_status.clear();
     ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Idle;
+    ui.state.room.home_resume_room = None;
     publish_worlds_mirror_from_ui(ui, shared);
 }
 
@@ -185,6 +186,7 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
         ui.state.room.worlds_catalog_scroll = 0;
         ui.state.room.worlds_catalog_scroll_accum = 0.0;
         ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::AuthExpired;
+        ui.state.room.home_resume_room = None;
         ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
         publish_worlds_mirror_from_ui(ui, shared);
         ui.rebuild();
@@ -200,6 +202,7 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
     let mine = ui.state.room.worlds_mine_only;
     let shared_job = Arc::clone(shared);
     ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Loading;
+    ui.state.room.home_resume_room = None;
     ui.state.room.worlds_status = if mine {
         "Loading my worlds…".into()
     } else {

@@ -58,6 +58,8 @@ pub struct WorldsMirror {
     pub rooms: Vec<(String, String, String, String)>,
     pub status: String,
     pub catalog_state: WorldsCatalogState,
+    /// Verified last-entered `room_id` for the current confirmed member and catalog (s-990).
+    pub resume_room_id: Option<String>,
 }
 
 /// Re-resolve catalog selection by `room_id` after list replace (not by stale index).

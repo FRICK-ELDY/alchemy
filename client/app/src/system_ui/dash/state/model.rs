@@ -187,6 +187,9 @@ pub struct RoomSession {
     pub worlds_status: String,
     /// Explicit fetch lifecycle for the Worlds catalog (s-989).
     pub worlds_catalog_state: crate::system_ui::WorldsCatalogState,
+    /// Verified last-entered `room_id` present in the current catalog for the confirmed
+    /// `(operator_id, user_id)` boundary (s-990). Cleared on sign-out / switch / catalog miss.
+    pub home_resume_room: Option<String>,
     /// Desktop-authored in-session flag mirrored via SharedDashLogic (XR Inventory gate).
     pub in_session_peer: bool,
     /// Desktop-authored Live flag (Inventory allowed - x007f); XR echoes via SharedDashLogic.
@@ -253,6 +256,7 @@ impl Default for RoomSession {
             worlds_catalog_scroll_accum: 0.0,
             worlds_status: String::new(),
             worlds_catalog_state: crate::system_ui::WorldsCatalogState::Idle,
+            home_resume_room: None,
             in_session_peer: false,
             inventory_live_peer: false,
             worlds_waiting_host: false,

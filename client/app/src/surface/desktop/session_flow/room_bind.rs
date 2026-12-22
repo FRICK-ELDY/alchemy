@@ -90,6 +90,8 @@ pub(in crate::surface::desktop) fn complete_pending_room_bind(
             if let Ok(mut auth) = shared.auth.lock() {
                 auth.set_room_owner_sub(owner_sub);
             }
+            // s-990: persist minimal last-room ref strictly on confirmed member + successful bind.
+            let _ = super::resume::record_last_entered_room(ui, shared, room_id.as_ref());
             match pending.success {
                 PendingBindSuccess::StartGuestNotOwner { wanted } => {
                     ui.state.room.home_create_open = false;

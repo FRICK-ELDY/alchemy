@@ -46,6 +46,7 @@ pub(in crate::surface::desktop) fn clear_operator_runtime_caches(
     ui.state.room.home_session_name.clear();
     ui.state.room.tos_reconsent = None;
     ui.state.room.home_create_open = false;
+    ui.state.room.home_resume_room = None;
     ui.state.connection.home_logged_in_as = None;
     ui.state.connection.home_affiliation = auth::AffiliationState::Pending;
     ui.state.connection.home_password.clear();

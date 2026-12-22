@@ -22,12 +22,13 @@ pub(super) fn publish_inventory_mirror_from_ui(ui: &SystemUi, shared: &SharedSta
     );
 }
 
-/// Publish Worlds catalog + status + lifecycle state to the XR worlds mirror (x0124 / s-989).
+/// Publish Worlds catalog + status + lifecycle state + verified resume room to the XR worlds mirror (x0124 / s-989 / s-990).
 pub(super) fn publish_worlds_mirror_from_ui(ui: &SystemUi, shared: &SharedState) {
     shared.publish_worlds_mirror(
         ui.state.room.worlds_rooms.clone(),
         ui.state.room.worlds_status.clone(),
         ui.state.room.worlds_catalog_state,
+        ui.state.room.home_resume_room.clone(),
     );
 }
 

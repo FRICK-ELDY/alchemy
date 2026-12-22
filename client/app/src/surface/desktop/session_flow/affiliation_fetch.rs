@@ -123,6 +123,9 @@ pub(in crate::surface::desktop) fn apply_affiliation_with_isolation(
                         .voice
                         .apply_persisted_blocks_for_member(&op_id, member.member_id.user_id());
                     ui.state.connection.home_affiliation = AffiliationState::Confirmed(member);
+                    super::resume::refresh_home_resume_room(ui, shared);
+                    ui.state.clamp_worlds_catalog_scroll();
+                    crate::surface::desktop::support::publish_worlds_mirror_from_ui(ui, shared);
                     ui.state.reload_connection_profiles();
                 }
                 OperatorBindingCheck::Mismatch {
@@ -163,6 +166,9 @@ pub(in crate::surface::desktop) fn apply_affiliation_with_isolation(
         }
         other => {
             ui.state.connection.home_affiliation = other;
+            ui.state.room.home_resume_room = None;
+            ui.state.clamp_worlds_catalog_scroll();
+            crate::surface::desktop::support::publish_worlds_mirror_from_ui(ui, shared);
         }
     }
     ui.mark_dash_logic_dirty();

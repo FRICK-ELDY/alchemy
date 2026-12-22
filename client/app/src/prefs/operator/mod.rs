@@ -9,6 +9,7 @@
 //! | Refresh token secret | OS keychain (`RefreshVault`) | `v2:blake3(auth_url \0 operator_id \0 username)` | Same username on A/B uses distinct slots; deleted on logout / switch / mismatch halt. |
 //! | Own profile (`home_logged_in_as`, `home_affiliation`) | RAM (`DashState`) | Session (`auth_work_epoch`, `user_id`) | Cleared immediately on logout / switch; stale `/me` responses dropped. |
 //! | Recent rooms / Worlds catalog / Inventory / Room state | RAM (`DashState`, `SharedState`) | Active session + `(world_url, room_id)` | Cleared on logout / switch / mismatch so same `room_id` on A vs B never leaks catalog, owner_sub, or mirror rows. |
+//! | Last entered room reference (`last_rooms`) | `onboarding.json` | `v1:blake3(operator_id \0 user_id)` + `world_url` | Written only after confirmed `/me` + successful room bind; re-verified against live catalog before Home resume (s-990). |
 //! | Permission caches (`viewer_age_tier`, `room_owner_sub`, `tos_reconsent`, `world_jwks`) | RAM | Session / `world_url` | Reset fail-closed (`Minor`, `None`) on logout / switch; `world_jwks` retargeted on `world_url` change. |
 //! | Persistent voice blocks | `voice_blocks.json` (`by_member`) | `(operator_id, account_sub)` | Applied only after `/me` confirms `operator_id`; legacy `by_account` is never auto-migrated. |
 //! | Voice policy / Mute / Safe Mode / ReportFlow / FriendCache | RAM (`VoiceRuntime`) | Active session | `VoiceRuntime::on_sign_out()` clears RAM on logout / switch / mismatch. |
@@ -38,6 +39,7 @@
 
 mod binding;
 mod endpoints;
+mod resume;
 mod store;
 #[cfg(test)]
 mod tests;
