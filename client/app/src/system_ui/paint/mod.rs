@@ -34,12 +34,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod adapt_test;
 mod builder;
 mod gpu_pack;
 mod model;
 
 #[cfg(test)]
-pub use self::builder::adapt_layout_tree;
+pub use self::adapt_test::adapt_layout_tree;
 pub use self::builder::AdaptedViewBuilder;
 pub use self::gpu_pack::pack_paint_to_gpu;
 pub(crate) use self::model::to_ui_color;
