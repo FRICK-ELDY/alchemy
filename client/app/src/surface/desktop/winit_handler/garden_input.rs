@@ -19,16 +19,19 @@ use winit::keyboard::KeyCode;
 use crate::gateway_scene::{
     garden_focus_ndc_offset, GardenFrameInput, GardenHandoffEffect, GardenHandoffEvent,
     GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
-    GardenVisibilityInput,
+    GardenQualityPrefs, GardenVisibilityInput,
 };
 use crate::surface::desktop::App;
 
 impl App {
-    /// Apply GPU side effects produced by [`crate::gateway_scene::GardenHandoffController`].
+    /// Apply GPU and scenery staging side effects produced by [`crate::gateway_scene::GardenHandoffController`].
     pub(in crate::surface::desktop) fn apply_garden_handoff_effect(
         &mut self,
         effect: GardenHandoffEffect,
     ) {
+        if effect.shutdown_gpu || effect.release_gpu_transient {
+            self.garden_scenery.on_handoff_clear();
+        }
         if let Some(gpu) = self.gpu.as_mut() {
             if effect.shutdown_gpu {
                 gpu.gateway_scene.shutdown();
@@ -128,6 +131,15 @@ impl App {
                 rect: [0.0, 0.0, vp.canvas_w, vp.canvas_h],
                 focus_ndc_offset: [0.0, 0.0],
             })
+        }
+    }
+
+    /// Current display preferences governing optional garden scenery (s-985).
+    pub(super) fn garden_quality_prefs(&self) -> GardenQualityPrefs {
+        GardenQualityPrefs {
+            lightweight_display: self.ui.state.lightweight_display,
+            reduced_motion: self.ui.state.reduced_motion
+                || crate::surface::desktop::run::env_reduced_motion_enabled(),
         }
     }
 

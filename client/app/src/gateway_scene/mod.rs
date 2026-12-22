@@ -1,9 +1,13 @@
-//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981 / s-982 / s-983).
+//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981–s-985).
 //!
 //! Guarantees:
 //! - Renders the minimal pre-room garden (dawn sky, near & far islands, pedestal, broken light
 //!   guide, glowing crystal, sequential bridge scaffolds, and far-island beacon) using only
 //!   client-bundled simple shapes and colors behind the Desktop Dash menu.
+//! - Progressively adds optional scenery (`scenery/`: multi-band dawn sky gradient, distant
+//!   floating silhouettes, and instanced dawn particles) via async CPU preparation separated from
+//!   bounded chunked GPU uploads, falling back immediately to the minimal static garden on
+//!   `lightweight_display`, `reduced_motion`, missing/corrupt assets, room entry, or budget overrun.
 //! - Provides reversible crystal-to-pedestal bridge completion and far-beacon illumination across
 //!   3 equivalent input paths (drag-to-pedestal, select-then-click pedestal, and keyboard-only
 //!   `Tab` / `Enter` / `Space` / `R` / `Backspace`), including instant static completion under
@@ -21,7 +25,7 @@
 //!
 //! Non-guarantees:
 //! - Automatic camera movement, forced tutorials, or blocking completion dialogs.
-//! - Distant scenery, particles, or optional high-cost decorations (s-985).
+//! - Real-time backdrop blur or external network asset streaming.
 //! - OpenXR stereo garden rendering (s-995).
 
 #![forbid(unsafe_code)]
@@ -40,17 +44,20 @@ mod interaction;
 mod interaction_tests;
 mod lifecycle;
 mod pointer;
+mod renderer;
 mod scene;
+mod scenery;
 mod shaders;
 mod state;
 #[cfg(test)]
 mod tests;
 
-pub use gpu::GatewaySceneRenderer;
 pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
+pub use renderer::GatewaySceneRenderer;
 pub use scene::garden_focus_ndc_offset;
+pub use scenery::{GardenQualityPrefs, GardenSceneryController, GardenSceneryFrame};
 pub use state::{
     GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
 };

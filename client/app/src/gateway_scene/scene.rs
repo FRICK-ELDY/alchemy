@@ -1,4 +1,4 @@
-//! Pure CPU scene layout, bundled shape list, dawn palette, and camera framing for `gateway_scene` (s-981 / s-982 / s-983).
+//! Pure CPU scene layout, bundled shape list, dawn palette, and camera framing for `gateway_scene` (s-981 / s-982 / s-983 / s-985).
 //!
 //! Guarantees:
 //! - Uses only client-bundled simple shapes (`Cube`, `Octahedron`, `Cone`, `Sphere`) and static
@@ -10,7 +10,7 @@
 //!   deterministically via [`fill_garden_objects`] with zero per-frame allocations.
 //!
 //! Non-guarantees:
-//! - Distant scenery, particles, or optional high-cost decorations (s-985).
+//! - Optional progressive scenery staging and particle budgeting (see `scenery/`).
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +62,7 @@ pub enum GardenRole {
     GuideDot,
     FarBeacon,
     FarBeaconHalo,
+    DistantScenery,
 }
 
 /// One simple-shape draw item in the minimal onboarding garden.

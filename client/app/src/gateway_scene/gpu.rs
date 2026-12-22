@@ -21,12 +21,13 @@ use crate::mesh::{
     unit_cone_cpu_mesh, unit_cube_cpu_mesh, unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, CpuMesh,
 };
 
-use super::handoff::{GardenGeneration, GardenLifecyclePhase};
-use super::lifecycle::{should_render_garden, GardenFrameInput, GardenRenderOutcome};
+use super::handoff::GardenGeneration;
+use super::lifecycle::GardenFrameInput;
 use super::scene::{
     build_minimal_garden_objects, fill_garden_objects, garden_view_proj, GardenObject, GardenShape,
     DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
 };
+use super::scenery::{GardenSceneryFrame, GardenSceneryGpu};
 use super::shaders::{validate_garden_wgsl, FS_MESH, FS_SKY, GARDEN_WGSL, VS_MESH, VS_SKY};
 use super::state::GardenVisualCacheKey;
 
@@ -46,10 +47,22 @@ pub(super) struct GardenDrawUniform {
     emissive: [f32; 4],
 }
 
-struct GardenMeshBuffers {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
+impl GardenDrawUniform {
+    #[inline]
+    pub(super) fn from_object(mvp: glam::Mat4, obj: &GardenObject) -> Self {
+        Self {
+            mvp: mvp.to_cols_array_2d(),
+            normal_mat: obj.normal_matrix().to_cols_array_2d(),
+            base_color: [obj.base_color[0], obj.base_color[1], obj.base_color[2], 1.0],
+            emissive: [obj.emissive[0], obj.emissive[1], obj.emissive[2], 0.0],
+        }
+    }
+}
+
+pub(super) struct GardenMeshBuffers {
+    pub(super) vertex_buffer: wgpu::Buffer,
+    pub(super) index_buffer: wgpu::Buffer,
+    pub(super) index_count: u32,
 }
 
 impl GardenMeshBuffers {
@@ -100,6 +113,7 @@ pub struct GatewaySceneGpu {
     cone: GardenMeshBuffers,
     sphere: GardenMeshBuffers,
     objects: Vec<GardenObject>,
+    scenery: GardenSceneryGpu,
 }
 
 impl GatewaySceneGpu {
@@ -145,9 +159,10 @@ impl GatewaySceneGpu {
             source: wgpu::ShaderSource::Wgsl(GARDEN_WGSL.into()),
         });
 
+        let sky_bgl = GardenSceneryGpu::create_sky_bgl(device);
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("gateway-sky-layout"),
-            bind_group_layouts: &[],
+            bind_group_layouts: &[&sky_bgl],
             push_constant_ranges: &[],
         });
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -293,6 +308,14 @@ impl GatewaySceneGpu {
             });
 
         let uniform_staging = vec![0u8; total_bytes as usize];
+        let scenery = GardenSceneryGpu::new(
+            device,
+            surface_format,
+            &shader,
+            &sky_bgl,
+            &uniform_bgl,
+            uniform_stride,
+        );
 
         Ok(Self {
             sky_pipeline,
@@ -307,14 +330,16 @@ impl GatewaySceneGpu {
             cone,
             sphere,
             objects,
+            scenery,
         })
     }
 
-    /// Clear per-session uniform cache and transient object list without reallocating capacity (s-984).
+    /// Clear per-session uniform cache and transient object list without reallocating capacity (s-984 / s-985).
     pub(super) fn release_transient_resources(&mut self) {
         self.last_state_key = None;
         self.uniform_staging.fill(0);
         self.objects.clear();
+        self.scenery.release_transient_resources();
     }
 
     fn mesh_for(&self, shape: GardenShape) -> &GardenMeshBuffers {
@@ -327,7 +352,7 @@ impl GatewaySceneGpu {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(
+    pub(super) fn draw(
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -335,7 +360,12 @@ impl GatewaySceneGpu {
         depth_view: &wgpu::TextureView,
         aspect: f32,
         garden: GardenFrameInput,
+        scenery: &GardenSceneryFrame<'_>,
     ) -> usize {
+        let (_view, _proj, view_proj) = garden_view_proj(aspect, garden.focus_ndc_offset);
+        self.scenery
+            .sync_frame(queue, view_proj, aspect, garden.focus_ndc_offset, scenery);
+
         let state_key = (
             garden.generation,
             aspect.to_bits(),
@@ -345,7 +375,6 @@ impl GatewaySceneGpu {
         );
         if self.last_state_key != Some(state_key) {
             fill_garden_objects(&mut self.objects, garden.visual);
-            let (_view, _proj, view_proj) = garden_view_proj(aspect, garden.focus_ndc_offset);
             let stride = self.uniform_stride as usize;
             let u_size = std::mem::size_of::<GardenDrawUniform>();
             let max_slots = self.uniform_staging.len() / stride.max(1);
@@ -353,13 +382,7 @@ impl GatewaySceneGpu {
                 self.objects.truncate(max_slots);
             }
             for (i, obj) in self.objects.iter().enumerate() {
-                let mvp = view_proj * obj.model_matrix();
-                let uniform = GardenDrawUniform {
-                    mvp: mvp.to_cols_array_2d(),
-                    normal_mat: obj.normal_matrix().to_cols_array_2d(),
-                    base_color: [obj.base_color[0], obj.base_color[1], obj.base_color[2], 1.0],
-                    emissive: [obj.emissive[0], obj.emissive[1], obj.emissive[2], 0.0],
-                };
+                let uniform = GardenDrawUniform::from_object(view_proj * obj.model_matrix(), obj);
                 let start = i * stride;
                 if let Some(dst) = self.uniform_staging.get_mut(start..start + u_size) {
                     dst.copy_from_slice(bytemuck::bytes_of(&uniform));
@@ -397,12 +420,19 @@ impl GatewaySceneGpu {
             occlusion_query_set: None,
         });
 
-        // 1. Dawn sky full-screen triangle (no depth write).
+        // 1. Dawn sky full-screen triangle (no depth write; optional multi-band gradient when staged).
         pass.set_pipeline(&self.sky_pipeline);
+        pass.set_bind_group(0, self.scenery.sky_bind_group(), &[]);
         pass.draw(0..3, 0..1);
 
-        // 2. Bundled simple-shape garden objects.
+        // 2. Optional distant scenery + bundled minimal simple-shape garden objects.
         pass.set_pipeline(&self.mesh_pipeline);
+        let distant_draws = self.scenery.draw_distant(&mut pass, |shape| match shape {
+            GardenShape::Cube => &self.cube,
+            GardenShape::Octahedron => &self.octahedron,
+            GardenShape::Cone => &self.cone,
+            GardenShape::Sphere => &self.sphere,
+        });
         for (i, obj) in self.objects.iter().enumerate() {
             let mesh = self.mesh_for(obj.shape);
             let dynamic_offset = self.uniform_stride * (i as u32);
@@ -412,84 +442,9 @@ impl GatewaySceneGpu {
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
 
-        1 + self.objects.len()
-    }
-}
+        // 3. Optional dawn particles (0 draws in minimal mode; 1 instanced draw call when staged).
+        let particle_draws = self.scenery.draw_particles(&mut pass);
 
-enum RendererInner {
-    Ready(Box<GatewaySceneGpu>),
-    Fallback,
-}
-
-/// Fail-safe Desktop wrapper around [`GatewaySceneGpu`].
-///
-/// Guarantees that initialization errors degrade cleanly to `Fallback` so the application keeps
-/// rendering the lightweight clear background + Dash menu.
-pub struct GatewaySceneRenderer {
-    inner: RendererInner,
-}
-
-impl GatewaySceneRenderer {
-    /// Attempt to initialize [`GatewaySceneGpu`], falling back cleanly on error.
-    pub async fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
-        Self::from_init_result(GatewaySceneGpu::new(device, surface_format).await)
-    }
-
-    /// Construct from an explicit initialization result (used by unit tests to verify fallback).
-    pub fn from_init_result(result: Result<GatewaySceneGpu>) -> Self {
-        match result {
-            Ok(gpu) => Self {
-                inner: RendererInner::Ready(Box::new(gpu)),
-            },
-            Err(err) => {
-                log::warn!(
-                    "gateway_scene init failed; falling back to clear background + menu: {err:#}"
-                );
-                Self {
-                    inner: RendererInner::Fallback,
-                }
-            }
-        }
-    }
-
-    /// True when the garden GPU pipelines are ready; false when degraded to fallback.
-    #[inline]
-    pub fn is_ready(&self) -> bool {
-        matches!(self.inner, RendererInner::Ready(_))
-    }
-
-    /// Clear transient GPU uniform cache on room entry / Leave / Logout handoff (s-984).
-    pub fn release_transient_resources(&mut self) {
-        if let RendererInner::Ready(gpu) = &mut self.inner {
-            gpu.release_transient_resources();
-        }
-    }
-
-    /// Drop GPU pipelines and buffers permanently on application exit (s-984).
-    pub fn shutdown(&mut self) {
-        self.inner = RendererInner::Fallback;
-    }
-
-    /// Render the garden iff `garden.phase` is `Active`, `garden.visibility` allows it, and GPU is ready.
-    pub fn render_if_visible(
-        &mut self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        color_view: &wgpu::TextureView,
-        depth_view: &wgpu::TextureView,
-        aspect: f32,
-        garden: GardenFrameInput,
-    ) -> GardenRenderOutcome {
-        if garden.phase != GardenLifecyclePhase::Active || !should_render_garden(garden.visibility)
-        {
-            return GardenRenderOutcome::SkippedHidden;
-        }
-        match &mut self.inner {
-            RendererInner::Ready(gpu) => {
-                let draw_calls = gpu.draw(queue, encoder, color_view, depth_view, aspect, garden);
-                GardenRenderOutcome::Drawn { draw_calls }
-            }
-            RendererInner::Fallback => GardenRenderOutcome::FallbackBackground,
-        }
+        1 + distant_draws + self.objects.len() + particle_draws
     }
 }

@@ -10,7 +10,7 @@
 //! Non-guarantees:
 //! - Post-auth Settings categories (Locomotion, Laser, Voice, Connection, Server Operator, Safety,
 //!   Debug) or locale string translation (s-988).
-//! - Optional garden scenery quality switching driven by `lightweight_display` (consumed by s-985).
+//! - Optional garden scenery staging internals (consumed by `gateway_scene/scenery/`, s-985).
 
 use super::super::*;
 

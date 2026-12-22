@@ -238,6 +238,7 @@ pub fn run(
         viewport_pointer_cleared: false,
         garden: crate::gateway_scene::GardenInteractionState::default(),
         garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
+        garden_scenery: crate::gateway_scene::GardenSceneryController::new(),
         ime_suppress_key_text: None,
         ime_suppress_enter_at: None,
         lens: SpatialLensController::new(),
