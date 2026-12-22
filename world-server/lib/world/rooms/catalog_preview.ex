@@ -22,6 +22,8 @@ defmodule World.Rooms.CatalogPreview do
   # Early byte-size guard before grapheme/codepoint processing (DoS protection).
   @max_raw_bytes 4_096
 
+  alias World.AssetUri
+
   @doc "Maximum character length allowed for `display_name`."
   @spec max_display_name_chars() :: pos_integer()
   def max_display_name_chars, do: @max_display_name_chars
@@ -29,6 +31,51 @@ defmodule World.Rooms.CatalogPreview do
   @doc "Maximum character length allowed for `description`."
   @spec max_description_chars() :: pos_integer()
   def max_description_chars, do: @max_description_chars
+
+  @doc """
+  Validate and normalize an optional `thumbnail_uri` from `POST /api/v1/rooms` (s-992).
+
+  Delegates to `World.AssetUri.normalize/1` (matching `protocol/src/asset_uri.rs` shared vectors).
+  Accepts only `nil` (or blank string → `nil`) or a valid `alch://[public-dns-host]/blob/<64-hex>`
+  URI. Rejects arbitrary external URLs (`http://`, `https://`, `data:`, etc.), IPv4/IPv6 literals,
+  single-label hosts, reserved/private TLDs, credentials, ports, queries, fragments, and bad hashes.
+  """
+  @spec parse_thumbnail_uri(term()) :: {:ok, String.t() | nil} | {:error, :invalid_thumbnail_uri}
+  def parse_thumbnail_uri(nil), do: {:ok, nil}
+
+  def parse_thumbnail_uri(value) when is_binary(value) do
+    if not String.valid?(value) do
+      {:error, :invalid_thumbnail_uri}
+    else
+      trimmed = String.trim(value)
+
+      if trimmed == "" do
+        {:ok, nil}
+      else
+        case AssetUri.normalize(trimmed) do
+          {:ok, ""} -> {:ok, nil}
+          {:ok, normalized} -> {:ok, normalized}
+          {:error, _} -> {:error, :invalid_thumbnail_uri}
+        end
+      end
+    end
+  end
+
+  def parse_thumbnail_uri(_other), do: {:error, :invalid_thumbnail_uri}
+
+  @doc """
+  Defense-in-depth sanitizer for catalog / session-summary `thumbnail_uri` output (s-992).
+  Returns a normalized `alch://` blob URI or `nil`.
+  """
+  @spec sanitize_thumbnail_uri_for_catalog(term()) :: String.t() | nil
+  def sanitize_thumbnail_uri_for_catalog(value) when is_binary(value) do
+    case parse_thumbnail_uri(value) do
+      {:ok, normalized} -> normalized
+      {:error, _} -> nil
+    end
+  end
+
+  def sanitize_thumbnail_uri_for_catalog(_), do: nil
 
   @doc """
   Validate and normalize an optional `display_name` from `POST /api/v1/rooms`.

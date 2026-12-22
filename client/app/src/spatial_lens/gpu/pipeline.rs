@@ -10,8 +10,8 @@ use glam::Mat4;
 
 use super::super::prim::{GpuPanelHeader, GpuUiPrim};
 use super::atlas::{
-    create_msdf_atlas, create_raster_atlas, create_tier2_atlas, empty_storage, empty_uniform,
-    make_bind_group, AtlasBind,
+    create_msdf_atlas, create_raster_atlas, create_thumbnail_atlas, create_tier2_atlas,
+    empty_storage, empty_uniform, make_bind_group, AtlasBind,
 };
 use super::lod1_bake::{BAKE_MAX_EDGE, BAKE_POOL};
 use super::pipeline_builders::{
@@ -47,6 +47,9 @@ pub struct SpatialLensGpu {
     /// Dash-only Tier2 — WGSL `@binding(7)` (issue #316 atlas split).
     pub(super) tier2_dash_tex: wgpu::Texture,
     pub(super) tier2_dash_view: wgpu::TextureView,
+    /// Dynamic RGBA8 catalog thumbnail atlas — WGSL `@binding(8)` (s-992).
+    pub(super) thumbnail_tex: wgpu::Texture,
+    pub(super) thumbnail_view: wgpu::TextureView,
     pub(super) bind_group: wgpu::BindGroup,
     /// Same atlas/panel/prim bindings as `bind_group`, but uniform = `bake_frame_buf`.
     pub(super) bake_bind_group: wgpu::BindGroup,
@@ -112,6 +115,7 @@ impl SpatialLensGpu {
             create_tier2_atlas(device, queue, "spatial-lens-tier2-boards-atlas");
         let (tier2_dash_tex, tier2_dash_view) =
             create_tier2_atlas(device, queue, "spatial-lens-tier2-dash-atlas");
+        let (thumbnail_tex, thumbnail_view) = create_thumbnail_atlas(device, queue);
 
         let panel_cap = 16u64;
         let prim_cap = 2048u64;
@@ -131,6 +135,7 @@ impl SpatialLensGpu {
             raster_view: &raster_view,
             tier2_view: &tier2_view,
             tier2_dash_view: &tier2_dash_view,
+            thumbnail_view: &thumbnail_view,
         };
         let bind_group = make_bind_group(
             device,
@@ -172,6 +177,8 @@ impl SpatialLensGpu {
             tier2_view,
             tier2_dash_tex,
             tier2_dash_view,
+            thumbnail_tex,
+            thumbnail_view,
             bind_group,
             bake_bind_group,
             bake_samp: lod1_mip.bake_samp,

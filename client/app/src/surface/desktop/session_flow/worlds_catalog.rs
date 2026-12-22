@@ -18,6 +18,7 @@ use crate::surface::desktop::support::publish_worlds_mirror_from_ui;
 /// Publishes an empty [`WorldsMirror`] so XR drops stale rows (x0124).
 pub(in crate::surface::desktop) fn clear_worlds_catalog(ui: &mut SystemUi, shared: &SharedState) {
     ui.state.room.worlds_rooms.clear();
+    ui.state.room.worlds_thumbnail_uvs.clear();
     ui.state.room.worlds_selected = None;
     ui.state.room.worlds_catalog_scroll = 0;
     ui.state.room.worlds_catalog_scroll_accum = 0.0;
@@ -252,6 +253,7 @@ mod tests {
             content_rating: Some("all_ages".into()),
             display_name: None,
             description: None,
+            thumbnail_uri: None,
         }
     }
 

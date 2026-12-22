@@ -51,6 +51,9 @@ pub struct RoomSummary {
     /// s-991: optional short description preview. Missing (older world) → `None`.
     #[serde(default)]
     pub description: Option<String>,
+    /// s-992: optional `alch://` blob URI for lazy catalog thumbnail. Missing (older world) → `None`.
+    #[serde(default)]
+    pub thumbnail_uri: Option<String>,
 }
 
 impl RoomSummary {

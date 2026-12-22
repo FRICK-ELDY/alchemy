@@ -20,6 +20,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+mod thumbnail;
+pub(crate) use thumbnail::{
+    fetch_catalog_thumbnail_rgba, validate_catalog_thumbnail_uri, ThumbnailFetchError,
+    THUMBNAIL_TILE_RGBA_BYTES, THUMBNAIL_TILE_SIZE,
+};
+
 use crate::asset_decode_budget::{AssetDecodeBudget, MAX_INPUT_BYTES};
 use crate::mesh::{
     blake3_hex, load_mesh_from_glb, placeholder_error_mesh, verify_blake3, CpuMesh, COIN_BLAKE3_HEX,

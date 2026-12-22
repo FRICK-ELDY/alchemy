@@ -43,9 +43,10 @@ defmodule World.Rooms.Create do
   @doc """
   Create a new room owned by `owner_sub` with initial DemoScene, room key, and quota enforcement.
 
-  Optional `opts` (s-991):
+  Optional `opts` (s-991 / s-992):
   - `:display_name` — optional human-readable title (`nil` or validated string)
   - `:description` — optional short description (`nil` or validated string)
+  - `:thumbnail_uri` — optional `alch://` blob URI for catalog thumbnail (`nil` or validated URI)
   """
   @spec create(room_id() | nil, owner_sub(), String.t(), String.t(), keyword()) ::
           {:ok, room_id(), String.t(), String.t()}
@@ -57,6 +58,7 @@ defmodule World.Rooms.Create do
              | :invalid_content_rating
              | :invalid_display_name
              | :invalid_description
+             | :invalid_thumbnail_uri
              | :owner_room_cap_exceeded
              | storage_error()}
   def create(
@@ -85,6 +87,8 @@ defmodule World.Rooms.Create do
          {:ok, display_name} <-
            CatalogPreview.parse_display_name(Keyword.get(opts, :display_name)),
          {:ok, description} <- CatalogPreview.parse_description(Keyword.get(opts, :description)),
+         {:ok, thumbnail_uri} <-
+           CatalogPreview.parse_thumbnail_uri(Keyword.get(opts, :thumbnail_uri)),
          {:ok, %Room{room_id: id, visibility: stored, wire_cap: wire_cap}} <-
            create_with_owner_quota(
              room_id,
@@ -92,7 +96,8 @@ defmodule World.Rooms.Create do
              vis,
              rating,
              display_name,
-             description
+             description,
+             thumbnail_uri
            ) do
       {:ok, id, stored, wire_cap}
     else
@@ -109,6 +114,9 @@ defmodule World.Rooms.Create do
         err
 
       {:error, :invalid_description} = err ->
+        err
+
+      {:error, :invalid_thumbnail_uri} = err ->
         err
 
       {:error, :owner_room_cap_exceeded} = err ->
@@ -139,7 +147,8 @@ defmodule World.Rooms.Create do
          visibility,
          content_rating,
          display_name,
-         description
+         description,
+         thumbnail_uri
        ) do
     case max_rooms_per_owner() do
       {:ok, cap} ->
@@ -153,7 +162,8 @@ defmodule World.Rooms.Create do
               visibility,
               content_rating,
               display_name,
-              description
+              description,
+              thumbnail_uri
             )
 
           commit_create_with_owner_quota(attrs, cap)
@@ -282,7 +292,8 @@ defmodule World.Rooms.Create do
          visibility,
          content_rating,
          display_name,
-         description
+         description,
+         thumbnail_uri
        ) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
@@ -294,6 +305,7 @@ defmodule World.Rooms.Create do
       content_rating: content_rating,
       display_name: display_name,
       description: description,
+      thumbnail_uri: thumbnail_uri,
       wire_cap: generate_wire_cap(),
       room_key: RoomKey.generate_room_key_hex(),
       room_key_epoch: 0,

@@ -95,6 +95,7 @@ defmodule WorldWeb.FallbackController do
     invalid_content_rating: {:unprocessable_entity, "invalid_content_rating"},
     invalid_display_name: {:unprocessable_entity, "invalid_display_name"},
     invalid_description: {:unprocessable_entity, "invalid_description"},
+    invalid_thumbnail_uri: {:unprocessable_entity, "invalid_thumbnail_uri"},
     # x0147: rating changes are promote-only
     rating_demote_forbidden: {:unprocessable_entity, "rating_demote_forbidden"},
     missing_owner: {:unprocessable_entity, "missing_owner"},

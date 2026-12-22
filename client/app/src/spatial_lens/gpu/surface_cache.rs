@@ -121,6 +121,7 @@ impl SpatialLensGpu {
                     raster_view: &self.raster_view,
                     tier2_view: &self.tier2_view,
                     tier2_dash_view: &self.tier2_dash_view,
+                    thumbnail_view: &self.thumbnail_view,
                 };
                 slot.bake_bind_group = make_bind_group(
                     device,
@@ -235,6 +236,7 @@ impl SpatialLensGpu {
             raster_view: &self.raster_view,
             tier2_view: &self.tier2_view,
             tier2_dash_view: &self.tier2_dash_view,
+            thumbnail_view: &self.thumbnail_view,
         };
         let bake_bind_group = make_bind_group(
             device,

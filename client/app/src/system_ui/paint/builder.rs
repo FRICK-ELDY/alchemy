@@ -244,6 +244,40 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
     }
 
+    /// Dynamic catalog thumbnail quad sampled from `@binding(8)` `thumbnail_atlas` (s-992).
+    pub fn push_thumbnail(&mut self, rect: Rect, uv: [f32; 4]) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::Rect,
+            rect: rect_xywh(rect),
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+            base_color: TEXT,
+        });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            thumbnail_uv: Some(uv),
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
     /// Rect with explicit binding key + optional glass payload / border (Spatial Lens · x0103).
     pub fn push_rect_bound(
         &mut self,

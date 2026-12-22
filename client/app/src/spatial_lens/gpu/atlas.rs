@@ -34,6 +34,9 @@ impl Tier2GpuSlot {
     }
 }
 
+/// Fixed RGBA8 catalog thumbnail atlas edge (512×512 = 8×8 tiles of 64×64 = 1 MiB VRAM · s-992).
+pub const THUMBNAIL_ATLAS_SIZE: u32 = 512;
+
 #[derive(Clone, Copy)]
 pub(super) struct AtlasBind<'a> {
     pub(super) msdf_view: &'a wgpu::TextureView,
@@ -41,6 +44,7 @@ pub(super) struct AtlasBind<'a> {
     pub(super) raster_view: &'a wgpu::TextureView,
     pub(super) tier2_view: &'a wgpu::TextureView,
     pub(super) tier2_dash_view: &'a wgpu::TextureView,
+    pub(super) thumbnail_view: &'a wgpu::TextureView,
 }
 
 fn upload_rgba_atlas(
@@ -161,6 +165,48 @@ pub(super) fn create_tier2_atlas(
     (texture, view)
 }
 
+pub(super) fn create_thumbnail_atlas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("spatial-lens-thumbnail-atlas"),
+        size: wgpu::Extent3d {
+            width: THUMBNAIL_ATLAS_SIZE,
+            height: THUMBNAIL_ATLAS_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let zeros = vec![0u8; (THUMBNAIL_ATLAS_SIZE * THUMBNAIL_ATLAS_SIZE * 4) as usize];
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &zeros,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(THUMBNAIL_ATLAS_SIZE * 4),
+            rows_per_image: Some(THUMBNAIL_ATLAS_SIZE),
+        },
+        wgpu::Extent3d {
+            width: THUMBNAIL_ATLAS_SIZE,
+            height: THUMBNAIL_ATLAS_SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
 pub(super) fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -208,6 +254,10 @@ pub(super) fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: wgpu::BindingResource::TextureView(atlas.tier2_dash_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(atlas.thumbnail_view),
             },
         ],
     })

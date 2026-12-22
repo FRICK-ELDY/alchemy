@@ -1,4 +1,4 @@
-//! Catalog row preview formatting and clipped paint helpers (s-991).
+//! Catalog row preview formatting, lazy thumbnail slot, and clipped paint helpers (s-991 / s-992).
 //!
 //! Guarantees:
 //! - Renders optional `display_name` and `description` when present while falling back cleanly
@@ -6,10 +6,14 @@
 //! - Re-sanitizes preview strings (defense in depth against control/BiDi characters) and clamps
 //!   displayed length to the row's width budget inside a per-row clip rect so long or control-laden
 //!   values never overflow or overlap adjacent rows.
+//! - Renders a ready catalog thumbnail (`ImageQuad`, `@binding(8)`) when `(room_id, thumbnail_uri)`
+//!   is present in `state.room.worlds_thumbnail_uvs`, or a neutral placeholder otherwise, without
+//!   ever blocking row hit registration or Join interaction.
 //! - Exposes single-source row height/gap constants shared with layout metrics and scroll math.
 //!
 //! Non-guarantees:
-//! - Thumbnail fetching or rendering (s-992); server-side visibility or age-rating enforcement.
+//! - Network fetching or PNG decoding (see `api::assets_fetch` / `system_ui::catalog_thumbnails`);
+//!   server-side visibility or age-rating enforcement.
 
 use super::super::*;
 use crate::api::world::{
@@ -87,7 +91,7 @@ pub(super) fn format_catalog_row(
     CatalogRowDisplay { title, subtitle }
 }
 
-/// Paint one catalog row clipped strictly to `rect` with hit registration.
+/// Paint one catalog row clipped strictly to `rect` with thumbnail slot and hit registration.
 pub(super) fn paint_catalog_row(
     view: &mut PageViewBuilder<'_>,
     state: &DashState,
@@ -100,19 +104,52 @@ pub(super) fn paint_catalog_row(
     let base = if selected { ACCENT } else { BTN };
     view.push_rect(rect, state.interact(id, base));
 
-    let display = format_catalog_row(row, title_char_budget(rect.w), subtitle_char_budget(rect.w));
-    let text_w = (rect.w - 16.0).max(0.0);
+    let thumb_size = (rect.h - 8.0).clamp(24.0, 40.0);
+    let thumb_rect = Rect::new(
+        rect.x + 6.0,
+        rect.y + (rect.h - thumb_size) * 0.5,
+        thumb_size,
+        thumb_size,
+    );
+    let text_x = thumb_rect.x + thumb_rect.w + 8.0;
+    let text_w = (rect.x + rect.w - text_x - 8.0).max(0.0);
+
+    let ready_uv = row
+        .thumbnail_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|uri| {
+            state
+                .room
+                .worlds_thumbnail_uvs
+                .get(&row.room_id)
+                .filter(|(stored_uri, _)| stored_uri == uri)
+                .map(|(_, uv)| *uv)
+        });
+
+    let display = format_catalog_row(
+        row,
+        title_char_budget(text_w + 16.0),
+        subtitle_char_budget(text_w + 16.0),
+    );
 
     view.with_clip(rect, |view| {
+        if let Some(uv) = ready_uv {
+            view.push_thumbnail(thumb_rect, uv);
+        } else {
+            // Neutral placeholder when thumbnail is absent, loading, failed, or rejected (s-992).
+            view.push_rect(thumb_rect, Color::rgba(0.16, 0.18, 0.22, 1.0));
+        }
         if let Some(sub) = display.subtitle.as_deref() {
             view.push_label(
-                Rect::new(rect.x + 8.0, rect.y + 6.0, text_w, 16.0),
+                Rect::new(text_x, rect.y + 6.0, text_w, 16.0),
                 display.title,
                 TEXT,
                 title_scale,
             );
             view.push_label(
-                Rect::new(rect.x + 8.0, rect.y + 24.0, text_w, 14.0),
+                Rect::new(text_x, rect.y + 24.0, text_w, 14.0),
                 sub,
                 MUTED,
                 0.9,
@@ -120,7 +157,7 @@ pub(super) fn paint_catalog_row(
         } else {
             let title_y = rect.y + (rect.h - 16.0).max(0.0) * 0.5;
             view.push_label(
-                Rect::new(rect.x + 8.0, title_y, text_w, 16.0),
+                Rect::new(text_x, title_y, text_w, 16.0),
                 display.title,
                 TEXT,
                 title_scale,

@@ -182,6 +182,10 @@ struct App {
     viewport: DesktopViewportController,
     /// True when queued resize/DPI cleared Dash hover/pressed without rebuilding yet (s-975).
     viewport_pointer_cleared: bool,
+    /// Lazy, bounded catalog thumbnail cache + GPU atlas tile uploader (s-992).
+    catalog_thumbnails: crate::system_ui::catalog_thumbnails::CatalogThumbnailCache,
+    /// Active `(logged_in_as, assets_url, world_url)` scope; changes wipe thumbnail cache & GPU atlas.
+    last_thumb_scope: Option<(String, String, String)>,
     /// Client-local onboarding garden crystal interaction state (s-982; non-persistent).
     garden: crate::gateway_scene::GardenInteractionState,
     /// Single lifecycle & handoff controller for garden input/render/transient resources (s-984).
