@@ -19,7 +19,7 @@ mod shared_sync;
 
 #[cfg(test)]
 pub use self::connection::interact_color;
-pub use self::model::{ConnectionEdit, DashState, RoomSession};
+pub use self::model::{ConnectionEdit, DashState, GatewayPrefsReturnFocus, RoomSession};
 pub use self::navigation::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
     rating_from_widget, rating_widget, CustomEndpointField, DashTab, HomeField, HomeMode,

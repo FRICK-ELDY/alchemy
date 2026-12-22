@@ -168,6 +168,11 @@ impl SystemUi {
         if !self.state.open || self.state.report.modal.is_some() {
             return;
         }
+        if self.state.gateway_prefs_open {
+            self.state.cycle_gateway_prefs_focus(reverse);
+            self.rebuild();
+            return;
+        }
         if self.state.tos_reconsent_active() {
             self.state.cycle_tos_focus(reverse);
             self.rebuild();
@@ -208,6 +213,9 @@ impl SystemUi {
         {
             return false;
         }
+        if self.state.gateway_prefs_open {
+            return true;
+        }
         if self.state.tos_reconsent_active() {
             return true;
         }
@@ -219,6 +227,9 @@ impl SystemUi {
     pub fn on_home_space_key(&mut self) -> UiAction {
         if !self.has_space_activatable_focus() {
             return UiAction::None;
+        }
+        if self.state.gateway_prefs_open {
+            return self.activate_gateway_prefs_focus();
         }
         if self.state.tos_reconsent_active() {
             return self.activate_tos_keyboard_focus();
@@ -253,9 +264,21 @@ impl SystemUi {
         }
     }
 
+    fn activate_gateway_prefs_focus(&mut self) -> UiAction {
+        match self.state.gateway_prefs_focus {
+            Some(
+                id @ (WidgetId::GatewayPrefsReducedMotion
+                | WidgetId::GatewayPrefsLightweightDisplay
+                | WidgetId::GatewayPrefsClose),
+            ) => self.dispatch_widget_click(id),
+            _ => self.dispatch_widget_click(WidgetId::GatewayPrefsClose),
+        }
+    }
+
     fn activate_auth_control(&mut self, widget: WidgetId) -> UiAction {
         match widget {
             WidgetId::Step2Back
+            | WidgetId::GatewayPrefsOpen
             | WidgetId::HomeRememberMe
             | WidgetId::HomeTosAgreed
             | WidgetId::HomeSubmit
@@ -272,6 +295,9 @@ impl SystemUi {
         // or while an OS IME composition is active (s-978).
         if !self.state.open || self.state.report.modal.is_some() || !self.ime_preedit.is_empty() {
             return UiAction::None;
+        }
+        if self.state.gateway_prefs_open {
+            return self.activate_gateway_prefs_focus();
         }
         if self.state.tos_reconsent_active() {
             return self.activate_tos_keyboard_focus();

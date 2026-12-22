@@ -313,7 +313,10 @@ impl App {
                 apply_desktop_gizmo_shortcut(&mut self.lens.state, action);
             }
             if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
-                if self.garden.is_dragging() {
+                if self.ui.close_gateway_prefs_panel() {
+                    self.sync_ime_allowed();
+                    log::info!("gateway display prefs closed (Esc)");
+                } else if self.garden.is_dragging() {
                     self.garden.clear_pointer_hover();
                 } else if self.lens.release_held_ref() {
                     self.grab_needs_release = true;

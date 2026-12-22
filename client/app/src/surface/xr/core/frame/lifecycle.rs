@@ -50,6 +50,9 @@ impl XrFrameCore {
             let prefs = crate::prefs::operator::load();
             ui.state.server_operator = prefs.server_operator;
             ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
+            ui.state.reduced_motion = prefs.reduced_motion;
+            ui.state.lightweight_display = prefs.lightweight_display;
+            ui.state.show_fps_hud = prefs.show_fps_hud;
             ui.state.connection.connection_profiles = prefs.recent_profiles();
         }
         ui.state.laser = crate::prefs::laser::load();

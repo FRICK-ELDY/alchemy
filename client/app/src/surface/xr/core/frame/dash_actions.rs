@@ -451,6 +451,16 @@ impl XrFrameCore {
                     prefs.show_desktop_hud_help = show_desktop_hud_help;
                 });
             }
+            UiAction::DisplayPrefsChanged => {
+                let reduced_motion = self.ui.state.reduced_motion;
+                let lightweight_display = self.ui.state.lightweight_display;
+                let show_fps_hud = self.ui.state.show_fps_hud;
+                crate::prefs::operator::update_prefs(|prefs| {
+                    prefs.reduced_motion = reduced_motion;
+                    prefs.lightweight_display = lightweight_display;
+                    prefs.show_fps_hud = show_fps_hud;
+                });
+            }
             UiAction::LaserConfigChanged => {
                 crate::prefs::laser::save(&self.ui.state.laser);
             }

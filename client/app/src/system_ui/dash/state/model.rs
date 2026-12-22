@@ -30,6 +30,17 @@ pub struct CleartextRemotePending {
     pub(super) endpoints: Endpoints,
 }
 
+/// Saved focus state captured when opening the pre-auth display preferences panel so
+/// closing it restores the exact prior screen and keyboard focus (s-987).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GatewayPrefsReturnFocus {
+    pub home_focus: Option<HomeField>,
+    pub auth_control_focus: Option<WidgetId>,
+    pub custom_host_focus: bool,
+    pub custom_endpoint_focus: Option<CustomEndpointField>,
+    pub field_select_all: bool,
+}
+
 /// Connection selection captured before a Settings Use press (see
 /// [`DashState::connection_draft`]).
 #[derive(Clone, Debug)]
@@ -311,6 +322,18 @@ pub struct DashState {
     pub server_operator: bool,
     /// Show Desktop 3D idle controls hint HUD after 3s idle (Settings Interface · #361).
     pub show_desktop_hud_help: bool,
+    /// Reduce motion / skip sequential animations (pre-auth preferences & Settings · s-987).
+    pub reduced_motion: bool,
+    /// Lightweight display mode for constrained GPUs (pre-auth preferences & Settings · s-987).
+    pub lightweight_display: bool,
+    /// Show diagnostic FPS readout in top-bar HUD (default false · s-987).
+    pub show_fps_hud: bool,
+    /// Pre-auth display preferences panel open (surface-local modal · s-987).
+    pub gateway_prefs_open: bool,
+    /// Saved focus snapshot restored when closing the pre-auth preferences panel (s-987).
+    pub gateway_prefs_return_focus: Option<GatewayPrefsReturnFocus>,
+    /// Active keyboard focus inside the pre-auth preferences panel (s-987).
+    pub gateway_prefs_focus: Option<WidgetId>,
     /// Inventory Drive rows (x006d); filled by surface after refresh.
     pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
     pub inventory_selected: Option<usize>,
@@ -406,6 +429,12 @@ impl Default for DashState {
             main_hub_tab: MainHubTab::Participation,
             server_operator: false,
             show_desktop_hud_help: true,
+            reduced_motion: false,
+            lightweight_display: false,
+            show_fps_hud: false,
+            gateway_prefs_open: false,
+            gateway_prefs_return_focus: None,
+            gateway_prefs_focus: None,
             inventory_nodes: Vec::new(),
             inventory_selected: None,
             inventory_take_out_override: None,

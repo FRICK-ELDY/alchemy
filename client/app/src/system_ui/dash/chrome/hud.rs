@@ -56,7 +56,7 @@ pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) 
         state.voice.gate_mark_pct,
     );
 
-    if !state.fps_label.is_empty() {
+    if state.show_fps_hud && !state.fps_label.is_empty() {
         let m = measure_line(&state.fps_label, base_dp);
         let fw = m.width.clamp(1.0, FPS_SLOT_W);
         let fh = m.line_height.max(base_dp);

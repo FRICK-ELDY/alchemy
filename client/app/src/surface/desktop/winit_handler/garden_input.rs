@@ -74,6 +74,7 @@ impl App {
             .is_some_and(|gpu| gpu.gateway_scene.is_ready());
         let welcome_active = self.ui.state.open && self.ui.state.step1_shows_welcome();
         let modal_active = self.ui.state.report.modal.is_some()
+            || self.ui.state.gateway_prefs_open
             || self.ui.state.mic_mode_menu_open
             || self.ui.state.tos_reconsent_active()
             || self.ui.state.room.session_enter_active;

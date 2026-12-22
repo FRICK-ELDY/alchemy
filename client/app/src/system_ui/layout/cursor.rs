@@ -273,6 +273,15 @@ impl WidgetId {
             | Self::TosReconsentClose
             | Self::WelcomeStart
             | Self::WelcomeOtherServer
+            | Self::SettingsReducedMotionToggle
+            | Self::SettingsLightweightDisplayToggle
+            | Self::SettingsShowFpsHudToggle
+            | Self::GatewayPrefsOpen
+            | Self::GatewayPrefsReducedMotion
+            | Self::GatewayPrefsLightweightDisplay
+            | Self::GatewayPrefsClose
+            | Self::GatewayPrefsBackdrop
+            | Self::GatewayPrefsPanel
             | Self::OperatorMismatchReset => LaserCursorKind::Interaction,
         }
     }

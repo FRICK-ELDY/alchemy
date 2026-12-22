@@ -47,6 +47,12 @@ impl App {
             event_loop,
         );
         match action {
+            UiAction::DisplayPrefsChanged => {
+                let reduced = self.ui.state.reduced_motion
+                    || crate::surface::desktop::run::env_reduced_motion_enabled();
+                self.garden
+                    .set_reduced_motion(reduced, std::time::Instant::now());
+            }
             UiAction::AuthLogout
             | UiAction::ResetOperatorMismatch
             | UiAction::ApplyOperatorEndpoints => {
@@ -101,6 +107,19 @@ pub(in crate::surface::desktop) fn handle_ui_action(
                 prefs.show_desktop_hud_help = show_desktop_hud_help;
             });
             log::info!("desktop hud help prefs → {show_desktop_hud_help}");
+        }
+        UiAction::DisplayPrefsChanged => {
+            let reduced_motion = ui.state.reduced_motion;
+            let lightweight_display = ui.state.lightweight_display;
+            let show_fps_hud = ui.state.show_fps_hud;
+            prefs::operator::update_prefs(|prefs| {
+                prefs.reduced_motion = reduced_motion;
+                prefs.lightweight_display = lightweight_display;
+                prefs.show_fps_hud = show_fps_hud;
+            });
+            log::info!(
+                "display prefs → reduced_motion={reduced_motion} lightweight_display={lightweight_display} show_fps_hud={show_fps_hud}"
+            );
         }
         UiAction::LaserConfigChanged => {
             crate::prefs::laser::save(&ui.state.laser);

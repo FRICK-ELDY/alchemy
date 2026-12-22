@@ -156,6 +156,8 @@ fn safe_mode_is_reachable_from_voice_and_chrome_shield() {
         UiAction::Voice(VoiceUiOp::ToggleSafeMode)
     );
     let shield = chrome_hit_rect(&ui, WidgetId::Hearing).expect("shield");
+    ui.state.show_fps_hud = true;
+    ui.rebuild();
     let hud = ui.hud_overlay().expect("hud");
     let fps = hud
         .meta

@@ -145,7 +145,7 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
     match state.settings_category {
         // Last row: hotswitch toggle at y0+168, 40px tall; y0 already includes TOP_PAD.
         SettingsCategory::Locomotion => TOP_PAD + 168.0 + 40.0 + 16.0,
-        SettingsCategory::Interface => TOP_PAD + 68.0 + 40.0 + 16.0,
+        SettingsCategory::Interface => TOP_PAD + super::settings::SETTINGS_INTERFACE_H + 16.0,
         SettingsCategory::Laser => TOP_PAD + settings_laser_block_h() + 12.0,
         SettingsCategory::Voice => TOP_PAD + settings_voice_h(state) + 16.0,
         SettingsCategory::Connection => TOP_PAD + settings_connection_profile_block_h(state) + 12.0,
@@ -376,7 +376,7 @@ pub(crate) fn welcome_layout_rects(canvas_w: f32, canvas_h: f32) -> WelcomeLayou
     let edge = CHROME_EDGE.min(w * 0.25).min(h * 0.25);
     let inner_w = (w - 2.0 * edge).max(0.0);
     let utility_h = 36.0_f32.min((h - 2.0 * edge).max(0.0));
-    let utility_w = 152.0_f32.min(inner_w);
+    let utility_w = 248.0_f32.min(inner_w);
     let utility_bar = Rect::new((w - edge - utility_w).max(edge), edge, utility_w, utility_h);
 
     let top_y = (edge + utility_h + 8.0).min(h - edge);

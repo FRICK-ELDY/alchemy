@@ -131,6 +131,20 @@ impl SystemUi {
                 return UiAction::None;
             }
         }
+        // Pre-auth display preferences modal blocks all background Welcome / Sign-in / chrome
+        // hits until closed (s-987).
+        if self.state.gateway_prefs_open
+            && !matches!(
+                hit,
+                WidgetId::GatewayPrefsReducedMotion
+                    | WidgetId::GatewayPrefsLightweightDisplay
+                    | WidgetId::GatewayPrefsClose
+                    | WidgetId::GatewayPrefsBackdrop
+                    | WidgetId::GatewayPrefsPanel
+            )
+        {
+            return UiAction::None;
+        }
         // ToS re-consent modal yields to Settings / Exit tabs (existing contract) but blocks
         // all other background chrome elements (s-979).
         if matches!(
