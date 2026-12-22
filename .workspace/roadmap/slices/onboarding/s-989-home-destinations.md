@@ -1,7 +1,7 @@
 ---
 id: s-989
 slug: home-destinations
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-979, s-974]
@@ -27,9 +27,9 @@ depends_on: [s-979, s-974]
 
 ## 完了条件
 
-- [ ] 公開 0 件・複数件・取得失敗・主催設定 ON/OFF・認証切れをテストで再現し、それぞれ適切な状態表示と操作（再試行・庭・許可された Join / Host）が選べることを固定する
-- [ ] 未実装の「Friends coming soon」枠が出ないこと、既存の所属表示と可視性制限が維持されることを確認する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #989`
+- [x] 公開 0 件・複数件・取得失敗・主催設定 ON/OFF・認証切れをテストで再現し、それぞれ適切な状態表示と操作（再試行・庭・許可された Join / Host）が選べることを固定する
+- [x] 未実装の「Friends coming soon」枠が出ないこと、既存の所属表示と可視性制限が維持されることを確認する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #989`
 
 ## 主変更境界
 

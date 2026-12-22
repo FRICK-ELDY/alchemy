@@ -2,7 +2,9 @@
 
 use super::super::home::{build_home_left_pane, home_split_rects, HOME_PANE_PAD};
 use super::super::*;
+use super::home_copy::{self, paint_catalog_state_card, CardAction};
 use super::organizing::build_main_hub_organizing_view;
+use crate::system_ui::WorldsCatalogState;
 
 const MAIN_PUBLIC_ROW_IDS: [WidgetId; 8] = [
     WidgetId::MainPublicRow0,
@@ -144,6 +146,7 @@ fn build_main_hub_view_inner(
         crate::api::auth::AffiliationState::Pending => {}
     }
 
+    let locale = state.locale;
     let tab_y = cy0 + 48.0;
     let tab_h = 36.0;
     let tab_gap = 12.0;
@@ -165,9 +168,9 @@ fn build_main_hub_view_inner(
     view.push_rect(part, state.interact(WidgetId::MainTabParticipation, part_c));
     view.push_label(
         Rect::new(part.x + 12.0, part.y + 10.0, part.w - 24.0, 16.0),
-        "Participation",
+        home_copy::tab_explore(locale),
         TEXT,
-        1.3,
+        1.2,
     );
     view.register_hit(WidgetId::MainTabParticipation, part);
     view.push_rect(
@@ -180,13 +183,9 @@ fn build_main_hub_view_inner(
     );
     view.push_label(
         Rect::new(org.x + 12.0, org.y + 10.0, org.w - 24.0, 16.0),
-        if state.server_operator {
-            "Organizing"
-        } else {
-            "Organizing (Settings)"
-        },
+        home_copy::tab_create(locale, state.server_operator),
         if state.server_operator { TEXT } else { MUTED },
-        1.3,
+        1.2,
     );
     // Always hittable so off-state can show the Settings tip.
     view.register_hit(WidgetId::MainTabOrganizing, org);
@@ -217,40 +216,22 @@ fn build_main_hub_participation_view(
     cw: f32,
     ch: f32,
 ) {
+    let locale = state.locale;
     let mut y = y0;
-    view.push_label(
-        Rect::new(cx, y, cw, 18.0),
-        "Friends & Following - Active sessions",
-        TEXT,
-        1.4,
-    );
-    y += 24.0;
-    // Compact stub so Public sessions keeps more rows at 960×540.
-    view.push_rect(
-        Rect::new(cx, y, cw, 32.0),
-        Color::rgba(0.10, 0.11, 0.14, 1.0),
-    );
-    view.push_label(
-        Rect::new(cx + 12.0, y + 8.0, cw - 24.0, 16.0),
-        "Friends coming soon.",
-        MUTED,
-        1.0,
-    );
-    y += 40.0;
 
     view.push_label(
-        Rect::new(cx, y, cw * 0.55, 18.0),
-        "Public sessions",
+        Rect::new(cx, y, (cw - 108.0).max(40.0), 18.0),
+        home_copy::heading_public_worlds(locale),
         TEXT,
-        1.4,
+        1.35,
     );
     let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
     view.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
     view.push_label(
-        Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
-        "Refresh",
+        Rect::new(refresh.x + 12.0, refresh.y + 6.0, 76.0, 16.0),
+        home_copy::btn_refresh(locale),
         TEXT,
-        1.1,
+        1.05,
     );
     view.register_hit(WidgetId::MainHubRefresh, refresh);
     y += 28.0;
@@ -264,75 +245,189 @@ fn build_main_hub_participation_view(
     let list = Rect::new(cx, y, cw, list_h);
     view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
 
-    // Catalog API already returns visible/joinable rooms only (x007c).
+    let pre_room = !state.session_shell_active();
+    let allow_create = state.server_operator;
+    let mut actions = Vec::with_capacity(3);
     let page_label;
-    if state.room.worlds_rooms.is_empty() {
-        page_label = None;
-        let empty_hint = if state.server_operator {
-            "No public sessions yet. Refresh, or create one under Organizing."
-        } else {
-            "No public sessions yet. Refresh, or enable Server Operator in Settings to create."
-        };
-        view.push_label(
-            Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
-            empty_hint,
-            MUTED,
-            1.1,
-        );
-    } else {
-        let row_h = 36.0;
-        let gap = 4.0;
-        let visible = DashState::worlds_catalog_visible_rows(list_h);
-        let max_scroll = state.room.worlds_rooms.len().saturating_sub(visible);
-        let start = state.room.worlds_catalog_scroll.min(max_scroll);
-        let end = (start + visible).min(state.room.worlds_rooms.len());
-        view.with_clip(list, |view| {
-            for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
-                let room_i = start + vis_i;
-                let Some((room_id, visibility, _role, _owner)) =
-                    state.room.worlds_rooms.get(room_i)
-                else {
-                    break;
-                };
-                let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
-                let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
-                let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
-                let base = if selected { ACCENT } else { BTN };
-                view.push_rect(r, state.interact(id, base));
-                view.push_label(
-                    Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
-                    format!("{room_id} - {visibility}"),
-                    TEXT,
-                    1.1,
-                );
-                view.register_hit(id, r);
+    let rows_interactive;
+
+    // Catalog API already returns visible/joinable rooms only (x007c).
+    match &state.room.worlds_catalog_state {
+        WorldsCatalogState::AuthExpired => {
+            page_label = None;
+            rows_interactive = false;
+            actions.push(CardAction {
+                id: WidgetId::MainHubSignInAgain,
+                label: home_copy::btn_sign_in_again(locale),
+                base_color: ACCENT,
+            });
+            if pre_room {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubTryGarden,
+                    label: home_copy::btn_try_garden(locale),
+                    base_color: BTN,
+                });
             }
-        });
-        page_label = if max_scroll > 0 {
-            Some(format!(
-                "{start}-{end}/{n}",
-                start = start + 1,
-                n = state.room.worlds_rooms.len()
-            ))
-        } else {
-            None
-        };
+            paint_catalog_state_card(
+                view,
+                state,
+                list,
+                home_copy::auth_expired_title(locale),
+                BTN_DANGER,
+                home_copy::auth_expired_hint(locale),
+                &actions,
+            );
+        }
+        WorldsCatalogState::Failed => {
+            page_label = None;
+            rows_interactive = false;
+            actions.push(CardAction {
+                id: WidgetId::MainHubRetry,
+                label: home_copy::btn_retry(locale),
+                base_color: ACCENT,
+            });
+            if pre_room {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubTryGarden,
+                    label: home_copy::btn_try_garden(locale),
+                    base_color: BTN,
+                });
+            }
+            if allow_create {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubCreateWorld,
+                    label: home_copy::btn_create_world(locale),
+                    base_color: BTN,
+                });
+            }
+            paint_catalog_state_card(
+                view,
+                state,
+                list,
+                home_copy::public_failed_title(locale),
+                BTN_DANGER,
+                home_copy::public_failed_hint(locale),
+                &actions,
+            );
+        }
+        WorldsCatalogState::Loading => {
+            page_label = None;
+            rows_interactive = false;
+            if pre_room {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubTryGarden,
+                    label: home_copy::btn_try_garden(locale),
+                    base_color: BTN,
+                });
+            }
+            if allow_create {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubCreateWorld,
+                    label: home_copy::btn_create_world(locale),
+                    base_color: BTN,
+                });
+            }
+            paint_catalog_state_card(
+                view,
+                state,
+                list,
+                home_copy::public_loading_title(locale),
+                TEXT,
+                home_copy::public_loading_hint(locale),
+                &actions,
+            );
+        }
+        WorldsCatalogState::Ready | WorldsCatalogState::Idle
+            if state.room.worlds_rooms.is_empty() =>
+        {
+            page_label = None;
+            rows_interactive = false;
+            actions.push(CardAction {
+                id: WidgetId::MainHubRetry,
+                label: home_copy::btn_reload(locale),
+                base_color: BTN,
+            });
+            if pre_room {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubTryGarden,
+                    label: home_copy::btn_try_garden(locale),
+                    base_color: BTN,
+                });
+            }
+            if allow_create {
+                actions.push(CardAction {
+                    id: WidgetId::MainHubCreateWorld,
+                    label: home_copy::btn_create_world(locale),
+                    base_color: ACCENT,
+                });
+            }
+            paint_catalog_state_card(
+                view,
+                state,
+                list,
+                home_copy::public_empty_title(locale),
+                TEXT,
+                home_copy::public_empty_hint(locale, allow_create),
+                &actions,
+            );
+        }
+        WorldsCatalogState::Ready | WorldsCatalogState::Idle => {
+            rows_interactive = true;
+            let row_h = 36.0;
+            let gap = 4.0;
+            let visible = DashState::worlds_catalog_visible_rows(list_h);
+            let max_scroll = state.room.worlds_rooms.len().saturating_sub(visible);
+            let start = state.room.worlds_catalog_scroll.min(max_scroll);
+            let end = (start + visible).min(state.room.worlds_rooms.len());
+            view.with_clip(list, |view| {
+                for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
+                    let room_i = start + vis_i;
+                    let Some((room_id, visibility, _role, _owner)) =
+                        state.room.worlds_rooms.get(room_i)
+                    else {
+                        break;
+                    };
+                    let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
+                    let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
+                    let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
+                    let base = if selected { ACCENT } else { BTN };
+                    view.push_rect(r, state.interact(id, base));
+                    view.push_label(
+                        Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
+                        format!("{room_id} - {visibility}"),
+                        TEXT,
+                        1.1,
+                    );
+                    view.register_hit(id, r);
+                }
+            });
+            page_label = if max_scroll > 0 {
+                Some(format!(
+                    "{start}-{end}/{n}",
+                    start = start + 1,
+                    n = state.room.worlds_rooms.len()
+                ))
+            } else {
+                None
+            };
+        }
     }
 
     let join_y = y + list_h + join_gap;
     let join = Rect::new(cx, join_y, cw.min(280.0), join_h);
-    let join_enabled = state
-        .room
-        .worlds_selected
-        .as_ref()
-        .is_some_and(|sel| state.room.worlds_rooms.iter().any(|(id, ..)| id == sel));
+    let join_enabled = rows_interactive
+        && state
+            .room
+            .worlds_selected
+            .as_ref()
+            .is_some_and(|sel| state.room.worlds_rooms.iter().any(|(id, ..)| id == sel));
     let join_c = if join_enabled { ACCENT } else { BTN };
     view.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
     view.push_label(
         Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 16.0),
-        "Join",
-        TEXT,
-        1.3,
+        home_copy::btn_join(locale),
+        if join_enabled { TEXT } else { MUTED },
+        1.25,
     );
     if join_enabled {
         view.register_hit(WidgetId::MainHubJoin, join);

@@ -231,6 +231,9 @@ impl WidgetId {
             | Self::MainTabParticipation
             | Self::MainTabOrganizing
             | Self::MainHubRefresh
+            | Self::MainHubRetry
+            | Self::MainHubTryGarden
+            | Self::MainHubSignInAgain
             | Self::MainHubJoin
             | Self::MainHubCreateWorld
             | Self::MainHubHostWorld

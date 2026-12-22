@@ -329,6 +329,12 @@ pub enum WidgetId {
     MainTabOrganizing,
     /// Participation: refresh public session catalog.
     MainHubRefresh,
+    /// Participation / Organizing empty or error card: retry catalog load (s-989).
+    MainHubRetry,
+    /// Home / MainHub: close Dash while pre-room to try the client-local garden (s-989).
+    MainHubTryGarden,
+    /// Home / MainHub auth-expired card: clear stale session and return to sign-in (s-989).
+    MainHubSignInAgain,
     /// Participation: Join selected public session as guest.
     MainHubJoin,
     /// Organizing: open create-world flow.

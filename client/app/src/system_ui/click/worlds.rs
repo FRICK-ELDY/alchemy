@@ -232,7 +232,23 @@ impl SystemUi {
                     UiAction::None
                 }
             }
-            WidgetId::MainHubRefresh => UiAction::WorldsRefresh,
+            WidgetId::MainHubRefresh | WidgetId::MainHubRetry => UiAction::WorldsRefresh,
+            WidgetId::MainHubTryGarden => {
+                if self.state.session_shell_active() {
+                    return Some(UiAction::None);
+                }
+                if self.state.open {
+                    self.toggle();
+                }
+                UiAction::None
+            }
+            WidgetId::MainHubSignInAgain => {
+                // Same full session reset as HomeLogout; Desktop/XR AuthLogout clears tokens and caches.
+                self.state.reset_auth_to_step1_login();
+                self.state.connection.home_status = "Signed out — choose where to connect".into();
+                self.mark_dash_logic_dirty();
+                UiAction::AuthLogout
+            }
             WidgetId::MainHubJoin => UiAction::WorldsJoinGuest,
             WidgetId::MainHubHostWorld => UiAction::WorldsHostRoom,
             WidgetId::MainPublicRow0

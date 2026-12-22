@@ -261,11 +261,12 @@ impl SharedState {
         true
     }
 
-    /// Desktop → XR: publish Worlds catalog rows + status (x0124).
+    /// Desktop → XR: publish Worlds catalog rows + status + lifecycle state (x0124 / s-989).
     pub fn publish_worlds_mirror(
         &self,
         rooms: Vec<(String, String, String, String)>,
         status: String,
+        catalog_state: crate::system_ui::WorldsCatalogState,
     ) -> bool {
         let Ok(mut m) = self.worlds_mirror.lock() else {
             log::warn!("worlds_mirror lock poisoned — XR catalog not updated");
@@ -273,6 +274,7 @@ impl SharedState {
         };
         m.rooms = rooms;
         m.status = status;
+        m.catalog_state = catalog_state;
         m.revision = m.revision.saturating_add(1);
         true
     }

@@ -314,6 +314,9 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::MainTabParticipation
         | WidgetId::MainTabOrganizing
         | WidgetId::MainHubRefresh
+        | WidgetId::MainHubRetry
+        | WidgetId::MainHubTryGarden
+        | WidgetId::MainHubSignInAgain
         | WidgetId::MainHubJoin
         | WidgetId::MainHubCreateWorld
         | WidgetId::MainHubHostWorld

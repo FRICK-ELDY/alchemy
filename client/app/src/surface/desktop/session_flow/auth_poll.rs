@@ -91,6 +91,14 @@ pub(in crate::surface::desktop) fn poll_auth_job(
                 if ui.state.room.session_enter_active {
                     ui.state.end_session_enter();
                 }
+                if ui.state.room.worlds_catalog_state
+                    == crate::system_ui::WorldsCatalogState::Loading
+                {
+                    ui.state.room.worlds_catalog_state =
+                        crate::system_ui::WorldsCatalogState::Failed;
+                    ui.state.room.worlds_status = "Catalog failed: worker disconnected".into();
+                    publish_worlds_mirror_from_ui(ui, shared);
+                }
                 ui.state.connection.home_status = "Auth worker disconnected".into();
                 ui.mark_dash_form_dirty();
                 ui.rebuild();
@@ -308,18 +316,36 @@ fn apply_auth_outcome(
                         }
                     }
                     ui.state.clamp_worlds_catalog_scroll();
+                    ui.state.room.worlds_catalog_state =
+                        crate::system_ui::WorldsCatalogState::Ready;
                     ui.state.room.worlds_status =
                         format!("{} visible room(s)", ui.state.room.worlds_rooms.len());
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
                 }
-                Err(err) => {
+                Err(crate::api::world::ListRoomsError::AuthExpired) => {
+                    // #434 / s-989: drop prior rows and mark auth expired so Home offers sign-in.
+                    ui.state.room.worlds_rooms.clear();
+                    ui.state.room.worlds_selected = None;
+                    ui.state.room.worlds_catalog_scroll = 0;
+                    ui.state.room.worlds_catalog_scroll_accum = 0.0;
+                    ui.state.room.worlds_catalog_state =
+                        crate::system_ui::WorldsCatalogState::AuthExpired;
+                    ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
+                    publish_worlds_mirror_from_ui(ui, shared);
+                    ui.mark_dash_logic_dirty();
+                    ui.rebuild();
+                    log::warn!("worlds catalog rejected: sign-in expired (401)");
+                }
+                Err(crate::api::world::ListRoomsError::Other(err)) => {
                     // #434: do not keep prior rows after a failed GET (ghost join targets).
                     ui.state.room.worlds_rooms.clear();
                     ui.state.room.worlds_selected = None;
                     ui.state.room.worlds_catalog_scroll = 0;
                     ui.state.room.worlds_catalog_scroll_accum = 0.0;
+                    ui.state.room.worlds_catalog_state =
+                        crate::system_ui::WorldsCatalogState::Failed;
                     ui.state.room.worlds_status = format!("Catalog failed: {err}");
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();

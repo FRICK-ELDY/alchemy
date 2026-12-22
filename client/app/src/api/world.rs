@@ -82,12 +82,32 @@ struct RoomsListResponse {
     rooms: Vec<RoomSummary>,
 }
 
+/// Classified failure from `GET /api/v1/rooms` (s-989).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListRoomsError {
+    /// HTTP 401 Unauthorized — bearer token missing, invalid, or expired.
+    AuthExpired,
+    /// Network, JSON parse, or non-401 HTTP failure.
+    Other(String),
+}
+
+impl std::fmt::Display for ListRoomsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthExpired => f.write_str("sign-in expired (HTTP 401)"),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for ListRoomsError {}
+
 /// List rooms visible to the bearer (x007c). `mine_only` → `?mine=1`.
 pub fn list_rooms(
     world_url: &str,
     access_token: &str,
     mine_only: bool,
-) -> Result<Vec<RoomSummary>> {
+) -> std::result::Result<Vec<RoomSummary>, ListRoomsError> {
     let base = world_url.trim_end_matches('/');
     let authz = format!("Bearer {access_token}");
     let url = if mine_only {
@@ -98,14 +118,21 @@ pub fn list_rooms(
 
     match ureq::get(&url).set("authorization", &authz).call() {
         Ok(resp) => {
-            let body: RoomsListResponse = resp.into_json().context("parse rooms list")?;
+            let body: RoomsListResponse = resp
+                .into_json()
+                .map_err(|e| ListRoomsError::Other(format!("parse rooms list: {e}")))?;
             Ok(body.rooms)
         }
+        Err(ureq::Error::Status(401, _)) => Err(ListRoomsError::AuthExpired),
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            bail!("list rooms failed status={code} body={body}")
+            Err(ListRoomsError::Other(format!(
+                "list rooms failed status={code} body={body}"
+            )))
         }
-        Err(err) => Err(err).context("list rooms request failed"),
+        Err(err) => Err(ListRoomsError::Other(format!(
+            "list rooms request failed: {err}"
+        ))),
     }
 }
 

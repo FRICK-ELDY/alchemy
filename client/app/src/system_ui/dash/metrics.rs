@@ -124,15 +124,25 @@ pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
 }
 
 /// Organizing body content height (from body top). Keep in sync with
-/// [`build_main_hub_organizing_view`] offsets (Popular + My worlds window + Host + Create).
+/// [`build_main_hub_organizing_view`] offsets (My worlds header + list/state card + Host + Create).
 pub(super) fn organizing_content_height(state: &DashState) -> f32 {
     const ROW_H: f32 = 32.0;
     const GAP: f32 = 4.0;
     let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
-    let shown = state.room.worlds_rooms.len().min(visible).max(1);
-    let list_h = 8.0 + shown as f32 * (ROW_H + GAP) + 4.0;
-    // Popular title+card, My worlds header, list, list->Host gap (8), Host row (48), Create (44), bottom pad.
-    24.0 + 68.0 + 28.0 + list_h + 8.0 + 48.0 + 44.0 + 12.0
+    let list_h = if super::worlds::organizing_shows_rows(state) {
+        let shown = state.room.worlds_rooms.len().min(visible).max(1);
+        8.0 + shown as f32 * (ROW_H + GAP) + 4.0
+    } else {
+        super::worlds::ORGANIZING_STATE_CARD_H
+    };
+    if matches!(
+        state.room.worlds_catalog_state,
+        crate::system_ui::WorldsCatalogState::AuthExpired
+    ) {
+        return 28.0 + list_h + 12.0;
+    }
+    // My worlds header (28), list/state card, list->Host gap (8), Host row (48), Create (44), bottom pad (12).
+    28.0 + list_h + 8.0 + 48.0 + 44.0 + 12.0
 }
 
 /// Local content height for the active Settings category (from content board top).
