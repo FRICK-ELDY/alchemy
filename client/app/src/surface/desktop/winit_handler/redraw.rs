@@ -272,6 +272,7 @@ impl App {
             };
         }
         let show_local_context_fallback = show_context_radial && !shared_radial_live;
+        let t_render = std::time::Instant::now();
         let rendered = if let Some(gpu) = self.gpu.as_mut() {
             #[cfg(feature = "xr-emulator")]
             let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
@@ -312,6 +313,18 @@ impl App {
         } else {
             false
         };
+        if rendered {
+            self.shared
+                .boot_timing
+                .record_span(crate::boot_timing::BootSpan::FirstRender, t_render);
+            if self.ui.state.open && owns_input && self.shared.boot_timing.mark_menu_ready() {
+                self.shared.boot_timing.emit_summary_once();
+                if crate::boot_timing::BootTiming::exit_after_menu_enabled() {
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
         // Only after a successful paint — never skip the Binding frame on gpu miss/fail.
         if rendered && self.pending_room_bind.is_some() {
             self.room_bind_progress_painted = true;

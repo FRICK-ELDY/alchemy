@@ -44,6 +44,7 @@ pub fn run(
     role: DesktopRole,
     #[cfg(feature = "xr-emulator")] emu: Option<Arc<crate::surface::xr_emu::EmuShared>>,
 ) -> Result<()> {
+    let t_surface_setup = std::time::Instant::now();
     // Dev target/: build missing sibling host-server off the UI/Auth path (#433).
     host_supervisor::spawn_warm_dev_host_bin();
     let frame_interval = parse_max_fps_interval(std::env::var("ALCHEMY_MAX_FPS").ok().as_deref());
@@ -224,6 +225,9 @@ pub fn run(
     if authenticated {
         session_flow::start_affiliation_fetch(&mut app.ui, &app.shared, &mut app.affiliation_job);
     }
+    app.shared
+        .boot_timing
+        .record_span(crate::boot_timing::BootSpan::SurfaceSetup, t_surface_setup);
     event_loop.run_app(&mut app)?;
     Ok(())
 }
