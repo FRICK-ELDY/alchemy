@@ -490,20 +490,21 @@ fn hud_layer_packs_independently_of_static_dash_cache() {
         Color::rgba(0.9, 0.2, 0.2, 1.0),
     );
 
+    let vp = XrDashViewport::default();
     let static_key = DashPackKey {
         chrome_epoch: 1,
         page_epoch: 1,
-        canvas_w: 960.0,
-        canvas_h: 540.0,
-        width_m: QUAD_WIDTH,
-        height_m: QUAD_HEIGHT,
+        canvas_w: vp.logical_w_dmm,
+        canvas_h: vp.logical_h_dmm,
+        width_m: vp.width_m,
+        height_m: vp.height_m,
     };
     let hud_key1 = DashHudKey {
         hud_epoch: 1,
-        canvas_w: 960.0,
-        canvas_h: 540.0,
-        width_m: QUAD_WIDTH,
-        height_m: QUAD_HEIGHT,
+        canvas_w: vp.logical_w_dmm,
+        canvas_h: vp.logical_h_dmm,
+        width_m: vp.width_m,
+        height_m: vp.height_m,
     };
     let hud_key2 = DashHudKey {
         hud_epoch: 2,
@@ -514,8 +515,7 @@ fn hud_layer_packs_independently_of_static_dash_cache() {
     let mut prims = Vec::new();
     pack.pack_dash_with_hud_into(
         &chrome,
-        960.0,
-        540.0,
+        vp,
         Vec3::ZERO,
         Quat::IDENTITY,
         None,
@@ -539,8 +539,7 @@ fn hud_layer_packs_independently_of_static_dash_cache() {
     prims.clear();
     pack.pack_dash_with_hud_into(
         &chrome,
-        960.0,
-        540.0,
+        vp,
         Vec3::ZERO,
         Quat::IDENTITY,
         None,

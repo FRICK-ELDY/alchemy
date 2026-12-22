@@ -2,7 +2,7 @@ use super::grab_scale::*;
 use super::laser::*;
 use super::*;
 
-use super::super::input::{dash_hit_header, pose_to_ray, Ray, LASER_TIP_GAP, QUAD_DISTANCE};
+use super::super::input::{pose_to_ray, Ray, LASER_TIP_GAP};
 use super::super::loco::{intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::super::sample::XrInputSample;
 use crate::context_radial::{self, ContextEvent, ContextItemId};
@@ -11,7 +11,7 @@ use crate::spatial_lens::{
     canvas_uv_to_world_pos, GpuPanelHeader, InteractionLaserConfig, LaserCursorKind,
     SpatialLensCommand,
 };
-use crate::system_ui::dash_panel::{context_board_world_matrix, QUAD_HEIGHT, QUAD_WIDTH};
+use crate::system_ui::dash_panel::context_board_world_matrix;
 use crate::system_ui::WidgetId;
 use crate::virtual_keyboard::KeyboardEvent;
 use crate::world_hit::{BoxHit, MAX_HIT_DISTANCE};
@@ -21,12 +21,15 @@ use glam::Vec2;
 fn core_for_logic_tests() -> XrFrameCore {
     // Minimal core without SharedState::new — fill via Default-like local shell.
     let mut ui = SystemUi::new();
-    ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+    let dash_viewport = XrDashViewport::default();
+    ui.set_density(alchemy_ui_core::Density::Vr);
+    let _ = ui.set_logical_canvas_size(dash_viewport.logical_w_dmm, dash_viewport.logical_h_dmm);
     let mut context_radial = ContextRadialState::default();
     context_radial.canvas_w = UI_CANVAS_W as f32;
     context_radial.canvas_h = UI_CANVAS_H as f32;
     XrFrameCore {
         ui,
+        dash_viewport,
         dash_pack: DashPanelPack::default(),
         nameplate_cache: crate::nameplate::NameplateCache::default(),
         world_ui: crate::world_ui::UixEngine::new(),
@@ -804,7 +807,6 @@ fn find_dash_widget_rect(ui: &SystemUi, target: WidgetId) -> [f32; 4] {
 #[test]
 fn xr_dash_stickiness_holds_hover_bends_tip_and_clicks_button() {
     let mut core = core_for_logic_tests();
-    core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     core.ui.state.open = true;
     core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
     core.ui.state.connection.home_logged_in_as = Some("tester".into());
@@ -814,15 +816,7 @@ fn xr_dash_stickiness_holds_hover_bends_tip_and_clicks_button() {
     let rect = find_dash_widget_rect(&core.ui, WidgetId::TabSettings);
     let cx = rect[0] + rect[2] * 0.5;
     let cy = rect[1] + rect[3] * 0.5;
-    let header = dash_hit_header(
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-        QUAD_WIDTH,
-        QUAD_HEIGHT,
-        QUAD_DISTANCE,
-    );
+    let header = core.dash_viewport.header(Vec3::ZERO, Quat::IDENTITY);
     let cfg = InteractionLaserConfig {
         laser_stickiness: 1.0,
         ..Default::default()
@@ -893,7 +887,6 @@ fn xr_dash_stickiness_holds_hover_bends_tip_and_clicks_button() {
 #[test]
 fn xr_dash_press_lock_prevents_click_slip_on_trigger_pull() {
     let mut core = core_for_logic_tests();
-    core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     core.ui.state.open = true;
     core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
     core.ui.state.connection.home_logged_in_as = Some("tester".into());
@@ -903,15 +896,7 @@ fn xr_dash_press_lock_prevents_click_slip_on_trigger_pull() {
     let rect = find_dash_widget_rect(&core.ui, WidgetId::TabSettings);
     let cx = rect[0] + rect[2] * 0.5;
     let cy = rect[1] + rect[3] * 0.5;
-    let header = dash_hit_header(
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-        QUAD_WIDTH,
-        QUAD_HEIGHT,
-        QUAD_DISTANCE,
-    );
+    let header = core.dash_viewport.header(Vec3::ZERO, Quat::IDENTITY);
     let cfg = InteractionLaserConfig::default();
 
     // Frame 1: hover button with trigger released.
@@ -1142,7 +1127,6 @@ fn xr_context_radial_disabled_item_does_not_stick_or_show_interaction_cursor() {
 #[test]
 fn xr_dash_non_interactive_blocker_never_steals_stickiness_from_foreground_button() {
     let mut core = core_for_logic_tests();
-    core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     core.ui.state.open = true;
     core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
     core.ui.state.connection.home_logged_in_as = Some("tester".into());
@@ -1150,15 +1134,7 @@ fn xr_dash_non_interactive_blocker_never_steals_stickiness_from_foreground_butto
     core.ui.rebuild();
     core.ui.prepare_dash_frame();
 
-    let header = dash_hit_header(
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-        QUAD_WIDTH,
-        QUAD_HEIGHT,
-        QUAD_DISTANCE,
-    );
+    let header = core.dash_viewport.header(Vec3::ZERO, Quat::IDENTITY);
     let cfg = InteractionLaserConfig {
         laser_stickiness: 1.0,
         ..Default::default()
@@ -1206,7 +1182,6 @@ fn xr_dash_non_interactive_blocker_never_steals_stickiness_from_foreground_butto
 #[test]
 fn xr_dash_scrollbar_drag_bypasses_stickiness_and_press_lock() {
     let mut core = core_for_logic_tests();
-    core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     core.ui.state.open = true;
     core.ui.state.connection.shell = crate::system_ui::OnboardingShell::Dash;
     core.ui.state.connection.home_logged_in_as = Some("tester".into());
@@ -1218,15 +1193,7 @@ fn xr_dash_scrollbar_drag_bypasses_stickiness_and_press_lock() {
     let thumb_rect = find_dash_widget_rect(&core.ui, WidgetId::SettingsScrollThumb);
     let cx = thumb_rect[0] + thumb_rect[2] * 0.5;
     let cy = thumb_rect[1] + thumb_rect[3] * 0.5;
-    let header = dash_hit_header(
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-        QUAD_WIDTH,
-        QUAD_HEIGHT,
-        QUAD_DISTANCE,
-    );
+    let header = core.dash_viewport.header(Vec3::ZERO, Quat::IDENTITY);
     let cfg = InteractionLaserConfig {
         laser_stickiness: 1.0,
         ..Default::default()
@@ -1272,7 +1239,6 @@ fn xr_dash_scrollbar_drag_bypasses_stickiness_and_press_lock() {
 #[test]
 fn xr_dash_trigger_sync_and_hand_switch_prevent_stale_press_lock() {
     let mut core = core_for_logic_tests();
-    core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     core.ui.state.open = true;
     core.ui.state.connection.shell = crate::system_ui::OnboardingShell::Dash;
     core.ui.state.connection.home_logged_in_as = Some("tester".into());
@@ -1283,15 +1249,7 @@ fn xr_dash_trigger_sync_and_hand_switch_prevent_stale_press_lock() {
 
     let btn_rect = find_dash_widget_rect(&core.ui, WidgetId::TabHome);
     let thumb_rect = find_dash_widget_rect(&core.ui, WidgetId::SettingsScrollThumb);
-    let header = dash_hit_header(
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-        QUAD_WIDTH,
-        QUAD_HEIGHT,
-        QUAD_DISTANCE,
-    );
+    let header = core.dash_viewport.header(Vec3::ZERO, Quat::IDENTITY);
     let cfg = InteractionLaserConfig {
         laser_stickiness: 1.0,
         ..Default::default()

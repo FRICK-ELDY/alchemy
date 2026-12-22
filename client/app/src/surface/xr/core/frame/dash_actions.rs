@@ -7,19 +7,17 @@
 use glam::{Quat, Vec3};
 
 use super::super::super::input::{
-    dash_hit_header, pick_open_dash_ui_board, pose_to_ray, UiBoardHitKind, LASER_TIP_GAP,
-    QUAD_DISTANCE,
+    pick_open_dash_ui_board, pose_to_ray, UiBoardHitKind, LASER_TIP_GAP,
 };
 use super::super::grab_scale::hand_index;
 use super::super::laser::{DashClickTarget, UiStickySurface};
 use super::super::ui_sync::{enqueue_inventory_peer, enqueue_worlds_peer};
-use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
+use super::super::XrFrameCore;
 use crate::context_radial::HandSide;
 use crate::scene::SharedState;
 use crate::spatial_lens::{
     canvas_uv_to_world_pos, InteractionLaserConfig, LaserCursorKind, SpatialLensCommand,
 };
-use crate::system_ui::dash_panel::{QUAD_HEIGHT, QUAD_WIDTH};
 use crate::system_ui::{UiAction, WidgetId};
 
 impl XrFrameCore {
@@ -70,12 +68,12 @@ impl XrFrameCore {
             return (None, None, LaserCursorKind::Default);
         };
         let ray = pose_to_ray(aim_pos, aim_orient);
+        let dash_vp = self.dash_viewport;
         match pick_open_dash_ui_board(
             head_pos,
             head_orient,
             ray,
-            UI_CANVAS_W as f32,
-            UI_CANVAS_H as f32,
+            dash_vp,
             self.ui.keyboard.visible,
             self.ui.candidates.visible,
         ) {
@@ -146,15 +144,7 @@ impl XrFrameCore {
                 self.ui.clear_keyboard_pointer();
                 self.ui.clear_candidates_pointer();
                 self.ui.on_pointer(hit_uv[0], hit_uv[1], select_down_for_ui);
-                let dash_header = dash_hit_header(
-                    head_pos,
-                    head_orient,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                    QUAD_WIDTH,
-                    QUAD_HEIGHT,
-                    QUAD_DISTANCE,
-                );
+                let dash_header = dash_vp.header(head_pos, head_orient);
                 let tip =
                     canvas_uv_to_world_pos(&dash_header, visual_uv[0], visual_uv[1], LASER_TIP_GAP);
                 let cursor = if self.ui.state.settings_scroll_drag.is_some()

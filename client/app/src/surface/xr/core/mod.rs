@@ -20,6 +20,8 @@ mod ui_sync;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod viewport_tests;
 
 pub(super) use grab_scale::HeldGrabState;
 pub use laser::XrLaserHands;
@@ -31,7 +33,7 @@ use glam::{Mat4, Quat, Vec3};
 use super::wgpu_overlays::{LaserBeamDraw, LASER_BEAM_SLOTS};
 use crate::context_radial::{ContextRadialState, ContextRadialUix, HandSide};
 use crate::spatial_lens::SpatialLensController;
-use crate::system_ui::dash_panel::DashPanelPack;
+use crate::system_ui::dash_panel::{DashPanelPack, XrDashViewport};
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
 use crate::virtual_keyboard::VirtualKeyboardState;
@@ -71,6 +73,8 @@ pub struct XrFrameDraw {
 /// One XR session's backend-agnostic frame logic.
 pub struct XrFrameCore {
     pub ui: SystemUi,
+    /// Single physical-dimensions-based XR Dash viewport shared by layout, draw, and ray hit (s-994).
+    pub dash_viewport: XrDashViewport,
     pub dash_pack: DashPanelPack,
     nameplate_cache: crate::nameplate::NameplateCache,
     world_ui: crate::world_ui::UixEngine,

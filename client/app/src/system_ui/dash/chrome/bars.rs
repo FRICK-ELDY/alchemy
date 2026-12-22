@@ -1,6 +1,6 @@
 //! Static top/bottom chrome bars, tab strip, voice icons, and top-right controls.
 
-use alchemy_ui_core::{NodeKey, PanelSize, TabItem, TabState, Theme, UiBuilder, UiFrame};
+use alchemy_ui_core::{NodeKey, PanelSize, TabItem, TabState, UiBuilder, UiFrame};
 use alchemy_ui_text::DefaultShaper;
 
 use super::super::super::paint::{append_adapted_layout, AdaptedLayout, AdaptedViewBuilder};
@@ -133,7 +133,7 @@ pub(crate) fn build_chrome_view(
     // Auth (login / logout / register) lives on the Home left pane, not here.
     let mic_menu_anchor_x;
     {
-        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut frame = UiFrame::new(state.theme());
         let panel = PanelSize::new(bar_w, TOP_H);
         {
             let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
@@ -155,7 +155,7 @@ pub(crate) fn build_chrome_view(
     }
 
     if show_bottom_tabs {
-        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut frame = UiFrame::new(state.theme());
         let panel = PanelSize::new(bar_w, BOTTOM_H);
         let tabs = [
             (
@@ -334,7 +334,7 @@ fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32,
 
     out.clear();
     let bar = welcome_layout_rects(w, h).utility_bar;
-    let mut frame = UiFrame::new(Theme::GATEWAY);
+    let mut frame = UiFrame::new(state.gateway_theme());
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     {
