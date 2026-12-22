@@ -157,11 +157,15 @@ fn main() -> Result<()> {
     let mut gate = AuthGate::default();
     if let Some(session) = silent {
         gate.apply_auth_session(session);
-    } else if prefs.operator_chosen
-        && prefs.session_still_valid(prefs::operator::now_unix_secs())
-        && prefs.has_remembered_refresh()
-    {
-        // Restore remember-me session (≤7 days) from OS vault; failure → UI Step2.
+    } else if prefs.is_auto_resend_blocked_for(&auth_url) {
+        log::warn!(
+            "onboarding: remember-me auto-restore halted for {auth_url} due to prior operator_id mismatch"
+        );
+    } else if prefs.can_auto_restore_for(&auth_url, prefs::operator::now_unix_secs()) {
+        // Restore remember-me session (≤7 days) bound to `(auth_url, operator_id)` from OS vault.
+        let expected_op = prefs
+            .expected_operator_id_for_auth_url(&auth_url)
+            .map(str::to_string);
         match prefs::operator::load_refresh_secret(&prefs, &vault) {
             Some(rt) => match api::auth::refresh(&auth_url, &rt) {
                 Ok(session) => {
@@ -169,8 +173,14 @@ fn main() -> Result<()> {
                     let username = session.user.username.clone();
                     let rotated = session.refresh_token.clone().unwrap_or_else(|| rt.clone());
                     // Same production path as UI remember-me (vault then locked prefs RMW).
-                    let _ =
-                        prefs::operator::persist_remember_me(&username, &rotated, &vault, |_| {});
+                    let _ = prefs::operator::persist_remember_me_for_binding(
+                        &auth_url,
+                        expected_op.as_deref(),
+                        &username,
+                        &rotated,
+                        &vault,
+                        |_| {},
+                    );
                     gate.apply_auth_session(session);
                 }
                 Err(err) => {

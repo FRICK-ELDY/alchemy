@@ -319,7 +319,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::MainMyWorldRow6
         | WidgetId::MainMyWorldRow7
         | WidgetId::TosReconsentAgree
-        | WidgetId::TosReconsentClose => FacetId::Home,
+        | WidgetId::TosReconsentClose
+        | WidgetId::OperatorMismatchReset => FacetId::Home,
         WidgetId::Mic
         | WidgetId::MicOff
         | WidgetId::MicModeOpen

@@ -105,6 +105,42 @@ fn build_main_hub_view_inner(
             );
             view.push_label(Rect::new(cx, cy0 + 22.0, cw, 18.0), line, MUTED, 1.0);
         }
+        crate::api::auth::AffiliationState::OperatorMismatch {
+            endpoint,
+            expected_operator_id,
+            observed_operator_id,
+            ..
+        } => {
+            let btn_w = 148.0_f32.min(cw * 0.4);
+            let label_w = (cw - btn_w - 8.0).max(80.0);
+            let line = format!(
+                "{} ({endpoint}: {expected_operator_id} != {observed_operator_id})",
+                crate::api::auth::AffiliationState::MISMATCH_LABEL
+            );
+            view.push_label(
+                Rect::new(cx, cy0 + 22.0, label_w, 18.0),
+                line,
+                BTN_DANGER,
+                0.95,
+            );
+            let reset = Rect::new(cx + cw - btn_w, cy0 + 18.0, btn_w, 24.0);
+            view.push_rect(
+                reset,
+                state.interact(WidgetId::OperatorMismatchReset, BTN_DANGER),
+            );
+            view.push_label(
+                Rect::new(
+                    reset.x + 8.0,
+                    reset.y + 4.0,
+                    (reset.w - 16.0).max(0.0),
+                    16.0,
+                ),
+                "確認してリセット",
+                TEXT,
+                0.9,
+            );
+            view.register_hit(WidgetId::OperatorMismatchReset, reset);
+        }
         crate::api::auth::AffiliationState::Pending => {}
     }
 

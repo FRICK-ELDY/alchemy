@@ -76,41 +76,75 @@ pub(crate) fn spawn_token_refresh(shared: Arc<SharedState>) -> Result<()> {
                     .and_then(|g| g.access_deadline.map(|d| now >= d))
                     .unwrap_or(false);
                 if need_access {
+                    let auth_epoch = shared.auth_work_epoch();
+                    let auth_url = shared.get_auth_url();
+                    if crate::prefs::operator::load().is_auto_resend_blocked_for(&auth_url) {
+                        log::warn!(
+                            "access token auto-refresh halted for {auth_url}: operator_id mismatch"
+                        );
+                        if let Ok(mut gate) = shared.auth.lock() {
+                            gate.refresh_token = None;
+                            gate.access_deadline = None;
+                        }
+                        continue;
+                    }
                     let refresh_token = shared
                         .auth
                         .lock()
                         .ok()
                         .and_then(|g| g.refresh_token.clone());
                     match refresh_token {
-                        Some(rt) => match auth::refresh(&shared.get_auth_url(), &rt) {
+                        Some(rt) => match auth::refresh(&auth_url, &rt) {
                             Ok(session) => {
+                                if !shared.auth_work_is_current(auth_epoch)
+                                    || crate::prefs::operator::load()
+                                        .is_auto_resend_blocked_for(&auth_url)
+                                {
+                                    log::info!(
+                                        "discarding stale access refresh for {auth_url} after logout/switch/mismatch"
+                                    );
+                                    continue;
+                                }
                                 let rotated = session.refresh_token.clone();
                                 // Release auth lock before IPC retry (timeouts can block seconds).
                                 let push = if let Ok(mut gate) = shared.auth.lock() {
-                                    gate.apply_auth_session(session);
-                                    gate.access_token
-                                        .clone()
-                                        .zip(gate.access_expires_in_remaining())
+                                    if !shared.auth_work_is_current(auth_epoch) {
+                                        None
+                                    } else {
+                                        gate.apply_auth_session(session);
+                                        gate.access_token
+                                            .clone()
+                                            .zip(gate.access_expires_in_remaining())
+                                    }
                                 } else {
                                     None
                                 };
                                 if let Some((tok, exp)) = push {
                                     shared.host_supervisor.push_access_token_retry(&tok, exp);
+                                    // x00cf / s-965: rotate vault secret scoped to auth_url;
+                                    // failure or mismatch drops remember-me (session continues).
+                                    if let Some(new_rt) = rotated {
+                                        crate::prefs::operator::sync_rotated_refresh_for_auth_url(
+                                            &auth_url,
+                                            &new_rt,
+                                            &crate::api::refresh_vault::OsRefreshVault,
+                                        );
+                                    }
+                                    log::info!("access token refreshed");
                                 }
-                                // x00cf: rotate vault secret; failure drops remember-me (session continues).
-                                if let Some(new_rt) = rotated {
-                                    crate::prefs::operator::sync_rotated_refresh(
-                                        &new_rt,
-                                        &crate::api::refresh_vault::OsRefreshVault,
-                                    );
-                                }
-                                log::info!("access token refreshed");
                             }
                             Err(err) => {
                                 log::warn!("access token refresh failed: {err:#}");
-                                if let Ok(mut gate) = shared.auth.lock() {
-                                    // Back off one poll interval to avoid tight failure loops.
-                                    gate.access_deadline = Some(now + TOKEN_REFRESH_POLL);
+                                if shared.auth_work_is_current(auth_epoch)
+                                    && !crate::prefs::operator::load()
+                                        .is_auto_resend_blocked_for(&auth_url)
+                                {
+                                    if let Ok(mut gate) = shared.auth.lock() {
+                                        if shared.auth_work_is_current(auth_epoch) {
+                                            // Back off one poll interval to avoid tight failure loops.
+                                            gate.access_deadline = Some(now + TOKEN_REFRESH_POLL);
+                                        }
+                                    }
                                 }
                             }
                         },

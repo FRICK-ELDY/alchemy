@@ -1,17 +1,19 @@
 //! Persisted [`OnboardingPrefs`] JSON I/O, atomic RMW lock, Recent profile history, and boot endpoints.
 
-use crate::api::refresh_vault::RefreshVault;
+use crate::api::refresh_vault::{normalize_auth_url, RefreshVault};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::binding::{ConfirmedOperatorRecord, OperatorMismatchRecord};
 use super::endpoints::{
     display_name_for_connection, endpoints_for, profile_id_for_auth_url, ConnectionProfile,
     Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST, OFFICIAL_AUTH_URL, RECENT_PROFILE_STORE_CAP,
 };
 use super::vault_sync::bump_remember_clear_epoch;
+use std::collections::BTreeMap;
 
 /// In-process lock for prefs load/modify/save so soft-refresh cannot resurrect
 /// remember-me over a concurrent clear (x00cf).
@@ -66,6 +68,34 @@ pub struct OnboardingPrefs {
     /// Endpoints fields (x0127); this array is history only.
     #[serde(default)]
     pub profiles: Vec<ConnectionProfile>,
+    /// Confirmed `operator_id` for the currently active `auth_url` (s-965). `None` = unconfirmed.
+    #[serde(default)]
+    pub confirmed_operator_id: Option<String>,
+    /// Confirmed `handle_domain` (ASCII lowercase) for the active `auth_url` (s-965).
+    #[serde(default)]
+    pub confirmed_handle_domain: Option<String>,
+    /// Confirmed `operator_id` for [`OFFICIAL_AUTH_URL`] (which is not stored in `profiles[]`).
+    #[serde(default)]
+    pub official_confirmed_operator_id: Option<String>,
+    /// Confirmed `handle_domain` for [`OFFICIAL_AUTH_URL`].
+    #[serde(default)]
+    pub official_confirmed_handle_domain: Option<String>,
+    /// Normalized `auth_url` that the stored remember-me credential is bound to (s-965).
+    #[serde(default)]
+    pub remembered_auth_url: Option<String>,
+    /// Confirmed `operator_id` that the stored remember-me credential is bound to (s-965).
+    #[serde(default)]
+    pub remembered_operator_id: Option<String>,
+    /// Legacy single mismatch record (kept for backward deserialization; new writes use
+    /// [`Self::operator_mismatches`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_mismatch: Option<OperatorMismatchRecord>,
+    /// Per-`auth_url` mismatch halt records so multiple endpoints never clobber one another (s-965).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_mismatches: Vec<OperatorMismatchRecord>,
+    /// Per-`auth_url` confirmed operator map (covers env-only URLs and evicted Recent rows · s-965).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub confirmed_operators: BTreeMap<String, ConfirmedOperatorRecord>,
 }
 
 impl Default for OnboardingPrefs {
@@ -87,6 +117,15 @@ impl Default for OnboardingPrefs {
             server_operator: false,
             show_desktop_hud_help: true,
             profiles: Vec::new(),
+            confirmed_operator_id: None,
+            confirmed_handle_domain: None,
+            official_confirmed_operator_id: None,
+            official_confirmed_handle_domain: None,
+            remembered_auth_url: None,
+            remembered_operator_id: None,
+            operator_mismatch: None,
+            operator_mismatches: Vec::new(),
+            confirmed_operators: BTreeMap::new(),
         }
     }
 }
@@ -123,7 +162,7 @@ impl OnboardingPrefs {
     ///
     /// Remember-clear epoch advances only when durable remember-me material was
     /// present (vault key or legacy plaintext) so a no-op logout cannot orphan a
-    /// concurrent [`super::persist_remember_me`].
+    /// concurrent [`super::persist_remember_me_for_binding`].
     pub fn clear_session_fields(&mut self) -> Option<String> {
         if self.refresh_vault_key.is_some() || self.refresh_token.is_some() {
             bump_remember_clear_epoch();
@@ -132,6 +171,8 @@ impl OnboardingPrefs {
         self.refresh_token = None;
         self.username = None;
         self.last_login_at = None;
+        self.remembered_auth_url = None;
+        self.remembered_operator_id = None;
         key
     }
 
@@ -172,7 +213,8 @@ impl OnboardingPrefs {
     /// (preset row covers it). Does not touch refresh secrets.
     pub fn upsert_recent_profile(&mut self, display_name: String, ep: &Endpoints) {
         let auth = ep.auth_url.trim();
-        if auth.is_empty() || auth == OFFICIAL_AUTH_URL {
+        let norm_auth = normalize_auth_url(auth);
+        if norm_auth.is_empty() || norm_auth == OFFICIAL_AUTH_URL {
             return;
         }
         let id = profile_id_for_auth_url(auth);
@@ -191,7 +233,7 @@ impl OnboardingPrefs {
         if let Some(existing) = self
             .profiles
             .iter_mut()
-            .find(|p| p.id == id || p.auth_url.trim() == auth)
+            .find(|p| p.id == id || normalize_auth_url(&p.auth_url) == normalize_auth_url(auth))
         {
             existing.id = id;
             // Recent Connect sets custom_host=auth_url; do not clobber a shorter label.
@@ -211,6 +253,8 @@ impl OnboardingPrefs {
             assets_url: normalized.assets_url,
             zenoh_connect: normalized.zenoh_connect,
             last_used: now,
+            confirmed_operator_id: None,
+            confirmed_handle_domain: None,
         });
         self.prune_recent_profiles();
     }

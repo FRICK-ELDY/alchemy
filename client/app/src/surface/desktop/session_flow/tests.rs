@@ -279,3 +279,266 @@ fn poll_affiliation_job_guards_epoch_user_id_clear_and_failure_fallback() {
         }
     );
 }
+
+#[test]
+fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state() {
+    use super::affiliation_fetch::apply_affiliation_with_isolation;
+    use super::auth_actions::{auth_logout, reset_operator_mismatch};
+    use super::leave_rejoin::apply_operator_endpoints;
+    use super::room_bind::RoomBindDefer;
+    use crate::api::auth::{
+        AffiliatedMember, AffiliationBadge, AffiliationState, AuthSession, AuthUser, MemberId,
+        OperatorIdentity,
+    };
+    use crate::api::refresh_vault::MemoryRefreshVault;
+    use crate::prefs::content_rating::{AgeTier, ContentRating};
+    use crate::prefs::operator::{self, OperatorKind};
+    use crate::scene::SharedState;
+    use crate::voice::control::SilenceReason;
+    use std::sync::Arc;
+
+    struct TempPrefsEnv {
+        dir: std::path::PathBuf,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl Drop for TempPrefsEnv {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", v),
+                None => std::env::remove_var("ALCHEMY_CLIENT_PREFS_DIR"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    let _env = operator::prefs_env_lock_for_tests();
+    let dir = std::env::temp_dir().join(format!(
+        "alchemy_s965_session_flow_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        panic!("create temp dir: {err}");
+    }
+    let _guard = TempPrefsEnv {
+        prev: std::env::var_os("ALCHEMY_CLIENT_PREFS_DIR"),
+        dir: dir.clone(),
+    };
+    std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", &dir);
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh: Option<zenoh::Session> = None;
+    let mut auth_job = None;
+    let vault = MemoryRefreshVault::new();
+
+    // 1. Connect to Operator A and populate profile, same-named room, inventory, permissions, voice.
+    let ep_a = operator::expand_custom("https://a.example");
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://a.example".into();
+    ui.state.set_custom_endpoints(&ep_a);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+
+    if let Ok(mut gate) = shared.auth.lock() {
+        gate.apply_auth_session(AuthSession {
+            access_token: "tok-a".into(),
+            token_type: "bearer".into(),
+            expires_in: 900,
+            refresh_token: Some("rt-a".into()),
+            user: AuthUser {
+                user_id: "44444444-4444-4444-8444-444444444444".into(),
+                username: "alice".into(),
+                email: "alice@a.example".into(),
+                email_verified: true,
+            },
+        });
+        gate.set_room_owner_sub(Some("owner-in-a".into()));
+    }
+    let _ = operator::persist_remember_me_for_binding(
+        &ep_a.auth_url,
+        None,
+        "alice",
+        "rt-a",
+        &vault,
+        |_| {},
+    );
+    let Some(op_a) = OperatorIdentity::new("op-a", "FRICK Lab A", "a.example") else {
+        panic!("valid op_a");
+    };
+    let Some(mid_a) = MemberId::new("op-a", "44444444-4444-4444-8444-444444444444") else {
+        panic!("valid mid_a");
+    };
+    apply_affiliation_with_isolation(
+        &mut ui,
+        &shared,
+        &ep_a.auth_url,
+        AffiliationState::Confirmed(AffiliatedMember {
+            member_id: mid_a,
+            username: "alice".into(),
+            operator: op_a,
+            badge: AffiliationBadge::Lab,
+        }),
+        &vault,
+    );
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_room_id = "shared-lobby".into();
+    ui.state.room.worlds_rooms = vec![(
+        "shared-lobby".into(),
+        "public".into(),
+        "owner".into(),
+        "owner-in-a".into(),
+    )];
+    ui.state.room.worlds_selected = Some("shared-lobby".into());
+    ui.state.inventory_nodes = vec![("node-a".into(), "blob".into(), "AssetA".into())];
+    ui.state.room.viewer_age_tier = AgeTier::Adult;
+    ui.state.room.home_content_rating = ContentRating::AdultSocial;
+    shared.voice.control.silence("peer-a", SilenceReason::Muted);
+    shared
+        .voice
+        .control
+        .silence("peer-a", SilenceReason::Blocked);
+
+    // 2. Switch A → B: all A-scoped runtime caches must be cleared cleanly.
+    let ep_b = operator::expand_custom("https://b.example");
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://b.example".into();
+    ui.state.set_custom_endpoints(&ep_b);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+
+    assert!(ui.state.connection.home_logged_in_as.is_none());
+    assert_eq!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Pending
+    );
+    assert!(ui.state.room.worlds_rooms.is_empty());
+    assert!(ui.state.room.worlds_selected.is_none());
+    assert!(ui.state.room.home_room_id.is_empty());
+    assert!(ui.state.inventory_nodes.is_empty());
+    assert_eq!(ui.state.room.viewer_age_tier, AgeTier::Minor);
+    assert_eq!(ui.state.room.home_content_rating, ContentRating::AllAges);
+    assert!(!shared.voice.control.peer_explicit("peer-a").muted);
+    assert!(!shared.voice.control.peer_explicit("peer-a").blocked);
+    if let Ok(gate) = shared.auth.lock() {
+        assert!(gate.access_token.is_none());
+        assert!(gate.room_owner_sub.is_none());
+    }
+    // Same-named room in B starts with zero A metadata.
+    ui.state.room.home_room_id = "shared-lobby".into();
+    ui.state.room.worlds_rooms = vec![(
+        "shared-lobby".into(),
+        "public".into(),
+        "guest".into(),
+        "owner-in-b".into(),
+    )];
+
+    // 3. Switch B → A: B's same-named room cache is gone and A's saved operator_id returns.
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://a.example".into();
+    ui.state.set_custom_endpoints(&ep_a);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+
+    assert!(ui.state.room.worlds_rooms.is_empty());
+    assert!(ui.state.room.home_room_id.is_empty());
+    assert_eq!(
+        operator::load().expected_operator_id_for_auth_url(&ep_a.auth_url),
+        Some("op-a")
+    );
+
+    // 4. Same URL A now serves a different operator_id ("op-impostor") → post-hoc mismatch halt.
+    if let Ok(mut gate) = shared.auth.lock() {
+        gate.apply_auth_session(AuthSession {
+            access_token: "tok-impostor".into(),
+            token_type: "bearer".into(),
+            expires_in: 900,
+            refresh_token: Some("rt-impostor".into()),
+            user: AuthUser {
+                user_id: "44444444-4444-4444-8444-444444444444".into(),
+                username: "alice".into(),
+                email: "alice@a.example".into(),
+                email_verified: true,
+            },
+        });
+    }
+    let _ = operator::persist_remember_me_for_binding(
+        &ep_a.auth_url,
+        Some("op-a"),
+        "alice",
+        "rt-impostor",
+        &vault,
+        |_| {},
+    );
+    let Some(op_x) = OperatorIdentity::new("op-impostor", "FRICK Lab A", "a.example") else {
+        panic!("valid op_x");
+    };
+    let Some(mid_x) = MemberId::new("op-impostor", "44444444-4444-4444-8444-444444444444") else {
+        panic!("valid mid_x");
+    };
+    let epoch_before_mismatch = shared.auth_work_epoch();
+    apply_affiliation_with_isolation(
+        &mut ui,
+        &shared,
+        &ep_a.auth_url,
+        AffiliationState::Confirmed(AffiliatedMember {
+            member_id: mid_x,
+            username: "alice".into(),
+            operator: op_x,
+            badge: AffiliationBadge::Lab,
+        }),
+        &vault,
+    );
+    assert!(ui.state.connection.home_affiliation.is_operator_mismatch());
+    assert!(ui.state.connection.home_logged_in_as.is_none());
+    assert_ne!(
+        shared.auth_work_epoch(),
+        epoch_before_mismatch,
+        "mismatch must bump auth_work_epoch so in-flight catalog / refresh jobs are discarded"
+    );
+    if let Ok(gate) = shared.auth.lock() {
+        assert!(gate.access_token.is_none());
+        assert!(gate.refresh_token.is_none());
+        assert!(gate.access_deadline.is_none());
+    }
+    let halted_prefs = operator::load();
+    assert!(halted_prefs.is_auto_resend_blocked_for(&ep_a.auth_url));
+    assert!(!halted_prefs.can_auto_restore_for(&ep_a.auth_url, operator::now_unix_secs()));
+    assert!(operator::load_refresh_secret(&halted_prefs, &vault).is_none());
+
+    // 5. Normal logout while halted must keep the OperatorMismatch banner visible on Step1.
+    let mut pending = None;
+    let mut painted = false;
+    auth_logout(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(ui.state.connection.home_affiliation.is_operator_mismatch());
+    assert!(ui.state.connection.home_logged_in_as.is_none());
+
+    // 6. Explicit reset (also used by XR PresentationGate) clears mismatch halt + binding.
+    reset_operator_mismatch(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(!operator::load().is_auto_resend_blocked_for(&ep_a.auth_url));
+    assert_eq!(
+        operator::load().expected_operator_id_for_auth_url(&ep_a.auth_url),
+        None
+    );
+    assert_eq!(
+        ui.state.connection.home_affiliation,
+        AffiliationState::Pending
+    );
+    assert!(ui.state.room.worlds_rooms.is_empty());
+    assert!(ui.state.inventory_nodes.is_empty());
+}

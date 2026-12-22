@@ -43,10 +43,13 @@ pub struct Endpoints {
     pub zenoh_connect: String,
 }
 
-/// Persisted Step1 Recent row (x0128). Identity is primarily Auth URL.
+/// Persisted Step1 Recent row (x0128 / s-965). Identity is primarily Auth URL,
+/// bound to a confirmed `operator_id` once observed via `GET /api/v1/auth/me`.
 ///
-/// Guarantees: display name + four endpoints only. Never carries refresh / vault
-/// secrets (those stay on [`super::OnboardingPrefs`] / OS vault).
+/// Guarantees: display name + four endpoints + optional confirmed operator metadata only.
+/// Legacy JSON without `confirmed_operator_id` deserializes cleanly as unconfirmed (`None`)
+/// and is never auto-migrated or merged by display name or email.
+/// Never carries refresh / vault secrets (those stay on [`super::OnboardingPrefs`] / OS vault).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionProfile {
     pub id: String,
@@ -58,6 +61,12 @@ pub struct ConnectionProfile {
     /// Unix seconds of last successful Connect apply.
     #[serde(default)]
     pub last_used: u64,
+    /// Confirmed `operator_id` from `GET /api/v1/auth/me` (s-965). `None` = unconfirmed.
+    #[serde(default)]
+    pub confirmed_operator_id: Option<String>,
+    /// Confirmed `handle_domain` (ASCII lowercase) from `GET /api/v1/auth/me` (s-965).
+    #[serde(default)]
+    pub confirmed_handle_domain: Option<String>,
 }
 
 impl ConnectionProfile {
@@ -79,18 +88,45 @@ impl ConnectionProfile {
 
     /// True when this row duplicates the FRICK public preset (should not appear in Recent).
     pub fn is_frick_public(&self) -> bool {
-        self.auth_url.trim() == OFFICIAL_AUTH_URL
+        crate::api::refresh_vault::normalize_auth_url(&self.auth_url) == OFFICIAL_AUTH_URL
+    }
+
+    /// True when this profile has a non-empty confirmed `operator_id` (s-965).
+    pub fn is_operator_confirmed(&self) -> bool {
+        self.confirmed_operator_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Bind confirmed operator metadata after a matching `GET /api/v1/auth/me` response.
+    pub fn bind_confirmed_operator(&mut self, operator_id: &str, handle_domain: &str) {
+        let op_id = operator_id.trim();
+        if op_id.is_empty() {
+            return;
+        }
+        self.confirmed_operator_id = Some(op_id.to_string());
+        let domain = handle_domain.trim().to_ascii_lowercase();
+        self.confirmed_handle_domain = (!domain.is_empty()).then_some(domain);
+    }
+
+    /// Clear confirmed operator metadata (explicit user reset after mismatch).
+    pub fn clear_confirmed_operator(&mut self) {
+        self.confirmed_operator_id = None;
+        self.confirmed_handle_domain = None;
     }
 }
 
 /// Stable profile id from Auth URL (primary key for Recent upsert).
 pub fn profile_id_for_auth_url(auth_url: &str) -> String {
-    format!("auth:{}", auth_url.trim())
+    format!(
+        "auth:{}",
+        crate::api::refresh_vault::normalize_auth_url(auth_url)
+    )
 }
 
 /// Human label for a Custom connection (host / Auth URL). Official → FRICK public name.
 pub fn display_name_for_connection(custom_host: &str, ep: &Endpoints) -> String {
-    if ep.auth_url.trim() == OFFICIAL_AUTH_URL {
+    if crate::api::refresh_vault::normalize_auth_url(&ep.auth_url) == OFFICIAL_AUTH_URL {
         return FRICK_PUBLIC_DISPLAY_NAME.to_string();
     }
     let host = custom_host.trim();

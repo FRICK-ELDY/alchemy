@@ -21,12 +21,42 @@ use super::worlds_catalog::clear_worlds_catalog;
 use crate::surface::desktop::job::{
     arm_auth_job, discard_auth_job, spawn_auth_http, AuthJobOutcome,
 };
-use crate::surface::desktop::support::stop_supervised_host;
+use crate::surface::desktop::support::{publish_inventory_mirror_from_ui, stop_supervised_host};
 
-/// x0148: refresh the UI-visible age tier from the current access token (fail-closed → minor)
+/// Clear all operator/session-scoped RAM caches in `SystemUi` and `SharedState` (s-965).
+///
+/// Guarantees: after logout, operator switch (A→B→A), or mismatch reset, no own profile,
+/// Worlds catalog, Inventory list, room selection, age-tier / permission cache, ToS prompt,
+/// or RAM voice/block/friend state leaks into the next operator connection.
+pub(in crate::surface::desktop) fn clear_operator_runtime_caches(
+    ui: &mut SystemUi,
+    shared: &SharedState,
+) {
+    clear_worlds_session_shell(ui);
+    clear_worlds_catalog(ui, shared);
+    ui.state.inventory_nodes.clear();
+    ui.state.inventory_selected = None;
+    ui.state.scene_meshes.clear();
+    ui.state.scene_selected.clear();
+    ui.state.inventory_status.clear();
+    publish_inventory_mirror_from_ui(ui, shared);
+    ui.state.room.viewer_age_tier = crate::prefs::content_rating::AgeTier::default();
+    ui.state.room.home_content_rating = crate::prefs::content_rating::ContentRating::AllAges;
+    ui.state.room.home_room_id.clear();
+    ui.state.room.home_session_name.clear();
+    ui.state.room.tos_reconsent = None;
+    ui.state.room.home_create_open = false;
+    ui.state.connection.home_logged_in_as = None;
+    ui.state.connection.home_affiliation = auth::AffiliationState::Pending;
+    ui.state.connection.home_password.clear();
+    ui.state.connection.home_password_confirm.clear();
+    shared.voice.on_sign_out();
+}
+
+/// x0148 / s-965: refresh the UI-visible age tier from the current access token (fail-closed → minor)
 /// and reset the create-rating selection to `all_ages`. Call after Login / Register / boot, so
-/// a previous account's selection never carries over. The UI tier is **not** re-read on silent
-/// token refresh; sends and catalog filtering re-evaluate the token every time.
+/// a previous account's selection never carries over. Operator-scoped persistent voice blocks are
+/// applied later by `affiliation_fetch` only after `/me` confirms a matching `operator_id`.
 pub(in crate::surface::desktop) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let tier = access
@@ -35,16 +65,9 @@ pub(in crate::surface::desktop) fn sync_viewer_age_tier(ui: &mut SystemUi, share
         .unwrap_or_default();
     ui.state.room.home_content_rating = crate::prefs::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
-    // Same claim drives the personal-space shield's minor lock (x0152). Unverified here, which
-    // is acceptable: a wrong claim can only change this client's own protection preference; the
-    // default (no/unknown token) is Minor = shield forced on.
+    // Drop any previous session's RAM voice policy before latching the new session's tier.
+    shared.voice.on_sign_out();
     shared.voice.control.set_viewer_tier(tier.into());
-    // Per-account persistent blocks (x0152 Phase 3): arm Fast Discard / avatar hide on sign-in.
-    if let Some(token) = access.as_deref() {
-        if let Ok(account) = crate::api::jwt_sub::sub_unverified(token) {
-            shared.voice.apply_persisted_blocks(&account);
-        }
-    }
 }
 
 pub(super) fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
@@ -60,26 +83,36 @@ pub(super) fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, usernam
         .and_then(|g| g.refresh_token.clone());
     let username = username.to_string();
     let vault = crate::api::refresh_vault::OsRefreshVault;
+    let resolved_ep = endpoints_for(
+        operator,
+        &custom_host,
+        operator == OperatorKind::Custom && custom_manual,
+        &custom_ep,
+    );
+    let expected_op = prefs::operator::load()
+        .expected_operator_id_for_auth_url(&resolved_ep.auth_url)
+        .map(str::to_string);
     let apply_endpoints = |prefs: &mut prefs::operator::OnboardingPrefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
         // Individual mode is Custom-only; Official must not leave the flag set (x0127).
         prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
-        let ep = endpoints_for(
-            prefs.operator,
-            &prefs.custom_host,
-            prefs.custom_endpoints_manual,
-            &custom_ep,
-        );
-        prefs.apply_endpoints(&ep);
+        prefs.apply_endpoints(&resolved_ep);
+        prefs.sync_active_confirmed_operator_from_history(&resolved_ep.auth_url);
     };
     if remember_me {
         match refresh.as_deref() {
             Some(rt) if !rt.is_empty() => {
                 // Vault I/O outside prefs lock; disk RMW afterward.
-                let _ =
-                    prefs::operator::persist_remember_me(&username, rt, &vault, apply_endpoints);
+                let _ = prefs::operator::persist_remember_me_for_binding(
+                    &resolved_ep.auth_url,
+                    expected_op.as_deref(),
+                    &username,
+                    rt,
+                    &vault,
+                    apply_endpoints,
+                );
             }
             _ => {
                 let key = prefs::operator::update_prefs(|prefs| {
@@ -397,19 +430,25 @@ pub(in crate::surface::desktop) fn auth_logout(
     room_bind.clear();
     leave_room(shared, zenoh);
     stop_supervised_host(shared);
-    clear_worlds_session_shell(ui);
-    clear_worlds_catalog(ui, shared);
     if let Ok(mut gate) = shared.auth.lock() {
         gate.clear_session();
     }
-    // Per-account voice policy and any report draft do not outlive the session (x0151).
-    shared.voice.on_sign_out();
+    clear_operator_runtime_caches(ui, shared);
     let key = prefs::operator::clear_session_rmw();
     prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
-    ui.state.connection.home_logged_in_as = None;
-    ui.state.connection.home_affiliation = auth::AffiliationState::Pending;
-    ui.state.room.tos_reconsent = None;
-    ui.state.room.home_create_open = false;
+    // Re-project any active mismatch halt for the current endpoint so Step1 still offers
+    // the explicit confirm/reset banner after a normal logout (reset_operator_mismatch clears
+    // the binding before calling auth_logout, so this stays Pending after explicit reset).
+    if let Some(rec) = prefs::operator::load().mismatch_record_for(&shared.get_auth_url()) {
+        ui.state.connection.home_affiliation =
+            crate::api::auth::AffiliationState::OperatorMismatch {
+                endpoint: rec.auth_url.clone(),
+                expected_operator_id: rec.expected_operator_id.clone(),
+                observed_operator_id: rec.observed_operator_id.clone(),
+                observed_display_name: String::new(),
+                observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
+            };
+    }
     ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.connection.home_status = "Signed out — choose where to connect".into();
     ui.state.tab = DashTab::Home;
@@ -423,4 +462,25 @@ pub(in crate::surface::desktop) fn auth_logout(
             let _ = auth::logout(&auth_url, &access, refresh.as_deref());
         });
     }
+}
+
+/// Explicit user confirmation after `operator_id` mismatch (s-965): clear saved operator binding
+/// and mismatch halt for the current `auth_url`, then perform a full sign-out to Step1.
+pub(in crate::surface::desktop) fn reset_operator_mismatch(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+    zenoh: &mut Option<zenoh::Session>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    room_bind: RoomBindDefer<'_>,
+) {
+    let auth_url = shared.get_auth_url();
+    prefs::operator::update_prefs(|prefs| {
+        prefs.reset_operator_binding(&auth_url);
+    });
+    auth_logout(ui, shared, zenoh, auth_job, room_bind);
+    ui.state.connection.home_status =
+        "Operator binding reset - confirm endpoint and sign in again".into();
+    ui.mark_dash_logic_dirty();
+    ui.rebuild();
+    log::info!("operator mismatch binding reset for {auth_url}");
 }

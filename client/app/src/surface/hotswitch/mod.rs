@@ -46,6 +46,8 @@ pub struct PresentationGate {
     pub exit_requested: AtomicBool,
     /// XR UI asked Desktop to run full AuthLogout leave (Desktop owns Zenoh + session clear).
     pub leave_requested: AtomicBool,
+    /// XR UI asked Desktop to reset an `OperatorMismatch` binding + logout (s-965).
+    pub reset_operator_mismatch_requested: AtomicBool,
     /// XR UI asked Desktop to run Room Leave (stay signed in · x00d5).
     pub session_leave_requested: AtomicBool,
     /// XR UI asked Desktop to run KeyStale Rejoin (Leave+Join; Desktop owns HTTP/Zenoh · x00d5).
@@ -79,6 +81,7 @@ impl Default for PresentationGate {
             xr_session_started: AtomicBool::new(false),
             exit_requested: AtomicBool::new(false),
             leave_requested: AtomicBool::new(false),
+            reset_operator_mismatch_requested: AtomicBool::new(false),
             session_leave_requested: AtomicBool::new(false),
             rejoin_requested: AtomicBool::new(false),
             host_shutdown_requested: AtomicBool::new(false),
@@ -140,6 +143,16 @@ impl PresentationGate {
 
     pub fn take_leave_requested(&self) -> bool {
         self.leave_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_reset_operator_mismatch(&self) {
+        self.reset_operator_mismatch_requested
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_reset_operator_mismatch_requested(&self) -> bool {
+        self.reset_operator_mismatch_requested
+            .swap(false, Ordering::SeqCst)
     }
 
     pub fn request_session_leave(&self) {

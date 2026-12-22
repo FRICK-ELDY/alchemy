@@ -311,8 +311,12 @@ impl XrFrameCore {
                     "Registering… (Desktop owns auth HTTP)".into();
                 self.ui.rebuild();
             }
-            UiAction::AuthLogout => {
-                shared.presentation.request_leave();
+            UiAction::AuthLogout | UiAction::ResetOperatorMismatch => {
+                if matches!(action, UiAction::ResetOperatorMismatch) {
+                    shared.presentation.request_reset_operator_mismatch();
+                } else {
+                    shared.presentation.request_leave();
+                }
                 self.tools.reset_all();
                 self.tool_trigger_was_down = [false; 2];
                 self.ui.state.end_session_enter();

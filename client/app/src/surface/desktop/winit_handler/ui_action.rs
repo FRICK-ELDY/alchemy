@@ -72,6 +72,9 @@ pub(in crate::surface::desktop) fn handle_ui_action(
         UiAction::AuthLogin => session_flow::auth_login(ui, shared, auth_job),
         UiAction::AuthRegister => session_flow::auth_register(ui, shared, auth_job),
         UiAction::AuthLogout => session_flow::auth_logout(ui, shared, zenoh, auth_job, room_bind),
+        UiAction::ResetOperatorMismatch => {
+            session_flow::reset_operator_mismatch(ui, shared, zenoh, auth_job, room_bind)
+        }
         UiAction::StartSession => session_flow::start_session(ui, shared, zenoh, auth_job),
         UiAction::JoinRoom => session_flow::join_room(ui, shared, zenoh, auth_job),
         UiAction::WorldsRefresh => session_flow::start_worlds_catalog_refresh(ui, shared, auth_job),

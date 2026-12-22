@@ -170,6 +170,29 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             .show();
                     });
 
+                // Post-hoc operator_id mismatch banner & explicit reset button (s-965).
+                if let crate::api::auth::AffiliationState::OperatorMismatch {
+                    endpoint,
+                    expected_operator_id,
+                    observed_operator_id,
+                    ..
+                } = &state.connection.home_affiliation
+                {
+                    let reset_k = step1_widget_key(WidgetId::OperatorMismatchReset);
+                    map.bind(reset_k, WidgetId::OperatorMismatchReset);
+                    let detail = format!(
+                        "{} ({endpoint}: {expected_operator_id} != {observed_operator_id})",
+                        crate::api::auth::AffiliationState::MISMATCH_LABEL
+                    );
+                    ui.card_ex(NodeKey::new(15), false, |ui| {
+                        ui.text(NodeKey::new(16), &detail)
+                            .size(TextSize::Sm)
+                            .color(TextColor::Danger)
+                            .show();
+                        ui.button_ex(reset_k, "確認してリセット", ButtonVariant::Neutral);
+                    });
+                }
+
                 // Direct connect card
                 let direct_selected = state.connection.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {

@@ -358,6 +358,8 @@ fn step1_recent_profile_with_remote_http_needs_second_press() {
         assets_url: "http://plain.example:4004".into(),
         zenoh_connect: "tcp/plain.example:7447".into(),
         last_used: 1,
+        confirmed_operator_id: None,
+        confirmed_handle_domain: None,
     }];
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
@@ -573,6 +575,8 @@ fn step1_recent_connect_restores_endpoints() {
         assets_url: ep.assets_url.clone(),
         zenoh_connect: ep.zenoh_connect.clone(),
         last_used: 1,
+        confirmed_operator_id: None,
+        confirmed_handle_domain: None,
     }];
     ui.rebuild();
     assert!(page_has_hit(&ui, WidgetId::OperatorRecentConnect0));

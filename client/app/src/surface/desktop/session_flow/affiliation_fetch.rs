@@ -1,9 +1,16 @@
-//! Non-blocking `GET /api/v1/auth/me` fetch with epoch and `user_id` guards (s-964).
+//! Non-blocking `GET /api/v1/auth/me` fetch with epoch, `user_id`, and `operator_id` guards (s-964 / s-965).
 //!
 //! Guarantees:
 //! - Queries only the `auth_url` used for the current signed-in session.
 //! - Applies results to `ui.state.connection.home_affiliation` only when both
 //!   `auth_work_epoch` and the signed-in `user_id` match the request.
+//! - Reconciles the observed `operator_id` against saved prefs for `auth_url` (s-965):
+//!   first observation binds `(auth_url, operator_id)` and upgrades any active Remember Me
+//!   vault key; mismatch halts automatic credential resend (clears `refresh_token`,
+//!   `access_deadline`, Remember Me, and OS vault entry), clears old-operator RAM state,
+//!   and surfaces an explicit confirm/reset prompt without re-linking old data.
+//! - Applies operator-scoped persistent voice blocks (`(operator_id, user_id)`) only
+//!   after `/me` confirms a matching `operator_id`.
 //! - Clears affiliation immediately on sign-out / operator switch so stale responses
 //!   never restore a previous operator's display.
 //! - Falls back to `AffiliationState::Unconfirmed { endpoint }` on fetch failure or
@@ -11,12 +18,13 @@
 //!
 //! Non-guarantees:
 //! - Pre-connect operator verification before sending credentials (s-966).
-//! - Persistent `operator_id` binding in `OnboardingPrefs` / `RefreshVault` (s-965).
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use crate::api::auth::{self, AffiliationState, MeAffiliation};
+use crate::api::refresh_vault::{OsRefreshVault, RefreshVault};
+use crate::prefs::operator::{self, OperatorBindingCheck};
 use crate::scene::SharedState;
 use crate::surface::desktop::job::spawn_auth_http;
 use crate::system_ui::SystemUi;
@@ -86,6 +94,81 @@ pub(in crate::surface::desktop) fn start_affiliation_fetch(
     });
 }
 
+/// Apply a guarded [`AffiliationState`] result with s-965 `operator_id` reconciliation.
+///
+/// Accepts a [`RefreshVault`] trait object so unit tests can inject `MemoryRefreshVault`.
+pub(in crate::surface::desktop) fn apply_affiliation_with_isolation(
+    ui: &mut SystemUi,
+    shared: &SharedState,
+    auth_url: &str,
+    next_state: AffiliationState,
+    vault: &dyn RefreshVault,
+) {
+    match next_state {
+        AffiliationState::Confirmed(member) => {
+            let op_id = member.operator.operator_id.clone();
+            let handle_domain = member.operator.handle_domain.clone();
+            let check = operator::update_prefs(|prefs| {
+                prefs.reconcile_observed_operator(auth_url, &op_id, &handle_domain)
+            });
+            match check {
+                OperatorBindingCheck::BoundFirstTime | OperatorBindingCheck::Matched => {
+                    let _ = operator::rebind_remember_me_operator(
+                        auth_url,
+                        &op_id,
+                        &member.username,
+                        vault,
+                    );
+                    shared
+                        .voice
+                        .apply_persisted_blocks_for_member(&op_id, member.member_id.user_id());
+                    ui.state.connection.home_affiliation = AffiliationState::Confirmed(member);
+                    ui.state.reload_connection_profiles();
+                }
+                OperatorBindingCheck::Mismatch {
+                    expected_operator_id,
+                    observed_operator_id,
+                } => {
+                    log::warn!(
+                        "operator_id mismatch detected for {auth_url}: expected={expected_operator_id} observed={observed_operator_id}; halting auto-resend"
+                    );
+                    // Bump epoch and clear the active auth session first so in-flight catalog /
+                    // token refresh / friend-check jobs cannot repopulate state or keep sending
+                    // credentials to the mismatched endpoint (s-965).
+                    shared.bump_auth_work_epoch();
+                    if let Ok(mut gate) = shared.auth.lock() {
+                        gate.clear_session();
+                    }
+                    operator::halt_auto_resend_on_mismatch(
+                        auth_url,
+                        &expected_operator_id,
+                        &observed_operator_id,
+                        Some(&handle_domain),
+                        vault,
+                    );
+                    super::auth_actions::clear_operator_runtime_caches(ui, shared);
+                    ui.state.connection.home_affiliation = AffiliationState::OperatorMismatch {
+                        endpoint: auth_url.to_string(),
+                        expected_operator_id,
+                        observed_operator_id,
+                        observed_display_name: member.operator.display_name,
+                        observed_handle_domain: handle_domain,
+                    };
+                    ui.state.connection.home_status =
+                        "Operator ID mismatch detected - auto-resend halted (confirm & reset)"
+                            .into();
+                    ui.state.reload_connection_profiles();
+                }
+            }
+        }
+        other => {
+            ui.state.connection.home_affiliation = other;
+        }
+    }
+    ui.mark_dash_logic_dirty();
+    ui.rebuild();
+}
+
 /// Non-blocking poll of the in-flight `/me` job. Safe to call every frame.
 pub(in crate::surface::desktop) fn poll_affiliation_job(
     ui: &mut SystemUi,
@@ -117,8 +200,6 @@ pub(in crate::surface::desktop) fn poll_affiliation_job(
         &done.auth_url,
         outcome,
     ) {
-        ui.state.connection.home_affiliation = next_state;
-        ui.mark_dash_logic_dirty();
-        ui.rebuild();
+        apply_affiliation_with_isolation(ui, shared, &done.auth_url, next_state, &OsRefreshVault);
     }
 }

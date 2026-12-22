@@ -19,9 +19,9 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
 use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
-    apply_operator_endpoints, auth_login, auth_register, clear_worlds_catalog,
-    clear_worlds_session_shell, exit_stop_supervised_host, maybe_handover_before_leave,
-    start_session, worlds_host_rescue, worlds_leave, worlds_rejoin, RoomBindDefer,
+    apply_operator_endpoints, auth_login, auth_register, clear_operator_runtime_caches,
+    exit_stop_supervised_host, maybe_handover_before_leave, start_session, worlds_host_rescue,
+    worlds_leave, worlds_rejoin, RoomBindDefer,
 };
 use super::support::stop_supervised_host;
 
@@ -68,6 +68,14 @@ pub(super) fn poll_presentation_requests(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     mut room_bind: RoomBindDefer<'_>,
 ) {
+    if shared.presentation.take_reset_operator_mismatch_requested() {
+        super::session_flow::reset_operator_mismatch(ui, shared, zenoh, auth_job, room_bind);
+        log::info!("hotswitch: Desktop performed reset_operator_mismatch for XR");
+        let _ = shared.presentation.take_leave_requested();
+        let _ = shared.presentation.take_session_leave_requested();
+        let _ = shared.presentation.take_rejoin_requested();
+        return;
+    }
     if shared.presentation.take_leave_requested() {
         let had_zenoh = zenoh.is_some();
         if !had_zenoh {
@@ -83,18 +91,22 @@ pub(super) fn poll_presentation_requests(
         }
         leave_room(shared, zenoh);
         stop_supervised_host(shared);
-        clear_worlds_session_shell(ui);
-        clear_worlds_catalog(ui, shared);
         if let Ok(mut gate) = shared.auth.lock() {
             gate.clear_session();
         }
-        // Per-account voice policy and any report draft do not outlive the session (x0151).
-        shared.voice.on_sign_out();
+        clear_operator_runtime_caches(ui, shared);
         let key = prefs::operator::clear_session_rmw();
         prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
-        ui.state.connection.home_logged_in_as = None;
-        ui.state.connection.home_affiliation = crate::api::auth::AffiliationState::Pending;
-        ui.state.room.home_create_open = false;
+        if let Some(rec) = prefs::operator::load().mismatch_record_for(&shared.get_auth_url()) {
+            ui.state.connection.home_affiliation =
+                crate::api::auth::AffiliationState::OperatorMismatch {
+                    endpoint: rec.auth_url.clone(),
+                    expected_operator_id: rec.expected_operator_id.clone(),
+                    observed_operator_id: rec.observed_operator_id.clone(),
+                    observed_display_name: String::new(),
+                    observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
+                };
+        }
         ui.state.connection.shell = OnboardingShell::Step1Operator;
         ui.state.connection.home_status = if had_zenoh {
             "Signed out — Leave sent; choose where to connect".into()

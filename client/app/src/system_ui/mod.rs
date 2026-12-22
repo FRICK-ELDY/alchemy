@@ -209,6 +209,8 @@ pub enum UiAction {
     AuthRegister,
     /// Home tab: logout + leave room locally (x0018).
     AuthLogout,
+    /// Operator ID mismatch banner: explicitly clear saved binding for current `auth_url` + sign out (s-965).
+    ResetOperatorMismatch,
     /// Create panel / Settings Advanced: ensure visibility + local host when Applied (x0037 / x007c).
     StartSession,
     /// Settings Advanced: guest join fixed `home_room_id` (Waiting shell - x007c Phase 4).

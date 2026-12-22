@@ -23,6 +23,8 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
             assets_url: format!("https://r{i}.example"),
             zenoh_connect: format!("tls/r{i}.example:7447"),
             last_used: i as u64,
+            confirmed_operator_id: None,
+            confirmed_handle_domain: None,
         })
         .collect();
     ui.state.canvas_w = 960.0;
@@ -88,6 +90,8 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
         assets_url: "http://plain.example:4004".into(),
         zenoh_connect: "tcp/plain.example:7447".into(),
         last_used: 1,
+        confirmed_operator_id: None,
+        confirmed_handle_domain: None,
     }];
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;

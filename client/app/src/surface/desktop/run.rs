@@ -112,6 +112,18 @@ pub fn run(
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
             ui.state.connection.home_status = "Signed in - join a public session".into();
+        } else if let Some(rec) = prefs.mismatch_record_for(&shared.get_auth_url()) {
+            ui.state.connection.shell = OnboardingShell::Step1Operator;
+            ui.state.connection.home_affiliation =
+                crate::api::auth::AffiliationState::OperatorMismatch {
+                    endpoint: rec.auth_url.clone(),
+                    expected_operator_id: rec.expected_operator_id.clone(),
+                    observed_operator_id: rec.observed_operator_id.clone(),
+                    observed_display_name: String::new(),
+                    observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
+                };
+            ui.state.connection.home_status =
+                "Operator ID mismatch - auto sign-in halted; confirm or reset".into();
         } else if !prefs.operator_chosen {
             ui.state.connection.shell = OnboardingShell::Step1Operator;
             ui.state.connection.home_status = "Choose where to connect".into();

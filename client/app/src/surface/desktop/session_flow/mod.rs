@@ -22,19 +22,18 @@ mod worlds_catalog;
 mod worlds_host;
 
 pub(super) use affiliation_fetch::{start_affiliation_fetch, AffiliationJob};
-pub(super) use auth_actions::{auth_login, auth_logout, auth_register, sync_viewer_age_tier};
+pub(super) use auth_actions::{
+    auth_login, auth_logout, auth_register, clear_operator_runtime_caches, reset_operator_mismatch,
+    sync_viewer_age_tier,
+};
 pub(super) use auth_poll::poll_auth_job;
 pub(super) use enter_join::{join_room, start_session, worlds_join_guest};
 pub(super) use leave_rejoin::{
     apply_operator_endpoints, poll_mtls_reopen, room_kick, worlds_leave, worlds_rejoin,
 };
 pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
-pub(super) use session_tick::{
-    clear_worlds_session_shell, tick_worlds_session_ui, WaitingSessionSnapshot,
-};
-pub(super) use worlds_catalog::{
-    apply_worlds_peer_request, clear_worlds_catalog, start_worlds_catalog_refresh,
-};
+pub(super) use session_tick::{tick_worlds_session_ui, WaitingSessionSnapshot};
+pub(super) use worlds_catalog::{apply_worlds_peer_request, start_worlds_catalog_refresh};
 pub(super) use worlds_host::{
     exit_stop_supervised_host, maybe_handover_before_leave, worlds_host_rescue, worlds_host_room,
     worlds_takeover,

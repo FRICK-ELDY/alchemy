@@ -81,23 +81,48 @@ pub fn migrate_legacy_refresh(prefs: &mut OnboardingPrefs, vault: &dyn RefreshVa
     }
 }
 
-/// Production remember-me persist: brief prefs read → vault I/O → locked prefs RMW.
+/// Production remember-me persist bound to `(auth_url, operator_id, username)` (s-965).
 ///
+/// Refuses to persist when `auth_url` is halted by an [`super::binding::OperatorMismatchRecord`].
 /// If logout / remember-me OFF bumps the remember-clear epoch between `store` and the
-/// prefs write, the key is **not** installed and the just-stored vault entry is deleted
-/// (same orphan policy as [`sync_rotated_refresh`]).
-pub fn persist_remember_me(
+/// prefs write, the key is **not** installed and the just-stored vault entry is deleted.
+pub fn persist_remember_me_for_binding(
+    auth_url: &str,
+    operator_id: Option<&str>,
     username: &str,
     refresh: &str,
     vault: &dyn RefreshVault,
     mut apply_non_session: impl FnMut(&mut OnboardingPrefs),
 ) -> bool {
-    let key = refresh_vault::key_id_for_username(username);
+    let norm_url = refresh_vault::normalize_auth_url(auth_url);
+    let op_opt = operator_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key = refresh_vault::key_id_for_binding(&norm_url, op_opt.as_deref(), username);
     let epoch = load_remember_clear_epoch();
-    let old_key = {
+    let (old_key, halted) = {
         let _g = prefs_io_lock();
-        load_unlocked().refresh_vault_key
+        let p = load_unlocked();
+        (
+            p.refresh_vault_key.clone(),
+            p.is_auto_resend_blocked_for(&norm_url),
+        )
     };
+    if halted {
+        log::warn!(
+            "onboarding: remember-me persist refused — operator_id mismatch halted {norm_url}"
+        );
+        let cleared_key = update_prefs(|prefs| {
+            apply_non_session(prefs);
+            clear_remember_me_fields(prefs)
+        });
+        if cleared_key.as_deref() != old_key.as_deref() {
+            delete_refresh_vault_key(cleared_key, vault);
+        }
+        delete_refresh_vault_key(old_key, vault);
+        return false;
+    }
     if let Some(ref old) = old_key {
         if old.as_str() != key {
             if let Err(err) = vault.delete(old) {
@@ -111,22 +136,26 @@ pub fn persist_remember_me(
         Ok(()) => {
             let orphaned = update_prefs(|prefs| {
                 apply_non_session(prefs);
-                if load_remember_clear_epoch() != epoch {
-                    // Clear won the race — do not resurrect refresh_vault_key.
+                let mismatch_blocked = prefs.is_auto_resend_blocked_for(&norm_url);
+                if load_remember_clear_epoch() != epoch || mismatch_blocked {
                     prefs.refresh_token = None;
-                    prefs.username = Some(username.to_string());
+                    if !mismatch_blocked {
+                        prefs.username = Some(username.to_string());
+                    }
                     true
                 } else {
                     prefs.refresh_vault_key = Some(key.clone());
                     prefs.refresh_token = None;
                     prefs.username = Some(username.to_string());
                     prefs.last_login_at = Some(now_unix_secs());
+                    prefs.remembered_auth_url = Some(norm_url.clone());
+                    prefs.remembered_operator_id = op_opt.clone();
                     false
                 }
             });
             if orphaned {
                 log::info!(
-                    "onboarding: persist_remember_me raced past remember-me clear; deleting entry"
+                    "onboarding: persist_remember_me raced past clear/mismatch; deleting entry"
                 );
                 let _ = vault.delete(&key);
                 false
@@ -145,10 +174,128 @@ pub fn persist_remember_me(
                 prefs.refresh_token = None;
                 prefs.username = Some(username.to_string());
                 prefs.last_login_at = None;
+                prefs.remembered_auth_url = None;
+                prefs.remembered_operator_id = None;
             });
             false
         }
     }
+}
+
+/// Upgrade an active remember-me vault entry for `auth_url` from unconfirmed to confirmed
+/// `operator_id` after `GET /api/v1/auth/me` succeeds (s-965).
+pub fn rebind_remember_me_operator(
+    auth_url: &str,
+    operator_id: &str,
+    username: &str,
+    vault: &dyn RefreshVault,
+) -> bool {
+    let norm_url = refresh_vault::normalize_auth_url(auth_url);
+    let op_id = operator_id.trim();
+    if norm_url.is_empty() || op_id.is_empty() {
+        return false;
+    }
+    let epoch = load_remember_clear_epoch();
+    let snapshot = {
+        let _g = prefs_io_lock();
+        load_unlocked()
+    };
+    if snapshot.is_auto_resend_blocked_for(&norm_url) {
+        return false;
+    }
+    if snapshot
+        .remembered_auth_url
+        .as_deref()
+        .map(refresh_vault::normalize_auth_url)
+        .as_deref()
+        != Some(norm_url.as_str())
+    {
+        return false;
+    }
+    let Some(old_key) = snapshot.refresh_vault_key.clone() else {
+        return false;
+    };
+    let new_key = refresh_vault::key_id_for_binding(&norm_url, Some(op_id), username);
+    if old_key == new_key && snapshot.remembered_operator_id.as_deref() == Some(op_id) {
+        return true;
+    }
+    let Ok(Some(secret)) = vault.load(&old_key) else {
+        return false;
+    };
+    if secret.is_empty() {
+        return false;
+    }
+    if vault.store(&new_key, &secret).is_err() {
+        return false;
+    }
+    let committed = update_prefs(|prefs| {
+        if load_remember_clear_epoch() != epoch
+            || prefs.is_auto_resend_blocked_for(&norm_url)
+            || prefs.refresh_vault_key.as_deref() != Some(old_key.as_str())
+        {
+            return false;
+        }
+        prefs.refresh_vault_key = Some(new_key.clone());
+        prefs.remembered_auth_url = Some(norm_url.clone());
+        prefs.remembered_operator_id = Some(op_id.to_string());
+        true
+    });
+    if committed {
+        if old_key != new_key {
+            let _ = vault.delete(&old_key);
+        }
+        true
+    } else {
+        if old_key != new_key {
+            let _ = vault.delete(&new_key);
+        }
+        false
+    }
+}
+
+/// Record mismatch halt, clear remember-me pointers under prefs lock, and delete vault entry (s-965).
+pub fn halt_auto_resend_on_mismatch(
+    auth_url: &str,
+    expected_operator_id: &str,
+    observed_operator_id: &str,
+    observed_handle_domain: Option<&str>,
+    vault: &dyn RefreshVault,
+) {
+    let norm_url = refresh_vault::normalize_auth_url(auth_url);
+    let key = update_prefs(|prefs| {
+        if !prefs.is_auto_resend_blocked_for(&norm_url) {
+            prefs.record_mismatch(super::binding::OperatorMismatchRecord {
+                auth_url: norm_url.clone(),
+                expected_operator_id: expected_operator_id.to_string(),
+                observed_operator_id: observed_operator_id.to_string(),
+                observed_handle_domain: observed_handle_domain.map(str::to_string),
+            });
+        }
+        prefs.clear_session_fields()
+    });
+    delete_refresh_vault_key(key, vault);
+}
+
+#[cfg(test)]
+pub(crate) fn persist_remember_me(
+    username: &str,
+    refresh: &str,
+    vault: &dyn RefreshVault,
+    apply_non_session: impl FnMut(&mut OnboardingPrefs),
+) -> bool {
+    let (auth_url, op_id) = {
+        let _g = prefs_io_lock();
+        let p = load_unlocked();
+        (p.auth_url.clone(), p.confirmed_operator_id.clone())
+    };
+    persist_remember_me_for_binding(
+        &auth_url,
+        op_id.as_deref(),
+        username,
+        refresh,
+        vault,
+        apply_non_session,
+    )
 }
 
 /// Clear session under prefs lock; delete returned vault key **outside** the lock.
@@ -190,7 +337,7 @@ pub fn load_refresh_secret(prefs: &OnboardingPrefs, vault: &dyn RefreshVault) ->
         .cloned()
 }
 
-/// Drop remember-me fields (key id + last_login); keep username. No vault I/O.
+/// Drop remember-me fields (key id + last_login + binding); keep username. No vault I/O.
 ///
 /// Epoch bumps only when a vault key or legacy plaintext was present.
 pub fn clear_remember_me_fields(prefs: &mut OnboardingPrefs) -> Option<String> {
@@ -200,6 +347,8 @@ pub fn clear_remember_me_fields(prefs: &mut OnboardingPrefs) -> Option<String> {
     let key = prefs.refresh_vault_key.take();
     prefs.refresh_token = None;
     prefs.last_login_at = None;
+    prefs.remembered_auth_url = None;
+    prefs.remembered_operator_id = None;
     key
 }
 
@@ -207,29 +356,43 @@ fn drop_remember_me_fields(prefs: &mut OnboardingPrefs) -> Option<String> {
     clear_remember_me_fields(prefs)
 }
 
-/// Soft-refresh rotation sync (x00cf).
+/// Soft-refresh rotation sync scoped to `auth_url` (x00cf / s-965).
 ///
-/// Spec: current session keeps the rotated refresh in memory; vault must not keep a
-/// **revoked** prior token. On store failure → drop remember-me (delete vault + clear
-/// key id). On success → bump `last_login_at` only under the prefs IO lock when the
-/// key id is still present (remember-me OFF / logout cannot be overwritten; a store
-/// that raced past clear is deleted).
-pub fn sync_rotated_refresh(refresh: &str, vault: &dyn RefreshVault) {
+/// Refuses to update the vault if `auth_url` is halted by an operator mismatch or does not
+/// match `remembered_auth_url`.
+pub fn sync_rotated_refresh_for_auth_url(auth_url: &str, refresh: &str, vault: &dyn RefreshVault) {
+    let norm_url = refresh_vault::normalize_auth_url(auth_url);
+    if norm_url.is_empty() {
+        return;
+    }
     let key = {
         let _g = prefs_io_lock();
-        load_unlocked().refresh_vault_key
+        let prefs = load_unlocked();
+        if prefs.is_auto_resend_blocked_for(&norm_url) {
+            return;
+        }
+        if prefs
+            .remembered_auth_url
+            .as_deref()
+            .map(refresh_vault::normalize_auth_url)
+            .as_deref()
+            != Some(norm_url.as_str())
+        {
+            return;
+        }
+        prefs.refresh_vault_key
     };
     let Some(key) = key else {
         return;
     };
-    // Vault I/O stays outside the prefs lock (avoid blocking UI / deadlock with test
-    // vaults that touch prefs).
     match vault.store(&key, refresh) {
         Ok(()) => {
             let orphaned = {
                 let _g = prefs_io_lock();
                 let mut prefs = load_unlocked();
-                if prefs.refresh_vault_key.as_deref() == Some(key.as_str()) {
+                if prefs.refresh_vault_key.as_deref() == Some(key.as_str())
+                    && !prefs.is_auto_resend_blocked_for(&norm_url)
+                {
                     prefs.last_login_at = Some(now_unix_secs());
                     save_unlocked(&prefs);
                     false
@@ -246,7 +409,6 @@ pub fn sync_rotated_refresh(refresh: &str, vault: &dyn RefreshVault) {
             log::warn!(
                 "onboarding: refresh vault rotate failed ({err}); dropping remember-me (session continues)"
             );
-            // Remove revoked prior secret outside the prefs lock.
             let _ = vault.delete(&key);
             let _g = prefs_io_lock();
             let mut prefs = load_unlocked();
@@ -258,45 +420,19 @@ pub fn sync_rotated_refresh(refresh: &str, vault: &dyn RefreshVault) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn sync_rotated_refresh(refresh: &str, vault: &dyn RefreshVault) {
+    let auth_url = {
+        let _g = prefs_io_lock();
+        load_unlocked().auth_url
+    };
+    sync_rotated_refresh_for_auth_url(&auth_url, refresh, vault);
+}
+
 /// Clear a stale remember-me pointer when vault secret is missing (boot scrub).
 pub fn scrub_missing_refresh_secret(prefs: &mut OnboardingPrefs, vault: &dyn RefreshVault) {
     if let Some(key) = drop_remember_me_fields(prefs) {
         delete_refresh_vault_key(Some(key), vault);
-    }
-}
-
-/// In-memory vault helper for unit tests only (no epoch / disk RMW).
-/// Production code must use [`persist_remember_me`].
-#[cfg(test)]
-pub(super) fn persist_refresh_secret(
-    prefs: &mut OnboardingPrefs,
-    username: &str,
-    refresh: &str,
-    vault: &dyn RefreshVault,
-) -> bool {
-    let key = refresh_vault::key_id_for_username(username);
-    if let Some(old_key) = prefs.refresh_vault_key.as_deref() {
-        if old_key != key {
-            let _ = vault.delete(old_key);
-        }
-    }
-    match vault.store(&key, refresh) {
-        Ok(()) => {
-            prefs.refresh_vault_key = Some(key);
-            prefs.refresh_token = None;
-            prefs.username = Some(username.to_string());
-            prefs.last_login_at = Some(now_unix_secs());
-            true
-        }
-        Err(_) => {
-            if let Some(old_key) = prefs.refresh_vault_key.take() {
-                let _ = vault.delete(&old_key);
-            }
-            prefs.refresh_token = None;
-            prefs.username = Some(username.to_string());
-            prefs.last_login_at = None;
-            false
-        }
     }
 }
 

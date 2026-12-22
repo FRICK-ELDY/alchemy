@@ -98,9 +98,51 @@ fn map_keyring_err(err: keyring::Error) -> VaultError {
     }
 }
 
-/// Stable key id stored in prefs (`refresh_vault_key`).
+/// Normalize an `auth_url` for operator/vault binding keys: trim whitespace, strip trailing `/`,
+/// and lowercase the scheme and authority (`host[:port]`) while preserving path case.
+pub fn normalize_auth_url(auth_url: &str) -> String {
+    let trimmed = auth_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(auth_end);
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
+            tail
+        )
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+/// Legacy vault key id (pre-s-965; username-only). Kept for migration/compatibility tests.
 pub fn key_id_for_username(username: &str) -> String {
     format!("user:{username}")
+}
+
+/// Operator- and endpoint-bound vault key id (s-965).
+///
+/// Guarantees: two accounts with the same `username` on different `auth_url`s or different
+/// confirmed `operator_id`s never share an OS credential slot. Uses a fixed-length BLAKE3
+/// digest (`v2:<64-hex>`) so OS keyring target-name length and character restrictions are safe.
+pub fn key_id_for_binding(auth_url: &str, operator_id: Option<&str>, username: &str) -> String {
+    let url = normalize_auth_url(auth_url);
+    let op = operator_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unconfirmed");
+    let user = username.trim().to_ascii_lowercase();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(url.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(op.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(user.as_bytes());
+    format!("v2:{}", hasher.finalize().to_hex())
 }
 
 /// In-memory vault for unit tests (CI does not require OS Secret Service).
@@ -196,5 +238,36 @@ mod tests {
             vault.store("k", "s"),
             Err(VaultError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn binding_key_isolates_same_username_across_auth_urls_and_operators() {
+        let a = key_id_for_binding(
+            "https://a.example/",
+            Some("11111111-1111-4111-8111-111111111111"),
+            "alice",
+        );
+        let a_trimmed = key_id_for_binding(
+            "https://a.example",
+            Some("11111111-1111-4111-8111-111111111111"),
+            "ALICE",
+        );
+        let b_url = key_id_for_binding(
+            "https://b.example",
+            Some("11111111-1111-4111-8111-111111111111"),
+            "alice",
+        );
+        let b_op = key_id_for_binding(
+            "https://a.example",
+            Some("22222222-2222-4222-8222-222222222222"),
+            "alice",
+        );
+        let unconfirmed = key_id_for_binding("https://a.example", None, "alice");
+
+        assert_eq!(a, a_trimmed);
+        assert_ne!(a, b_url);
+        assert_ne!(a, b_op);
+        assert_ne!(a, unconfirmed);
+        assert!(a.starts_with("v2:"));
     }
 }
