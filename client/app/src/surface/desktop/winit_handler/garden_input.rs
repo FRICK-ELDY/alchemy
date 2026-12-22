@@ -1,14 +1,16 @@
-//! Desktop pointer & keyboard arbitration for the client-local onboarding garden (s-982).
+//! Desktop pointer & keyboard arbitration for the client-local onboarding garden (s-982 / s-983).
 //!
 //! Guarantees:
 //! - Constructs [`GardenInputGate`] and [`GardenInteractiveRegion`] from the exact same session,
 //!   Welcome layout, modal, text-input/IME, and warning state as rendering.
+//! - Advances sequential bridge steps per frame (`tick`) and clears transient drags on focus loss,
+//!   cursor leave, resize, Dash clicks, or successful boot restore.
 //! - Ensures Dash widgets, modals, text inputs, IME, and connection warnings always win over
 //!   garden crystal input, and that garden clicks never trigger connection, look-capture, or
 //!   shared scene edits.
 //!
 //! Non-guarantees:
-//! - Drag-to-pedestal bridge completion (s-983).
+//! - XR two-hand garden interaction (s-995).
 
 use std::time::Instant;
 
@@ -33,7 +35,7 @@ impl App {
     }
 
     /// Build the strict priority gate deciding whether garden crystal interaction is allowed.
-    pub(super) fn garden_input_gate(&self) -> GardenInputGate {
+    pub(in crate::surface::desktop) fn garden_input_gate(&self) -> GardenInputGate {
         let visibility = self.garden_visibility_input();
         let garden_visible = !visibility.session_enter_active
             && !visibility.in_room
@@ -109,6 +111,8 @@ impl App {
             self.garden.reset_all();
         } else if !gate.allows_interaction() {
             self.garden.clear_transient();
+        } else {
+            let _ = self.garden.tick(Instant::now());
         }
         let focus_ndc_offset = self
             .garden_interactive_region()

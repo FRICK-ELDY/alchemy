@@ -315,7 +315,9 @@ impl App {
                 apply_desktop_gizmo_shortcut(&mut self.lens.state, action);
             }
             if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
-                if self.lens.release_held_ref() {
+                if self.garden.is_dragging() {
+                    self.garden.clear_pointer_hover();
+                } else if self.lens.release_held_ref() {
                     self.grab_needs_release = true;
                     log::info!("spatial lens ref-grab cancelled (Esc)");
                 } else if self.context_radial.open {

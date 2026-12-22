@@ -21,13 +21,13 @@ use crate::mesh::{
     unit_cone_cpu_mesh, unit_cube_cpu_mesh, unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, CpuMesh,
 };
 
-use super::interaction::GardenVisualState;
 use super::lifecycle::{should_render_garden, GardenRenderOutcome, GardenVisibilityInput};
 use super::scene::{
     build_minimal_garden_objects, fill_garden_objects, garden_view_proj, GardenObject, GardenShape,
     DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
 };
 use super::shaders::{validate_garden_wgsl, FS_MESH, FS_SKY, GARDEN_WGSL, VS_MESH, VS_SKY};
+use super::state::{GardenVisualCacheKey, GardenVisualState};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -93,7 +93,7 @@ pub struct GatewaySceneGpu {
     uniform_stride: u32,
     uniform_bg: wgpu::BindGroup,
     uniform_staging: Vec<u8>,
-    last_state_key: Option<(u32, u32, u32, u8)>,
+    last_state_key: Option<(u32, u32, u32, GardenVisualCacheKey)>,
     cube: GardenMeshBuffers,
     octahedron: GardenMeshBuffers,
     cone: GardenMeshBuffers,

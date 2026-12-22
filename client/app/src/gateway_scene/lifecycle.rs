@@ -39,7 +39,7 @@ pub enum GardenRenderOutcome {
 pub struct GardenFrameInput {
     pub visibility: GardenVisibilityInput,
     pub focus_ndc_offset: [f32; 2],
-    pub visual: super::interaction::GardenVisualState,
+    pub visual: super::state::GardenVisualState,
 }
 
 /// Return `true` iff the client-local garden should render behind the menu on this frame.
