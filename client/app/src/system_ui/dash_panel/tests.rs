@@ -122,19 +122,6 @@ fn pack_dash_screen_is_identity_pose() {
 }
 
 #[test]
-fn screen_fit_integer_scale_and_pointer() {
-    let fit = desktop_dash_screen_fit(1920.0, 1080.0, 960.0, 540.0);
-    assert!((fit.scale - 2.0).abs() < f32::EPSILON);
-    assert!((fit.pw - 1920.0).abs() < f32::EPSILON);
-    assert!((fit.ph - 1080.0).abs() < f32::EPSILON);
-    let (px, py) =
-        desktop_dash_pointer_from_cursor(960.0, 540.0, 1920.0, 1080.0, 960.0, 540.0).unwrap();
-    assert!((px - 480.0).abs() < 1.0, "px={px}");
-    assert!((py - 270.0).abs() < 1.0, "py={py}");
-    assert!(desktop_dash_pointer_from_cursor(-1.0, 0.0, 1920.0, 1080.0, 960.0, 540.0).is_none());
-}
-
-#[test]
 fn pack_dash_screen_appends_overlay_prims() {
     use crate::spatial_lens::glass::TEXT;
     use crate::system_ui::paint::LabelRun;

@@ -19,16 +19,15 @@ mod viewport;
 pub use self::pack::{DashHudKey, DashPackKey, DashPanelPack};
 #[allow(unused_imports)] // public re-export matching pre-split dash_panel surface
 pub use self::screen_fit::{
-    context_board_world_matrix, dash_board_world_matrix_at, desktop_dash_pointer_from_cursor,
-    desktop_dash_screen_fit, desktop_dash_view_proj, DesktopDashScreenFit, DESKTOP_QUAD_DISTANCE,
+    context_board_world_matrix, dash_board_world_matrix_at, DESKTOP_QUAD_DISTANCE,
     DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH, QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH,
 };
 #[allow(unused_imports)]
 pub use self::viewport::{
-    compute_initial_desktop_window_logical_size, sanitize_scale_factor, DesktopDashViewportMode,
-    DesktopViewportController, DesktopViewportSnapshot, ViewportCommitResult,
-    DEFAULT_DESKTOP_WINDOW_H_DP, DEFAULT_DESKTOP_WINDOW_W_DP, FALLBACK_DESKTOP_WINDOW_H_DP,
-    FALLBACK_DESKTOP_WINDOW_W_DP, MIN_DESKTOP_WINDOW_H_DP, MIN_DESKTOP_WINDOW_W_DP,
+    compute_initial_desktop_window_logical_size, sanitize_scale_factor, DesktopViewportController,
+    DesktopViewportSnapshot, ViewportCommitResult, DEFAULT_DESKTOP_WINDOW_H_DP,
+    DEFAULT_DESKTOP_WINDOW_W_DP, FALLBACK_DESKTOP_WINDOW_H_DP, FALLBACK_DESKTOP_WINDOW_W_DP,
+    MIN_DESKTOP_WINDOW_H_DP, MIN_DESKTOP_WINDOW_W_DP,
 };
 
 #[cfg(test)]

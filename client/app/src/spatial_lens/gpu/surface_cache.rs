@@ -16,7 +16,7 @@ use super::pipeline::SpatialLensGpu;
 use super::pipeline_builders::{FrameUniforms, SurfaceCacheSlot, FRAME_DYNAMIC_ALIGN};
 
 /// Max edge for 1:1 physical-pixel surface cache textures (#574).
-pub(super) const SURFACE_CACHE_MAX_EDGE: u32 = 4096;
+pub const SURFACE_CACHE_MAX_EDGE: u32 = 4096;
 
 /// Cache identity for an offscreen panel surface texture (#574).
 ///
@@ -33,7 +33,7 @@ pub struct SurfaceCacheKey {
 
 /// Clamp surface cache dimensions to `[1, SURFACE_CACHE_MAX_EDGE]`; `0` in either axis is rejected.
 #[inline]
-pub(super) fn clamp_surface_cache_dims(width: u32, height: u32) -> Option<(u32, u32)> {
+pub fn clamp_surface_cache_dims(width: u32, height: u32) -> Option<(u32, u32)> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -45,7 +45,7 @@ pub(super) fn clamp_surface_cache_dims(width: u32, height: u32) -> Option<(u32, 
 
 /// Pure cache-hit predicate for [`SpatialLensGpu::surface_cache_matches`] (unit-testable headless).
 #[inline]
-pub(super) fn surface_cache_slot_matches(
+pub fn surface_cache_slot_matches(
     cached: Option<(SurfaceCacheKey, u32, u32)>,
     key: SurfaceCacheKey,
 ) -> bool {

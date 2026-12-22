@@ -46,4 +46,8 @@ pub use pipeline_builders::{
 };
 pub use surface_cache::SurfaceCacheKey;
 #[cfg(test)]
+pub use surface_cache::{
+    clamp_surface_cache_dims, surface_cache_slot_matches, SURFACE_CACHE_MAX_EDGE,
+};
+#[cfg(test)]
 pub use upload_plan::{decide_upload, plan_prim_upload, PrimUploadPlan, UploadReport};
