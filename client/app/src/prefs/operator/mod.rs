@@ -28,7 +28,7 @@
 //!   [`endpoint_is_cleartext_remote`].
 //!
 //! Non-guarantees:
-//! - Pre-connect operator verification before sending credentials (`GET /api/v1/operator`, s-966).
+//! - Pre-connect HTTP probe itself (lives in `crate::api::operator`, s-966).
 //! - Server-side visitor ACL isolation (P2+); Federation directory; DNS-based locality;
 //!   vault availability on headless systems (falls back to session-only).
 //!

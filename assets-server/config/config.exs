@@ -64,7 +64,10 @@ config :assets,
   # 1 MiB object + JSON overhead (matches protocol SERVE_MAX_LEN default).
   vcs_object_max_len: 1_114_112,
   # OSS default: header-only quarantine. Proprietary pgvector workers inject here.
-  quarantine_worker: Assets.Quarantine.HeaderCheckWorker
+  quarantine_worker: Assets.Quarantine.HeaderCheckWorker,
+  # s-966: optional self-declared operator identity (OPERATOR_ID / OPERATOR_DISPLAY_NAME /
+  # OPERATOR_HANDLE_DOMAIN). nil = unset; partial or invalid config fails startup.
+  operator: nil
 
 config :ex_aws,
   json_codec: Jason,
@@ -106,6 +109,10 @@ config :assets, Assets.RateLimit,
     spawn_ticket: %{
       ip: %{limit: 60, period_ms: 60_000},
       user: %{limit: 30, period_ms: 60_000}
+    },
+    # s-966: unauthenticated pre-connect operator metadata (IP only).
+    operator_info: %{
+      ip: %{limit: 60, period_ms: 60_000}
     }
   }
 

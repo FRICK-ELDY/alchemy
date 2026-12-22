@@ -17,6 +17,12 @@ defmodule AuthWeb.Router do
     plug AuthWeb.Plugs.InternalToken
   end
 
+  scope "/api/v1", AuthWeb do
+    pipe_through [:api, :rate_limited]
+
+    get "/operator", OperatorController, :show
+  end
+
   scope "/api/v1/auth", AuthWeb do
     pipe_through [:api, :rate_limited]
 

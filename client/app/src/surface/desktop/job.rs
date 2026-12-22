@@ -139,6 +139,7 @@ pub(super) fn arm_auth_job(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     rx: Receiver<AuthJobOutcome>,
 ) -> u64 {
+    shared.invalidate_pre_connect_probe();
     let epoch = shared.auth_work_epoch();
     *auth_job = Some((epoch, rx));
     epoch

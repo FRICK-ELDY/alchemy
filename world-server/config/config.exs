@@ -88,7 +88,10 @@ config :world,
   zenoh_connect: "tcp/127.0.0.1:7447",
   # OSS default: permission-based Save ACL via verify_ripple/3 (P1-2).
   # Live Frame Spot-Check is not pursued (plan B). Swap for private plugins.
-  ripple_engine: World.Verifier.DefaultRippleEngine
+  ripple_engine: World.Verifier.DefaultRippleEngine,
+  # s-966: optional self-declared operator identity (OPERATOR_ID / OPERATOR_DISPLAY_NAME /
+  # OPERATOR_HANDLE_DOMAIN). nil = unset; partial or invalid config fails startup.
+  operator: nil
 
 # x010f: room_token / room_catalog carry optional `:short` (10s floor) for burst 429 (#363).
 config :world, World.RateLimit,
@@ -133,6 +136,10 @@ config :world, World.RateLimit,
     voice_report: %{
       ip: %{limit: 20, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}},
       user: %{limit: 10, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
+    },
+    # s-966: unauthenticated pre-connect operator metadata (IP only).
+    operator_info: %{
+      ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
     }
   }
 

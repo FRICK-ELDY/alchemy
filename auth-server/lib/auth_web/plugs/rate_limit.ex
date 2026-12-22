@@ -9,6 +9,7 @@ defmodule AuthWeb.Plugs.RateLimit do
   - `forgot_password`: IP and email
   - `reset_password`: IP
   - `verify_email`: IP
+  - `operator_info`: IP (s-966 public `GET /api/v1/operator`)
   - `social_mutate`: IP and authenticated user (Follow / Friendship mutates · x0043)
 
   x010f: credential routes may set optional `:short` on each axis (`%{limit, period_ms}`).
@@ -123,6 +124,7 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp action_for(%{path_info: ["api", "v1", "auth", "reset-password"]}),
     do: :reset_password
 
+  defp action_for(%{method: "GET", path_info: ["api", "v1", "operator"]}), do: :operator_info
   defp action_for(%{path_info: ["api", "v1", "social" | _rest]}), do: :social_mutate
 
   defp action_for(_conn), do: nil
@@ -183,6 +185,10 @@ defmodule AuthWeb.Plugs.RateLimit do
     with_ip(conn, fn ip -> [{:ip, ip}] end)
   end
 
+  defp rate_limit_keys(conn, :operator_info) do
+    with_ip(conn, fn ip -> [{:ip, ip}] end)
+  end
+
   defp rate_limit_keys(conn, :social_mutate) do
     with_ip(conn, fn ip ->
       case conn.assigns[:current_user_id] do
@@ -228,6 +234,7 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp bucket(:forgot_password, :email), do: :forgot_password_email
   defp bucket(:reset_password, :ip), do: :reset_password_ip
   defp bucket(:verify_email, :ip), do: :verify_email_ip
+  defp bucket(:operator_info, :ip), do: :operator_info_ip
   defp bucket(:social_mutate, :ip), do: :social_mutate_ip
   defp bucket(:social_mutate, :user), do: :social_mutate_user
 
@@ -243,6 +250,7 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp bucket(:forgot_password, :email, :short), do: :forgot_password_email_short
   defp bucket(:reset_password, :ip, :short), do: :reset_password_ip_short
   defp bucket(:verify_email, :ip, :short), do: :verify_email_ip_short
+  defp bucket(:operator_info, :ip, :short), do: :operator_info_ip_short
 
   defp limits_for(action) do
     Application.get_env(:auth, RateLimit, [])

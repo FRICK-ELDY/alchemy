@@ -13,7 +13,7 @@
 //!   `"所属未確認"` with the endpoint shown separately.
 //!
 //! Non-guarantees:
-//! - Pre-connect operator verification via `GET /api/v1/operator` (s-966).
+//! - Pre-connect operator verification via `GET /api/v1/operator` (handled in `crate::api::operator`, s-966).
 //! - Other room participants' affiliation display or `protocol/` wire changes.
 
 use serde::Deserialize;

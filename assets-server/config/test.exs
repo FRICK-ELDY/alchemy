@@ -60,6 +60,9 @@ config :assets, Assets.RateLimit,
     spawn_ticket: %{
       ip: %{limit: 10_000, period_ms: 60_000},
       user: %{limit: 10_000, period_ms: 60_000}
+    },
+    operator_info: %{
+      ip: %{limit: 10_000, period_ms: 60_000}
     }
   }
 

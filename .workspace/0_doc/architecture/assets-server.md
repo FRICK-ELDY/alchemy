@@ -45,6 +45,7 @@
 | PlaceRead 検証は world JWKS（`WORLD_JWKS_URL` / `WORLD_JWT_ISSUER`）。`sub` 一致必須。hash ∈ **seal-time scene** のみ（`extra_blake3` 無効）。place_hashes 応答の identity 照合 | PlaceRead TTL 専用 UI；連合ミラー；extra による inventory バイパス |
 | client は受理済み `world_seal` + Room Token で PlaceRead を取得し `x-alchemy-place-read` 付き GET（x006c） | PlaceRead 期限前の専用リフレッシュ UI |
 | `ASSETS_METRICS_ADDR`（または `ASSETS_METRICS=1`→`127.0.0.1:9103`）時のみ **専用 loopback Bandit** で `GET /metrics`（x0049）。公開 Endpoint には載せない | OTLP / PromEx / Tunnel・公網スクレイプ；Phoenix 同一ポート上の `/metrics` |
+| 接続前運営確認 `GET /api/v1/operator`（**s-966**）: `Assets.Operator` が `OPERATOR_ID` / `OPERATOR_DISPLAY_NAME` / `OPERATOR_HANDLE_DOMAIN` を起動時検証（s-963 と同一規則；不正・片欠けは fail-fast、全未設定は従来どおり起動）。認証不要・IP レート制限（`operator_info`・429）付きで公開し、設定時は `{"schema_version": 1, "operator_id", "display_name", "handle_domain"}` の 4 項目のみ、未設定時は `404`（`errors.code == "operator_not_configured"`）を返す。既存の `spawn_ticket_issuer`（`alchemy-assets`）・Origin Cert 鍵契約は不変 | DNS / ドメイン所有権の機械的検証・公認フラグ（`verified` 等）付与；Client 側での Assets との接続前照合（登録台帳による後続課題；s-966 の Client 照合は Auth と World のみ） |
 
 ## GET capability モデル（現行 = 案 B・コード一致）
 

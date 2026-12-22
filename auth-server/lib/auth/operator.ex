@@ -28,7 +28,6 @@ defmodule Auth.Operator do
   - Mechanical DNS or domain ownership verification, or official endorsement flags.
   - Startup cross-check of `operator_id` against persisted server data (deferred to
     post-P1 follow-up).
-  - Unauthenticated pre-connect metadata (`GET /api/v1/operator`, handled in s-966).
   """
 
   @type t :: %{
