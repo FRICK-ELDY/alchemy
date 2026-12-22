@@ -33,6 +33,7 @@ pub enum BootRestoreKind {
     VaultEmpty,
     Failed,
     HaltedMismatch,
+    Deferred,
 }
 
 impl BootRestoreKind {
@@ -45,6 +46,7 @@ impl BootRestoreKind {
             Self::VaultEmpty => "vault_empty",
             Self::Failed => "failed",
             Self::HaltedMismatch => "halted_mismatch",
+            Self::Deferred => "deferred",
         }
     }
 }

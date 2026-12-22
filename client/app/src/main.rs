@@ -168,7 +168,7 @@ fn main() -> Result<()> {
     boot_timing.add_span_segment(boot_timing::BootSpan::PrefsVault, t_vault_mig);
 
     let mut gate = AuthGate::default();
-    let mut boot_pre_connect_notice: Option<(u64, u64, api::operator::PreConnectNotice)> = None;
+    let mut spawn_async_restore = false;
     let t_restore = std::time::Instant::now();
     if let Some(session) = silent {
         gate.apply_auth_session(session);
@@ -179,38 +179,10 @@ fn main() -> Result<()> {
         );
         boot_timing.set_restore_kind(boot_timing::BootRestoreKind::HaltedMismatch);
     } else if prefs.can_auto_restore_for(&auth_url, prefs::operator::now_unix_secs()) {
-        // s-966: verify Auth + World `GET /api/v1/operator` before sending saved refresh token.
-        match api::operator::gate_boot_auto_restore(
-            &mut prefs,
-            &auth_url,
-            &world_url,
-            &vault,
-            api::operator::verify_pre_connect,
-            api::auth::refresh,
-        ) {
-            api::operator::BootRestoreOutcome::Restored(session) => {
-                log::info!("onboarding: restored session via refresh vault (pre-connect verified)");
-                gate.apply_auth_session(session);
-                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Restored);
-            }
-            api::operator::BootRestoreOutcome::Blocked(notice) => {
-                log::info!(
-                    "onboarding: pre-connect verification blocked auto-restore ({:?}): {}",
-                    notice.category,
-                    notice.status_line
-                );
-                boot_pre_connect_notice = Some((0, 0, notice));
-                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Blocked);
-            }
-            api::operator::BootRestoreOutcome::VaultEmpty => {
-                log::info!("onboarding: remember-me key present but vault empty — scrub");
-                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::VaultEmpty);
-            }
-            api::operator::BootRestoreOutcome::RefreshFailed(err) => {
-                log::info!("onboarding: refresh restore failed ({err:#}) — UI login");
-                boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Failed);
-            }
-        }
+        // s-974: defer Remember Me pre-connect verification + refresh to a background worker
+        // after SharedState is constructed so interactive UI / garden boot is never blocked.
+        spawn_async_restore = true;
+        boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Deferred);
     } else {
         boot_timing.set_restore_kind(boot_timing::BootRestoreKind::Skipped);
     }
@@ -284,8 +256,9 @@ fn main() -> Result<()> {
         remount_enqueued_static_uris: Mutex::new(std::collections::HashSet::new()),
         remount_generation: AtomicU64::new(0),
         auth_work_epoch: AtomicU64::new(0),
-        pre_connect_notice: Mutex::new(boot_pre_connect_notice),
+        pre_connect_notice: Mutex::new(None),
         pre_connect_probe_gen: AtomicU64::new(0),
+        boot_restore: api::operator::BootRestoreGate::new(),
         look: Mutex::new(Default::default()),
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),
@@ -332,7 +305,17 @@ fn main() -> Result<()> {
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
     // Same world_url as the initial JWKS target above → apply_endpoints is a no-op for JWKS.
     shared.apply_endpoints(&boot_ep);
-    // Silent / remember-me already applied above; push if a supervised host is somehow
+    if spawn_async_restore {
+        let t_restore_spawn = std::time::Instant::now();
+        api::operator::spawn_boot_restore_worker(
+            &shared,
+            prefs,
+            boot_ep.auth_url.clone(),
+            boot_ep.world_url.clone(),
+        );
+        boot_timing.add_span_segment(boot_timing::BootSpan::OperatorRestore, t_restore_spawn);
+    }
+    // Silent already applied above; push if a supervised host is somehow
     // already Running (normally Idle at boot — no-op). Keeps "access JWT 更新 → AUTH_PUSH".
     let boot_push = shared
         .auth

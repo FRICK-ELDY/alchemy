@@ -123,6 +123,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
                 log::info!("window close: handover stub + stop supervised host if any");
+                self.shared.cancel_boot_restore();
                 session_flow::exit_stop_supervised_host(&self.shared);
                 crate::leave_room(&self.shared, &mut self.zenoh);
                 crate::prefs::laser::flush_blocking();
@@ -149,6 +150,12 @@ impl ApplicationHandler for App {
                     self.sync_ime_allowed();
                 }
                 Ime::Preedit(text, cursor) => {
+                    if !text.is_empty() && self.ui.accepts_text_input() {
+                        session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
+                    }
                     self.ui.on_ime_preedit(&text, cursor);
                     self.publish_ime_snapshot_from_ui();
                     self.ui.push_dash_logic(&self.shared);
@@ -161,6 +168,12 @@ impl ApplicationHandler for App {
                     if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
                         self.lens.on_text_input(&text);
                     } else {
+                        if !text.is_empty() && self.ui.accepts_text_input() {
+                            session_flow::cancel_boot_restore_for_manual_action(
+                                &mut self.ui,
+                                &self.shared,
+                            );
+                        }
                         self.ui.on_ime_commit(&text);
                         self.shared.ime_bridge.clear_snapshot();
                         self.ui.push_dash_logic(&self.shared);
@@ -229,6 +242,7 @@ impl ApplicationHandler for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.shared.cancel_boot_restore();
         // Companion teardown order (Windows STATUS_ACCESS_VIOLATION):
         // Do not wait for XR while Desktop Vulkan is still alive. Drop Desktop
         // GPU / HWND first; signal XR after; `run_xr_with_companion` joins the

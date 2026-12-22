@@ -430,6 +430,7 @@ pub(crate) fn sync_rotated_refresh(refresh: &str, vault: &dyn RefreshVault) {
 }
 
 /// Clear a stale remember-me pointer when vault secret is missing (boot scrub).
+#[cfg(test)]
 pub fn scrub_missing_refresh_secret(prefs: &mut OnboardingPrefs, vault: &dyn RefreshVault) {
     if let Some(key) = drop_remember_me_fields(prefs) {
         delete_refresh_vault_key(Some(key), vault);

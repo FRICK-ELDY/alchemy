@@ -1,4 +1,5 @@
-//! Pre-connect operator verification (`GET /api/v1/operator`) and credential-send gate (s-966).
+//! Pre-connect operator verification (`GET /api/v1/operator`), credential-send gate (s-966),
+//! and async boot Remember Me restore fencing (s-974).
 //!
 //! Guarantees:
 //! - Fetches unauthenticated `GET /api/v1/operator` from Auth and World with a 3-second
@@ -11,14 +12,20 @@
 //!   [`PreConnectCategory::Unconfirmed`], and [`PreConnectCategory::Failure`].
 //! - Never deletes saved credentials on service failure or unconfirmed outcomes.
 //! - Never gates manual login (`auth::login` / `auth::register` proceed without waiting).
+//! - Runs interactive boot Remember Me restore off the UI thread behind [`BootRestoreGate`]
+//!   so stale / cancelled results commit zero UI transitions, zero `AuthGate` changes, and
+//!   zero prefs / vault side effects (s-974).
 //!
 //! Non-guarantees:
 //! - Mechanical DNS / domain ownership proof or `/.well-known/` discovery.
 //! - Client-side cross-check against `assets-server` (deferred to registry follow-up).
+//! - Automatic room join at boot or changing CI / silent boot synchronous failure contracts.
 
 #![forbid(unsafe_code)]
 
+mod async_restore;
 mod fetch;
+#[cfg(test)]
 mod gate;
 #[cfg(test)]
 mod tests;
@@ -27,9 +34,16 @@ use std::time::Duration;
 
 use crate::api::auth::{AffiliationState, OperatorIdentity};
 
+#[cfg(test)]
+pub use async_restore::BootRestoreMismatchHalt;
+pub use async_restore::{
+    apply_boot_restore_persistence, spawn_boot_restore_worker, BootRestoreEvaluation,
+    BootRestoreGate, CHECKING_SIGN_IN_STATUS,
+};
 pub use fetch::verify_pre_connect;
 #[cfg(test)]
 pub use fetch::{evaluate_pre_connect, fetch_operator_info, parse_public_operator_body};
+#[cfg(test)]
 pub use gate::{gate_boot_auto_restore, BootRestoreOutcome};
 
 /// Supported `GET /api/v1/operator` schema version.
@@ -162,6 +176,7 @@ pub enum PreConnectDecision {
 }
 
 impl PreConnectDecision {
+    #[cfg(test)]
     pub fn is_verified(&self) -> bool {
         matches!(self, Self::Verified { .. })
     }

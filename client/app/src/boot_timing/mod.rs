@@ -12,7 +12,6 @@
 //!   input text, or connection history/URLs.
 //!
 //! Non-guarantees:
-//! - Async-ifying Remember Me restore (deferred to s-974; World JWKS boot fetch moved async in s-973).
 //! - External analytics or remote telemetry transmission.
 
 #![forbid(unsafe_code)]

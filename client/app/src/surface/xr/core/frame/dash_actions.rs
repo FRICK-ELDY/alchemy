@@ -200,17 +200,20 @@ impl XrFrameCore {
                 let action = match target {
                     DashClickTarget::Candidates(px, py) => {
                         if let Some(idx) = self.ui.on_candidates_click(px, py) {
+                            cancel_xr_boot_restore(&mut self.ui, shared);
                             shared.ime_bridge.request_candidate_select(idx);
                         }
                         UiAction::None
                     }
                     DashClickTarget::Keyboard(px, py) => {
+                        cancel_xr_boot_restore(&mut self.ui, shared);
                         let action = self.ui.on_keyboard_click(px, py);
                         self.ui.flush_ime_injects_to_bridge(shared);
                         self.ui.push_dash_logic(shared);
                         action
                     }
                     DashClickTarget::Dash(px, py) => {
+                        cancel_xr_boot_restore(&mut self.ui, shared);
                         let action = self.ui.on_click(px, py);
                         self.ui.flush_ime_injects_to_bridge(shared);
                         action
@@ -269,11 +272,13 @@ impl XrFrameCore {
     fn dispatch_ui_action(&mut self, action: UiAction, shared: &SharedState) {
         match action {
             UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
+                shared.cancel_boot_restore();
                 log::info!("XR UI: exit (handover + stop local host via Desktop)");
                 shared.presentation.request_host_shutdown();
                 self.exit_requested = true;
             }
             UiAction::ApplyOperatorEndpoints => {
+                shared.cancel_boot_restore();
                 self.ui.push_dash_logic(shared);
                 shared.presentation.request_apply_operator_endpoints();
                 self.ui.state.connection.home_status =
@@ -281,6 +286,7 @@ impl XrFrameCore {
                 self.ui.rebuild();
             }
             UiAction::AuthLogin => {
+                shared.cancel_boot_restore();
                 self.ui.push_dash_logic(shared);
                 if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
                     *slot = Some(crate::surface::XrAuthHandoff::Login {
@@ -295,6 +301,7 @@ impl XrFrameCore {
                 self.ui.rebuild();
             }
             UiAction::AuthRegister => {
+                shared.cancel_boot_restore();
                 self.ui.push_dash_logic(shared);
                 if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
                     *slot = Some(crate::surface::XrAuthHandoff::Register {
@@ -312,6 +319,7 @@ impl XrFrameCore {
                 self.ui.rebuild();
             }
             UiAction::AuthLogout | UiAction::ResetOperatorMismatch => {
+                shared.cancel_boot_restore();
                 if matches!(action, UiAction::ResetOperatorMismatch) {
                     shared.presentation.request_reset_operator_mismatch();
                 } else {
@@ -457,5 +465,23 @@ impl XrFrameCore {
             UiAction::TosReconsentAccept => {}
             UiAction::None => {}
         }
+    }
+}
+
+fn cancel_xr_boot_restore(ui: &mut crate::system_ui::SystemUi, shared: &SharedState) {
+    if !shared.boot_restore_active() {
+        return;
+    }
+    shared.cancel_boot_restore();
+    if ui.state.connection.home_status == crate::api::operator::CHECKING_SIGN_IN_STATUS {
+        ui.state.connection.home_status =
+            if ui.state.connection.shell == crate::system_ui::OnboardingShell::Step1Operator {
+                "Choose where to connect".into()
+            } else {
+                "Sign in to continue".into()
+            };
+        ui.mark_dash_logic_dirty();
+        ui.push_dash_logic(shared);
+        ui.rebuild();
     }
 }
