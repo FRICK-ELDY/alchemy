@@ -264,6 +264,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::HomeRatingAdultSocial
         | WidgetId::HomeRatingNsfw
         | WidgetId::HomeStartSession
+        | WidgetId::WelcomeStart
+        | WidgetId::WelcomeOtherServer
         | WidgetId::OperatorOfficial
         | WidgetId::OperatorFederation
         | WidgetId::Step1LocaleToggle

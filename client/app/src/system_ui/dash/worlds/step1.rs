@@ -31,6 +31,11 @@ fn recent_delete_id(index: usize) -> Option<WidgetId> {
 }
 
 pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
+    if state.step1_shows_welcome() {
+        super::welcome::build_step1_welcome_view(out, state);
+        return;
+    }
+
     use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
     use crate::system_ui::ui_bridge::{
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
@@ -154,10 +159,24 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     .py(0)
                     .w_full()
                     .show(|ui| {
-                        ui.text(NodeKey::new(10), "Choose where to connect")
-                            .size(TextSize::Xl)
-                            .color(TextColor::Content)
-                            .show();
+                        ui.row(NodeKey::new(12))
+                            .gap(2)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .w_full()
+                            .justify_between()
+                            .show(|ui| {
+                                ui.text(NodeKey::new(10), "Choose where to connect")
+                                    .size(TextSize::Xl)
+                                    .color(TextColor::Content)
+                                    .show();
+                                if state.step1_can_return_to_welcome() {
+                                    let back_k = step1_widget_key(WidgetId::Step1Back);
+                                    map.bind(back_k, WidgetId::Step1Back);
+                                    ui.button_ex(back_k, "戻る", ButtonVariant::Neutral);
+                                }
+                            });
                         // A pending remote-cleartext confirmation replaces the hint so the
                         // first (blocked) Connect visibly says why nothing happened.
                         let (hint, hint_color) = match state.cleartext_remote_warning() {

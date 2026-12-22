@@ -7,8 +7,10 @@ use super::shared_logic::SharedDashLogic;
 impl SharedDashLogic {
     /// Apply Esc/Menu chrome + Settings. Clears hover when layout identity changes.
     pub fn apply_chrome_to(&self, s: &mut DashState) -> bool {
-        let layout_changed =
-            s.open != self.open || s.tab != self.tab || s.connection.shell != self.shell;
+        let layout_changed = s.open != self.open
+            || s.tab != self.tab
+            || s.connection.shell != self.shell
+            || s.connection.step1_picker_open != self.step1_picker_open;
         let mut changed = layout_changed;
         if s.open != self.open {
             s.open = self.open;
@@ -111,6 +113,9 @@ impl SharedDashLogic {
         }
         if s.connection.shell != self.shell {
             s.connection.shell = self.shell;
+        }
+        if s.connection.step1_picker_open != self.step1_picker_open {
+            s.connection.step1_picker_open = self.step1_picker_open;
         }
         if s.max_speed != self.max_speed {
             s.max_speed = self.max_speed;

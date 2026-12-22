@@ -13,6 +13,7 @@ mod settings;
 mod step1;
 mod sync;
 mod voice;
+mod welcome;
 
 use super::*;
 use crate::prefs::content_rating::AgeTier;

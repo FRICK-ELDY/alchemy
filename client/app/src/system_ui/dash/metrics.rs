@@ -298,3 +298,69 @@ pub(super) fn step1_content_rect(shell: Rect) -> Rect {
         (shell.h - 2.0 * p).max(1.0),
     )
 }
+
+/// Responsive layout rectangles for the primary Welcome screen (s-976).
+///
+/// Guarantees:
+/// - Below `640dp` (`Breakpoint::Base`), places `garden` on top and `card` below.
+/// - At or above `640dp`, places `card` on the left (bounded max width) and `garden` on the right.
+/// - `utility_bar`, `card`, and `garden` never overlap and stay inside `[0, canvas_w] × [0, canvas_h]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WelcomeLayout {
+    /// Compact top-right utility bar area (locale toggle + Exit).
+    pub utility_bar: Rect,
+    /// Welcome card shell rect (brand, primary CTA, connection info, secondary button, warnings).
+    pub card: Rect,
+    /// Unobstructed garden interactive region (top on narrow <640dp, right on wide >=640dp).
+    pub garden: Rect,
+    /// True when stacked vertically (`canvas_w < 640.0`).
+    pub narrow: bool,
+}
+
+/// Compute responsive Welcome layout rectangles for any logical canvas size (dp).
+pub(crate) fn welcome_layout_rects(canvas_w: f32, canvas_h: f32) -> WelcomeLayout {
+    use alchemy_ui_core::Breakpoint;
+
+    let w = canvas_w.max(1.0);
+    let h = canvas_h.max(1.0);
+    let edge = CHROME_EDGE.min(w * 0.25).min(h * 0.25);
+    let inner_w = (w - 2.0 * edge).max(0.0);
+    let utility_h = 36.0_f32.min((h - 2.0 * edge).max(0.0));
+    let utility_w = 152.0_f32.min(inner_w);
+    let utility_bar = Rect::new((w - edge - utility_w).max(edge), edge, utility_w, utility_h);
+
+    let top_y = (edge + utility_h + 8.0).min(h - edge);
+    let avail_h = (h - top_y - edge).max(0.0);
+    let gap = 16.0_f32.min(avail_h * 0.25);
+    let narrow = Breakpoint::from_width(w) == Breakpoint::Base;
+
+    if narrow {
+        let card_w = inner_w.min(460.0);
+        let card_x = ((w - card_w) * 0.5).max(edge);
+        let card_h = (avail_h * 0.56).clamp(260.0, 380.0).min(avail_h);
+        let garden_h = (avail_h - card_h - gap).max(0.0);
+        let garden = Rect::new(edge, top_y, inner_w, garden_h);
+        let card = Rect::new(card_x, (h - edge - card_h).max(top_y), card_w, card_h);
+        WelcomeLayout {
+            utility_bar,
+            card,
+            garden,
+            narrow: true,
+        }
+    } else {
+        let card_w = (inner_w * 0.44).clamp(320.0, 440.0).min(inner_w);
+        let card_h = avail_h.min(440.0);
+        let card_y = top_y + (avail_h - card_h) * 0.5;
+        let card = Rect::new(edge, card_y, card_w, card_h);
+        let h_gap = 16.0_f32.min((inner_w - card_w).max(0.0));
+        let garden_x = (card.x + card.w + h_gap).min(w - edge);
+        let garden_w = (w - edge - garden_x).max(0.0);
+        let garden = Rect::new(garden_x, top_y, garden_w, avail_h);
+        WelcomeLayout {
+            utility_bar,
+            card,
+            garden,
+            narrow: false,
+        }
+    }
+}

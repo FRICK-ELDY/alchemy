@@ -91,6 +91,11 @@ pub(crate) fn build_chrome_view(
 
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
+    if state.step1_shows_welcome() {
+        state.mic_mode_menu_open = false;
+        build_welcome_chrome_view(out, state, w, h);
+        return;
+    }
     let float_bars = state.connection.shell.float_chrome_bars();
     let show_bottom_tabs = state.connection.shell.shows_bottom_tabs();
     let tabs_locked = state.connection.shell.locks_nav_tabs();
@@ -301,4 +306,59 @@ fn place_top_right_chrome(
     };
     voice.push_icon_colored(shield, "shield", shield_tint);
     voice.register_hit(WidgetId::Hearing, shield);
+}
+
+/// Minimal top-right utility chrome for the primary Welcome screen (s-976).
+///
+/// Omits full-canvas dim wash, locked bottom tabs, mic/speaker/shield, and Settings gear so the
+/// garden stays unobstructed and no hidden pre-auth controls retain hit targets.
+fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32, h: f32) {
+    use alchemy_ui_core::ButtonVariant;
+
+    out.clear();
+    let bar = welcome_layout_rects(w, h).utility_bar;
+    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut shaper = DefaultShaper::default();
+    let mut map = NodeWidgetMap::new();
+    {
+        let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(bar.w, bar.h), 0, &mut shaper);
+        ui.row(NodeKey::new(90))
+            .gap(2)
+            .px(0)
+            .py(0)
+            .items_center()
+            .w_full()
+            .h(bar.h)
+            .justify_between()
+            .show(|ui| {
+                let locale_k = widget_key(WidgetId::Step1LocaleToggle);
+                map.bind(locale_k, WidgetId::Step1LocaleToggle);
+                ui.button_ex(
+                    locale_k,
+                    if state.connection.step1_locale_ja {
+                        "JA"
+                    } else {
+                        "EN"
+                    },
+                    ButtonVariant::Neutral,
+                );
+                let exit_k = widget_key(WidgetId::TabExit);
+                map.bind(exit_k, WidgetId::TabExit);
+                ui.button_ex(exit_k, "終了", ButtonVariant::Neutral);
+            });
+    }
+    apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
+    let mut top = AdaptedLayout::default();
+    adapted_from_ui_frame(&frame, &map, &mut top);
+    offset_adapted_layout(&mut top, bar.x, bar.y);
+    append_adapted_layout(out, &top);
+
+    if state.room.session_enter_active {
+        let mut enter = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut enter);
+            push_session_enter_overlay(&mut view, state, w, h);
+        }
+        append_adapted_layout(out, &enter);
+    }
 }

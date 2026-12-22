@@ -263,6 +263,8 @@ impl WidgetId {
             | Self::WorldsRow7
             | Self::TosReconsentAgree
             | Self::TosReconsentClose
+            | Self::WelcomeStart
+            | Self::WelcomeOtherServer
             | Self::OperatorMismatchReset => LaserCursorKind::Interaction,
         }
     }

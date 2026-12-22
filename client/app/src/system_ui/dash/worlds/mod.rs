@@ -4,6 +4,7 @@ mod federation;
 mod main_hub;
 mod organizing;
 mod step1;
+mod welcome;
 
 pub(crate) use self::federation::build_federation_stub_view;
 pub(crate) use self::main_hub::build_main_hub_view;

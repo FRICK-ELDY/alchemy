@@ -1,7 +1,7 @@
 ---
 id: s-976
 slug: responsive-welcome
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-975]
@@ -34,10 +34,10 @@ retires: [step1-primary-picker]
 
 ## 完了条件
 
-- [ ] 初回は「はじめる」1 回で認証画面へ進み、クリックと Enter の対象接続先が一致する（意図せず localhost へ進まない）
-- [ ] 履歴あり・認証復元済みのユーザーに余分な Welcome を挟まない
-- [ ] 480×800・960×540・1280×720・1920×1080・3440×1440 で警告・終了・「別のサーバーに接続」に到達でき、非表示部品に hit が残らないことをテストで固定する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #976`
+- [x] 初回は「はじめる」1 回で認証画面へ進み、クリックと Enter の対象接続先が一致する（意図せず localhost へ進まない）
+- [x] 履歴あり・認証復元済みのユーザーに余分な Welcome を挟まない
+- [x] 480×800・960×540・1280×720・1920×1080・3440×1440 で警告・終了・「別のサーバーに接続」に到達でき、非表示部品に hit が残らないことをテストで固定する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #976`
 
 ## 主変更境界
 

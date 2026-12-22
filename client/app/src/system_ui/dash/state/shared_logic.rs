@@ -38,6 +38,7 @@ pub struct SharedDashLogic {
     pub open: bool,
     pub tab: DashTab,
     pub shell: OnboardingShell,
+    pub step1_picker_open: bool,
     pub max_speed: f32,
     pub max_speed_label: String,
     pub turn: TurnSettings,
@@ -179,6 +180,7 @@ impl SharedDashLogic {
             open: s.open,
             tab: s.tab,
             shell: s.connection.shell,
+            step1_picker_open: s.connection.step1_picker_open,
             max_speed: s.max_speed,
             max_speed_label: s.max_speed_label.clone(),
             turn: s.turn,
@@ -282,6 +284,7 @@ impl SharedDashLogic {
         self.open == s.open
             && self.tab == s.tab
             && self.shell == s.connection.shell
+            && self.step1_picker_open == s.connection.step1_picker_open
             && self.max_speed == s.max_speed
             && self.max_speed_label == s.max_speed_label
             && self.turn == s.turn
@@ -335,6 +338,7 @@ impl SharedDashLogic {
         self.open = s.open;
         self.tab = s.tab;
         self.shell = s.connection.shell;
+        self.step1_picker_open = s.connection.step1_picker_open;
         self.max_speed = s.max_speed;
         self.max_speed_label = s.max_speed_label.clone();
         self.turn = s.turn;

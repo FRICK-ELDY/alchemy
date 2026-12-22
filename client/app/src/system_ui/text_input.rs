@@ -182,6 +182,12 @@ impl SystemUi {
         if !self.state.open || self.state.report.modal.is_some() {
             return UiAction::None;
         }
+        if self.state.step1_shows_welcome() {
+            // Welcome Enter must match the primary "はじめる" CTA (FRICK public, never stale localhost).
+            self.state.connection.operator = OperatorKind::Official;
+            self.state.connection.step1_welcome_draft = None;
+            return self.advance_step1_operator();
+        }
         if self.state.connection.shell == OnboardingShell::Step1Operator
             && self.state.connection.operator != OperatorKind::Federation
         {
