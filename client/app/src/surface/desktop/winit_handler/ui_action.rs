@@ -61,6 +61,7 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             // Do **not** request_exit yet — `exiting` drops Desktop GPU first, then
             // signals XR so OpenXR teardown does not race companion Vulkan.
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
+            shared.cancel_boot_restore();
             session_flow::exit_stop_supervised_host(shared);
             crate::leave_room(shared, zenoh);
             crate::prefs::laser::flush_blocking();

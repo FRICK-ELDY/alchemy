@@ -50,10 +50,12 @@ pub use endpoints::{
     FRICK_PUBLIC_DISPLAY_NAME, RECENT_PROFILE_UI_SLOTS,
 };
 pub use store::{boot_endpoints, load, now_unix_secs, save, update_prefs, OnboardingPrefs};
+#[cfg(test)]
+pub use vault_sync::scrub_missing_refresh_secret;
 pub use vault_sync::{
     clear_remember_me_fields, clear_session_rmw, delete_refresh_vault_key,
     halt_auto_resend_on_mismatch, load_refresh_secret, migrate_legacy_refresh,
-    persist_remember_me_for_binding, rebind_remember_me_operator, scrub_missing_refresh_secret,
+    persist_remember_me_for_binding, rebind_remember_me_operator,
     sync_rotated_refresh_for_auth_url,
 };
 

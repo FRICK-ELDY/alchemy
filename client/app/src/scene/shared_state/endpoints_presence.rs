@@ -91,6 +91,8 @@ impl SharedState {
     /// stop and Host again so the child picks up new URLs (same as ZENOH retarget).
     /// UI ApplyOperatorEndpoints wins over a prior boot-time env for this process.
     pub fn apply_endpoints(&self, ep: &crate::prefs::operator::Endpoints) {
+        // s-974: any endpoint retarget invalidates an in-flight boot Remember Me restore.
+        self.cancel_boot_restore();
         *self.auth_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.auth_url.clone();
         *self.world_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.world_url.clone();
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
@@ -138,6 +140,7 @@ impl SharedState {
 
     /// Invalidate in-flight auth-http / join / host workers (Logout, XR leave).
     pub fn bump_auth_work_epoch(&self) -> u64 {
+        self.cancel_boot_restore();
         self.auth_work_epoch.fetch_add(1, Ordering::SeqCst) + 1
     }
 

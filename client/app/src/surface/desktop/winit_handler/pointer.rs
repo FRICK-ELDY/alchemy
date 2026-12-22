@@ -153,6 +153,13 @@ impl App {
             if let Some((px, py)) = self.dash_pointer_from_cursor() {
                 self.ui.on_pointer(px, py, self.primary_down);
                 if self.primary_down {
+                    // Any Dash panel click starts manual UI interaction; cancel pending/in-flight
+                    // boot restore before `on_click` so validation/confirmation messages set by
+                    // `on_click` are preserved and late restore results cannot hijack the form.
+                    crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                        &mut self.ui,
+                        &self.shared,
+                    );
                     let action = self.ui.on_click(px, py);
                     handle_ui_action(
                         action,

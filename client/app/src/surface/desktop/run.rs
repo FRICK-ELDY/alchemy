@@ -113,6 +113,15 @@ pub fn run(
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
             ui.state.connection.home_status = "Signed in - join a public session".into();
+        } else if shared.boot_restore_active() {
+            // s-974: Remember Me restore is running off the UI thread; keep Step1/Step2
+            // interactive and display a non-blocking status until it finishes or is cancelled.
+            ui.state.connection.shell = if !prefs.operator_chosen {
+                OnboardingShell::Step1Operator
+            } else {
+                OnboardingShell::Step2Auth
+            };
+            ui.state.connection.home_status = session_flow::CHECKING_SIGN_IN_STATUS.into();
         } else if let Some(notice) = shared.take_pre_connect_notice_if_current() {
             if let Some(aff) = notice.affiliation_override {
                 ui.state.connection.home_affiliation = aff;

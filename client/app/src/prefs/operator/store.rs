@@ -1,6 +1,8 @@
 //! Persisted [`OnboardingPrefs`] JSON I/O, atomic RMW lock, Recent profile history, and boot endpoints.
 
-use crate::api::refresh_vault::{normalize_auth_url, RefreshVault};
+use crate::api::refresh_vault::normalize_auth_url;
+#[cfg(test)]
+use crate::api::refresh_vault::RefreshVault;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -177,6 +179,7 @@ impl OnboardingPrefs {
     }
 
     /// Clear fields then delete vault (vault I/O outside prefs lock when possible).
+    #[cfg(test)]
     pub fn clear_session_with_vault(&mut self, vault: &dyn RefreshVault) {
         if let Some(key) = self.clear_session_fields() {
             if let Err(err) = vault.delete(&key) {

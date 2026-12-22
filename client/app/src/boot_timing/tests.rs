@@ -277,3 +277,18 @@ fn deferred_jwks_outcome_serializes_in_log_and_json() -> Result<(), Box<dyn std:
     assert_eq!(parsed["jwks_outcome"], serde_json::json!("deferred"));
     Ok(())
 }
+
+#[test]
+fn deferred_restore_kind_serializes_in_log_and_json() -> Result<(), Box<dyn std::error::Error>> {
+    let timing = BootTiming::with_t0(Instant::now());
+    timing.set_restore_kind(BootRestoreKind::Deferred);
+
+    let line = timing.format_log_line();
+    assert!(
+        line.contains("restore=deferred"),
+        "expected `restore=deferred` in log line: {line}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&timing.to_json_pretty()?)?;
+    assert_eq!(parsed["restore_kind"], serde_json::json!("deferred"));
+    Ok(())
+}

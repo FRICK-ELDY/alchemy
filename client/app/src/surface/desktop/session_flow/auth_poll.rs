@@ -15,6 +15,7 @@ use super::affiliation_fetch::{poll_affiliation_job, start_affiliation_fetch, Af
 use super::auth_actions::{
     apply_register_field_error, persist_session_prefs, sync_viewer_age_tier,
 };
+use super::boot_restore::poll_boot_restore;
 use super::room_bind::{apply_join_result, apply_start_session_result, JoinUiOpts, RoomBindDefer};
 use super::worlds_catalog::{
     clear_worlds_catalog, start_worlds_catalog_refresh, worlds_list_matches_hub_tab,
@@ -33,6 +34,8 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     affiliation_job: &mut Option<AffiliationJob>,
     room_bind: RoomBindDefer<'_>,
 ) {
+    // Poll async boot Remember Me restore (s-974) before affiliation / manual notice slots.
+    poll_boot_restore(ui, shared, auth_job, affiliation_job);
     // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
     poll_affiliation_job(ui, shared, affiliation_job);
     // Poll non-blocking pre-connect operator verification notice (s-966; never blocks manual login).

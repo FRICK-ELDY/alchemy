@@ -1,7 +1,7 @@
 ---
 id: s-974
 slug: async-restore
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-973, s-965, s-966]
@@ -27,11 +27,11 @@ depends_on: [s-973, s-965, s-966]
 
 ## 完了条件
 
-- [ ] `main.rs` の対話起動復元を非同期ワーカーへ移し、UI に「サインインを確認中」を表示しつつ手動操作を受け付ける
-- [ ] 正常・未確認・不一致・障害・Vault 空・手動ログイン／接続変更との競合を自動テストで固定し、遅着による画面遷移や資格上書きが起きないことを確認する
-- [ ] 通信を 10 秒保留した状態でも応答前に操作でき、通常の復元成功時は Home へ進み、CI / silent 起動の失敗契約が変わらないことを確認する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #974`
+- [x] `main.rs` の対話起動復元を非同期ワーカーへ移し、UI に「サインインを確認中」を表示しつつ手動操作を受け付ける
+- [x] 正常・未確認・不一致・障害・Vault 空・手動ログイン／接続変更との競合を自動テストで固定し、遅着による画面遷移や資格上書きが起きないことを確認する
+- [x] 通信を 10 秒保留した状態でも応答前に操作でき、通常の復元成功時は Home へ進み、CI / silent 起動の失敗契約が変わらないことを確認する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #974`
 
 ## 主変更境界
 

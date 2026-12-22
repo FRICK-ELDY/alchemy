@@ -436,7 +436,7 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
             })
         },
     );
-    assert!(matches!(outcome, BootRestoreOutcome::Restored(_)));
+    assert!(matches!(outcome, BootRestoreOutcome::Restored));
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 
     // 4. SavedOperatorDisagree: must NOT call refresh AND halts auto-resend in prefs.

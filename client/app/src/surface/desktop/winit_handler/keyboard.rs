@@ -140,9 +140,19 @@ impl App {
                 // Ignore key-repeat: avoids redundant rebuilds on Ctrl+A and
                 // duplicate clipboard appends on Ctrl+V (#362 / #432).
                 match code {
-                    KeyCode::KeyA => self.ui.on_select_all(),
+                    KeyCode::KeyA => {
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
+                        self.ui.on_select_all();
+                    }
                     KeyCode::KeyV => {
                         if let Some(text) = crate::clipboard::read_text() {
+                            crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                                &mut self.ui,
+                                &self.shared,
+                            );
                             self.ui.on_text_input(&text);
                         }
                     }
@@ -329,14 +339,29 @@ impl App {
             if pressed {
                 match code {
                     KeyCode::Backspace if self.ui.accepts_text_input() => {
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
                         self.ui.on_home_backspace();
                     }
                     KeyCode::Tab if self.ui.state.open => {
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
                         self.ui.on_home_tab_key();
                     }
                     KeyCode::Enter | KeyCode::NumpadEnter
                         if !event.repeat && self.ui.state.open =>
                     {
+                        // Cancel before `on_home_enter` so local validation/confirmation notices
+                        // (e.g. password mismatch, cleartext warning) are never clobbered by a
+                        // late boot restore even when `action == UiAction::None`.
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
                         let action = self.ui.on_home_enter();
                         if action != UiAction::None {
                             handle_ui_action(
@@ -382,6 +407,10 @@ impl App {
                     } else if self.ime_allowed_latched && !text.is_ascii() {
                         // skip — wait for Ime::Commit
                     } else {
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
                         self.ui.on_text_input(text);
                     }
                 }
