@@ -21,13 +21,14 @@ use crate::mesh::{
     unit_cone_cpu_mesh, unit_cube_cpu_mesh, unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, CpuMesh,
 };
 
-use super::lifecycle::{should_render_garden, GardenRenderOutcome, GardenVisibilityInput};
+use super::handoff::{GardenGeneration, GardenLifecyclePhase};
+use super::lifecycle::{should_render_garden, GardenFrameInput, GardenRenderOutcome};
 use super::scene::{
     build_minimal_garden_objects, fill_garden_objects, garden_view_proj, GardenObject, GardenShape,
     DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
 };
 use super::shaders::{validate_garden_wgsl, FS_MESH, FS_SKY, GARDEN_WGSL, VS_MESH, VS_SKY};
-use super::state::{GardenVisualCacheKey, GardenVisualState};
+use super::state::GardenVisualCacheKey;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -93,7 +94,7 @@ pub struct GatewaySceneGpu {
     uniform_stride: u32,
     uniform_bg: wgpu::BindGroup,
     uniform_staging: Vec<u8>,
-    last_state_key: Option<(u32, u32, u32, GardenVisualCacheKey)>,
+    last_state_key: Option<(GardenGeneration, u32, u32, u32, GardenVisualCacheKey)>,
     cube: GardenMeshBuffers,
     octahedron: GardenMeshBuffers,
     cone: GardenMeshBuffers,
@@ -309,6 +310,13 @@ impl GatewaySceneGpu {
         })
     }
 
+    /// Clear per-session uniform cache and transient object list without reallocating capacity (s-984).
+    pub(super) fn release_transient_resources(&mut self) {
+        self.last_state_key = None;
+        self.uniform_staging.fill(0);
+        self.objects.clear();
+    }
+
     fn mesh_for(&self, shape: GardenShape) -> &GardenMeshBuffers {
         match shape {
             GardenShape::Cube => &self.cube,
@@ -326,18 +334,18 @@ impl GatewaySceneGpu {
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
         aspect: f32,
-        focus_ndc_offset: [f32; 2],
-        visual: GardenVisualState,
+        garden: GardenFrameInput,
     ) -> usize {
         let state_key = (
+            garden.generation,
             aspect.to_bits(),
-            focus_ndc_offset[0].to_bits(),
-            focus_ndc_offset[1].to_bits(),
-            visual.cache_key(),
+            garden.focus_ndc_offset[0].to_bits(),
+            garden.focus_ndc_offset[1].to_bits(),
+            garden.visual.cache_key(),
         );
         if self.last_state_key != Some(state_key) {
-            fill_garden_objects(&mut self.objects, visual);
-            let (_view, _proj, view_proj) = garden_view_proj(aspect, focus_ndc_offset);
+            fill_garden_objects(&mut self.objects, garden.visual);
+            let (_view, _proj, view_proj) = garden_view_proj(aspect, garden.focus_ndc_offset);
             let stride = self.uniform_stride as usize;
             let u_size = std::mem::size_of::<GardenDrawUniform>();
             let max_slots = self.uniform_staging.len() / stride.max(1);
@@ -450,37 +458,35 @@ impl GatewaySceneRenderer {
         matches!(self.inner, RendererInner::Ready(_))
     }
 
-    /// Render the garden iff `visibility` allows it and the renderer is ready.
-    ///
-    /// Returns [`GardenRenderOutcome::SkippedHidden`] (0 draw calls) when Join/Host is active or
-    /// the user is in a room, and [`GardenRenderOutcome::FallbackBackground`] when initialization
-    /// failed so the caller falls back to the standard clear pass + menu.
-    #[allow(clippy::too_many_arguments)] // render pass inputs match DesktopGpu::render
+    /// Clear transient GPU uniform cache on room entry / Leave / Logout handoff (s-984).
+    pub fn release_transient_resources(&mut self) {
+        if let RendererInner::Ready(gpu) = &mut self.inner {
+            gpu.release_transient_resources();
+        }
+    }
+
+    /// Drop GPU pipelines and buffers permanently on application exit (s-984).
+    pub fn shutdown(&mut self) {
+        self.inner = RendererInner::Fallback;
+    }
+
+    /// Render the garden iff `garden.phase` is `Active`, `garden.visibility` allows it, and GPU is ready.
     pub fn render_if_visible(
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
-        visibility: GardenVisibilityInput,
         aspect: f32,
-        focus_ndc_offset: [f32; 2],
-        visual: GardenVisualState,
+        garden: GardenFrameInput,
     ) -> GardenRenderOutcome {
-        if !should_render_garden(visibility) {
+        if garden.phase != GardenLifecyclePhase::Active || !should_render_garden(garden.visibility)
+        {
             return GardenRenderOutcome::SkippedHidden;
         }
         match &mut self.inner {
             RendererInner::Ready(gpu) => {
-                let draw_calls = gpu.draw(
-                    queue,
-                    encoder,
-                    color_view,
-                    depth_view,
-                    aspect,
-                    focus_ndc_offset,
-                    visual,
-                );
+                let draw_calls = gpu.draw(queue, encoder, color_view, depth_view, aspect, garden);
                 GardenRenderOutcome::Drawn { draw_calls }
             }
             RendererInner::Fallback => GardenRenderOutcome::FallbackBackground,

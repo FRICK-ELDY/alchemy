@@ -33,9 +33,16 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     affiliation_job: &mut Option<AffiliationJob>,
     room_bind: RoomBindDefer<'_>,
+    on_boot_restore_to_home: impl FnOnce(),
 ) {
     // Poll async boot Remember Me restore (s-974) before affiliation / manual notice slots.
-    poll_boot_restore(ui, shared, auth_job, affiliation_job);
+    poll_boot_restore(
+        ui,
+        shared,
+        auth_job,
+        affiliation_job,
+        on_boot_restore_to_home,
+    );
     // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
     poll_affiliation_job(ui, shared, affiliation_job);
     // Poll non-blocking pre-connect operator verification notice (s-966; never blocks manual login).

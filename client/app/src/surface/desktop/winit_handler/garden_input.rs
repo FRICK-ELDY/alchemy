@@ -17,14 +17,44 @@ use std::time::Instant;
 use winit::keyboard::KeyCode;
 
 use crate::gateway_scene::{
-    garden_focus_ndc_offset, GardenFrameInput, GardenInputGate, GardenInteractiveRegion, GardenKey,
-    GardenKeyOutcome, GardenPointerOutcome, GardenVisibilityInput,
+    garden_focus_ndc_offset, GardenFrameInput, GardenHandoffEffect, GardenHandoffEvent,
+    GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
+    GardenVisibilityInput,
 };
 use crate::surface::desktop::App;
 
 impl App {
+    /// Apply GPU side effects produced by [`crate::gateway_scene::GardenHandoffController`].
+    pub(in crate::surface::desktop) fn apply_garden_handoff_effect(
+        &mut self,
+        effect: GardenHandoffEffect,
+    ) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            if effect.shutdown_gpu {
+                gpu.gateway_scene.shutdown();
+            } else if effect.release_gpu_transient {
+                gpu.gateway_scene.release_transient_resources();
+            }
+        }
+    }
+
+    /// Apply an explicit lifecycle handoff event to the unified garden controller (s-984).
+    pub(in crate::surface::desktop) fn apply_garden_handoff(&mut self, event: GardenHandoffEvent) {
+        let effect = self.garden_handoff.apply_event(event, &mut self.garden);
+        self.apply_garden_handoff_effect(effect);
+    }
+
+    /// Reconcile the unified garden lifecycle controller with current session visibility flags (s-984).
+    pub(in crate::surface::desktop) fn sync_garden_handoff(&mut self) {
+        let visibility = self.garden_visibility_input();
+        let effect = self
+            .garden_handoff
+            .sync_from_visibility(visibility, &mut self.garden);
+        self.apply_garden_handoff_effect(effect);
+    }
+
     /// Current local garden visibility flags (shared between rendering and input arbitration).
-    pub(super) fn garden_visibility_input(&self) -> GardenVisibilityInput {
+    pub(in crate::surface::desktop) fn garden_visibility_input(&self) -> GardenVisibilityInput {
         let in_room = self.ui.state.room.worlds_in_room
             || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined());
         GardenVisibilityInput {
@@ -37,9 +67,7 @@ impl App {
     /// Build the strict priority gate deciding whether garden crystal interaction is allowed.
     pub(in crate::surface::desktop) fn garden_input_gate(&self) -> GardenInputGate {
         let visibility = self.garden_visibility_input();
-        let garden_visible = !visibility.session_enter_active
-            && !visibility.in_room
-            && !visibility.pending_room_bind;
+        let garden_visible = self.garden_handoff.allows_input(visibility);
         let renderer_ready = self
             .gpu
             .as_ref()
@@ -105,6 +133,7 @@ impl App {
     /// Build [`GardenFrameInput`] for `DesktopGpu::render`, keeping camera framing identical
     /// to [`Self::garden_interactive_region`].
     pub(super) fn build_garden_frame_input(&mut self) -> (GardenFrameInput, bool) {
+        self.sync_garden_handoff();
         let visibility = self.garden_visibility_input();
         let gate = self.garden_input_gate();
         if !gate.garden_visible {
@@ -119,6 +148,8 @@ impl App {
             .map(|r| r.focus_ndc_offset)
             .unwrap_or([0.0, 0.0]);
         let input = GardenFrameInput {
+            phase: self.garden_handoff.phase(),
+            generation: self.garden_handoff.generation(),
             visibility,
             focus_ndc_offset,
             visual: self.garden.visual_state(),

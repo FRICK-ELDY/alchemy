@@ -31,6 +31,9 @@ mod bridge_tests;
 #[cfg(test)]
 mod drag_safety_tests;
 mod gpu;
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod hit_test;
 mod interaction;
 #[cfg(test)]
@@ -44,9 +47,19 @@ mod state;
 mod tests;
 
 pub use gpu::GatewaySceneRenderer;
+pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
 pub use scene::garden_focus_ndc_offset;
 pub use state::{
     GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
 };
+
+#[cfg(test)]
+pub(crate) fn crystal_screen_center_for_test(
+    region: GardenInteractiveRegion,
+    state: &GardenInteractionState,
+) -> Option<[f32; 2]> {
+    let obj = scene::crystal_object_for_state(state.visual_state());
+    hit_test::project_garden_world_to_screen(region, glam::Vec3::from_array(obj.position))
+}

@@ -151,6 +151,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
                 log::info!("window close: handover stub + stop supervised host if any");
+                self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
                 self.shared.cancel_boot_restore();
                 session_flow::exit_stop_supervised_host(&self.shared);
                 crate::leave_room(&self.shared, &mut self.zenoh);
@@ -291,6 +292,7 @@ impl ApplicationHandler for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
         self.shared.cancel_boot_restore();
         // Companion teardown order (Windows STATUS_ACCESS_VIOLATION):
         // Do not wait for XR while Desktop Vulkan is still alive. Drop Desktop
@@ -472,5 +474,13 @@ impl App {
             &mut self.auth_job,
             pending,
         );
+        if self.ui.state.room.worlds_in_room {
+            self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::RoomLive);
+        } else {
+            self.apply_garden_handoff(
+                crate::gateway_scene::GardenHandoffEvent::EnterCancelledOrFailed,
+            );
+        }
+        self.sync_garden_handoff();
     }
 }

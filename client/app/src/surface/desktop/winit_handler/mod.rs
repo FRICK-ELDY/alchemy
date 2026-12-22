@@ -11,5 +11,3 @@ mod lifecycle;
 mod pointer;
 mod redraw;
 mod ui_action;
-
-pub(super) use ui_action::handle_ui_action;
