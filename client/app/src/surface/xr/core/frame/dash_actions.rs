@@ -439,26 +439,23 @@ impl XrFrameCore {
                 }
                 self.ui.rebuild();
             }
-            UiAction::ServerOperatorChanged => {
-                let server_operator = self.ui.state.server_operator;
-                crate::prefs::operator::update_prefs(|prefs| {
-                    prefs.server_operator = server_operator;
-                });
-            }
-            UiAction::DesktopHudHelpChanged => {
-                let show_desktop_hud_help = self.ui.state.show_desktop_hud_help;
-                crate::prefs::operator::update_prefs(|prefs| {
-                    prefs.show_desktop_hud_help = show_desktop_hud_help;
-                });
-            }
-            UiAction::DisplayPrefsChanged => {
-                let reduced_motion = self.ui.state.reduced_motion;
-                let lightweight_display = self.ui.state.lightweight_display;
-                let show_fps_hud = self.ui.state.show_fps_hud;
-                crate::prefs::operator::update_prefs(|prefs| {
-                    prefs.reduced_motion = reduced_motion;
-                    prefs.lightweight_display = lightweight_display;
-                    prefs.show_fps_hud = show_fps_hud;
+            UiAction::ServerOperatorChanged
+            | UiAction::DesktopHudHelpChanged
+            | UiAction::DisplayPrefsChanged
+            | UiAction::LocaleChanged => {
+                let s = &self.ui.state;
+                crate::prefs::operator::update_prefs(|prefs| match action {
+                    UiAction::ServerOperatorChanged => prefs.server_operator = s.server_operator,
+                    UiAction::DesktopHudHelpChanged => {
+                        prefs.show_desktop_hud_help = s.show_desktop_hud_help;
+                    }
+                    UiAction::DisplayPrefsChanged => {
+                        prefs.reduced_motion = s.reduced_motion;
+                        prefs.lightweight_display = s.lightweight_display;
+                        prefs.show_fps_hud = s.show_fps_hud;
+                    }
+                    UiAction::LocaleChanged => prefs.locale = s.locale,
+                    _ => {}
                 });
             }
             UiAction::LaserConfigChanged => {
@@ -468,12 +465,11 @@ impl XrFrameCore {
             UiAction::Report(op) => {
                 let _ = self.ui.apply_report_op(shared, op);
             }
-            UiAction::GrabRadialSave(_) => {}
-            UiAction::GrabRadialDuplicate(_) => {}
-            // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
-            // never mirrored to XR, so this action cannot originate here.
-            UiAction::TosReconsentAccept => {}
-            UiAction::None => {}
+            // x014a: TosReconsentAccept is Desktop-only and never mirrored to XR.
+            UiAction::GrabRadialSave(_)
+            | UiAction::GrabRadialDuplicate(_)
+            | UiAction::TosReconsentAccept
+            | UiAction::None => {}
         }
     }
 }

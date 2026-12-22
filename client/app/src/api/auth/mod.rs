@@ -15,10 +15,11 @@ mod tests;
 #[cfg(test)]
 pub use affiliation::{
     canonical_handle_key, classify_handle_domain, format_handle, parse_me_affiliation,
-    truncate_handle_prefer_domain, AffiliatedMember, AffiliationBadge, MemberId,
+    truncate_handle_prefer_domain, AffiliatedMember, MemberId,
 };
 pub use affiliation::{
-    resolve_affiliation_outcome, AffiliationState, MeAffiliation, OperatorIdentity,
+    resolve_affiliation_outcome, AffiliationBadge, AffiliationState, MeAffiliation,
+    OperatorIdentity,
 };
 pub(crate) use client::is_http_status;
 pub use client::{

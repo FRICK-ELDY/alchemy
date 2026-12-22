@@ -150,14 +150,44 @@ pub enum Align {
     End,
 }
 
-/// Measure one line. ASCII uses Tier-1 advances; mixed / non-ASCII uses `0.5 * size`
-/// per non-ASCII scalar (same as [`crate::DefaultShaper::shape`] fallback).
+/// Conservative advance width (in em) for non-ASCII characters in Tier-1 layout estimation.
+///
+/// Fullwidth / CJK ideographs, Kana, and CJK punctuation occupy ~1.0 em in Noto Sans JP
+/// (`Tier2Atlas`), whereas narrower non-ASCII punctuation (e.g. middle dot `·`) stays ~0.5 em.
+#[inline]
+pub(crate) fn non_ascii_advance_em(ch: char) -> f32 {
+    let cp = ch as u32;
+    let is_wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    );
+    if is_wide {
+        1.0
+    } else {
+        0.5
+    }
+}
+
+/// Measure one line. ASCII uses Tier-1 advances; mixed / non-ASCII uses the same wide/narrow
+/// fallback advance as [`alchemy_ui_core::TextShaper::shape`] on [`crate::DefaultShaper`].
 pub fn measure_line(text: &str, size_dp: f32) -> LineMetrics {
     let size = size_dp.max(1.0);
     let width = if text.is_ascii() {
         measure_ascii_width(text, size, 1.0)
     } else {
-        // Match DefaultShaper: ASCII real metrics + 0.5em for other scalars.
+        // Match DefaultShaper: ASCII real metrics + wide/narrow non-ASCII fallback.
         let mut pen = 0.0_f32;
         let mut prev: Option<u8> = None;
         for ch in text.chars() {
@@ -177,7 +207,7 @@ pub fn measure_line(text: &str, size_dp: f32) -> LineMetrics {
                 pen += adv;
                 prev = Some(b);
             } else {
-                pen += size * 0.5;
+                pen += size * non_ascii_advance_em(ch);
                 prev = None;
             }
         }
@@ -304,5 +334,23 @@ mod tests {
         let [ox, oy] = align_in_rect(m, [10.0, 20.0, 100.0, 40.0], Align::Center, Align::Center);
         assert!((ox - 40.0).abs() < 1e-3);
         assert!((oy - 32.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn measure_line_reserves_fullwidth_for_cjk_and_mixed_scripts() {
+        let size = 16.0;
+        let ja = measure_line("表示設定", size);
+        assert!(
+            (ja.width - 4.0 * size).abs() < 1e-3,
+            "4 CJK chars should reserve 4em, got {}",
+            ja.width
+        );
+        let mixed = measure_line("田中 Alice", size);
+        let expected = 2.0 * size + measure_ascii_width(" Alice", size, 1.0);
+        assert!(
+            (mixed.width - expected).abs() < 1e-3,
+            "mixed width {} != expected {expected}",
+            mixed.width
+        );
     }
 }

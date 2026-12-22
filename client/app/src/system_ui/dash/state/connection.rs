@@ -1,7 +1,7 @@
 //! Dash interaction colors, locomotion/hotswitch toggles, and connection profile/endpoint editing.
 
 use super::super::super::layout::{Color, WidgetId};
-use super::model::{CleartextRemotePending, ConnectionDraft, DashState, CLEARTEXT_REMOTE_WARNING};
+use super::model::{CleartextRemotePending, ConnectionDraft, DashState};
 use super::navigation::{DashTab, OnboardingShell, SettingsCategory};
 use crate::prefs::operator::{expand_custom, Endpoints, OperatorKind};
 
@@ -186,7 +186,8 @@ impl DashState {
     /// **Mutates state** (records / consumes [`Self::cleartext_remote_pending`]). Returns
     /// `true` when the action must **stop** here: the first attempt with remote cleartext
     /// endpoints ([`crate::prefs::operator::endpoint_is_cleartext_remote`]) is recorded and the
-    /// page shows [`CLEARTEXT_REMOTE_WARNING`] (see [`Self::cleartext_remote_warning`]).
+    /// page shows the localized warning from [`super::super::gateway_i18n::cleartext_remote_warning`]
+    /// (see [`Self::cleartext_remote_warning`]).
     /// Repeating on the **same screen** with the identical resolved endpoints proceeds (and
     /// consumes the confirmation). A confirmation is not shared across screens, and any edit
     /// that re-expands or changes the endpoint fields discards it. Endpoints that are not
@@ -212,21 +213,23 @@ impl DashState {
 
     /// Warning to render while a remote-cleartext confirmation is pending on this screen.
     pub fn cleartext_remote_warning(&self) -> Option<&'static str> {
+        let locale = self.locale;
         self.connection
             .cleartext_remote_pending
             .as_ref()
             .filter(|p| p.shell == self.connection.shell && p.tab == self.tab)
-            .map(|_| CLEARTEXT_REMOTE_WARNING)
+            .map(|_| super::super::gateway_i18n::cleartext_remote_warning(locale))
     }
 
     /// Like [`Self::cleartext_remote_warning`], but only when the pending confirmation is
     /// for exactly `ep` (marks the one Recent row that was blocked).
     pub fn cleartext_remote_warning_for(&self, ep: &Endpoints) -> Option<&'static str> {
+        let locale = self.locale;
         self.connection
             .cleartext_remote_pending
             .as_ref()
             .filter(|p| p.shell == self.connection.shell && p.tab == self.tab && p.endpoints == *ep)
-            .map(|_| CLEARTEXT_REMOTE_WARNING)
+            .map(|_| super::super::gateway_i18n::cleartext_remote_warning(locale))
     }
 
     /// Drop a pending confirmation once the user is no longer on the screen it was shown on

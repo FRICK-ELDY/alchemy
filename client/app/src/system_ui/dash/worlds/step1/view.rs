@@ -110,11 +110,13 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
     };
     use alchemy_ui_text::DefaultShaper;
 
+    let locale = state.locale;
     let mut frame = UiFrame::new(Theme::DEFAULT);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     let panel = PanelSize::new(body.w, header_h.max(STEP1_HEADER_H));
     let show_stepper = body.w >= 620.0;
+    let stepper_labels = gateway_i18n::step1_stepper_labels(locale);
 
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
@@ -154,9 +156,9 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                                 .items_center()
                                 .show(|ui| {
                                     for (i, (label, active)) in [
-                                        ("1 Server", true),
-                                        ("2 Sign in", false),
-                                        ("3 Home", false),
+                                        (stepper_labels[0], true),
+                                        (stepper_labels[1], false),
+                                        (stepper_labels[2], false),
                                     ]
                                     .iter()
                                     .enumerate()
@@ -175,15 +177,7 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                         }
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
-                        ui.button_ex(
-                            locale_k,
-                            if state.connection.step1_locale_ja {
-                                "JA"
-                            } else {
-                                "EN"
-                            },
-                            ButtonVariant::Neutral,
-                        );
+                        ui.button_ex(locale_k, locale.button_label(), ButtonVariant::Neutral);
                     });
 
                 ui.column(NodeKey::new(9))
@@ -200,7 +194,7 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                             .w_full()
                             .justify_between()
                             .show(|ui| {
-                                ui.text(NodeKey::new(10), "Choose where to connect")
+                                ui.text(NodeKey::new(10), gateway_i18n::step1_title(locale))
                                     .size(if body.w < 500.0 {
                                         TextSize::Lg
                                     } else {
@@ -211,7 +205,11 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                                 if state.step1_can_return_to_welcome() {
                                     let back_k = step1_widget_key(WidgetId::Step1Back);
                                     map.bind(back_k, WidgetId::Step1Back);
-                                    ui.button_ex(back_k, "戻る", ButtonVariant::Neutral);
+                                    ui.button_ex(
+                                        back_k,
+                                        gateway_i18n::step1_back(locale),
+                                        ButtonVariant::Neutral,
+                                    );
                                 }
                             });
                         let (hint, hint_color) = match state.cleartext_remote_warning() {
@@ -220,9 +218,15 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
                                 && state.connection.home_status
                                     != "Sign in to create or join a world" =>
                             {
-                                (state.connection.home_status.as_str(), TextColor::Muted)
+                                (
+                                    gateway_i18n::localize_known_status(
+                                        locale,
+                                        &state.connection.home_status,
+                                    ),
+                                    TextColor::Muted,
+                                )
                             }
-                            None => ("You can change this later in Settings.", TextColor::Muted),
+                            None => (gateway_i18n::step1_default_hint(locale), TextColor::Muted),
                         };
                         ui.text(NodeKey::new(11), hint)
                             .size(TextSize::Sm)
@@ -272,6 +276,7 @@ fn build_scroll_body_layout(
             .w_full()
             .show(|ui| {
                 // 1. Post-hoc operator_id mismatch banner & explicit reset button (s-965).
+                let locale = state.locale;
                 if let crate::api::auth::AffiliationState::OperatorMismatch {
                     endpoint,
                     expected_operator_id,
@@ -284,7 +289,7 @@ fn build_scroll_body_layout(
                     let max_chars = ((list_w - 32.0) / 7.0).max(24.0) as usize;
                     let raw_detail = format!(
                         "{} ({endpoint}: {expected_operator_id} != {observed_operator_id})",
-                        crate::api::auth::AffiliationState::MISMATCH_LABEL
+                        gateway_i18n::operator_mismatch_label(locale)
                     );
                     let detail = truncate_display_text(&raw_detail, max_chars);
                     ui.column(NodeKey::new(114))
@@ -298,7 +303,11 @@ fn build_scroll_body_layout(
                                     .size(TextSize::Sm)
                                     .color(TextColor::Danger)
                                     .show();
-                                ui.button_ex(reset_k, "確認してリセット", ButtonVariant::Neutral);
+                                ui.button_ex(
+                                    reset_k,
+                                    gateway_i18n::operator_mismatch_reset(locale),
+                                    ButtonVariant::Neutral,
+                                );
                             });
                         });
                 }
@@ -310,9 +319,12 @@ fn build_scroll_body_layout(
                     .py(0)
                     .w_full()
                     .show(|ui| {
-                        ui.section_label(NodeKey::new(130), "Connections");
+                        ui.section_label(
+                            NodeKey::new(130),
+                            gateway_i18n::step1_section_connections(locale),
+                        );
                         let frick_selected = state.connection.operator == OperatorKind::Official;
-                        paint_preset_row(ui, &mut map, narrow, frick_selected);
+                        paint_preset_row(ui, &mut map, locale, narrow, frick_selected);
                     });
 
                 // 3. Saved recent profiles (all scrollable, windowed 8 WidgetId slots).
@@ -323,7 +335,10 @@ fn build_scroll_body_layout(
                         .py(0)
                         .w_full()
                         .show(|ui| {
-                            ui.section_label(NodeKey::new(140), "Recent");
+                            ui.section_label(
+                                NodeKey::new(140),
+                                gateway_i18n::step1_section_recent(locale),
+                            );
                             for (i, profile) in
                                 state.connection.connection_profiles.iter().enumerate()
                             {
@@ -339,8 +354,8 @@ fn build_scroll_body_layout(
                                     && state.connection.custom_zenoh_connect
                                         == profile.zenoh_connect;
                                 paint_recent_row(
-                                    ui, &mut map, i, list_w, narrow, profile, selected, connect_id,
-                                    delete_id,
+                                    ui, &mut map, locale, i, list_w, narrow, profile, selected,
+                                    connect_id, delete_id,
                                 );
                             }
                         });

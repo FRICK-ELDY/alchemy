@@ -52,7 +52,7 @@ fn signed_out_auth_omits_guest_and_friends_and_exposes_server_controls() {
             "shell={shell:?}"
         );
         assert!(
-            page_label_contains(&ui, "Server: FRICK public"),
+            page_label_contains(&ui, "接続先: FRICK public"),
             "shell={shell:?}"
         );
         assert!(page_has_hit(&ui, WidgetId::Step2Back), "shell={shell:?}");
@@ -408,7 +408,7 @@ fn logout_surfaces_status_in_step1_and_tos_reopen_resets_close_focus() {
     );
     ui.rebuild();
     assert!(
-        page_label_contains(&ui, "Signed out"),
+        page_label_contains(&ui, "サインアウトしました"),
         "Step1 picker must explicitly show signed-out return guidance after logout"
     );
 

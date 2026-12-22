@@ -47,15 +47,15 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::Step1LocaleToggle => {
-                // Mock only (x0138): flips EN/JA label; does not translate UI strings.
-                self.state.connection.step1_locale_ja = !self.state.connection.step1_locale_ja;
+                // Toggle persisted Gateway UI language (JA <-> EN; no network/endpoint changes · s-988).
+                self.state.locale = self.state.locale.toggle();
                 self.state.connection.custom_host_focus = false;
                 self.state.connection.custom_endpoint_focus = None;
                 self.state.connection.home_focus = None;
                 self.state.connection.field_select_all = false;
-                self.mark_dash_form_dirty();
+                self.mark_dash_logic_dirty();
                 self.rebuild();
-                UiAction::None
+                UiAction::LocaleChanged
             }
             WidgetId::OperatorCustomToggle => {
                 self.state.connection.custom_direct_open =

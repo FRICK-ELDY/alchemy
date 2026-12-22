@@ -275,7 +275,7 @@ pub enum WidgetId {
     OperatorOfficial,
     /// Browse federation footer (Coming soon).
     OperatorFederation,
-    /// Step1 EN/JA locale toggle mock (x0138; no string catalog yet).
+    /// Gateway JA/EN locale toggle (s-988).
     Step1LocaleToggle,
     /// Direct connect progressive-disclosure toggle (s-977).
     OperatorCustomToggle,

@@ -27,13 +27,14 @@ pub(super) fn push_left_pane_affiliation(
     mut y: f32,
     iw: f32,
 ) -> f32 {
+    let locale = state.locale;
     match &state.connection.home_affiliation {
         AffiliationState::Pending => y,
         AffiliationState::Confirmed(member) => {
             let org_line = format!(
                 "{} ({})",
                 member.operator.display_name,
-                member.badge.label()
+                gateway_i18n::affiliation_badge_label(locale, member.badge)
             );
             view.push_label(Rect::new(x, y, iw, 16.0), org_line, TEXT, 0.95);
             y += 18.0;
@@ -44,7 +45,7 @@ pub(super) fn push_left_pane_affiliation(
         AffiliationState::Unconfirmed { endpoint } => {
             view.push_label(
                 Rect::new(x, y, iw, 16.0),
-                AffiliationState::UNCONFIRMED_LABEL,
+                gateway_i18n::affiliation_unconfirmed_label(locale),
                 TEXT,
                 0.95,
             );
@@ -60,28 +61,28 @@ pub(super) fn push_left_pane_affiliation(
         } => {
             view.push_label(
                 Rect::new(x, y, iw, 16.0),
-                AffiliationState::MISMATCH_LABEL,
+                gateway_i18n::operator_mismatch_label(locale),
                 BTN_DANGER,
                 0.9,
             );
             y += 18.0;
             view.push_label(
                 Rect::new(x, y, iw, 14.0),
-                format!("接続先: {endpoint}"),
+                gateway_i18n::affiliation_endpoint_line(locale, endpoint),
                 MUTED,
                 0.85,
             );
             y += 16.0;
             view.push_label(
                 Rect::new(x, y, iw, 14.0),
-                format!("期待: {expected_operator_id}"),
+                gateway_i18n::affiliation_expected_line(locale, expected_operator_id),
                 MUTED,
                 0.8,
             );
             y += 15.0;
             view.push_label(
                 Rect::new(x, y, iw, 14.0),
-                format!("実測: {observed_operator_id}"),
+                gateway_i18n::affiliation_observed_line(locale, observed_operator_id),
                 MUTED,
                 0.8,
             );
@@ -98,7 +99,7 @@ pub(super) fn push_left_pane_affiliation(
                     (reset.w - 16.0).max(0.0),
                     16.0,
                 ),
-                "確認してリセット",
+                gateway_i18n::operator_mismatch_reset(locale),
                 TEXT,
                 0.95,
             );
@@ -128,13 +129,14 @@ pub(super) fn push_main_pane_affiliation(
     mut y: f32,
     fw: f32,
 ) -> f32 {
+    let locale = state.locale;
     match &state.connection.home_affiliation {
         AffiliationState::Pending => y,
         AffiliationState::Confirmed(member) => {
-            let org_line = format!(
-                "所属: {} ({})",
-                member.operator.display_name,
-                member.badge.label()
+            let org_line = gateway_i18n::affiliation_confirmed_line(
+                locale,
+                &member.operator.display_name,
+                member.badge,
             );
             view.push_label(Rect::new(x, y, fw, 18.0), org_line, TEXT, 1.0);
             y += 20.0;
@@ -144,14 +146,14 @@ pub(super) fn push_main_pane_affiliation(
         AffiliationState::Unconfirmed { endpoint } => {
             view.push_label(
                 Rect::new(x, y, fw, 18.0),
-                AffiliationState::UNCONFIRMED_LABEL,
+                gateway_i18n::affiliation_unconfirmed_label(locale),
                 TEXT,
                 1.0,
             );
             y += 20.0;
             view.push_label(
                 Rect::new(x, y, fw, 18.0),
-                format!("接続先: {endpoint}"),
+                gateway_i18n::affiliation_endpoint_line(locale, endpoint),
                 MUTED,
                 1.0,
             );
@@ -166,23 +168,26 @@ pub(super) fn push_main_pane_affiliation(
         } => {
             view.push_label(
                 Rect::new(x, y, fw, 18.0),
-                AffiliationState::MISMATCH_LABEL,
+                gateway_i18n::operator_mismatch_label(locale),
                 BTN_DANGER,
                 1.0,
             );
             y += 20.0;
-            let endpoint_line = match (observed_display_name.trim(), observed_handle_domain.trim())
-            {
-                ("", "") => format!("接続先: {endpoint}"),
-                (name, "") => format!("接続先: {endpoint} ({name})"),
-                ("", dom) => format!("接続先: {endpoint} ({dom})"),
-                (name, dom) => format!("接続先: {endpoint} ({name} / {dom})"),
-            };
+            let endpoint_line = gateway_i18n::affiliation_endpoint_with_observed(
+                locale,
+                endpoint,
+                observed_display_name,
+                observed_handle_domain,
+            );
             view.push_label(Rect::new(x, y, fw, 16.0), endpoint_line, MUTED, 0.95);
             y += 18.0;
             view.push_label(
                 Rect::new(x, y, fw, 16.0),
-                format!("期待 ID: {expected_operator_id} / 実測 ID: {observed_operator_id}"),
+                gateway_i18n::affiliation_id_pair_line(
+                    locale,
+                    expected_operator_id,
+                    observed_operator_id,
+                ),
                 MUTED,
                 0.9,
             );
@@ -206,7 +211,7 @@ pub(super) fn push_main_pane_affiliation(
                     (reset.w - 24.0).max(0.0),
                     16.0,
                 ),
-                "確認してリセット（サインアウト）",
+                gateway_i18n::operator_mismatch_reset_sign_out(locale),
                 TEXT,
                 0.95,
             );

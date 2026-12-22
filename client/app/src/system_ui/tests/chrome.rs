@@ -53,7 +53,7 @@ fn signed_out_auth_omits_guest_and_friends_rail() {
     assert!(page_has_hit(&ui, WidgetId::Step2Back));
     assert!(!page_label_contains(&ui, "Friends"));
     assert!(!page_label_contains(&ui, "Guest"));
-    assert!(page_label_contains(&ui, "Server: FRICK public"));
+    assert!(page_label_contains(&ui, "接続先: FRICK public"));
 }
 
 #[test]

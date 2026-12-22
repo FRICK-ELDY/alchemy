@@ -48,6 +48,9 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
     // below the section header), not just exist somewhere in the page.
     let settings = ui.settings_overlay().expect("settings");
     let apply_rect = apply(&ui);
+    let Some(warning) = ui.state.cleartext_remote_warning() else {
+        panic!("cleartext remote warning must be active");
+    };
     let near_apply = settings
         .paint
         .prims
@@ -56,7 +59,7 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
         .filter(|(_, m)| {
             m.label
                 .as_ref()
-                .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+                .is_some_and(|l| l.text.as_str().contains(warning))
         })
         .any(|(p, _)| {
             let gap = apply_rect[1] - p.rect[1];
@@ -117,6 +120,9 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
     assert_eq!(ui.state.connection.operator, OperatorKind::Official);
     assert!(ui.state.connection.cleartext_remote_pending.is_some());
     ui.rebuild();
+    let Some(warning) = ui.state.cleartext_remote_warning() else {
+        panic!("cleartext remote warning must be active");
+    };
     let row_has_warning = ui
         .settings_overlay()
         .expect("settings")
@@ -125,7 +131,7 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
         .any(|m| {
             m.label
                 .as_ref()
-                .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+                .is_some_and(|l| l.text.as_str().contains(warning))
         });
     assert!(row_has_warning, "blocked Recent row must show the warning");
     let r = use_rect(&ui);

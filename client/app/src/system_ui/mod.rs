@@ -225,6 +225,8 @@ pub enum UiAction {
     DesktopHudHelpChanged,
     /// Pre-auth or Settings Interface: display/lightweight prefs toggled (persist locally; no network - s-987).
     DisplayPrefsChanged,
+    /// Pre-auth / Gateway locale toggled (persist locally; no network or endpoint changes - s-988).
+    LocaleChanged,
     /// Settings Laser knobs changed (persist to laser prefs - x00ee).
     LaserConfigChanged,
     /// Inventory: tab opened - Drive list + scene mesh sync (#431).

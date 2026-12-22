@@ -24,6 +24,8 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
         *out = shell_layout;
     }
 
+    let locale = state.locale;
+    let stepper_labels = gateway_i18n::step1_stepper_labels(locale);
     let mut frame = UiFrame::new(Theme::DEFAULT);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
@@ -62,10 +64,13 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                             .py(0)
                             .items_center()
                             .show(|ui| {
-                                for (i, (label, active)) in
-                                    [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
-                                        .iter()
-                                        .enumerate()
+                                for (i, (label, active)) in [
+                                    (stepper_labels[0], true),
+                                    (stepper_labels[1], false),
+                                    (stepper_labels[2], false),
+                                ]
+                                .iter()
+                                .enumerate()
                                 {
                                     if i > 0 {
                                         ui.text(NodeKey::new(80 + i as u32), "|")
@@ -86,34 +91,27 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                             });
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
-                        ui.button_ex(
-                            locale_k,
-                            if state.connection.step1_locale_ja {
-                                "JA"
-                            } else {
-                                "EN"
-                            },
-                            ButtonVariant::Neutral,
-                        );
+                        ui.button_ex(locale_k, locale.button_label(), ButtonVariant::Neutral);
                     });
-                ui.text(NodeKey::new(10), "Browse federation")
+                ui.text(NodeKey::new(10), gateway_i18n::federation_kicker(locale))
                     .size(TextSize::Sm)
                     .color(TextColor::Muted)
                     .show();
-                ui.text(NodeKey::new(11), "Federation directory (Coming soon)")
+                ui.text(NodeKey::new(11), gateway_i18n::federation_heading(locale))
                     .size(TextSize::Xl)
                     .color(TextColor::Content)
                     .show();
-                ui.text(
-                    NodeKey::new(12),
-                    "No federation hubs listed yet. Coming soon.",
-                )
-                .size(TextSize::Base)
-                .color(TextColor::Muted)
-                .show();
+                ui.text(NodeKey::new(12), gateway_i18n::federation_body(locale))
+                    .size(TextSize::Base)
+                    .color(TextColor::Muted)
+                    .show();
                 let back_k = step1_widget_key(WidgetId::FederationStubBack);
                 map.bind(back_k, WidgetId::FederationStubBack);
-                ui.button_ex(back_k, "BACK", ButtonVariant::Neutral);
+                ui.button_ex(
+                    back_k,
+                    gateway_i18n::step1_back(locale),
+                    ButtonVariant::Neutral,
+                );
             });
     }
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);

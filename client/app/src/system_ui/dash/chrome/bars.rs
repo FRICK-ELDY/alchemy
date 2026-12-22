@@ -348,23 +348,24 @@ fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32,
             .h(bar.h)
             .justify_between()
             .show(|ui| {
+                let locale = state.locale;
                 let locale_k = widget_key(WidgetId::Step1LocaleToggle);
                 map.bind(locale_k, WidgetId::Step1LocaleToggle);
-                ui.button_ex(
-                    locale_k,
-                    if state.connection.step1_locale_ja {
-                        "JA"
-                    } else {
-                        "EN"
-                    },
-                    ButtonVariant::Neutral,
-                );
+                ui.button_ex(locale_k, locale.button_label(), ButtonVariant::Neutral);
                 let prefs_k = widget_key(WidgetId::GatewayPrefsOpen);
                 map.bind(prefs_k, WidgetId::GatewayPrefsOpen);
-                ui.button_ex(prefs_k, "表示設定", ButtonVariant::Neutral);
+                ui.button_ex(
+                    prefs_k,
+                    gateway_i18n::utility_display_prefs(locale),
+                    ButtonVariant::Neutral,
+                );
                 let exit_k = widget_key(WidgetId::TabExit);
                 map.bind(exit_k, WidgetId::TabExit);
-                ui.button_ex(exit_k, "終了", ButtonVariant::Neutral);
+                ui.button_ex(
+                    exit_k,
+                    gateway_i18n::utility_exit(locale),
+                    ButtonVariant::Neutral,
+                );
             });
     }
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);

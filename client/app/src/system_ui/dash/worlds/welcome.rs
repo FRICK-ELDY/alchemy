@@ -48,12 +48,18 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
         *out = shell_layout;
     }
 
+    let locale = state.locale;
     let mut frame = UiFrame::new(theme);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
     let panel = PanelSize::new(body.w, body.h);
-    let target_line = format!("接続先: {FRICK_PUBLIC_DISPLAY_NAME} · {FRICK_PUBLIC_DISPLAY_HOST}");
-    let status_notice = welcome_status_notice(&state.connection.home_status);
+    let target_line = gateway_i18n::welcome_target_line(
+        locale,
+        FRICK_PUBLIC_DISPLAY_NAME,
+        FRICK_PUBLIC_DISPLAY_HOST,
+    );
+    let status_notice = welcome_status_notice(&state.connection.home_status)
+        .map(|s| gateway_i18n::localize_known_status(locale, s));
 
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
@@ -80,7 +86,7 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
                             .show();
                     });
 
-                ui.text(NodeKey::new(5), "想像を、みんなの世界に。")
+                ui.text(NodeKey::new(5), gateway_i18n::welcome_tagline(locale))
                     .size(TextSize::Base)
                     .color(TextColor::Muted)
                     .show();
@@ -98,14 +104,18 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
                     map.bind(reset_k, WidgetId::OperatorMismatchReset);
                     let detail = format!(
                         "{} ({endpoint}: {expected_operator_id} != {observed_operator_id})",
-                        crate::api::auth::AffiliationState::MISMATCH_LABEL
+                        gateway_i18n::operator_mismatch_label(locale)
                     );
                     ui.card_ex(NodeKey::new(15), false, |ui| {
                         ui.text(NodeKey::new(16), &detail)
                             .size(TextSize::Sm)
                             .color(TextColor::Danger)
                             .show();
-                        ui.button_ex(reset_k, "確認してリセット", ButtonVariant::Neutral);
+                        ui.button_ex(
+                            reset_k,
+                            gateway_i18n::operator_mismatch_reset(locale),
+                            ButtonVariant::Neutral,
+                        );
                     });
                 }
 
@@ -124,7 +134,11 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
                 // Primary CTA + explicit target server.
                 let start_k = step1_widget_key(WidgetId::WelcomeStart);
                 map.bind(start_k, WidgetId::WelcomeStart);
-                ui.button_ex(start_k, "はじめる", ButtonVariant::Primary);
+                ui.button_ex(
+                    start_k,
+                    gateway_i18n::welcome_start(locale),
+                    ButtonVariant::Primary,
+                );
 
                 ui.text(NodeKey::new(20), &target_line)
                     .size(TextSize::Sm)
@@ -134,7 +148,28 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
                 // Secondary navigation to the full connection picker.
                 let other_k = step1_widget_key(WidgetId::WelcomeOtherServer);
                 map.bind(other_k, WidgetId::WelcomeOtherServer);
-                ui.button_ex(other_k, "別のサーバーに接続", ButtonVariant::Neutral);
+                ui.button_ex(
+                    other_k,
+                    gateway_i18n::welcome_other_server(locale),
+                    ButtonVariant::Neutral,
+                );
+
+                // Client-local garden interaction hint (two short lines so narrow cards never clip).
+                ui.column(NodeKey::new(21))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .w_full()
+                    .show(|ui| {
+                        ui.text(NodeKey::new(22), gateway_i18n::welcome_garden_hint(locale))
+                            .size(TextSize::Xs)
+                            .color(TextColor::Muted)
+                            .show();
+                        ui.text(NodeKey::new(23), gateway_i18n::welcome_garden_note(locale))
+                            .size(TextSize::Xs)
+                            .color(TextColor::Muted)
+                            .show();
+                    });
             });
     }
 

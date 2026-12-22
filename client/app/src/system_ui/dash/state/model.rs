@@ -9,17 +9,11 @@ use crate::api::auth::AffiliationState;
 use crate::prefs::access_level::AccessLevel;
 use crate::prefs::content_rating::{AgeTier, ContentRating};
 use crate::prefs::operator::{
-    expand_custom, ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
+    expand_custom, ConnectionProfile, Endpoints, GatewayLocale, OperatorKind, CUSTOM_DEFAULT_HOST,
 };
 use crate::spatial_lens::InteractionLaserConfig;
 use crate::system_ui::voice_ui::VoiceView;
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
-
-/// Warning shown on the Step1 subtitle / directly above the Settings Apply row (and on the
-/// blocked Recent row) while a remote unencrypted connection awaits its confirming second
-/// press.
-pub const CLEARTEXT_REMOTE_WARNING: &str =
-    "Unencrypted link to a remote host. Press again to confirm.";
 
 /// One unconfirmed remote-cleartext Connect / Apply, bound to the screen it was shown on
 /// (see [`DashState::block_unconfirmed_cleartext_remote`]).
@@ -101,8 +95,6 @@ pub struct ConnectionEdit {
     pub custom_direct_open: bool,
     /// Step1 Direct connect Advanced panel open (x0127).
     pub custom_advanced_open: bool,
-    /// Step1 locale toggle mock only (x0138). Not mirrored; does not translate strings.
-    pub step1_locale_ja: bool,
     /// When true, Connect uses the four Advanced fields as-is (x0127 individual mode).
     pub custom_endpoints_manual: bool,
     pub custom_auth_url: String,
@@ -151,7 +143,6 @@ impl Default for ConnectionEdit {
             custom_host_focus: false,
             custom_direct_open: false,
             custom_advanced_open: false,
-            step1_locale_ja: false,
             custom_endpoints_manual: false,
             custom_auth_url: custom_ep.auth_url,
             custom_world_url: custom_ep.world_url,
@@ -328,6 +319,8 @@ pub struct DashState {
     pub lightweight_display: bool,
     /// Show diagnostic FPS readout in top-bar HUD (default false · s-987).
     pub show_fps_hud: bool,
+    /// Selected Gateway UI language (persisted locally · synced via SharedDashLogic · s-988).
+    pub locale: GatewayLocale,
     /// Pre-auth display preferences panel open (surface-local modal · s-987).
     pub gateway_prefs_open: bool,
     /// Saved focus snapshot restored when closing the pre-auth preferences panel (s-987).
@@ -432,6 +425,7 @@ impl Default for DashState {
             reduced_motion: false,
             lightweight_display: false,
             show_fps_hud: false,
+            locale: GatewayLocale::default(),
             gateway_prefs_open: false,
             gateway_prefs_return_focus: None,
             gateway_prefs_focus: None,

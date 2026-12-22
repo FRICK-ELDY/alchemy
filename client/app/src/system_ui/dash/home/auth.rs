@@ -219,6 +219,7 @@ pub(super) fn build_auth_view(out: &mut AdaptedLayout, state: &DashState, step2:
 }
 
 fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: Rect) {
+    let locale = state.locale;
     let x = panel.x + HOME_PANE_PAD;
     let inner_w = (panel.w - HOME_PANE_PAD * 2.0).max(1.0);
     let y0 = panel.y + 12.0;
@@ -226,10 +227,7 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
     let back_w = 124.0_f32.min((inner_w * 0.34).max(76.0));
     let prefs_w = 88.0_f32.min((inner_w * 0.26).max(68.0));
     let title_w = (inner_w - back_w - prefs_w - 16.0).max(64.0);
-    let title = match state.connection.home_mode {
-        HomeMode::Login => "Sign in",
-        HomeMode::Register => "Create account",
-    };
+    let title = gateway_i18n::auth_title(locale, state.connection.home_mode);
     view.push_label(Rect::new(x, y0 + 2.0, title_w, 24.0), title, TEXT, 2.2);
 
     let prefs = Rect::new(x + inner_w - back_w - 8.0 - prefs_w, y0, prefs_w, 28.0);
@@ -241,7 +239,7 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
             (prefs.w - 16.0).max(0.0),
             16.0,
         ),
-        "表示設定",
+        gateway_i18n::utility_display_prefs(locale),
         TEXT,
         1.0,
     );
@@ -251,14 +249,15 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
     push_focusable_control(view, state, back, WidgetId::Step2Back, BTN);
     view.push_label(
         Rect::new(back.x + 10.0, back.y + 6.0, (back.w - 20.0).max(0.0), 16.0),
-        "Change server",
+        gateway_i18n::auth_change_server(locale),
         TEXT,
         1.0,
     );
     view.register_hit(WidgetId::Step2Back, back);
 
-    // Operator / server summary line.
-    let server_line = format!("Server: {}", state.current_connection_display_name());
+    // Operator / server summary line (display name / host is never translated).
+    let server_line =
+        gateway_i18n::auth_server_line(locale, &state.current_connection_display_name());
     view.push_label(
         Rect::new(x, y0 + 32.0, inner_w, 16.0),
         server_line,
@@ -289,7 +288,7 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
             (login_r.w - 24.0).max(0.0),
             16.0,
         ),
-        "Login",
+        gateway_i18n::auth_tab_login(locale),
         TEXT,
         1.1,
     );
@@ -303,16 +302,17 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
             (reg_r.w - 24.0).max(0.0),
             16.0,
         ),
-        "Register",
+        gateway_i18n::auth_tab_register(locale),
         TEXT,
         1.1,
     );
     view.register_hit(WidgetId::HomeModeRegister, reg_r);
 
     // Status / retry guidance line.
+    let status_text = gateway_i18n::localize_known_status(locale, &state.connection.home_status);
     view.push_label(
         Rect::new(x, y0 + 90.0, inner_w, 18.0),
-        &state.connection.home_status,
+        status_text,
         MUTED,
         1.0,
     );
@@ -325,6 +325,7 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
 }
 
 fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mut y: f32, w: f32) {
+    let locale = state.locale;
     if state.connection.home_affiliation.is_operator_mismatch() {
         y = push_main_pane_affiliation(view, state, x, y, w);
     }
@@ -336,7 +337,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Username or email",
+                gateway_i18n::auth_field_identifier(locale),
                 HomeField::Identifier,
                 WidgetId::HomeFieldIdentifier,
             );
@@ -345,7 +346,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Password",
+                gateway_i18n::auth_field_password(locale, false),
                 HomeField::Password,
                 WidgetId::HomeFieldPassword,
             );
@@ -356,7 +357,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Username *",
+                gateway_i18n::auth_field_username(locale),
                 HomeField::Username,
                 WidgetId::HomeFieldUsername,
             );
@@ -365,7 +366,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Email *",
+                gateway_i18n::auth_field_email(locale),
                 HomeField::Email,
                 WidgetId::HomeFieldEmail,
             );
@@ -374,7 +375,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Password *",
+                gateway_i18n::auth_field_password(locale, true),
                 HomeField::Password,
                 WidgetId::HomeFieldPassword,
             );
@@ -384,7 +385,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Confirm password *",
+                gateway_i18n::auth_field_password_confirm(locale),
                 HomeField::PasswordConfirm,
                 WidgetId::HomeFieldPasswordConfirm,
             );
@@ -393,7 +394,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
                 x,
                 y,
                 w,
-                "Birthday * (YYYY-MM-DD)",
+                gateway_i18n::auth_field_birthday(locale),
                 HomeField::Birthday,
                 WidgetId::HomeFieldBirthday,
             );
@@ -401,11 +402,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
     }
 
     let remember = Rect::new(x, y, w.min(260.0), CHECKBOX_H);
-    let rem_label = if state.connection.home_remember_me {
-        "[x] Remember me"
-    } else {
-        "[ ] Remember me"
-    };
+    let rem_label = gateway_i18n::auth_remember_me(locale, state.connection.home_remember_me);
     push_focusable_control(view, state, remember, WidgetId::HomeRememberMe, BTN);
     view.push_label(
         Rect::new(
@@ -423,11 +420,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
 
     if state.connection.home_mode == HomeMode::Register {
         let tos = Rect::new(x, y, w.min(340.0), CHECKBOX_H);
-        let tos_label = if state.connection.home_tos_agreed {
-            "[x] I agree to the Terms of Service"
-        } else {
-            "[ ] I agree to the Terms of Service"
-        };
+        let tos_label = gateway_i18n::auth_tos_agree(locale, state.connection.home_tos_agreed);
         push_focusable_control(view, state, tos, WidgetId::HomeTosAgreed, BTN);
         view.push_label(
             Rect::new(tos.x + 10.0, tos.y + 6.0, (tos.w - 20.0).max(0.0), 16.0),
@@ -440,6 +433,7 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
 }
 
 fn paint_auth_footer(view: &mut PageViewBuilder<'_>, state: &DashState, step2: bool, footer: Rect) {
+    let locale = state.locale;
     let x = footer.x + HOME_PANE_PAD;
     let inner_w = (footer.w - HOME_PANE_PAD * 2.0).max(1.0);
 
@@ -450,17 +444,7 @@ fn paint_auth_footer(view: &mut PageViewBuilder<'_>, state: &DashState, step2: b
 
     let submit_w = 200.0_f32.min(inner_w);
     let submit = Rect::new(x, footer.y + 11.0, submit_w, 42.0);
-    let submit_label = if step2 {
-        match state.connection.home_mode {
-            HomeMode::Login => "Start",
-            HomeMode::Register => "Create & Start",
-        }
-    } else {
-        match state.connection.home_mode {
-            HomeMode::Login => "Sign in",
-            HomeMode::Register => "Create account",
-        }
-    };
+    let submit_label = gateway_i18n::auth_submit_label(locale, step2, state.connection.home_mode);
     push_focusable_control(view, state, submit, WidgetId::HomeSubmit, ACCENT);
     view.push_label(
         Rect::new(
@@ -480,7 +464,7 @@ fn paint_auth_footer(view: &mut PageViewBuilder<'_>, state: &DashState, step2: b
     if hint_w >= 140.0 {
         view.push_label(
             Rect::new(hint_x, submit.y + 13.0, hint_w, 18.0),
-            "Tab: move  Space/Enter: select",
+            gateway_i18n::auth_keyboard_hint(locale),
             MUTED,
             0.9,
         );

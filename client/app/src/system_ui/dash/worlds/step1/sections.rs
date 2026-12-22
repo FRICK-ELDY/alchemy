@@ -7,6 +7,7 @@ use super::view::step1_widget_key;
 pub(super) fn paint_preset_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
     map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    locale: crate::prefs::operator::GatewayLocale,
     narrow: bool,
     selected: bool,
 ) {
@@ -14,6 +15,7 @@ pub(super) fn paint_preset_row(
 
     let connect_k = step1_widget_key(WidgetId::OperatorOfficial);
     map.bind(connect_k, WidgetId::OperatorOfficial);
+    let connect_label = gateway_i18n::step1_connect(locale);
 
     if !narrow {
         ui.list_row(
@@ -23,7 +25,7 @@ pub(super) fn paint_preset_row(
             FRICK_PUBLIC_DISPLAY_HOST,
             selected,
             |ui| {
-                ui.button_ex(connect_k, "Connect", ButtonVariant::Primary);
+                ui.button_ex(connect_k, connect_label, ButtonVariant::Primary);
             },
         );
         return;
@@ -61,7 +63,7 @@ pub(super) fn paint_preset_row(
                     .w_full()
                     .justify(alchemy_ui_core::Justify::End)
                     .show(|ui| {
-                        ui.button_ex(connect_k, "Connect", ButtonVariant::Primary);
+                        ui.button_ex(connect_k, connect_label, ButtonVariant::Primary);
                     });
             });
     });
@@ -71,6 +73,7 @@ pub(super) fn paint_preset_row(
 pub(super) fn paint_recent_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
     map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    locale: crate::prefs::operator::GatewayLocale,
     index: usize,
     list_w: f32,
     narrow: bool,
@@ -82,6 +85,8 @@ pub(super) fn paint_recent_row(
     use alchemy_ui_core::{ButtonVariant, NodeKey, TextColor, TextSize};
 
     let base_key = 500 + (index as u32) * 16;
+    let delete_label = gateway_i18n::step1_delete(locale);
+    let connect_label = gateway_i18n::step1_connect(locale);
     let text_avail = if narrow {
         (list_w - 28.0).max(80.0)
     } else {
@@ -140,8 +145,8 @@ pub(super) fn paint_recent_row(
                         .show(|ui| {
                             let del_key = dk.unwrap_or_else(|| NodeKey::new(base_key + 5));
                             let conn_key = ck.unwrap_or_else(|| NodeKey::new(base_key + 6));
-                            ui.button_ex(del_key, "Delete", ButtonVariant::Neutral);
-                            ui.button_ex(conn_key, "Connect", ButtonVariant::Primary);
+                            ui.button_ex(del_key, delete_label, ButtonVariant::Neutral);
+                            ui.button_ex(conn_key, connect_label, ButtonVariant::Primary);
                         });
                 });
         } else {
@@ -177,8 +182,8 @@ pub(super) fn paint_recent_row(
                         .show(|ui| {
                             let del_key = dk.unwrap_or_else(|| NodeKey::new(base_key + 6));
                             let conn_key = ck.unwrap_or_else(|| NodeKey::new(base_key + 7));
-                            ui.button_ex(del_key, "Delete", ButtonVariant::Neutral);
-                            ui.button_ex(conn_key, "Connect", ButtonVariant::Primary);
+                            ui.button_ex(del_key, delete_label, ButtonVariant::Neutral);
+                            ui.button_ex(conn_key, connect_label, ButtonVariant::Primary);
                         });
                 });
         }
@@ -196,10 +201,12 @@ pub(super) fn paint_direct_section(
         ButtonVariant, FieldAction, FieldActionButton, FieldSize, NodeKey, TextColor, TextSize,
     };
 
+    let locale = state.locale;
     let direct_open = state.connection.custom_direct_open;
     let direct_selected = direct_open && state.connection.operator == OperatorKind::Custom;
     let toggle_k = step1_widget_key(WidgetId::OperatorCustomToggle);
     map.bind(toggle_k, WidgetId::OperatorCustomToggle);
+    let connect_label = gateway_i18n::step1_connect(locale);
 
     ui.card_ex(NodeKey::new(180), direct_selected, |ui| {
         ui.row(NodeKey::new(181))
@@ -210,13 +217,13 @@ pub(super) fn paint_direct_section(
             .w_full()
             .justify_between()
             .show(|ui| {
-                ui.text(NodeKey::new(182), "Direct connect")
+                ui.text(NodeKey::new(182), gateway_i18n::step1_direct_title(locale))
                     .size(TextSize::Base)
                     .color(TextColor::Content)
                     .show();
                 ui.button_ex(
                     toggle_k,
-                    if direct_open { "Hide" } else { "Enter address" },
+                    gateway_i18n::step1_direct_toggle(locale, direct_open),
                     ButtonVariant::Neutral,
                 );
             });
@@ -247,11 +254,8 @@ pub(super) fn paint_direct_section(
         map.bind(connect_k, WidgetId::OperatorCustom);
         let adv_k = step1_widget_key(WidgetId::OperatorCustomAdvanced);
         map.bind(adv_k, WidgetId::OperatorCustomAdvanced);
-        let adv_label = if state.connection.custom_advanced_open {
-            "Advanced (hide)"
-        } else {
-            "Advanced"
-        };
+        let adv_label =
+            gateway_i18n::step1_advanced_toggle(locale, state.connection.custom_advanced_open);
 
         if narrow {
             let card_pad = ui.theme().space.get(2);
@@ -273,7 +277,7 @@ pub(super) fn paint_direct_section(
                 .justify_between()
                 .show(|ui| {
                     ui.button_ex(adv_k, adv_label, ButtonVariant::Ghost);
-                    ui.button_ex(connect_k, "Connect", ButtonVariant::Primary);
+                    ui.button_ex(connect_k, connect_label, ButtonVariant::Primary);
                 });
         } else {
             ui.field_with_action(FieldAction {
@@ -290,7 +294,7 @@ pub(super) fn paint_direct_section(
                     },
                     FieldActionButton {
                         key: connect_k,
-                        label: "Connect",
+                        label: connect_label,
                         variant: ButtonVariant::Primary,
                     },
                 ],

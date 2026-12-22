@@ -14,6 +14,7 @@
 //! This `mod.rs` keeps glass constants, page-overlay dispatch, field paint helper, tests.
 
 mod chrome;
+pub(crate) mod gateway_i18n;
 mod home;
 mod inventory;
 mod metrics;

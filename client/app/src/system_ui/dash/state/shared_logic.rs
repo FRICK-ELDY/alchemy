@@ -4,7 +4,7 @@ use super::model::DashState;
 use super::navigation::{CustomEndpointField, DashTab, HomeField, HomeMode, OnboardingShell};
 use crate::prefs::access_level::AccessLevel;
 use crate::prefs::content_rating::{AgeTier, ContentRating};
-use crate::prefs::operator::OperatorKind;
+use crate::prefs::operator::{GatewayLocale, OperatorKind};
 use crate::spatial_lens::InteractionLaserConfig;
 use crate::turn::TurnSettings;
 
@@ -79,6 +79,7 @@ pub struct SharedDashLogic {
     pub reduced_motion: bool,
     pub lightweight_display: bool,
     pub show_fps_hud: bool,
+    pub locale: GatewayLocale,
     /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
     pub in_session: bool,
     /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
@@ -225,6 +226,7 @@ impl SharedDashLogic {
             reduced_motion: s.reduced_motion,
             lightweight_display: s.lightweight_display,
             show_fps_hud: s.show_fps_hud,
+            locale: s.locale,
             in_session: dash_in_session_for_store(s),
             inventory_live: dash_inventory_live_for_store(s),
             room_save_enabled: s.room_save_enabled,
@@ -305,6 +307,7 @@ impl SharedDashLogic {
             && self.reduced_motion == s.reduced_motion
             && self.lightweight_display == s.lightweight_display
             && self.show_fps_hud == s.show_fps_hud
+            && self.locale == s.locale
             && self.in_session == dash_in_session_for_store(s)
             && self.inventory_live == dash_inventory_live_for_store(s)
             && self.room_save_enabled == s.room_save_enabled
@@ -363,6 +366,7 @@ impl SharedDashLogic {
         self.reduced_motion = s.reduced_motion;
         self.lightweight_display = s.lightweight_display;
         self.show_fps_hud = s.show_fps_hud;
+        self.locale = s.locale;
         self.in_session = dash_in_session_for_store(s);
         self.inventory_live = dash_inventory_live_for_store(s);
         self.room_save_enabled = s.room_save_enabled;

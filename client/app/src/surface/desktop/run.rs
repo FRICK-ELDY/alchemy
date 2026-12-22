@@ -88,6 +88,7 @@ pub fn run(
     ui.state.reduced_motion = prefs.reduced_motion;
     ui.state.lightweight_display = prefs.lightweight_display;
     ui.state.show_fps_hud = prefs.show_fps_hud;
+    ui.state.locale = prefs.locale;
     ui.state.connection.connection_profiles = prefs.recent_profiles();
     let laser_cfg = crate::prefs::laser::load();
     ui.state.laser = laser_cfg;

@@ -1,20 +1,9 @@
 //! Terms-of-Service re-consent page (x014a).
 //!
 //! Shown when world answered `tos_reconsent_required`. The only agree hit is registered while the
-//! prompt is [`TosPhase::Ready`], so a click can never consent to a version that is not on screen.
+//! prompt is [`crate::api::tos_gate::TosPhase::Ready`], so a click can never consent to a version that is not on screen.
 
 use super::*;
-use crate::api::tos_gate::{TosPhase, TosPrompt};
-
-/// Label for the agree button: reflects why it is (not) pressable.
-fn agree_label(prompt: &TosPrompt) -> &'static str {
-    match prompt.phase {
-        TosPhase::Ready => "I agree",
-        TosPhase::Accepting => "Sending...",
-        TosPhase::Pending | TosPhase::Loading => "Loading...",
-        TosPhase::Failed => "Unavailable",
-    }
-}
 
 /// Close button rect: beside Agree when it fits, stacked below on narrow layouts (never dropped).
 fn close_rect(agree: Rect, inner_w: f32) -> Rect {
@@ -94,6 +83,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
         0.0
     };
 
+    let locale = state.locale;
     let mut view = PageViewBuilder::new(out);
     view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
@@ -104,7 +94,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
 
         view.push_label(
             Rect::new(x, y, inner_w, 24.0),
-            "Terms of Service updated",
+            gateway_i18n::tos_title(locale),
             TEXT,
             2.2,
         );
@@ -117,14 +107,14 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
         if let Some(info) = prompt.info.as_ref() {
             view.push_label(
                 Rect::new(x, y, inner_w, 22.0),
-                format!("Version: {}", info.tos_version),
+                gateway_i18n::tos_version_line(locale, &info.tos_version),
                 TEXT,
                 1.35,
             );
             y += 26.0;
             view.push_label(
                 Rect::new(x, y, inner_w, 22.0),
-                format!("Read: {}", info.tos_url),
+                gateway_i18n::tos_url_line(locale, &info.tos_url),
                 ACCENT,
                 1.1,
             );
@@ -132,7 +122,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
         }
         view.push_label(
             Rect::new(x, y, inner_w, 36.0),
-            "Agreeing records consent to the version shown above only. Then join the room again.",
+            gateway_i18n::tos_explanation(locale),
             MUTED,
             1.0,
         );
@@ -150,7 +140,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
                 (agree_w - 32.0).max(0.0),
                 20.0,
             ),
-            agree_label(prompt),
+            gateway_i18n::tos_agree_label(locale, prompt.phase),
             TEXT,
             1.5,
         );
@@ -168,7 +158,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
                 (close.w - 32.0).max(0.0),
                 20.0,
             ),
-            "Not now",
+            gateway_i18n::tos_close_label(locale),
             TEXT,
             1.5,
         );
@@ -188,7 +178,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::tos_gate::TosInfo;
+    use crate::api::tos_gate::{TosInfo, TosPhase, TosPrompt};
 
     fn ready_state() -> DashState {
         let mut s = DashState {
