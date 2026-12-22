@@ -37,13 +37,23 @@ pub enum GardenRenderOutcome {
 /// Per-frame parameters passed from the Desktop surface to [`crate::gateway_scene::GatewaySceneRenderer`].
 #[derive(Clone, Copy, Debug)]
 pub struct GardenFrameInput {
+    pub phase: super::handoff::GardenLifecyclePhase,
+    pub generation: super::handoff::GardenGeneration,
     pub visibility: GardenVisibilityInput,
     pub focus_ndc_offset: [f32; 2],
     pub visual: super::state::GardenVisualState,
 }
 
+impl GardenVisibilityInput {
+    /// True when room entry or a joined room session is active (garden must stay hidden).
+    #[inline]
+    pub const fn is_entering_or_in_room(self) -> bool {
+        self.session_enter_active || self.in_room || self.pending_room_bind
+    }
+}
+
 /// Return `true` iff the client-local garden should render behind the menu on this frame.
 #[inline]
 pub const fn should_render_garden(input: GardenVisibilityInput) -> bool {
-    !input.session_enter_active && !input.in_room && !input.pending_room_bind
+    !input.is_entering_or_in_room()
 }

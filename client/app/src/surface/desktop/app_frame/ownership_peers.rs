@@ -10,7 +10,6 @@ use winit::event_loop::ActiveEventLoop;
 use crate::surface::hotswitch::DesktopRole;
 
 use crate::surface::desktop::session_flow::RoomBindDefer;
-use crate::surface::desktop::winit_handler::handle_ui_action;
 use crate::surface::desktop::{hotswitch_flow, inventory_flow, session_flow, App};
 
 impl App {
@@ -203,6 +202,7 @@ impl App {
                 painted: &mut self.room_bind_progress_painted,
             },
         );
+        self.sync_garden_handoff();
     }
 
     /// XR Step1 / Login / Register — call only after [`SystemUi::pull_dash_logic`] (Redraw).
@@ -213,6 +213,7 @@ impl App {
             &mut self.zenoh,
             &mut self.auth_job,
         );
+        self.sync_garden_handoff();
     }
 
     pub(in crate::surface::desktop) fn toggle_hotswitch_manual(&mut self) {
@@ -334,18 +335,7 @@ impl App {
                 Some(a) => a,
                 None => continue,
             };
-            handle_ui_action(
-                action,
-                &mut self.ui,
-                &self.shared,
-                &mut self.zenoh,
-                &mut self.auth_job,
-                RoomBindDefer {
-                    pending: &mut self.pending_room_bind,
-                    painted: &mut self.room_bind_progress_painted,
-                },
-                event_loop,
-            );
+            self.dispatch_ui_action(action, event_loop);
         }
     }
 
@@ -367,24 +357,16 @@ impl App {
                     Some(a) => a,
                     None => continue,
                 };
-            handle_ui_action(
-                action,
-                &mut self.ui,
-                &self.shared,
-                &mut self.zenoh,
-                &mut self.auth_job,
-                RoomBindDefer {
-                    pending: &mut self.pending_room_bind,
-                    painted: &mut self.room_bind_progress_painted,
-                },
-                event_loop,
-            );
+            self.dispatch_ui_action(action, event_loop);
         }
     }
 
     /// Non-blocking poll of Auth worker (x002e). Safe to call every frame.
     /// Drains `EnterProgress` without clearing the job; finals clear it.
     pub(in crate::surface::desktop) fn poll_auth_job(&mut self) {
+        let garden = &mut self.garden;
+        let garden_handoff = &mut self.garden_handoff;
+        let mut boot_restore_effect = None;
         session_flow::poll_auth_job(
             &mut self.ui,
             &self.shared,
@@ -394,9 +376,17 @@ impl App {
                 pending: &mut self.pending_room_bind,
                 painted: &mut self.room_bind_progress_painted,
             },
+            || {
+                boot_restore_effect = Some(garden_handoff.apply_event(
+                    crate::gateway_scene::GardenHandoffEvent::BootRestoreSucceeded,
+                    garden,
+                ));
+            },
         );
-        // Ensure a completed async boot restore (Welcome -> MainHub) immediately releases any
-        // in-progress garden crystal drag so no stuck grab survives the transition (s-983).
+        if let Some(effect) = boot_restore_effect {
+            self.apply_garden_handoff_effect(effect);
+        }
+        self.sync_garden_handoff();
         if !self.garden_input_gate().allows_interaction() {
             self.garden.clear_transient();
         }

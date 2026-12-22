@@ -12,8 +12,6 @@ use winit::event_loop::ActiveEventLoop;
 use crate::spatial_lens::FrameViewPair;
 use crate::system_ui::UiAction;
 
-use super::ui_action::handle_ui_action;
-use crate::surface::desktop::session_flow::RoomBindDefer;
 use crate::surface::desktop::{session_flow, App};
 
 impl App {
@@ -40,6 +38,7 @@ impl App {
         // After pull_dash_logic above — never from about_to_wait (stale operator/host).
         self.poll_presentation_auth_requests();
         self.poll_auth_job();
+        self.sync_garden_handoff();
         // LoginOk / RegisterOk clear editable focus without a key/pointer event.
         self.sync_ime_allowed();
         self.poll_ime_bridge();
@@ -76,18 +75,7 @@ impl App {
             match action {
                 UiAction::GrabRadialSave(eid) => self.handle_context_save(eid),
                 UiAction::GrabRadialDuplicate(eid) => self.handle_context_duplicate(eid),
-                other => handle_ui_action(
-                    other,
-                    &mut self.ui,
-                    &self.shared,
-                    &mut self.zenoh,
-                    &mut self.auth_job,
-                    RoomBindDefer {
-                        pending: &mut self.pending_room_bind,
-                        painted: &mut self.room_bind_progress_painted,
-                    },
-                    event_loop,
-                ),
+                other => self.dispatch_ui_action(other, event_loop),
             }
         }
         // Mirror while VR-active is intentional (non-guarantee GPU cost).

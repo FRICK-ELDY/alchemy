@@ -10,13 +10,72 @@ use std::sync::Arc;
 
 use winit::event_loop::ActiveEventLoop;
 
+use crate::gateway_scene::GardenHandoffEvent;
 use crate::prefs;
 use crate::scene::SharedState;
 use crate::system_ui::{SystemUi, UiAction};
 
 use crate::surface::desktop::job::AuthJobOutcome;
 use crate::surface::desktop::session_flow::RoomBindDefer;
-use crate::surface::desktop::{hotswitch_flow, inventory_flow, session_flow, tos_flow};
+use crate::surface::desktop::{hotswitch_flow, inventory_flow, session_flow, tos_flow, App};
+
+impl App {
+    /// Dispatch a [`UiAction`] and synchronize the unified onboarding garden handoff controller (s-984).
+    pub(in crate::surface::desktop) fn dispatch_ui_action(
+        &mut self,
+        action: UiAction,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let was_entering =
+            self.ui.state.room.session_enter_active && !self.ui.state.room.worlds_in_room;
+        if matches!(
+            action,
+            UiAction::ExitClientOnly | UiAction::ExitClientAndHost
+        ) {
+            self.apply_garden_handoff(GardenHandoffEvent::Shutdown);
+        }
+        handle_ui_action(
+            action,
+            &mut self.ui,
+            &self.shared,
+            &mut self.zenoh,
+            &mut self.auth_job,
+            RoomBindDefer {
+                pending: &mut self.pending_room_bind,
+                painted: &mut self.room_bind_progress_painted,
+            },
+            event_loop,
+        );
+        match action {
+            UiAction::AuthLogout
+            | UiAction::ResetOperatorMismatch
+            | UiAction::ApplyOperatorEndpoints => {
+                self.apply_garden_handoff(GardenHandoffEvent::LoggedOutOrSwitched);
+            }
+            UiAction::WorldsLeave | UiAction::ReportKeepAndLeave => {
+                let ev = if was_entering {
+                    GardenHandoffEvent::EnterCancelledOrFailed
+                } else {
+                    GardenHandoffEvent::RoomLeft
+                };
+                self.apply_garden_handoff(ev);
+            }
+            UiAction::StartSession
+            | UiAction::JoinRoom
+            | UiAction::WorldsJoinGuest
+            | UiAction::WorldsHostRoom
+            | UiAction::WorldsHostRescue
+            | UiAction::WorldsTakeover
+            | UiAction::WorldsRejoin
+                if self.ui.state.room.session_enter_active || self.pending_room_bind.is_some() =>
+            {
+                self.apply_garden_handoff(GardenHandoffEvent::EnterStarted);
+            }
+            _ => {}
+        }
+        self.sync_garden_handoff();
+    }
+}
 
 pub(in crate::surface::desktop) fn handle_ui_action(
     action: UiAction,

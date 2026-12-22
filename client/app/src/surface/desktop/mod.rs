@@ -184,6 +184,8 @@ struct App {
     viewport_pointer_cleared: bool,
     /// Client-local onboarding garden crystal interaction state (s-982; non-persistent).
     garden: crate::gateway_scene::GardenInteractionState,
+    /// Single lifecycle & handoff controller for garden input/render/transient resources (s-984).
+    garden_handoff: crate::gateway_scene::GardenHandoffController,
     /// `Ime::Commit` → KeyEvent echo suppress (Commit-only note · x00fa).
     ime_suppress_key_text: Option<(String, std::time::Instant)>,
     /// One-shot Enter suppress right after `Ime::Commit` so composition-confirm Enter never submits (s-978).

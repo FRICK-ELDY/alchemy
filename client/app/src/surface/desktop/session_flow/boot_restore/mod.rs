@@ -30,6 +30,8 @@ use super::worlds_catalog::start_worlds_catalog_refresh;
 use crate::surface::desktop::job::AuthJobOutcome;
 
 #[cfg(test)]
+mod handoff_tests;
+#[cfg(test)]
 mod tests;
 
 /// ASCII status shown while async boot Remember Me restore is active (Tier1 MSDF safe).
@@ -58,21 +60,44 @@ pub(in crate::surface::desktop) fn cancel_boot_restore_for_manual_action(
 }
 
 /// Poll and commit the async boot Remember Me restore outcome on the UI thread.
+///
+/// `on_before_home_transition` runs immediately before switching `shell` to `MainHub` on a
+/// successful restore so any held garden crystal drag is released before Home becomes active (s-984).
 pub(in crate::surface::desktop) fn poll_boot_restore(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     affiliation_job: &mut Option<AffiliationJob>,
+    on_before_home_transition: impl FnOnce(),
 ) {
-    poll_boot_restore_with_vault(ui, shared, auth_job, affiliation_job, &OsRefreshVault);
+    poll_boot_restore_with_vault_and_handoff(
+        ui,
+        shared,
+        auth_job,
+        affiliation_job,
+        &OsRefreshVault,
+        on_before_home_transition,
+    );
 }
 
+#[cfg(test)]
 pub(in crate::surface::desktop) fn poll_boot_restore_with_vault(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     affiliation_job: &mut Option<AffiliationJob>,
     vault: &dyn RefreshVault,
+) {
+    poll_boot_restore_with_vault_and_handoff(ui, shared, auth_job, affiliation_job, vault, || {});
+}
+
+pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    affiliation_job: &mut Option<AffiliationJob>,
+    vault: &dyn RefreshVault,
+    on_before_home_transition: impl FnOnce(),
 ) {
     let Some((restore_auth_url, evaluation)) = shared.take_boot_restore_if_current() else {
         return;
@@ -112,6 +137,8 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault(
             ui.state.connection.home_password_confirm.clear();
             ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
+            // Release any held onboarding garden crystal grab BEFORE transitioning to Home (s-984).
+            on_before_home_transition();
             ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = MainHubTab::Participation;
             ui.state.connection.home_status = "Signed in - join a public session".into();

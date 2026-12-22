@@ -1,7 +1,7 @@
 ---
 id: s-984
 slug: garden-handoff
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-983, s-974]
@@ -27,10 +27,10 @@ depends_on: [s-983, s-974]
 
 ## 完了条件
 
-- [ ] 復元・入室待機・取消・失敗・Live・Leave・再入室・ログアウトを繰り返す自動テストで、入力二重所有・古い結晶・遅着素材の再表示・資源増加がないことを固定する
-- [ ] 共有 Save / Undo に庭が入らないこと、既存の認証・Manifest・Live 判定が不変であることを確認する
-- [ ] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #984`
+- [x] 復元・入室待機・取消・失敗・Live・Leave・再入室・ログアウトを繰り返す自動テストで、入力二重所有・古い結晶・遅着素材の再表示・資源増加がないことを固定する
+- [x] 共有 Save / Undo に庭が入らないこと、既存の認証・Manifest・Live 判定が不変であることを確認する
+- [x] [`client.md`](../../../0_doc/architecture/client.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #984`
 
 ## 主変更境界
 

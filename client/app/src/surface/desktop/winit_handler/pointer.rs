@@ -12,12 +12,10 @@ use winit::keyboard::KeyCode;
 
 use crate::system_ui::UiAction;
 
-use super::ui_action::handle_ui_action;
 use crate::surface::desktop::grab_laser::{
     adjust_desktop_grab_local_distance, desktop_lens_scroll_steps, desktop_wheel_mode,
     DesktopWheelMode,
 };
-use crate::surface::desktop::session_flow::RoomBindDefer;
 use crate::surface::desktop::App;
 
 impl App {
@@ -188,18 +186,7 @@ impl App {
                             &self.shared,
                         );
                         let action = self.ui.on_click(px, py);
-                        handle_ui_action(
-                            action,
-                            &mut self.ui,
-                            &self.shared,
-                            &mut self.zenoh,
-                            &mut self.auth_job,
-                            RoomBindDefer {
-                                pending: &mut self.pending_room_bind,
-                                painted: &mut self.room_bind_progress_painted,
-                            },
-                            event_loop,
-                        );
+                        self.dispatch_ui_action(action, event_loop);
                     }
                 }
             } else {

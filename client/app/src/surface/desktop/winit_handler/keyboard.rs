@@ -16,11 +16,9 @@ use super::hotkeys::{
     apply_desktop_gizmo_shortcut, resolve_desktop_gizmo_shortcut, resolve_desktop_tool_hotkey,
     DesktopGizmoShortcutContext, DesktopToolHotkeyAction, DesktopToolHotkeyContext,
 };
-use super::ui_action::handle_ui_action;
 use crate::surface::desktop::grab_laser::{
     escape_toggles_dash, has_any_modifier, is_shortcut_chord,
 };
-use crate::surface::desktop::session_flow::RoomBindDefer;
 use crate::surface::desktop::App;
 
 impl App {
@@ -376,18 +374,7 @@ impl App {
                         );
                         let action = self.ui.on_home_space_key();
                         if action != UiAction::None {
-                            handle_ui_action(
-                                action,
-                                &mut self.ui,
-                                &self.shared,
-                                &mut self.zenoh,
-                                &mut self.auth_job,
-                                RoomBindDefer {
-                                    pending: &mut self.pending_room_bind,
-                                    painted: &mut self.room_bind_progress_painted,
-                                },
-                                event_loop,
-                            );
+                            self.dispatch_ui_action(action, event_loop);
                         }
                     }
                     KeyCode::Enter | KeyCode::NumpadEnter
@@ -408,18 +395,7 @@ impl App {
                             );
                             let action = self.ui.on_home_enter();
                             if action != UiAction::None {
-                                handle_ui_action(
-                                    action,
-                                    &mut self.ui,
-                                    &self.shared,
-                                    &mut self.zenoh,
-                                    &mut self.auth_job,
-                                    RoomBindDefer {
-                                        pending: &mut self.pending_room_bind,
-                                        painted: &mut self.room_bind_progress_painted,
-                                    },
-                                    event_loop,
-                                );
+                                self.dispatch_ui_action(action, event_loop);
                             }
                         }
                     }

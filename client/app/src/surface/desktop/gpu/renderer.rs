@@ -343,10 +343,8 @@ impl DesktopGpu {
                 &mut encoder,
                 &frame_view,
                 &self.depth_view,
-                garden.visibility,
                 aspect,
-                garden.focus_ndc_offset,
-                garden.visual,
+                garden,
             ),
             GardenRenderOutcome::Drawn { .. }
         );
