@@ -37,7 +37,10 @@ config :auth,
   # do not wait on SMTP/HTTP (issue #452). Overridden to false in test.
   mail_async: true,
   # x0167: exact Origin allowlist for browser Guest (AUTH_CORS_ORIGINS). [] = CORS off.
-  cors_origins: []
+  cors_origins: [],
+  # s-963: optional self-declared operator identity (OPERATOR_ID / OPERATOR_DISPLAY_NAME /
+  # OPERATOR_HANDLE_DOMAIN). nil = unset; partial or invalid config fails startup.
+  operator: nil
 
 # internal_token: set in dev/test only; prod requires AUTH_INTERNAL_TOKEN (runtime.exs).
 config :auth, :trusted_proxies, []

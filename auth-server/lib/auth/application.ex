@@ -7,6 +7,7 @@ defmodule Auth.Application do
 
   @impl true
   def start(_type, _args) do
+    Auth.Operator.validate_config!()
     maybe_configure_mailer()
 
     Auth.Metrics.ensure_table()

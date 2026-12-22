@@ -123,7 +123,7 @@ flowchart TB
 
 | 経路 | 偽 / 不正リクエストの被害 | 現状の防御 | 保証しない |
 |:---|:---|:---|:---|
-| auth `/api/*` | 資格情報窃取・なりすまし JWT | TLS（Tunnel prod）+ 認証フロー；release シード fail-closed；Social mutate rate limit；資格情報 HTTP 短長窓 | `/dev/*` を公網に出すこと |
+| auth `/api/*` | 資格情報窃取・なりすまし JWT・不正な運営自己申告値（スキーム／ポート／IP／禁止先頭ラベル／片欠け）による誤認 | TLS（Tunnel prod）+ 認証フロー；release シード fail-closed；Social mutate rate limit；資格情報 HTTP 短長窓；運営設定（`OPERATOR_*`）は起動時 fail-fast 検証し、`GET /api/v1/auth/me` は認証済み応答にのみ自己申告 `operator` を返す（未設定時はキー省略・公認フラグなし・`jwt_issuer` 不変） | `/dev/*` を公網に出すこと；DNS / ドメイン所有権の機械的検証・公認フラグ付与；永続データ側の `operator_id` 起動時照合 |
 | client → auth / world / assets / relay の輸送路（Custom 接続） | スキーム無し入力が平文 `http://` / `tcp/` に展開され、ログイン資格情報・`/tokens`・音声通報・Relay 接続が盗聴・改ざんされる | `prefs::operator::expand_custom`: スキーム無しの入力は **`https` / `tls` が既定**。`http` / `tcp` 既定を維持するのは `localhost`・loopback（`127/8`・`::1`）・LAN（RFC1918・`169.254/16`・`fe80::/10`・`fc00::/7`）の**リテラルのみ**（解釈不能な値は fail-closed で remote 扱い）。ユーザーが `http://` / Advanced で明示した平文は、純関数 `endpoint_is_cleartext_remote`（**許可リスト方式**: `https://` の URL・`tls` / `quic` / `wss` の Relay・リテラルの loopback / LAN のみ無確認。`http://` の remote・`tcp` / `udp` / `ws` の Relay・未知／崩れたスキーム・`@` / `%` / `\` を含む解釈不能なホストは検出）が検出し、Connect / Apply（Step1・Enter・Recent・Settings）を**同一画面・同一エンドポイントでの 2 回目の操作まで止める**（警告は Step1 の副題／Settings の Apply 直上に描画；確認は画面ごとに独立で、別画面の操作へは引き継がない。エンドポイント欄の編集で破棄）。Official は常に `https` / `tls` | DNS 解決後の判定（私的アドレスに解決されるホスト名・`*.local` は remote 扱い。LAN 平文は `http://` を明示する）；明示した平文の禁止（確認のみ・ブロックしない）；TLS 証明書の検証・ピン留め（HTTP / TLS スタックの責務）；**起動時の自動復元**（保存済みの Custom 接続は確認なしで再利用される。確認済みの平文 remote や remember-me の refresh も同経路）；CGNAT（`100.64/10`）等の VPN 内アドレスを LAN とみなすこと；環境変数（`AUTH_URL` / `WORLD_URL` / `ASSETS_URL` / `ZENOH_CONNECT`）による上書きの輸送路検査；IPv6 ゾーン ID 付きアドレス（remote 扱い） |
 | world host-token HTTP | 漏えい Token 連打で seal Port / scene DB 増幅 | 操作別 IP + `room_id\|jti` rate limit + cnf.spk PoP | 検証前 jti の真正性 alone |
 | world guest token / catalog | 短時間連打で token 発行・ACL 一覧を増幅 | `room_token` / `room_catalog` 短長窓（IP+user） | create / visibility / host-token 短窓 |
@@ -218,3 +218,4 @@ flowchart TB
 | s-897 / s-899 | 30Hz `FrameDelta`（`…/frame*`；host `NET_HZ=30`・物理 `PHYSICS_HZ=60`）の FlatBuffers 切替（外側 64B Ed25519＋8B `"ALCHFD01"` ドメイン分離＋`root_with_opts` Verifier；`…/snapshot` は Protobuf `RenderFrame` 維持） |
 | s-940 | Formula / Dual-AST Ring 1 書込の編集 ACL 統合（`FormulaRoot` / `Logic` 最終書込アクター記録＋未記録時は有効区画所有者へ fail-closed フォールバック） |
 | s-942 | WAN zenohd ACL への `…/edit_log` 最小権限追加と WAN E2E 増分 catchup 検証固定 |
+| s-963 | `auth-server` 運営設定（`OPERATOR_*`）の起動時 fail-fast 検証と認証済み `GET /api/v1/auth/me` への自己申告 `operator` 付与（未設定時は省略・`jwt_issuer` 不変） |
