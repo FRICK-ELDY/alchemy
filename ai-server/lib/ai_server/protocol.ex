@@ -76,6 +76,10 @@ defmodule AiServer.Protocol do
           | :timeout
           | :cancelled
           | :worker_crashed
+          | :inference_unavailable
+          | :input_token_limit_exceeded
+          | :output_token_limit_exceeded
+          | :invalid_backend_response
 
   @doc """
   サポートするプロトコル版を返す。
@@ -308,4 +312,14 @@ defmodule AiServer.Protocol do
   defp error_message(:timeout), do: "explain request timed out"
   defp error_message(:cancelled), do: "explain request was cancelled"
   defp error_message(:worker_crashed), do: "inference worker terminated unexpectedly"
+  defp error_message(:inference_unavailable), do: "local inference backend is unavailable"
+
+  defp error_message(:input_token_limit_exceeded),
+    do: "prompt exceeds configured input token limit"
+
+  defp error_message(:output_token_limit_exceeded),
+    do: "generation exceeds configured output token limit"
+
+  defp error_message(:invalid_backend_response),
+    do: "inference backend returned an invalid response"
 end

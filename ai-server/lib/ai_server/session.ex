@@ -170,7 +170,7 @@ defmodule AiServer.Session do
         )
 
       {:error, reason} ->
-        code = if reason == :timeout, do: :timeout, else: :worker_crashed
+        code = map_backend_error(reason)
         send_payload(next_state, Protocol.encode_error(job.request_id, code))
 
         TelemetryLog.log_event(:explain_failed,
@@ -308,7 +308,12 @@ defmodule AiServer.Session do
     session_pid = self()
     work_ref = make_ref()
     backend = state.backend
-    backend_opts = state.backend_opts
+
+    backend_opts =
+      state.backend_opts
+      |> Keyword.put_new(:max_frame_bytes, state.max_frame_bytes)
+      |> Keyword.put_new(:port_timeout_ms, state.timeout_ms)
+
     started_at_ms = System.monotonic_time(:millisecond)
 
     worker_fun = fn ->
@@ -449,4 +454,12 @@ defmodule AiServer.Session do
 
   defp in_flight_count(%__MODULE__{in_flight: nil}), do: 0
   defp in_flight_count(%__MODULE__{in_flight: _}), do: 1
+
+  defp map_backend_error(:timeout), do: :timeout
+  defp map_backend_error(:inference_unavailable), do: :inference_unavailable
+  defp map_backend_error(:input_token_limit_exceeded), do: :input_token_limit_exceeded
+  defp map_backend_error(:output_token_limit_exceeded), do: :output_token_limit_exceeded
+  defp map_backend_error(:invalid_backend_response), do: :invalid_backend_response
+  defp map_backend_error(:invalid_request), do: :invalid_request
+  defp map_backend_error(_other), do: :worker_crashed
 end
