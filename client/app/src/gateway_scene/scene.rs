@@ -16,6 +16,9 @@
 
 use glam::{Mat4, Quat, Vec3};
 
+#[cfg(test)]
+pub use super::camera::garden_view_proj;
+pub use super::camera::{garden_focus_ndc_offset, garden_view_proj_for_camera};
 use super::state::{GardenTouchPhase, GardenVisualState, BRIDGE_SCAFFOLD_COUNT};
 
 /// Maximum number of simple-shape objects emitted by [`fill_garden_objects`] (pre-allocated in GPU
@@ -38,7 +41,8 @@ pub const CRYSTAL_PLACED_POS: [f32; 3] = [0.0, 0.62, 0.05];
 pub const CRYSTAL_DRAG_Y: f32 = 0.76;
 
 /// Z coordinates of the sequential bridge scaffolds spanning the gap to the far island.
-const BRIDGE_SCAFFOLD_Z: [f32; BRIDGE_SCAFFOLD_COUNT as usize] = [-1.05, -1.90, -2.75, -3.60];
+pub(super) const BRIDGE_SCAFFOLD_Z: [f32; BRIDGE_SCAFFOLD_COUNT as usize] =
+    [-1.05, -1.90, -2.75, -3.60];
 
 /// Bundled primitive geometry kind used by the minimal local garden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,91 +114,6 @@ impl GardenObject {
         let rot = Quat::from_rotation_y(self.rotation_euler_y);
         Mat4::from_quat(rot) * Mat4::from_scale(Vec3::new(sx, sy, sz))
     }
-}
-
-/// Fixed local camera for the onboarding garden (independent of shared-world `user_root`).
-#[derive(Clone, Copy, Debug)]
-pub struct GardenCamera {
-    pub eye: Vec3,
-    pub target: Vec3,
-    pub up: Vec3,
-    pub fov_y_rad: f32,
-    pub near: f32,
-    pub far: f32,
-}
-
-impl Default for GardenCamera {
-    fn default() -> Self {
-        Self {
-            eye: Vec3::new(0.0, 2.35, 5.4),
-            target: Vec3::new(0.0, 0.35, -1.2),
-            up: Vec3::Y,
-            fov_y_rad: 42.0_f32.to_radians(),
-            near: 0.1,
-            far: 80.0,
-        }
-    }
-}
-
-/// Compute the NDC offset `[ox, oy]` that centers the garden camera's optical axis inside an
-/// optional unobstructed viewport rectangle (`[x, y, w, h]` in logical dp, top-left origin).
-///
-/// Returns `[0.0, 0.0]` when no sub-rect is provided or inputs are degenerate/non-finite.
-pub fn garden_focus_ndc_offset(
-    canvas_w: f32,
-    canvas_h: f32,
-    garden_rect: Option<[f32; 4]>,
-) -> [f32; 2] {
-    let Some([rx, ry, rw, rh]) = garden_rect else {
-        return [0.0, 0.0];
-    };
-    if !canvas_w.is_finite()
-        || !canvas_h.is_finite()
-        || canvas_w <= 1.0
-        || canvas_h <= 1.0
-        || !rx.is_finite()
-        || !ry.is_finite()
-        || !rw.is_finite()
-        || !rh.is_finite()
-        || rw <= 1.0
-        || rh <= 1.0
-    {
-        return [0.0, 0.0];
-    }
-    let cx = (rx + rw * 0.5).clamp(0.0, canvas_w);
-    let cy = (ry + rh * 0.5).clamp(0.0, canvas_h);
-    // Screen top-left (0, 0) maps to NDC (-1, +1); bottom-right (W, H) maps to (+1, -1).
-    let ndc_x = ((cx / canvas_w) * 2.0 - 1.0).clamp(-0.48, 0.48);
-    let ndc_y = (1.0 - (cy / canvas_h) * 2.0).clamp(-0.48, 0.48);
-    [ndc_x, ndc_y]
-}
-
-/// Build `(view, proj, view_proj)` for the local garden camera, applying an optional off-center
-/// NDC shift so the crystal and pedestal frame inside the unobstructed Welcome garden region.
-pub fn garden_view_proj(aspect: f32, focus_ndc_offset: [f32; 2]) -> (Mat4, Mat4, Mat4) {
-    let cam = GardenCamera::default();
-    let safe_aspect = if aspect.is_finite() && aspect > 0.05 {
-        aspect.clamp(0.25, 8.0)
-    } else {
-        16.0 / 9.0
-    };
-    let ox = if focus_ndc_offset[0].is_finite() {
-        focus_ndc_offset[0].clamp(-0.48, 0.48)
-    } else {
-        0.0
-    };
-    let oy = if focus_ndc_offset[1].is_finite() {
-        focus_ndc_offset[1].clamp(-0.48, 0.48)
-    } else {
-        0.0
-    };
-    let view = Mat4::look_at_rh(cam.eye, cam.target, cam.up);
-    let mut proj = Mat4::perspective_rh(cam.fov_y_rad, safe_aspect, cam.near, cam.far);
-    // Off-center projection shift: adds (ox * w, oy * w) to clip (x, y) without distorting depth.
-    proj.z_axis.x -= ox;
-    proj.z_axis.y -= oy;
-    let view_proj = proj * view;
-    (view, proj, view_proj)
 }
 
 /// Build the pedestal [`GardenObject`] (SSoT for both GPU rendering and 3D ray hit-testing).

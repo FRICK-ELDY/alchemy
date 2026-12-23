@@ -282,7 +282,9 @@ fn t_touch_and_reaction_latency_measurements_track_single_clock_and_stay_within_
         canvas_w: 1280.0,
         canvas_h: 720.0,
         rect,
-        focus_ndc_offset: garden_focus_ndc_offset(1280.0, 720.0, Some(rect)),
+        camera: super::locomotion::GardenCameraSpec::Overview {
+            focus_ndc_offset: garden_focus_ndc_offset(1280.0, 720.0, Some(rect)),
+        },
     };
     let gate = GardenInputGate {
         garden_visible: true,

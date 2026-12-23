@@ -123,8 +123,8 @@ pub struct GardenInteractiveRegion {
     pub canvas_h: f32,
     /// Dedicated garden sub-rectangle `[x, y, w, h]` in logical dp (top-left origin).
     pub rect: [f32; 4],
-    /// Off-center NDC focus shift matching `GardenFrameInput::focus_ndc_offset`.
-    pub focus_ndc_offset: [f32; 2],
+    /// Active garden camera specification matching `GardenFrameInput::camera`.
+    pub camera: super::locomotion::GardenCameraSpec,
 }
 
 /// Priority gate ensuring menus, text inputs, modals, and warnings always win over garden input.

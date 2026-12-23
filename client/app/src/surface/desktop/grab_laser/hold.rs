@@ -339,9 +339,12 @@ impl App {
         self.update_grab_hold();
 
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
-        // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
-        // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
-        let dash_open = self.ui.state.open || self.lens.is_editing_text();
+        // Dash, Lens Name editing, and pre-room onboarding garden (s-1027) all keep shared
+        // MoveIntent suppressed so local garden WASD never leaks into shared-world Intent.
+        let garden_active = self
+            .garden_handoff
+            .allows_render(self.garden_visibility_input());
+        let dash_open = self.ui.state.open || self.lens.is_editing_text() || garden_active;
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self

@@ -39,6 +39,11 @@ impl App {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
+        if self.garden_exploration_active() {
+            self.garden_locomotion
+                .apply_mouse_delta(dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
+            return;
+        }
         if self.is_grab_rotate_mode() {
             let look = self.shared.look.lock().ok().map(|g| *g).unwrap_or_default();
             if let Some(held) = self.held_grab.as_mut() {
@@ -197,6 +202,9 @@ impl App {
 
     /// Returns `(highlight_entity, world_hit_distance)` in a single grabbable-box pass.
     pub(in crate::surface::desktop) fn aim_highlight_and_hit(&self) -> (Option<u32>, Option<f32>) {
+        if self.garden_exploration_active() {
+            return (None, None);
+        }
         if let Some(g) = self.held_grab {
             return (Some(g.entity_id), None);
         }
@@ -218,6 +226,9 @@ impl App {
         world_hit_entity: Option<u32>,
         world_hit_t: Option<f32>,
     ) -> Option<LaserBeamDraw> {
+        if self.garden_exploration_active() {
+            return None;
+        }
         let (eye, look) = self.eye_and_look();
         let look_ray = desktop_look_ray(eye, look);
         let context_board = if self.context_radial.open {

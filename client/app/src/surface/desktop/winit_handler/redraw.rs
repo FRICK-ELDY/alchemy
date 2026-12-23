@@ -280,6 +280,7 @@ impl App {
                 self.world_ui_volatile.cancel_drags();
             }
         }
+        self.tick_garden_locomotion(now);
         let (garden_input, garden_interactive) = self.build_garden_frame_input();
         let garden_prefs = self.garden_quality_prefs();
         let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);

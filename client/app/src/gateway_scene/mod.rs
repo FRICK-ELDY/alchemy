@@ -33,6 +33,7 @@
 
 #[cfg(test)]
 mod bridge_tests;
+mod camera;
 #[cfg(test)]
 mod drag_safety_tests;
 mod gpu;
@@ -45,6 +46,9 @@ mod interaction;
 #[cfg(test)]
 mod interaction_tests;
 mod lifecycle;
+mod locomotion;
+#[cfg(test)]
+mod locomotion_tests;
 mod pointer;
 mod renderer;
 mod scene;
@@ -58,6 +62,7 @@ mod xr_interaction;
 pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
+pub use locomotion::{GardenCameraSpec, GardenLocomotionState, GardenMoveKeys};
 pub use renderer::GatewaySceneRenderer;
 pub use scene::garden_focus_ndc_offset;
 #[cfg(test)]

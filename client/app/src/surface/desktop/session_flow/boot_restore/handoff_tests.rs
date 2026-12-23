@@ -115,7 +115,9 @@ fn boot_restore_releases_crystal_focus_before_moving_to_main_hub_and_keeps_live_
         canvas_w: 1280.0,
         canvas_h: 720.0,
         rect,
-        focus_ndc_offset: garden_focus_ndc_offset(1280.0, 720.0, Some(rect)),
+        camera: crate::gateway_scene::GardenCameraSpec::Overview {
+            focus_ndc_offset: garden_focus_ndc_offset(1280.0, 720.0, Some(rect)),
+        },
     };
     let crystal_pos = match crystal_screen_center_for_test(region, &garden) {
         Some(pos) => pos,

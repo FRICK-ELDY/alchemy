@@ -42,7 +42,7 @@ fn welcome_region(w: f32, h: f32) -> GardenInteractiveRegion {
         canvas_w: w,
         canvas_h: h,
         rect,
-        focus_ndc_offset,
+        camera: super::locomotion::GardenCameraSpec::Overview { focus_ndc_offset },
     }
 }
 
@@ -223,7 +223,9 @@ fn crystal_click_does_not_trigger_welcome_connect_or_whole_screen_transparent_hi
         canvas_w: 1280.0,
         canvas_h: 720.0,
         rect: [0.0, 0.0, 1280.0, 720.0],
-        focus_ndc_offset: [0.0, 0.0],
+        camera: super::locomotion::GardenCameraSpec::Overview {
+            focus_ndc_offset: [0.0, 0.0],
+        },
     };
     let fcenter = crystal_screen_center(full_region, garden.visual_state());
     assert_eq!(

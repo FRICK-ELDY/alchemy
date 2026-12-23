@@ -40,7 +40,7 @@ pub struct GardenFrameInput {
     pub phase: super::handoff::GardenLifecyclePhase,
     pub generation: super::handoff::GardenGeneration,
     pub visibility: GardenVisibilityInput,
-    pub focus_ndc_offset: [f32; 2],
+    pub camera: super::locomotion::GardenCameraSpec,
     pub visual: super::state::GardenVisualState,
 }
 

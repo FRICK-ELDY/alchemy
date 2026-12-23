@@ -71,7 +71,8 @@ impl App {
                 use crate::system_ui::voice_ui::{self, VoiceUiOp};
                 voice_ui::apply_op(&self.shared.voice.control, VoiceUiOp::ToggleSafeMode, None);
             }
-            // Half-speed toggle (s-694): Z edge; ignore while typing / synthetic / chords.
+            // Half-speed toggle (s-694 / s-1027): Z edge; ignore while typing / synthetic / chords.
+            let garden_exploring = self.garden_exploration_active();
             if pressed
                 && !event.repeat
                 && !is_synthetic
@@ -81,19 +82,25 @@ impl App {
                 && !self.ui.accepts_text_input()
                 && !self.lens.is_editing_text()
             {
-                self.half_speed = !self.half_speed;
-                log::info!(
-                    "desktop half-speed {}",
-                    if self.half_speed { "ON" } else { "OFF" }
-                );
+                if garden_exploring {
+                    let on = self.garden_locomotion.toggle_half_speed();
+                    log::info!("garden half-speed {}", if on { "ON" } else { "OFF" });
+                } else if !self.ui.state.open {
+                    self.half_speed = !self.half_speed;
+                    log::info!(
+                        "desktop half-speed {}",
+                        if self.half_speed { "ON" } else { "OFF" }
+                    );
+                }
             }
-            // POV toggle (s-700): F5 edge; Grab/WASD stay first-person eye.
+            // POV toggle (s-700): F5 edge; Grab/WASD stay first-person eye (disabled in local garden).
             if pressed
                 && !event.repeat
                 && !is_synthetic
                 && code == KeyCode::F5
                 && self.owns_input()
                 && !shortcut_chord
+                && !garden_exploring
             {
                 self.desktop_pov = match self.desktop_pov {
                     DesktopPov::FirstPerson => DesktopPov::ThirdPerson,
@@ -116,6 +123,7 @@ impl App {
                     && !shortcut_chord
                     && !self.ui.accepts_text_input()
                     && !self.lens.is_editing_text()
+                    && !garden_exploring
                 {
                     use crate::system_ui::voice_ui::{self, VoiceUiOp};
                     use crate::voice::control::TalkMode;
@@ -241,7 +249,12 @@ impl App {
                 }
                 return;
             }
-            if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
+            if pressed
+                && !event.repeat
+                && code == KeyCode::KeyI
+                && !self.ui.state.open
+                && !garden_exploring
+            {
                 if self
                     .tools
                     .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
@@ -254,22 +267,24 @@ impl App {
             // Common Tools hotkeys (s-934): 2 = equip Dev Tool, 1 = unequip (always prioritized
             // over Spatial Lens; legacy U toggle and 1/2/3 Gizmo shortcuts removed).
             let any_modifier = has_any_modifier(self.modifiers, &self.keys_down);
-            if let Some(action) = resolve_desktop_tool_hotkey(
-                code,
-                DesktopToolHotkeyContext {
-                    pressed,
-                    repeat: event.repeat,
-                    is_synthetic,
-                    owns_input: self.owns_input(),
-                    dash_open: self.ui.state.open,
-                    dash_accepts_text: self.ui.accepts_text_input(),
-                    lens_editing_text: self.lens.is_editing_text(),
-                    any_modifier,
-                },
-            ) {
-                match action {
-                    DesktopToolHotkeyAction::Unequip => self.unequip_common_tool(),
-                    DesktopToolHotkeyAction::Equip(kind) => self.equip_common_tool(kind),
+            if !garden_exploring {
+                if let Some(action) = resolve_desktop_tool_hotkey(
+                    code,
+                    DesktopToolHotkeyContext {
+                        pressed,
+                        repeat: event.repeat,
+                        is_synthetic,
+                        owns_input: self.owns_input(),
+                        dash_open: self.ui.state.open,
+                        dash_accepts_text: self.ui.accepts_text_input(),
+                        lens_editing_text: self.lens.is_editing_text(),
+                        any_modifier,
+                    },
+                ) {
+                    match action {
+                        DesktopToolHotkeyAction::Unequip => self.unequip_common_tool(),
+                        DesktopToolHotkeyAction::Equip(kind) => self.equip_common_tool(kind),
+                    }
                 }
             }
             // Quick Open Inspector (R while Dev Tool equipped · s-701).
@@ -280,6 +295,7 @@ impl App {
                 && self.owns_input()
                 && !shortcut_chord
                 && !self.ui.state.open
+                && !garden_exploring
                 && !self.lens.is_editing_text()
                 && self
                     .tools
@@ -292,25 +308,28 @@ impl App {
                 && code == KeyCode::KeyF
                 && self.lens.is_visible()
                 && !self.ui.state.open
+                && !garden_exploring
             {
                 self.activate_spatial_lens_binding();
             }
             // S14 / s-934: Desktop 3D Gizmo shortcuts (X=World/Local, G=Snap; 1/2/3 removed).
-            if let Some(action) = resolve_desktop_gizmo_shortcut(
-                code,
-                DesktopGizmoShortcutContext {
-                    pressed,
-                    repeat: event.repeat,
-                    is_synthetic,
-                    owns_input: self.owns_input(),
-                    lens_visible: self.lens.is_visible(),
-                    dash_open: self.ui.state.open,
-                    context_radial_open: self.context_radial.open,
-                    lens_editing_text: self.lens.is_editing_text(),
-                    any_modifier,
-                },
-            ) {
-                apply_desktop_gizmo_shortcut(&mut self.lens.state, action);
+            if !garden_exploring {
+                if let Some(action) = resolve_desktop_gizmo_shortcut(
+                    code,
+                    DesktopGizmoShortcutContext {
+                        pressed,
+                        repeat: event.repeat,
+                        is_synthetic,
+                        owns_input: self.owns_input(),
+                        lens_visible: self.lens.is_visible(),
+                        dash_open: self.ui.state.open,
+                        context_radial_open: self.context_radial.open,
+                        lens_editing_text: self.lens.is_editing_text(),
+                        any_modifier,
+                    },
+                ) {
+                    apply_desktop_gizmo_shortcut(&mut self.lens.state, action);
+                }
             }
             if escape_toggles_dash(pressed, event.repeat, is_synthetic) && code == KeyCode::Escape {
                 if self.ui.close_gateway_prefs_panel() {
@@ -340,6 +359,7 @@ impl App {
                 && code == KeyCode::KeyT
                 && self.owns_input()
                 && !self.ui.state.open
+                && !garden_exploring
             {
                 self.toggle_context_radial();
             }

@@ -80,7 +80,9 @@ fn welcome_region() -> GardenInteractiveRegion {
         canvas_w: w,
         canvas_h: h,
         rect,
-        focus_ndc_offset: garden_focus_ndc_offset(w, h, Some(rect)),
+        camera: super::locomotion::GardenCameraSpec::Overview {
+            focus_ndc_offset: garden_focus_ndc_offset(w, h, Some(rect)),
+        },
     }
 }
 
