@@ -11,9 +11,15 @@
 
 #![forbid(unsafe_code)]
 
+// 未結線 (s-1059): Desktop/XR 描画ループおよび FluxTool Primary 結線は後続スライスで接続
+#[allow(dead_code)]
 mod layout;
+// 未結線 (s-1059): FluxTool Primary からの空間ノードスポーン結線は後続スライスで接続
+#[allow(dead_code)]
 mod prefab;
 mod spawn;
+// 未結線 (s-1059): パネル状態機械のライブ入力結線は後続スライスで接続
+#[allow(dead_code)]
 mod state;
 
 #[cfg(test)]
