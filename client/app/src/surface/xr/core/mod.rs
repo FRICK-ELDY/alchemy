@@ -19,6 +19,8 @@ mod laser;
 mod ui_sync;
 
 #[cfg(test)]
+mod garden_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod viewport_tests;
@@ -64,6 +66,10 @@ pub struct XrFrameDraw {
     /// Optional 3D Direct-Manipulation Gizmo mesh in world space (S14 · `Arc` zero-copy share).
     pub gizmo_mesh: Option<std::sync::Arc<alchemy_client_core::gizmo::GizmoMeshData>>,
     pub draw_ui_panels: bool,
+    /// Client-local onboarding garden stereo frame state (s-995).
+    pub garden_frame: crate::gateway_scene::GardenFrameInput,
+    /// Display preferences governing optional XR garden scenery (s-995).
+    pub garden_quality_prefs: crate::gateway_scene::GardenQualityPrefs,
     #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
     pub head: (Vec3, Quat),
     #[allow(dead_code)]
@@ -134,6 +140,18 @@ pub struct XrFrameCore {
     user_scale_start_dist: Option<f32>,
     /// UserRoot uniform at user-scale gesture begin (s-698).
     user_scale_base: f32,
+    /// Client-local onboarding garden interaction state (s-995; non-persistent, isolated from SceneStore).
+    garden: crate::gateway_scene::GardenInteractionState,
+    /// Single lifecycle & handoff controller for XR garden input/render/transient resources (s-995).
+    pub(crate) garden_handoff: crate::gateway_scene::GardenHandoffController,
+    /// Optional progressive garden scenery controller (s-985 / s-995).
+    pub(crate) garden_scenery: crate::gateway_scene::GardenSceneryController,
+    /// Per-hand XR ray interaction state for the onboarding garden (s-995).
+    xr_garden_input: crate::gateway_scene::XrGardenInputController,
+    /// Pending GPU transient-resource release flag consumed by `wgpu_session::render`.
+    garden_gpu_release_pending: bool,
+    /// Pending GPU permanent shutdown flag consumed by `wgpu_session::render`.
+    garden_gpu_shutdown_pending: bool,
     /// Set when Exit UiAction fires; outer session should request_exit.
     pub exit_requested: bool,
 }

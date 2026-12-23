@@ -1,4 +1,4 @@
-//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981–s-985).
+//! Client-local onboarding 3D space "Alchemy Garden" (`gateway_scene/`, s-981–s-985, s-995).
 //!
 //! Guarantees:
 //! - Renders the minimal pre-room garden (dawn sky, near & far islands, pedestal, broken light
@@ -25,8 +25,9 @@
 //!
 //! Non-guarantees:
 //! - Automatic camera movement, forced tutorials, or blocking completion dialogs.
+//! - Head-locked garden background motion or automatic VR camera motion.
 //! - Real-time backdrop blur or external network asset streaming.
-//! - OpenXR stereo garden rendering (s-995).
+//! - Persisting or synchronizing garden state across rooms or peers.
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +36,7 @@ mod bridge_tests;
 #[cfg(test)]
 mod drag_safety_tests;
 mod gpu;
+mod gpu_xr;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
@@ -51,15 +53,36 @@ mod shaders;
 mod state;
 #[cfg(test)]
 mod tests;
+mod xr_interaction;
 
 pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
 pub use renderer::GatewaySceneRenderer;
 pub use scene::garden_focus_ndc_offset;
+#[cfg(test)]
+pub use scene::{
+    crystal_object_for_state, fill_garden_objects, pedestal_object, CRYSTAL_IDLE_POS,
+    MAX_GARDEN_OBJECTS, PEDESTAL_POS,
+};
+#[cfg(test)]
+pub use scenery::{
+    evaluate_scenery_budget, BudgetVerdict, GardenPerfBudget, GardenPerfPhase, GardenPerfSample,
+    GardenSceneryMode,
+};
 pub use scenery::{GardenQualityPrefs, GardenSceneryController, GardenSceneryFrame};
 pub use state::{
     GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
+};
+#[cfg(test)]
+pub use state::{GardenTouchPhase, GardenVisualState};
+#[cfg(test)]
+pub use xr_interaction::{
+    garden_point_to_stage, xr_garden_eye_view_proj, xr_garden_stage_transform,
+};
+pub use xr_interaction::{
+    XrGardenCursorKind, XrGardenHandInput, XrGardenInputController, XrGardenStepInput,
+    XrGardenStepOutput,
 };
 
 #[cfg(test)]

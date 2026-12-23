@@ -15,6 +15,7 @@ use super::super::grab_scale::{grab_anchor_stage_pos, hand_index, HeldGrabState}
 use super::super::laser::{xr_laser_draw_hands, XrLaserDrawHandsInput};
 use super::super::{XrFrameCore, UI_CANVAS_H, UI_CANVAS_W};
 use crate::context_radial::{self, HandSide};
+use crate::gateway_scene::{XrGardenCursorKind, XrGardenStepOutput};
 use crate::scene::SharedState;
 use crate::spatial_lens::{
     canvas_uv_to_world_pos, GpuPanelHeader, InteractionLaserConfig, LaserCursorKind,
@@ -44,16 +45,28 @@ impl XrFrameCore {
         context_sticky_tip: Option<([f32; 2], bool)>,
         lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)>,
         world_ui_tip_stage: Option<(Vec3, LaserCursorKind)>,
+        garden_out: &XrGardenStepOutput,
         floor_model: Mat4,
         shared: &SharedState,
     ) -> [Option<LaserBeamDraw>; LASER_BEAM_SLOTS] {
+        let garden_held_hand = self.xr_garden_input.dragging_hand().map(|idx| {
+            if idx == 0 {
+                HandSide::Left
+            } else {
+                HandSide::Right
+            }
+        });
         let draw_hands = if context_closed_this_frame {
             [None, None]
         } else {
             xr_laser_draw_hands(XrLaserDrawHandsInput {
                 context_open: self.context_radial.open,
                 context_owner: self.context_radial.owner,
-                held_hand: self.held_grab.map(|g| g.hand).or(self.ref_grab_hand),
+                held_hand: self
+                    .held_grab
+                    .map(|g| g.hand)
+                    .or(self.ref_grab_hand)
+                    .or(garden_held_hand),
                 lens_active,
                 primary_hand: laser_hand,
                 smooth_left: smooth_left.is_some(),
@@ -85,12 +98,29 @@ impl XrFrameCore {
             let hand_hit = world_hit_pairs[hand_index(hand)];
             let hand_hit_raw = hand_hit.map(|(hit, _)| hit);
             let hand_hit_id = hand_hit.map(|(_, state)| state.entity_id);
+            let garden_fb = garden_out.hands[hand_index(hand)];
+            let garden_tip_cursor = garden_fb.tip_stage.map(|tip| {
+                let kind = match garden_fb.cursor {
+                    XrGardenCursorKind::Grab => LaserCursorKind::Grab,
+                    XrGardenCursorKind::Hover => LaserCursorKind::Interaction,
+                    XrGardenCursorKind::None => LaserCursorKind::Default,
+                };
+                (tip, kind)
+            });
             let (target_stage, cursor) = if self.ui.state.open {
                 if is_primary {
-                    let tip = dash_tip_stage.unwrap_or_else(|| {
-                        stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH
-                    });
-                    (tip, dash_cursor_kind)
+                    if let Some(tip) = dash_tip_stage {
+                        (tip, dash_cursor_kind)
+                    } else if let Some(gt) = garden_tip_cursor {
+                        gt
+                    } else {
+                        (
+                            stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH,
+                            dash_cursor_kind,
+                        )
+                    }
+                } else if let Some(gt) = garden_tip_cursor {
+                    gt
                 } else {
                     (
                         stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH,
@@ -144,6 +174,8 @@ impl XrFrameCore {
                     )
                 } else if let Some((ui_tip, ui_kind)) = world_ui_tip_stage {
                     (ui_tip, ui_kind)
+                } else if let Some(gt) = garden_tip_cursor {
+                    gt
                 } else {
                     let len = laser_length_from_world_hit(hand_hit_raw.or(world_hit_raw));
                     let eid = hand_hit_id.or(world_hit_id);
@@ -160,6 +192,8 @@ impl XrFrameCore {
                     };
                     (stage_ray.origin + stage_ray.dir * len, kind)
                 }
+            } else if let Some(gt) = garden_tip_cursor {
+                gt
             } else {
                 let len = laser_length_from_world_hit(hand_hit_raw);
                 let kind = if self.ref_grab_hand == Some(hand) && self.lens.is_holding_ref() {

@@ -57,33 +57,33 @@ pub(super) fn next_distant_refresh_cursor(
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct ParticlePassUniform {
-    view_proj: [[f32; 4]; 4],
-    time_sec: f32,
-    opacity_scale: f32,
-    inv_aspect: f32,
-    _pad1: f32,
+    pub(super) view_proj: [[f32; 4]; 4],
+    pub(super) time_sec: f32,
+    pub(super) opacity_scale: f32,
+    pub(super) inv_aspect: f32,
+    pub(super) _pad1: f32,
 }
 
 /// GPU resources for optional sky gradient, distant scenery, and instanced dawn particles.
 pub(crate) struct GardenSceneryGpu {
-    sky_uniform_buffer: wgpu::Buffer,
+    pub(super) sky_uniform_buffer: wgpu::Buffer,
     sky_bg: wgpu::BindGroup,
-    last_sky_params: Option<SkyGradientParams>,
-    last_generation: Option<GardenGeneration>,
+    pub(super) last_sky_params: Option<SkyGradientParams>,
+    pub(super) last_generation: Option<GardenGeneration>,
 
-    distant_uniform_buffer: wgpu::Buffer,
-    distant_uniform_stride: u32,
+    pub(super) distant_uniform_buffer: wgpu::Buffer,
+    pub(super) distant_uniform_stride: u32,
     distant_bg: wgpu::BindGroup,
-    distant_objects: [Option<GardenObject>; MAX_DISTANT_OBJECTS],
-    distant_count: usize,
-    last_distant_vp_key: Option<(u32, u32, u32)>,
-    distant_refresh_cursor: Option<usize>,
+    pub(super) distant_objects: [Option<GardenObject>; MAX_DISTANT_OBJECTS],
+    pub(super) distant_count: usize,
+    pub(super) last_distant_vp_key: Option<(u32, u32, u32)>,
+    pub(super) distant_refresh_cursor: Option<usize>,
 
     particle_pipeline: wgpu::RenderPipeline,
-    particle_uniform_buffer: wgpu::Buffer,
+    pub(super) particle_uniform_buffer: wgpu::Buffer,
     particle_bg: wgpu::BindGroup,
-    particle_instance_buffer: wgpu::Buffer,
-    particle_count: usize,
+    pub(super) particle_instance_buffer: wgpu::Buffer,
+    pub(super) particle_count: usize,
 }
 
 impl GardenSceneryGpu {

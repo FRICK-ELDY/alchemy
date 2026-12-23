@@ -263,12 +263,18 @@ impl XrFrameCore {
         match action {
             UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
                 shared.cancel_boot_restore();
+                self.apply_xr_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
                 log::info!("XR UI: exit (handover + stop local host via Desktop)");
                 shared.presentation.request_host_shutdown();
                 self.exit_requested = true;
             }
             UiAction::ApplyOperatorEndpoints | UiAction::RetryConnectionProbe => {
                 shared.cancel_boot_restore();
+                if matches!(action, UiAction::ApplyOperatorEndpoints) {
+                    self.apply_xr_garden_handoff(
+                        crate::gateway_scene::GardenHandoffEvent::LoggedOutOrSwitched,
+                    );
+                }
                 self.ui.push_dash_logic(shared);
                 if matches!(action, UiAction::ApplyOperatorEndpoints) {
                     shared.presentation.request_apply_operator_endpoints();
@@ -314,6 +320,9 @@ impl XrFrameCore {
             }
             UiAction::AuthLogout | UiAction::ResetOperatorMismatch => {
                 shared.cancel_boot_restore();
+                self.apply_xr_garden_handoff(
+                    crate::gateway_scene::GardenHandoffEvent::LoggedOutOrSwitched,
+                );
                 if matches!(action, UiAction::ResetOperatorMismatch) {
                     shared.presentation.request_reset_operator_mismatch();
                 } else {
@@ -364,6 +373,7 @@ impl XrFrameCore {
                         .apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
                 }
                 shared.presentation.request_session_leave();
+                self.apply_xr_garden_handoff(crate::gateway_scene::GardenHandoffEvent::RoomLeft);
                 self.tools.reset_all();
                 self.tool_trigger_was_down = [false; 2];
                 self.ui.state.end_session_enter();

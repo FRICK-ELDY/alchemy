@@ -229,6 +229,36 @@ impl XrFrameCore {
             self.context_pending_anchor = None;
         }
 
+        // s-995: Step client-local onboarding garden before shared-world Grab so garden
+        // crystal/pedestal interactions never invoke or conflict with shared-world Grab.
+        let garden_select_hand = select_laser_hand(
+            self.context_radial.open,
+            self.context_radial.owner,
+            None,
+            smooth_left,
+            smooth_right,
+            input.trigger,
+            laser_cfg.laser_show_primary_min,
+        );
+        let (garden_out, garden_frame, garden_visible) = self.step_xr_garden(
+            input,
+            head_pos,
+            head_orient,
+            smooth_left,
+            smooth_right,
+            garden_select_hand,
+            resuming_from_yield,
+            shared,
+            std::time::Instant::now(),
+        );
+        let garden_blocks_world = garden_visible && !self.lens.is_visible();
+        if garden_blocks_world
+            || garden_out.consumed_any
+            || self.xr_garden_input.dragging_hand().is_some()
+        {
+            world_hit_pairs = [None, None];
+        }
+
         let grab_out = self.step_world_grab_and_scales(
             input,
             dt,
@@ -239,6 +269,7 @@ impl XrFrameCore {
             &grabbable_boxes,
             &box_defs,
             lens_blocks_world,
+            garden_blocks_world,
             resuming_from_yield,
             &mut world_hit_pairs,
         );
@@ -286,6 +317,22 @@ impl XrFrameCore {
         let world_hit_id = active_world_hit.map(|(_, state)| state.entity_id);
         // Keep Dash UI hover / click ray and rendered laser hand unified (#560).
         smooth_aim_pose = resolve_active_aim_pose(laser_hand, smooth_left, smooth_right);
+        // Gate Dash/UI click on the active laser hand's own trigger (never fire a Dash click
+        // from the opposite hand's garden crystal trigger press).
+        let active_hand_trigger = match laser_hand {
+            Some(HandSide::Left) => input.trigger[0] >= PRIMARY_TRIGGER_THRESHOLD,
+            Some(HandSide::Right) => input.trigger[1] >= PRIMARY_TRIGGER_THRESHOLD,
+            None => false,
+        };
+        let laser_hand_used_by_garden =
+            laser_hand.is_some_and(|h| garden_out.consumed_hands[hand_index(h)]);
+        let select_down_for_dash = if laser_hand_used_by_garden {
+            false
+        } else if laser_hand.is_some() {
+            select_bool || active_hand_trigger
+        } else {
+            false
+        };
 
         if self.ui.state.open {
             self.ui.prepare_dash_frame();
@@ -298,7 +345,7 @@ impl XrFrameCore {
             laser_hand,
             input.trigger,
             select_bool,
-            select_down_for_ui,
+            select_down_for_dash,
             &spatial_laser_cfg,
             dt,
         );
@@ -380,6 +427,7 @@ impl XrFrameCore {
             ctx_out.sticky_tip,
             lens_out.kb_tip_stage,
             ui_out.xr_world_ui_tip_stage,
+            &garden_out,
             floor_model,
             shared,
         );
@@ -387,7 +435,7 @@ impl XrFrameCore {
         let highlight = self.held_grab.map(|g| g.entity_id).or(world_hit_id);
 
         self.handle_select_click(
-            select_down_for_ui,
+            select_down_for_dash,
             dash_click_target,
             laser_hand,
             ui_out.xr_world_ui_hit,
@@ -401,6 +449,8 @@ impl XrFrameCore {
             laser_beams,
             gizmo_mesh: lens_out.gizmo_mesh,
             draw_ui_panels: ui_out.draw_ui_panels,
+            garden_frame,
+            garden_quality_prefs: self.garden_quality_prefs(),
             head: (head_pos, head_orient),
             smooth_aim: smooth_aim_pose,
         }

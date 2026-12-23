@@ -17,7 +17,7 @@
 //!
 //! Non-guarantees:
 //! - Modifying auth, Manifest verification, Live detection, or shared Save/Undo contracts.
-//! - XR hotswitch garden handoff (s-995).
+//! - Persisting or synchronizing garden state across rooms or peers.
 
 #![forbid(unsafe_code)]
 

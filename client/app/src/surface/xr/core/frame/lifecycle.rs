@@ -122,6 +122,12 @@ impl XrFrameCore {
             last_grab_scale_scrub: None,
             user_scale_start_dist: None,
             user_scale_base: 1.0,
+            garden: crate::gateway_scene::GardenInteractionState::default(),
+            garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
+            garden_scenery: crate::gateway_scene::GardenSceneryController::new(),
+            xr_garden_input: crate::gateway_scene::XrGardenInputController::default(),
+            garden_gpu_release_pending: false,
+            garden_gpu_shutdown_pending: false,
             exit_requested: false,
         }
     }
@@ -253,6 +259,7 @@ impl XrFrameCore {
             self.grip_held = [false; 2];
             self.tool_trigger_was_down = [false; 2];
             self.last_grab_scale_scrub = None;
+            self.xr_garden_input.clear_all_inputs(&mut self.garden);
             shared.clear_held_grab_prediction();
             shared.clear_move_intent();
             self.laser.clear_had();

@@ -97,4 +97,36 @@ impl GatewaySceneRenderer {
             RendererInner::Fallback => GardenRenderOutcome::FallbackBackground,
         }
     }
+
+    /// Render one OpenXR stereo eye iff `garden.phase` is `Active`, `garden.visibility` allows it,
+    /// and GPU pipelines are ready (s-995).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_stereo_eye_if_visible(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view_stage: glam::Mat4,
+        proj: glam::Mat4,
+        aspect: f32,
+        garden: GardenFrameInput,
+        scenery: &GardenSceneryFrame<'_>,
+        first_eye: bool,
+    ) -> GardenRenderOutcome {
+        if garden.phase != GardenLifecyclePhase::Active || !should_render_garden(garden.visibility)
+        {
+            return GardenRenderOutcome::SkippedHidden;
+        }
+        match &mut self.inner {
+            RendererInner::Ready(gpu) => {
+                let draw_calls = gpu.draw_stereo_eye(
+                    queue, encoder, color_view, depth_view, view_stage, proj, aspect, garden,
+                    scenery, first_eye,
+                );
+                GardenRenderOutcome::Drawn { draw_calls }
+            }
+            RendererInner::Fallback => GardenRenderOutcome::FallbackBackground,
+        }
+    }
 }

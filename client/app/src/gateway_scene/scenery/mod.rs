@@ -16,6 +16,7 @@
 mod assets;
 mod frame;
 mod gpu;
+mod gpu_xr;
 mod metrics;
 #[cfg(test)]
 mod metrics_tests;
@@ -27,5 +28,11 @@ mod worker;
 
 pub use frame::GardenSceneryFrame;
 pub(crate) use gpu::GardenSceneryGpu;
+#[cfg(test)]
+pub use metrics::{
+    evaluate_scenery_budget, BudgetVerdict, GardenPerfBudget, GardenPerfPhase, GardenPerfSample,
+};
 pub use quality::GardenQualityPrefs;
+#[cfg(test)]
+pub use quality::GardenSceneryMode;
 pub use staging::GardenSceneryController;

@@ -75,6 +75,12 @@ fn core_for_logic_tests() -> XrFrameCore {
         last_grab_scale_scrub: None,
         user_scale_start_dist: None,
         user_scale_base: 1.0,
+        garden: crate::gateway_scene::GardenInteractionState::default(),
+        garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
+        garden_scenery: crate::gateway_scene::GardenSceneryController::new(),
+        xr_garden_input: crate::gateway_scene::XrGardenInputController::default(),
+        garden_gpu_release_pending: false,
+        garden_gpu_shutdown_pending: false,
         exit_requested: false,
     }
 }

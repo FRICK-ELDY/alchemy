@@ -72,6 +72,7 @@ impl XrFrameCore {
         grabbable_boxes: &[(u32, EntityPose)],
         box_defs: &BoxDefs,
         lens_blocks_world: bool,
+        garden_blocks_world: bool,
         resuming_from_yield: bool,
         world_hit_pairs: &mut [Option<(BoxHit, HeldGrabState)>; 2],
     ) -> GrabStepOutput {
@@ -106,8 +107,9 @@ impl XrFrameCore {
             && !dual_editor_grip_consumed
             && next_grip_left
             && next_grip_right;
-        let suppress_world_grab = (self.lens.is_visible()
-            && (self.lens.gizmo.captures_pointer() || both_grips_for_manip))
+        let suppress_world_grab = garden_blocks_world
+            || (self.lens.is_visible()
+                && (self.lens.gizmo.captures_pointer() || both_grips_for_manip))
             || self.ref_grab_hand.is_some()
             || dual_editor_grip_consumed
             || self.dual_editor.is_active()
@@ -122,13 +124,14 @@ impl XrFrameCore {
             ]
         };
         let prev_held_id = self.held_grab.map(|h| h.entity_id);
-        let grab_release = if both_grips_for_manip && self.held_grab.is_some() {
-            // Cleanly release a 1-frame-early single-hand Grab through the normal commit/Undo path
-            // before starting two-hand manipulation on the next frame.
-            self.apply_grab_hold(input.grab, [None, None], GrabGate::Blocked)
-        } else {
-            self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield)
-        };
+        let grab_release =
+            if (both_grips_for_manip || garden_blocks_world) && self.held_grab.is_some() {
+                // Cleanly release a 1-frame-early single-hand Grab through the normal commit/Undo path
+                // before starting two-hand manipulation on the next frame.
+                self.apply_grab_hold(input.grab, [None, None], GrabGate::Blocked)
+            } else {
+                self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield)
+            };
         let grab_released_this_frame = grab_release.is_some();
         let mut grab_scale_cmds: Vec<SpatialLensCommand> = Vec::new();
         if let Some(released) = grab_release {
@@ -219,6 +222,7 @@ impl XrFrameCore {
             && !self.ui.state.open
             && !self.context_radial.open
             && !lens_blocks_world
+            && !garden_blocks_world
             && self.held_grab.is_none()
             && !resuming_from_yield
         {

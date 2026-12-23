@@ -21,6 +21,7 @@ use crate::mesh::{
     unit_cone_cpu_mesh, unit_cube_cpu_mesh, unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, CpuMesh,
 };
 
+use super::gpu_xr::XrSkyGpu;
 use super::handoff::GardenGeneration;
 use super::lifecycle::GardenFrameInput;
 use super::scene::{
@@ -102,18 +103,19 @@ impl GardenMeshBuffers {
 /// GPU pipelines and pre-uploaded simple-shape buffers for the minimal onboarding garden.
 pub struct GatewaySceneGpu {
     sky_pipeline: wgpu::RenderPipeline,
-    mesh_pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_stride: u32,
-    uniform_bg: wgpu::BindGroup,
-    uniform_staging: Vec<u8>,
-    last_state_key: Option<(GardenGeneration, u32, u32, u32, GardenVisualCacheKey)>,
-    cube: GardenMeshBuffers,
-    octahedron: GardenMeshBuffers,
-    cone: GardenMeshBuffers,
-    sphere: GardenMeshBuffers,
-    objects: Vec<GardenObject>,
-    scenery: GardenSceneryGpu,
+    pub(super) xr_sky: XrSkyGpu,
+    pub(super) mesh_pipeline: wgpu::RenderPipeline,
+    pub(super) uniform_buffer: wgpu::Buffer,
+    pub(super) uniform_stride: u32,
+    pub(super) uniform_bg: wgpu::BindGroup,
+    pub(super) uniform_staging: Vec<u8>,
+    pub(super) last_state_key: Option<(GardenGeneration, u32, u32, u32, GardenVisualCacheKey)>,
+    pub(super) cube: GardenMeshBuffers,
+    pub(super) octahedron: GardenMeshBuffers,
+    pub(super) cone: GardenMeshBuffers,
+    pub(super) sphere: GardenMeshBuffers,
+    pub(super) objects: Vec<GardenObject>,
+    pub(super) scenery: GardenSceneryGpu,
 }
 
 impl GatewaySceneGpu {
@@ -308,6 +310,7 @@ impl GatewaySceneGpu {
             });
 
         let uniform_staging = vec![0u8; total_bytes as usize];
+        let xr_sky = XrSkyGpu::new(device, surface_format, &shader, &sky_bgl);
         let scenery = GardenSceneryGpu::new(
             device,
             surface_format,
@@ -319,6 +322,7 @@ impl GatewaySceneGpu {
 
         Ok(Self {
             sky_pipeline,
+            xr_sky,
             mesh_pipeline,
             uniform_buffer,
             uniform_stride,
@@ -342,7 +346,7 @@ impl GatewaySceneGpu {
         self.scenery.release_transient_resources();
     }
 
-    fn mesh_for(&self, shape: GardenShape) -> &GardenMeshBuffers {
+    pub(super) fn mesh_for(&self, shape: GardenShape) -> &GardenMeshBuffers {
         match shape {
             GardenShape::Cube => &self.cube,
             GardenShape::Octahedron => &self.octahedron,

@@ -162,6 +162,10 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         &mesh,
         Arc::clone(&shared),
     )?;
+    let mut gateway_scene = pollster::block_on(crate::gateway_scene::GatewaySceneRenderer::new(
+        &offer.device,
+        offer.format,
+    ));
     let mut mesh_epoch = 0u64;
     let mut overlays = XrOverlays::new(&offer.device, &offer.queue, offer.format)?;
     let mut spatial_lens_gpu = SpatialLensGpu::new(&offer.device, &offer.queue, offer.format)?;
@@ -302,59 +306,112 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         let prepared_lasers =
             overlays.prepare_lasers(&draw.laser_beams, crate::surface::xr::input::LASER_RADIUS);
 
-        for (color, depth, eye) in eye_passes {
-            let (pos, ori) = eye.pose;
-            let view_stage = view_from_isometry(pos, ori);
-            let proj = projection_from_fov_angles_default(eye.fov);
-            let view_world = view_stage * floor_model;
-            let view_proj_stage = proj * view_stage;
-
-            let mut encoder =
-                offer
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("emu-wgpu-eye"),
-                    });
-            scene.draw_world(
-                &mut encoder,
-                color,
-                depth,
-                view_world,
-                proj,
-                wgpu::LoadOp::Clear(WORLD_CLEAR),
-                highlight,
+        let (release_garden, shutdown_garden) = frame_core.take_garden_gpu_ops();
+        if shutdown_garden {
+            gateway_scene.shutdown();
+        } else if release_garden {
+            gateway_scene.release_transient_resources();
+        }
+        let eye_aspect = (eye_w as f32) / (eye_h.max(1) as f32);
+        let mut drew_garden_any = false;
+        let scenery_commit = {
+            let scenery_frame = frame_core.garden_scenery.tick_and_plan_frame(
+                &mut frame_core.garden_handoff,
+                draw.garden_quality_prefs,
+                std::time::Instant::now(),
             );
-            dual_editor.draw(&mut encoder, &offer.queue, color, depth, view_world, proj);
-            if has_gizmo {
-                overlays.draw_gizmo(&mut encoder, color, depth, proj * view_world);
-            }
+            let commit_token = scenery_frame.commit_token;
 
-            for (hand, color_rgba) in [(0usize, PROXY_COLOR_LEFT), (1usize, PROXY_COLOR_RIGHT)] {
-                if let Some((apos, aori)) = sample.aim[hand] {
-                    let model = Mat4::from_scale_rotation_translation(
-                        glam::Vec3::new(0.04, 0.04, 0.08),
-                        aori,
-                        apos,
+            for (eye_idx, (color, depth, eye)) in eye_passes.into_iter().enumerate() {
+                let (pos, ori) = eye.pose;
+                let view_stage = view_from_isometry(pos, ori);
+                let proj = projection_from_fov_angles_default(eye.fov);
+                let view_world = view_stage * floor_model;
+                let view_proj_stage = proj * view_stage;
+
+                let mut encoder =
+                    offer
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("emu-wgpu-eye"),
+                        });
+                let drew_garden = matches!(
+                    gateway_scene.render_stereo_eye_if_visible(
+                        &offer.queue,
+                        &mut encoder,
+                        color,
+                        depth,
+                        view_stage,
+                        proj,
+                        eye_aspect,
+                        draw.garden_frame,
+                        &scenery_frame,
+                        eye_idx == 0,
+                    ),
+                    crate::gateway_scene::GardenRenderOutcome::Drawn { .. }
+                );
+                drew_garden_any |= drew_garden;
+                if !drew_garden {
+                    scene.draw_world(
+                        &mut encoder,
+                        color,
+                        depth,
+                        view_world,
+                        proj,
+                        wgpu::LoadOp::Clear(WORLD_CLEAR),
+                        highlight,
                     );
-                    overlays.draw_solid(
+                    dual_editor.draw(&mut encoder, &offer.queue, color, depth, view_world, proj);
+                    if has_gizmo {
+                        overlays.draw_gizmo(&mut encoder, color, depth, proj * view_world);
+                    }
+                }
+
+                for (hand, color_rgba) in [(0usize, PROXY_COLOR_LEFT), (1usize, PROXY_COLOR_RIGHT)]
+                {
+                    if let Some((apos, aori)) = sample.aim[hand] {
+                        let model = Mat4::from_scale_rotation_translation(
+                            glam::Vec3::new(0.04, 0.04, 0.08),
+                            aori,
+                            apos,
+                        );
+                        overlays.draw_solid(
+                            &mut encoder,
+                            color,
+                            depth,
+                            view_proj_stage,
+                            model,
+                            color_rgba,
+                        );
+                    }
+                }
+
+                if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
+                    spatial_lens_gpu.draw(
+                        &mut encoder,
+                        &offer.queue,
+                        color,
+                        depth,
+                        view_stage,
+                        proj,
+                    );
+                }
+                for prepared in prepared_lasers.iter().copied().flatten() {
+                    overlays.draw_prepared_laser(
                         &mut encoder,
                         color,
                         depth,
                         view_proj_stage,
-                        model,
-                        color_rgba,
+                        prepared,
                     );
                 }
+                offer.queue.submit(Some(encoder.finish()));
+                overlays.recycle_solid_scratch();
             }
-
-            if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
-                spatial_lens_gpu.draw(&mut encoder, &offer.queue, color, depth, view_stage, proj);
-            }
-            for prepared in prepared_lasers.iter().copied().flatten() {
-                overlays.draw_prepared_laser(&mut encoder, color, depth, view_proj_stage, prepared);
-            }
-            offer.queue.submit(Some(encoder.finish()));
-            overlays.recycle_solid_scratch();
+            commit_token
+        };
+        if drew_garden_any {
+            frame_core.garden_scenery.commit_gpu_applied(scenery_commit);
         }
 
         {
