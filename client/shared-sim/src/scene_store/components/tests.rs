@@ -47,6 +47,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::DevTool,
         ComponentKind::Texture2D,
         ComponentKind::FluxTool,
+        ComponentKind::NodeBrowser,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -105,7 +106,11 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
     assert_eq!(ComponentKind::from_u16(38), Some(ComponentKind::Texture2D));
     assert_eq!(ComponentKind::from_u16(39), None);
     assert_eq!(ComponentKind::from_u16(40), Some(ComponentKind::FluxTool));
-    assert_eq!(ComponentKind::from_u16(41), None);
+    assert_eq!(
+        ComponentKind::from_u16(41),
+        Some(ComponentKind::NodeBrowser)
+    );
+    assert_eq!(ComponentKind::from_u16(42), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -584,6 +589,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::DevTool, ComponentRole::Marker),
         (ComponentKind::Texture2D, ComponentRole::Texture),
         (ComponentKind::FluxTool, ComponentRole::Marker),
+        (ComponentKind::NodeBrowser, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {

@@ -36,6 +36,7 @@ mod material;
 mod mesh;
 mod metrics;
 mod nameplate;
+mod node_browser;
 mod personal_space;
 mod place_read;
 mod prefs;

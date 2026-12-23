@@ -431,6 +431,12 @@ pub mod edit_field_id {
     pub const TEXTURE_2D_WRAP_MODE: u32 = 3802;
     /// Texture2D filter mode (`u32` LE enum: `0 = Linear`, `1 = Nearest`; default `0` · s-1042).
     pub const TEXTURE_2D_FILTER_MODE: u32 = 3803;
+
+    // --- NodeBrowser (ComponentKind = 41 → band 4100..=4199; s-1059) ---
+    /// NodeBrowser active catalog domain (`u32` LE enum: `0 = Formula`, `1 = Shader`; default `0`).
+    pub const NODE_BROWSER_DOMAIN: u32 = 4100;
+    /// NodeBrowser current category path FNV-1a hash (`u32` LE; `0` = root).
+    pub const NODE_BROWSER_CATEGORY_HASH: u32 = 4101;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
@@ -476,5 +482,16 @@ pub mod texture_filter_mode {
     #[inline]
     pub const fn is_valid(v: u32) -> bool {
         matches!(v, LINEAR | NEAREST)
+    }
+}
+
+/// `edit_field_id::NODE_BROWSER_DOMAIN` values (s-1059).
+pub mod node_browser_domain {
+    pub const FORMULA: u32 = 0;
+    pub const SHADER: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, FORMULA | SHADER)
     }
 }

@@ -3,7 +3,8 @@
 //! Guarantees:
 //! - Every edit op requires [`alchemy_protocol::sim_capability::EDIT_SCENE`].
 //! - Any op spawning, mutating, attaching/detaching/toggling, or despawning a `SceneInspector`
-//!   component or Slot additionally requires [`alchemy_protocol::sim_capability::OPERATE_INSPECTOR`].
+//!   or `NodeBrowser` component or Slot additionally requires
+//!   [`alchemy_protocol::sim_capability::OPERATE_INSPECTOR`].
 //! - Missing capability bits fail closed (`false`), decoupling future room permission models
 //!   from individual op appliers.
 //!
@@ -15,12 +16,19 @@ use alchemy_shared_sim::ComponentKind;
 
 use super::super::*;
 
+fn is_shared_panel_kind(kind: ComponentKind) -> bool {
+    matches!(
+        kind,
+        ComponentKind::SceneInspector | ComponentKind::NodeBrowser
+    )
+}
+
 fn entity_has_scene_inspector(led: &LiveEditLedger, entity_id: u32) -> bool {
     entity_id != 0
         && led
             .store()
             .entity_components(entity_id)
-            .any(|c| c.attached && c.kind == ComponentKind::SceneInspector)
+            .any(|c| c.attached && is_shared_panel_kind(c.kind))
 }
 
 fn subtree_has_scene_inspector(led: &LiveEditLedger, root_entity_id: u32) -> bool {
@@ -38,16 +46,21 @@ fn subtree_has_scene_inspector(led: &LiveEditLedger, root_entity_id: u32) -> boo
 fn is_scene_inspector_field(field_id: u32) -> bool {
     matches!(
         field_id,
-        fid::SCENE_INSPECTOR_ROOT_ENTITY | fid::SCENE_INSPECTOR_SELECTED_ENTITY
+        fid::SCENE_INSPECTOR_ROOT_ENTITY
+            | fid::SCENE_INSPECTOR_SELECTED_ENTITY
+            | fid::NODE_BROWSER_DOMAIN
+            | fid::NODE_BROWSER_CATEGORY_HASH
     )
 }
 
-/// True when `op` creates, mutates, or removes a `SceneInspector` component or Slot (s-887).
+/// True when `op` creates, mutates, or removes a `SceneInspector` or `NodeBrowser` component or Slot (s-887 / s-1059).
 pub(in super::super) fn op_requires_inspector_capability_locked(
     op: &OpKind,
     led: &LiveEditLedger,
 ) -> bool {
     let inspector_kind = ComponentKind::SceneInspector.as_u16() as u32;
+    let node_browser_kind = ComponentKind::NodeBrowser.as_u16() as u32;
+    let is_panel_kind_u32 = |k: u32| k == inspector_kind || k == node_browser_kind;
     match op {
         OpKind::Spawn(_) | OpKind::Save => false,
         OpKind::Despawn(eid) => subtree_has_scene_inspector(led, *eid),
@@ -65,26 +78,25 @@ pub(in super::super) fn op_requires_inspector_capability_locked(
             if f.component_id > 0 {
                 return led.component_owner_and_kind(f.component_id).is_some_and(
                     |(owner, kind)| {
-                        kind == ComponentKind::SceneInspector
-                            || entity_has_scene_inspector(led, owner)
+                        is_shared_panel_kind(kind) || entity_has_scene_inspector(led, owner)
                     },
                 );
             }
             entity_has_scene_inspector(led, f.entity_id)
         }
         OpKind::AttachComponent(a) => {
-            a.component_kind == inspector_kind || entity_has_scene_inspector(led, a.entity_id)
+            is_panel_kind_u32(a.component_kind) || entity_has_scene_inspector(led, a.entity_id)
         }
         OpKind::DetachComponent(d) => {
             led.component_owner_and_kind(d.component_id)
                 .is_some_and(|(owner, kind)| {
-                    kind == ComponentKind::SceneInspector || entity_has_scene_inspector(led, owner)
+                    is_shared_panel_kind(kind) || entity_has_scene_inspector(led, owner)
                 })
         }
         OpKind::SetComponentEnabled(e) => {
             led.component_owner_and_kind(e.component_id)
                 .is_some_and(|(owner, kind)| {
-                    kind == ComponentKind::SceneInspector || entity_has_scene_inspector(led, owner)
+                    is_shared_panel_kind(kind) || entity_has_scene_inspector(led, owner)
                 })
         }
         OpKind::Duplicate(d) => subtree_has_scene_inspector(led, d.source_entity_id),
@@ -97,7 +109,7 @@ pub(in super::super) fn op_requires_inspector_capability_locked(
             entity_has_scene_inspector(led, p.parent_entity_id)
                 || p.components
                     .iter()
-                    .any(|c| c.component_kind == inspector_kind)
+                    .any(|c| is_panel_kind_u32(c.component_kind))
         }
         OpKind::Batch(subs) => subs.iter().any(|sub| match sub {
             BatchSubOp::SetField(f) => {

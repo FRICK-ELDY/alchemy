@@ -534,3 +534,44 @@ fn flux_tool_reserved_band_4000_to_4099_fails_closed() {
         assert!(!is_logic_field_id(reserved));
     }
 }
+
+#[test]
+fn node_browser_band_4100_to_4199_and_domain_validation() {
+    assert_eq!(
+        edit_field_id::component_field_id(41, 0),
+        Some(edit_field_id::NODE_BROWSER_DOMAIN)
+    );
+    assert_eq!(
+        edit_field_id::component_field_id(41, 1),
+        Some(edit_field_id::NODE_BROWSER_CATEGORY_HASH)
+    );
+    assert!(edit_field_id::is_in_component_band(
+        41,
+        edit_field_id::NODE_BROWSER_DOMAIN
+    ));
+    assert!(edit_field_id::is_in_component_band(
+        41,
+        edit_field_id::NODE_BROWSER_CATEGORY_HASH
+    ));
+    assert!(is_ui_field_id(edit_field_id::NODE_BROWSER_DOMAIN));
+    assert!(is_ui_field_id(edit_field_id::NODE_BROWSER_CATEGORY_HASH));
+    assert!(known_field_id(edit_field_id::NODE_BROWSER_DOMAIN));
+    assert!(known_field_id(edit_field_id::NODE_BROWSER_CATEGORY_HASH));
+
+    for unassigned in [4102u32, 4150, 4199] {
+        assert!(
+            !known_field_id(unassigned),
+            "unassigned NodeBrowser field_id {unassigned} must fail closed"
+        );
+        assert!(!is_ui_field_id(unassigned));
+    }
+
+    assert!(crate::node_browser_domain::is_valid(
+        crate::node_browser_domain::FORMULA
+    ));
+    assert!(crate::node_browser_domain::is_valid(
+        crate::node_browser_domain::SHADER
+    ));
+    assert!(!crate::node_browser_domain::is_valid(2));
+    assert!(!crate::node_browser_domain::is_valid(u32::MAX));
+}

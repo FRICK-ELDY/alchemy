@@ -304,14 +304,47 @@ impl App {
         }
     }
 
-    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (panel UI arrives in s-1059 · s-1058).
+    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (s-1059).
     pub(in crate::surface::desktop) fn handle_flux_open_node_browser(&mut self) {
         if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
             return;
         }
-        self.context_radial
-            .set_status("Node Browser (available in s-1059)");
-        log::info!("flux_tool open_node_browser requested");
+        let can_spawn = self.ui.state.room_save_live()
+            && !self.lens.state.read_only
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared)
+            && crate::spatial_lens::shared_slot::can_operate_shared_inspector(&self.shared);
+        if !can_spawn {
+            self.context_radial
+                .set_status("Node Browser requires Live edit permission");
+            return;
+        }
+        let Some(zenoh) = self.zenoh.as_ref() else {
+            self.context_radial
+                .set_status("Node Browser requires active room session");
+            return;
+        };
+        let (eye, look) = self.eye_and_look();
+        let ray = desktop_look_ray(eye, look);
+        let (pos, rot) = crate::spatial_lens::shared_slot::compute_spawn_pose_in_front_of_ray(
+            ray.origin, ray.dir, 1.2,
+        );
+        match crate::node_browser::spawn_shared_node_browser(
+            &self.shared,
+            zenoh,
+            pos,
+            rot,
+            alchemy_shared_sim::NodeDomain::Formula,
+            0,
+        ) {
+            Ok(_) => {
+                self.context_radial.set_status("Node Browser spawned");
+                log::info!("flux_tool open_node_browser spawned shared NodeBrowser");
+            }
+            Err(e) => {
+                self.context_radial.set_status("Node Browser spawn failed");
+                log::warn!("flux_tool open_node_browser failed: {e}");
+            }
+        }
     }
 
     /// Flux Tool Context Radial: toggle `FORMULA_ROOT_UNPACKED` on active Packing Root or selected node's root (s-1058).

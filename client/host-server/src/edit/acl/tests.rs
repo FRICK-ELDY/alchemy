@@ -403,3 +403,75 @@ fn process_proposal_denies_view_only_guest_on_scene_inspector_ops_and_allows_co_
 
     Ok(())
 }
+
+#[test]
+fn node_browser_ops_require_operate_inspector_capability() {
+    let led = seed_inspector_and_plain_entities();
+    let nb_kind = ComponentKind::NodeBrowser.as_u16() as u32;
+    let ops = [
+        OpKind::AttachComponent(EditAttachComponent {
+            entity_id: 10,
+            component_kind: nb_kind,
+            component_id: 0,
+        }),
+        OpKind::SetField(EditSetField {
+            entity_id: 10,
+            component_id: 0,
+            field_id: fid::NODE_BROWSER_DOMAIN,
+            value: 0u32.to_le_bytes().to_vec(),
+            expected_value_hash: vec![],
+        }),
+        OpKind::SetField(EditSetField {
+            entity_id: 10,
+            component_id: 0,
+            field_id: fid::NODE_BROWSER_CATEGORY_HASH,
+            value: 0x1234_5678u32.to_le_bytes().to_vec(),
+            expected_value_hash: vec![],
+        }),
+        OpKind::SpawnPrefab(EditSpawnPrefab {
+            parent_entity_id: 0,
+            nodes: vec![],
+            components: vec![PrefabSpawnComponent {
+                local_component_id: 1,
+                owner_local_id: 1,
+                component_kind: nb_kind,
+                enabled: true,
+                props: vec![],
+            }],
+            ..Default::default()
+        }),
+    ];
+    for op in ops {
+        assert!(
+            op_requires_inspector_capability_locked(&op, &led),
+            "NodeBrowser op must require OPERATE_INSPECTOR"
+        );
+        assert!(
+            !edit_caps_allow_op_locked(EDIT_SCENE, &op, &led),
+            "EDIT_SCENE alone must fail closed for NodeBrowser"
+        );
+        assert!(
+            !edit_caps_allow_op_locked(OPERATE_INSPECTOR, &op, &led),
+            "OPERATE_INSPECTOR alone without EDIT_SCENE must fail closed"
+        );
+        assert!(edit_caps_allow_op_locked(
+            EDIT_SCENE | OPERATE_INSPECTOR,
+            &op,
+            &led
+        ));
+    }
+
+    // Batch wrapping NodeBrowser AttachComponent also requires OPERATE_INSPECTOR.
+    let batch_op = OpKind::Batch(vec![BatchSubOp::AttachComponent(EditAttachComponent {
+        entity_id: 10,
+        component_kind: nb_kind,
+        component_id: 0,
+    })]);
+    assert!(op_requires_inspector_capability_locked(&batch_op, &led));
+    assert!(!edit_caps_allow_op_locked(EDIT_SCENE, &batch_op, &led));
+    assert!(edit_caps_allow_op_locked(
+        EDIT_SCENE | OPERATE_INSPECTOR,
+        &batch_op,
+        &led
+    ));
+}
