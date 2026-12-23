@@ -1,0 +1,370 @@
+//! CPU-side per-entity material table and cross-entity `MeshRenderer.Material` resolution (S18 / S24 / s-1040).
+//!
+//! # Guarantees
+//! - Slot 0 of both `pbs_slots` and `toon_slots` is always the sanitized default material.
+//! - For live entities with an enabled `MeshRenderer`, the first (minimum `ComponentId`)
+//!   enabled `MeshRenderer`'s `MESH_RENDERER_MATERIAL` cross-entity `ComponentRef` is resolved
+//!   fail-closed under `ComponentRole::Material` (matching `entity_renderer_view`).
+//! - For live entities without an enabled `MeshRenderer` (legacy direct-attach compatibility),
+//!   the enabled `Material` with the largest `ComponentId` on the entity wins deterministically.
+//! - Committed values, `PendingEditOverlay`, `InspectorDraft`, and Ring 2 volatile emissive
+//!   overrides are resolved against the `Material` owner `(mat_owner, mat_cid)`.
+//! - [`MaterialTableCpu::sync_from_scene_with_overrides`] returns `false` and performs zero work
+//!   when the scene generation, pending overlay revision, active draft, and volatile revision
+//!   are unchanged.
+//!
+//! # Non-guarantees
+//! - Does not support multi-material submesh slot arrays per mesh.
+//! - Does not resolve `ComponentRole::Shader` or `ShaderRoot` references (s-1041).
+
+use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
+
+/// Maximum per-entity material slots per shader kind (slot 0 = default material · S18).
+pub const MAX_MATERIAL_SLOTS: usize = 256;
+
+/// Resolved shader pipeline and uniform slot for a single entity (S18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityMaterialSlot {
+    /// Standard Cook-Torrance PBS pipeline (`slot` into `pbs_slots`).
+    Pbs(u32),
+    /// Toon (lilToon core) pipeline (`slot` into `toon_slots`).
+    Toon(u32),
+}
+
+impl Default for EntityMaterialSlot {
+    fn default() -> Self {
+        Self::Pbs(0)
+    }
+}
+
+/// Snapshot key used to skip material table rebuild & GPU upload when nothing changed (S18).
+///
+/// Tracks `(scene_ptr, mutation_rev)` for the frozen `Arc<SceneStore>` snapshot alongside
+/// `pending_rev`, the active draft, and `volatile_rev`. Because `SceneStoreSnapshot` holds
+/// the live `Arc<SceneStore>` across steady frames, pointer equality + `mutation_rev` detects
+/// both in-place mutations and full snapshot replacements without hashing the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaterialSyncKey {
+    scene_ptr: usize,
+    mutation_rev: u64,
+    pending_rev: u64,
+    draft_entity: u32,
+    draft_comp: u64,
+    draft_field: u32,
+    draft_value_bits: [u32; 4],
+    volatile_rev: u64,
+}
+
+impl MaterialSyncKey {
+    fn from_inputs(
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+        volatile_rev: u64,
+    ) -> Self {
+        use crate::spatial_lens::frame_view::InspectorDraft;
+        let (draft_entity, draft_comp, draft_field, draft_value_bits) = match draft {
+            Some(InspectorDraft::Scalar {
+                entity_id,
+                component_id: Some(cid),
+                field_id,
+                current_value,
+                ..
+            }) => (
+                *entity_id,
+                *cid,
+                *field_id,
+                [current_value.to_bits(), 0, 0, 0],
+            ),
+            Some(InspectorDraft::U32Scalar {
+                entity_id,
+                component_id,
+                field_id,
+                current_value,
+                ..
+            }) => (
+                *entity_id,
+                *component_id,
+                *field_id,
+                [*current_value, 0, 0, 0],
+            ),
+            Some(InspectorDraft::F32x4Element {
+                entity_id,
+                component_id,
+                field_id,
+                current_vec,
+                ..
+            }) => (
+                *entity_id,
+                *component_id,
+                *field_id,
+                [
+                    current_vec[0].to_bits(),
+                    current_vec[1].to_bits(),
+                    current_vec[2].to_bits(),
+                    current_vec[3].to_bits(),
+                ],
+            ),
+            _ => (0, 0, 0, [0; 4]),
+        };
+        Self {
+            scene_ptr: scene as *const _ as usize,
+            mutation_rev: scene.mutation_rev(),
+            pending_rev: pending.map_or(0, |p| p.revision()),
+            draft_entity,
+            draft_comp,
+            draft_field,
+            draft_value_bits,
+            volatile_rev,
+        }
+    }
+}
+
+/// CPU-side per-entity material table (PBS + Toon · S18 / s-1040).
+pub struct MaterialTableCpu {
+    last_key: Option<MaterialSyncKey>,
+    pbs_slots: Vec<MaterialPbsUniform>,
+    toon_slots: Vec<MaterialToonUniform>,
+    entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
+    /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040).
+    /// Maps draw target `entity_id -> (material_owner_entity_id, material_component_id)`.
+    scratch_winning: std::collections::HashMap<u32, (u32, u64)>,
+    /// Tracks live entities that own at least one enabled `MeshRenderer` so the first
+    /// (minimum `ComponentId`) renderer wins and unresolved refs fail closed without falling
+    /// back to legacy direct-attached `Material` components.
+    scratch_renderer_seen: std::collections::HashSet<u32>,
+    scratch_owners: Vec<u32>,
+    rebuild_count: u64,
+}
+
+impl Default for MaterialTableCpu {
+    fn default() -> Self {
+        Self {
+            last_key: None,
+            pbs_slots: vec![MaterialPbsUniform::default()],
+            toon_slots: vec![MaterialToonUniform::default()],
+            entity_slots: std::collections::HashMap::new(),
+            scratch_winning: std::collections::HashMap::new(),
+            scratch_renderer_seen: std::collections::HashSet::new(),
+            scratch_owners: Vec::new(),
+            rebuild_count: 0,
+        }
+    }
+}
+
+impl MaterialTableCpu {
+    /// Resolve the material slot for `entity_id` (defaults to `Pbs(0)` when unassigned).
+    #[inline]
+    pub fn resolve_entity(&self, entity_id: u32) -> EntityMaterialSlot {
+        self.entity_slots
+            .get(&entity_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[inline]
+    pub fn pbs_slots(&self) -> &[MaterialPbsUniform] {
+        &self.pbs_slots
+    }
+
+    #[inline]
+    pub fn toon_slots(&self) -> &[MaterialToonUniform] {
+        &self.toon_slots
+    }
+
+    #[inline]
+    // テスト専用 (s-1040): MaterialTableCpu の再構築スキップ検証用
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn rebuild_count(&self) -> u64 {
+        self.rebuild_count
+    }
+
+    /// Rebuild slots from `scene` (+ optional uncommitted `pending` / `draft` overlay)
+    /// only when inputs changed. Returns `true` if a GPU upload is required.
+    // 公開API (s-1040): 本番は sync_from_scene_with_overrides を使用
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn sync_from_scene(
+        &mut self,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+    ) -> bool {
+        self.sync_from_scene_with_overrides(scene, pending, draft, None)
+    }
+
+    /// Rebuild slots from `scene`, applying optional Dual-AST Ring 2 volatile emissive
+    /// overrides keyed by `ComponentId` without mutating Ring 1 `scene_rev` (S24 / s-1040).
+    pub fn sync_from_scene_with_overrides(
+        &mut self,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+        emissive_overrides: Option<(u64, &std::collections::HashMap<u64, [f32; 3]>)>,
+    ) -> bool {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            lookup_field_spec, resolve_component_ref_by_role, ComponentKind, ComponentRole,
+            PropValue,
+        };
+
+        let volatile_rev = emissive_overrides.map_or(0, |(rev, _)| rev);
+        let key = MaterialSyncKey::from_inputs(scene, pending, draft, volatile_rev);
+        if self.last_key == Some(key) {
+            return false;
+        }
+        self.last_key = Some(key);
+        self.rebuild_count = self.rebuild_count.wrapping_add(1);
+
+        self.pbs_slots.clear();
+        self.pbs_slots.push(MaterialPbsUniform::default());
+        self.toon_slots.clear();
+        self.toon_slots.push(MaterialToonUniform::default());
+        self.entity_slots.clear();
+
+        let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
+        let pending_ref = pending.unwrap_or(&empty_pending);
+
+        let spec_shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER);
+        let spec_metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC);
+        let spec_roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS);
+        let spec_emissive = lookup_field_spec(edit_field_id::MATERIAL_EMISSIVE_RGBA);
+
+        // Pass 1 (s-1040): resolve cross-entity `MeshRenderer.Material` refs matching
+        // `entity_renderer_view` (first enabled MeshRenderer per live entity wins;
+        // invalid / disabled / detached / wrong-role targets fail closed).
+        self.scratch_winning.clear();
+        self.scratch_renderer_seen.clear();
+        for comp in scene.components_of_kind(ComponentKind::MeshRenderer) {
+            if !comp.enabled || !scene.is_live(comp.owner) {
+                continue;
+            }
+            if !self.scratch_renderer_seen.insert(comp.owner) {
+                continue;
+            }
+            let mat_ref =
+                match scene.component_property(comp.id, edit_field_id::MESH_RENDERER_MATERIAL) {
+                    Some(PropValue::ComponentRef(r)) => *r,
+                    _ => 0,
+                };
+            if let Some(mat_cid) =
+                resolve_component_ref_by_role(scene, Some(ComponentRole::Material), mat_ref)
+            {
+                if let Some(mat_rec) = scene.component(mat_cid) {
+                    self.scratch_winning
+                        .insert(comp.owner, (mat_rec.owner, mat_cid));
+                }
+            }
+        }
+
+        // Pass 2 (legacy compat): for live entities without an enabled `MeshRenderer`,
+        // pick the last (largest ComponentId) enabled direct-attached `Material`.
+        for comp in scene.components_of_kind(ComponentKind::Material) {
+            if !comp.enabled
+                || !scene.is_live(comp.owner)
+                || self.scratch_renderer_seen.contains(&comp.owner)
+            {
+                continue;
+            }
+            self.scratch_winning
+                .insert(comp.owner, (comp.owner, comp.id));
+        }
+
+        // Sort owners ascending so slot assignment is deterministic across runs/peers.
+        self.scratch_owners.clear();
+        self.scratch_owners
+            .extend(self.scratch_winning.keys().copied());
+        self.scratch_owners.sort_unstable();
+
+        let resolve_field =
+            |mat_owner: u32, mat_cid: u64, spec: Option<&alchemy_shared_sim::FieldSpec>| {
+                spec.map(|s| {
+                    crate::spatial_lens::frame_view::resolve_component_field(
+                        scene,
+                        pending_ref,
+                        draft,
+                        mat_owner,
+                        mat_cid,
+                        s,
+                    )
+                })
+            };
+
+        for i in 0..self.scratch_owners.len() {
+            let entity_id = self.scratch_owners[i];
+            let (mat_owner, mat_cid) = self.scratch_winning[&entity_id];
+            let shader_kind = match resolve_field(mat_owner, mat_cid, spec_shader) {
+                Some(PropValue::U32(s)) => s,
+                _ => 0,
+            };
+            let metallic = match resolve_field(mat_owner, mat_cid, spec_metallic) {
+                Some(PropValue::F32(m)) => m,
+                _ => 0.0,
+            };
+            let roughness = match resolve_field(mat_owner, mat_cid, spec_roughness) {
+                Some(PropValue::F32(r)) => r,
+                _ => 0.5,
+            };
+            let emissive_rgba = match resolve_field(mat_owner, mat_cid, spec_emissive) {
+                Some(PropValue::F32x4(e)) => e,
+                _ => [0.0, 0.0, 0.0, 0.0],
+            };
+            // `emissive_rgba[3] > 0` acts as an HDR intensity multiplier; `0` means
+            // "unscaled RGB" so RGB-only emissive writes still illuminate as expected.
+            let emissive_scale = if emissive_rgba[3].is_finite() && emissive_rgba[3] > 0.0 {
+                emissive_rgba[3]
+            } else {
+                1.0
+            };
+            let mut emissive_factor = [
+                emissive_rgba[0] * emissive_scale,
+                emissive_rgba[1] * emissive_scale,
+                emissive_rgba[2] * emissive_scale,
+                0.0,
+            ];
+            if let Some((_, map)) = emissive_overrides {
+                if let Some(ov) = map.get(&mat_cid) {
+                    if ov.iter().all(|v| v.is_finite()) {
+                        emissive_factor = [ov[0].max(0.0), ov[1].max(0.0), ov[2].max(0.0), 0.0];
+                    }
+                }
+            }
+            let base_color_factor = scene
+                .node_color_rgba(entity_id)
+                .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+
+            if shader_kind == 1 {
+                if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
+                    let slot = self.toon_slots.len() as u32;
+                    let toon = MaterialToonUniform {
+                        base_color_factor,
+                        emissive_factor,
+                        ..Default::default()
+                    }
+                    .sanitized();
+                    self.toon_slots.push(toon);
+                    self.entity_slots
+                        .insert(entity_id, EntityMaterialSlot::Toon(slot));
+                } else {
+                    self.entity_slots
+                        .insert(entity_id, EntityMaterialSlot::Toon(0));
+                }
+            } else if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
+                let slot = self.pbs_slots.len() as u32;
+                let pbs = MaterialPbsUniform {
+                    base_color_factor,
+                    emissive_factor,
+                    pbr_params: [metallic, roughness, 1.0, 1.0],
+                }
+                .sanitized();
+                self.pbs_slots.push(pbs);
+                self.entity_slots
+                    .insert(entity_id, EntityMaterialSlot::Pbs(slot));
+            } else {
+                self.entity_slots
+                    .insert(entity_id, EntityMaterialSlot::Pbs(0));
+            }
+        }
+
+        true
+    }
+}
