@@ -220,8 +220,9 @@ impl CodeEditorState {
         self.buffer.text()
     }
 
-    #[inline]
     /// Switch syntax highlighting language (used by subsequent Shader DSL slices).
+    #[inline]
+    // 公開API (s-1061): 後続の Shader DSL エディタスライスで言語切替に使用
     #[allow(dead_code)]
     pub fn set_language(&mut self, language: CodeLanguage) {
         self.language = language;

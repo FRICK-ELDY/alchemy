@@ -25,6 +25,7 @@ pub enum CodeLanguage {
     #[default]
     Formula,
     /// Shared Shader DSL mode reserved for subsequent Shader DSL editor slices.
+    // 公開API (s-1061): 後続の Shader DSL エディタスライスで共通利用する言語切替モード
     #[allow(dead_code)]
     Shader,
 }
