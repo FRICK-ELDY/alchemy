@@ -132,7 +132,7 @@ impl GardenLocomotionState {
     }
 
     /// True when garden-local `Z` half-speed walking is active.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[inline]
     pub const fn half_speed(&self) -> bool {
         self.half_speed
@@ -145,14 +145,14 @@ impl GardenLocomotionState {
     }
 
     /// Current horizontal look yaw in radians.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[inline]
     pub const fn yaw(&self) -> f32 {
         self.yaw
     }
 
     /// Current vertical look pitch in radians.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[inline]
     pub const fn pitch(&self) -> f32 {
         self.pitch
@@ -317,10 +317,7 @@ pub fn is_walkable_in_garden(x: f32, z: f32, visible_scaffolds: u8) -> bool {
             return true;
         }
     }
-    if scaffolds >= BRIDGE_SCAFFOLD_COUNT && is_on_far_island(x, z) {
-        return true;
-    }
-    false
+    scaffolds >= BRIDGE_SCAFFOLD_COUNT && is_on_far_island(x, z)
 }
 
 /// Smoothly compute the walkable ground surface elevation `y` for `(x, z)`.
