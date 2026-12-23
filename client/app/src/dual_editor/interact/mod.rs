@@ -27,6 +27,8 @@ mod wire;
 mod wire_cut;
 
 #[cfg(test)]
+mod s1060_spawn_tests;
+#[cfg(test)]
 mod s1060_tests;
 #[cfg(test)]
 mod tests;
