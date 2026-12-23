@@ -14,6 +14,7 @@ use super::super::render_model::RenderModelCache;
 use super::super::wgpu_interop::{XrWgpuBridge, VIEW_COUNT};
 use super::super::wgpu_overlays::{GpuController, XrOverlays};
 use crate::dual_editor::{DualEditorRenderer, PoseSource};
+use crate::gateway_scene::{GardenRenderOutcome, GatewaySceneRenderer};
 use crate::scene::{SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
 
@@ -68,6 +69,7 @@ pub(super) fn render_stereo_frame(
     shared: &SharedState,
     mesh_epoch: &mut u64,
     scene: &mut SceneGpu,
+    gateway_scene: &mut GatewaySceneRenderer,
     overlays: &mut XrOverlays,
     spatial_lens_gpu: &mut SpatialLensGpu,
     dual_editor: &mut DualEditorRenderer,
@@ -76,6 +78,8 @@ pub(super) fn render_stereo_frame(
     views: &[xr::View],
     eyes: &[wgpu::TextureView; VIEW_COUNT as usize],
     depths: [&wgpu::TextureView; VIEW_COUNT as usize],
+    eye_width: u32,
+    eye_height: u32,
     render_models: &RenderModelCache,
     controller_gpu: &[GpuController],
     ctrl_roots: &[(usize, Mat4)],
@@ -137,75 +141,115 @@ pub(super) fn render_stereo_frame(
         .is_some_and(|m| overlays.prepare_gizmo(m));
     let prepared_lasers = overlays.prepare_lasers(&draw.laser_beams, LASER_RADIUS);
 
-    for eye in 0..VIEW_COUNT as usize {
-        let view_stage = view_from_pose(views[eye].pose);
-        let proj = projection_from_fov_default(views[eye].fov);
-        let view_world = view_stage * floor_model;
-        let view_proj_stage = proj * view_stage;
+    let (release_garden, shutdown_garden) = frame_core.take_garden_gpu_ops();
+    if shutdown_garden {
+        gateway_scene.shutdown();
+    } else if release_garden {
+        gateway_scene.release_transient_resources();
+    }
+    let eye_aspect = (eye_width as f32) / (eye_height.max(1) as f32);
+    let mut drew_garden_any = false;
+    let scenery_commit = {
+        let scenery_frame = frame_core.garden_scenery.tick_and_plan_frame(
+            &mut frame_core.garden_handoff,
+            draw.garden_quality_prefs,
+            std::time::Instant::now(),
+        );
+        let commit_token = scenery_frame.commit_token;
 
-        let mut encoder = bridge
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("xr-wgpu-eye"),
-            });
-        scene.draw_world(
-            &mut encoder,
-            &eyes[eye],
-            depths[eye],
-            view_world,
-            proj,
-            wgpu::LoadOp::Clear(WORLD_CLEAR),
-            highlight,
-        );
-        dual_editor.draw(
-            &mut encoder,
-            bridge.queue(),
-            &eyes[eye],
-            depths[eye],
-            view_world,
-            proj,
-        );
-        if has_gizmo {
-            overlays.draw_gizmo(&mut encoder, &eyes[eye], depths[eye], proj * view_world);
-        }
+        for eye in 0..VIEW_COUNT as usize {
+            let view_stage = view_from_pose(views[eye].pose);
+            let proj = projection_from_fov_default(views[eye].fov);
+            let view_world = view_stage * floor_model;
+            let view_proj_stage = proj * view_stage;
 
-        overlays.draw_controllers(
-            &mut encoder,
-            &eyes[eye],
-            depths[eye],
-            view_proj_stage,
-            |draw_fn| {
-                for &(gi, root) in ctrl_roots {
-                    let Some(gpu) = controller_gpu.get(gi) else {
-                        continue;
-                    };
-                    let Some(model) = render_models.models().get(gi) else {
-                        continue;
-                    };
-                    let (worlds, visible) = model.composed_node_worlds();
-                    draw_fn(gpu, root, worlds, visible);
-                }
-            },
-        );
-        if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
-            spatial_lens_gpu.draw(
-                &mut encoder,
-                bridge.queue(),
-                &eyes[eye],
-                depths[eye],
-                view_stage,
-                proj,
+            let mut encoder =
+                bridge
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("xr-wgpu-eye"),
+                    });
+            let drew_garden = matches!(
+                gateway_scene.render_stereo_eye_if_visible(
+                    bridge.queue(),
+                    &mut encoder,
+                    &eyes[eye],
+                    depths[eye],
+                    view_stage,
+                    proj,
+                    eye_aspect,
+                    draw.garden_frame,
+                    &scenery_frame,
+                    eye == 0,
+                ),
+                GardenRenderOutcome::Drawn { .. }
             );
-        }
-        for prepared in prepared_lasers.iter().copied().flatten() {
-            overlays.draw_prepared_laser(
+            drew_garden_any |= drew_garden;
+            if !drew_garden {
+                scene.draw_world(
+                    &mut encoder,
+                    &eyes[eye],
+                    depths[eye],
+                    view_world,
+                    proj,
+                    wgpu::LoadOp::Clear(WORLD_CLEAR),
+                    highlight,
+                );
+                dual_editor.draw(
+                    &mut encoder,
+                    bridge.queue(),
+                    &eyes[eye],
+                    depths[eye],
+                    view_world,
+                    proj,
+                );
+                if has_gizmo {
+                    overlays.draw_gizmo(&mut encoder, &eyes[eye], depths[eye], proj * view_world);
+                }
+            }
+
+            overlays.draw_controllers(
                 &mut encoder,
                 &eyes[eye],
                 depths[eye],
                 view_proj_stage,
-                prepared,
+                |draw_fn| {
+                    for &(gi, root) in ctrl_roots {
+                        let Some(gpu) = controller_gpu.get(gi) else {
+                            continue;
+                        };
+                        let Some(model) = render_models.models().get(gi) else {
+                            continue;
+                        };
+                        let (worlds, visible) = model.composed_node_worlds();
+                        draw_fn(gpu, root, worlds, visible);
+                    }
+                },
             );
+            if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
+                spatial_lens_gpu.draw(
+                    &mut encoder,
+                    bridge.queue(),
+                    &eyes[eye],
+                    depths[eye],
+                    view_stage,
+                    proj,
+                );
+            }
+            for prepared in prepared_lasers.iter().copied().flatten() {
+                overlays.draw_prepared_laser(
+                    &mut encoder,
+                    &eyes[eye],
+                    depths[eye],
+                    view_proj_stage,
+                    prepared,
+                );
+            }
+            bridge.queue().submit(Some(encoder.finish()));
         }
-        bridge.queue().submit(Some(encoder.finish()));
+        commit_token
+    };
+    if drew_garden_any {
+        frame_core.garden_scenery.commit_gpu_applied(scenery_commit);
     }
 }

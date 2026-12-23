@@ -13,6 +13,8 @@
 /// WGSL entry point names.
 pub const VS_SKY: &str = "vs_sky";
 pub const FS_SKY: &str = "fs_sky";
+pub const VS_SKY_XR: &str = "vs_sky_xr";
+pub const FS_SKY_XR: &str = "fs_sky_xr";
 pub const VS_MESH: &str = "vs_mesh";
 pub const FS_MESH: &str = "fs_mesh";
 pub const VS_PARTICLE: &str = "vs_particle";
@@ -77,6 +79,70 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // Optional upper-atmosphere dawn veil (strictly 0 when richness == 0.0).
     if (sky_u.richness > 0.001) {
         let wave = sin(in.uv.x * 4.5 + sky_u.time_sec * 0.12) * 0.025;
+        let veil_band = exp(-pow((y - (horizon_y + 0.18 + wave)) * 7.0, 2.0));
+        col = col + sky_u.aurora_color.rgb * veil_band * 0.09 * sky_u.richness;
+    }
+    return vec4<f32>(col, 1.0);
+}
+
+struct XrSkyUniform {
+    inv_view_proj: mat4x4<f32>,
+};
+
+@group(1) @binding(0)
+var<uniform> xr_sky_u: XrSkyUniform;
+
+struct XrSkyOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_sky_xr(@builtin(vertex_index) vid: u32) -> XrSkyOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 3.0, -1.0),
+        vec2<f32>(-1.0,  3.0),
+    );
+    let p = pos[vid];
+    var out: XrSkyOut;
+    out.clip_pos = vec4<f32>(p, 0.9999, 1.0);
+    out.ndc = p;
+    return out;
+}
+
+@fragment
+fn fs_sky_xr(in: XrSkyOut) -> @location(0) vec4<f32> {
+    // Reconstruct stage-space view ray so the horizon stays locked to stage world space
+    // regardless of HMD head pitch/yaw/roll (prevents VR motion sickness).
+    let near_h = xr_sky_u.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
+    let far_h  = xr_sky_u.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let near_p = near_h.xyz / max(abs(near_h.w), 1e-5) * sign(near_h.w);
+    let far_p  = far_h.xyz / max(abs(far_h.w), 1e-5) * sign(far_h.w);
+    let dir = normalize(far_p - near_p);
+
+    let base_zenith = vec3<f32>(0.05, 0.04, 0.13);
+    let zenith  = mix(base_zenith, sky_u.zenith_tint.rgb, sky_u.richness);
+    let horizon = vec3<f32>(0.22, 0.13, 0.32);
+    let nadir   = vec3<f32>(0.03, 0.04, 0.09);
+
+    let y = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    let horizon_y = clamp(0.50 + sky_u.horizon_shift * sky_u.richness, 0.30, 0.70);
+    var col: vec3<f32>;
+    if (y >= horizon_y) {
+        let t = smoothstep(horizon_y, 1.0, y);
+        col = mix(horizon, zenith, t);
+    } else {
+        let t = smoothstep(0.0, horizon_y, y);
+        col = mix(nadir, horizon, t);
+    }
+    let glow_amp = mix(0.08, sky_u.glow_strength, sky_u.richness);
+    let glow = exp(-pow((y - horizon_y) * 5.5, 2.0)) * glow_amp;
+    col = col + mix(vec3<f32>(0.35, 0.22, 0.48), sky_u.aurora_color.rgb, sky_u.richness) * glow;
+
+    if (sky_u.richness > 0.001) {
+        let az = atan2(dir.x, -dir.z);
+        let wave = sin(az * 2.0 + sky_u.time_sec * 0.12) * 0.025;
         let veil_band = exp(-pow((y - (horizon_y + 0.18 + wave)) * 7.0, 2.0));
         col = col + sky_u.aurora_color.rgb * veil_band * 0.09 * sky_u.richness;
     }
@@ -197,7 +263,16 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 /// Parse and validate [`GARDEN_WGSL`] with `wgpu::naga`, verifying all required entry points exist.
 pub fn validate_garden_wgsl() -> Result<(), String> {
     let module = wgpu::naga::front::wgsl::parse_str(GARDEN_WGSL).map_err(|e| e.to_string())?;
-    for name in [VS_SKY, FS_SKY, VS_MESH, FS_MESH, VS_PARTICLE, FS_PARTICLE] {
+    for name in [
+        VS_SKY,
+        FS_SKY,
+        VS_SKY_XR,
+        FS_SKY_XR,
+        VS_MESH,
+        FS_MESH,
+        VS_PARTICLE,
+        FS_PARTICLE,
+    ] {
         if !module.entry_points.iter().any(|ep| ep.name == name) {
             return Err(format!("missing WGSL entry point `{name}`"));
         }

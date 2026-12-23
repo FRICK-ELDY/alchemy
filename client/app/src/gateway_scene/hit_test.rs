@@ -112,6 +112,49 @@ fn screen_point_to_garden_ray(
     Some((ray_origin, ray_dir))
 }
 
+/// Maximum ray distance in garden space for XR 3D ray picking (meters).
+pub(crate) const XR_GARDEN_MAX_RAY_DISTANCE: f32 = 20.0;
+
+/// Exact 3D ray-vs-crystal intersection in garden space (`origin + dir * t`, `0 <= t <= max_t`).
+///
+/// Returns the nearest positive hit distance `t` if the ray hits the crystal bounding sphere.
+pub(crate) fn ray_hit_crystal_garden_space(
+    ray_origin: Vec3,
+    ray_dir: Vec3,
+    max_t: f32,
+    visual: GardenVisualState,
+) -> Option<f32> {
+    if !ray_origin.is_finite() || !ray_dir.is_finite() || !max_t.is_finite() || max_t <= 0.0 {
+        return None;
+    }
+    let crystal = crystal_object_for_state(visual);
+    let inv_model = crystal.model_matrix().inverse();
+    if !inv_model.is_finite() {
+        return None;
+    }
+
+    // Transform ray into crystal local space and intersect against tight bounding sphere.
+    let local_origin = inv_model.transform_point3(ray_origin);
+    let local_dir = inv_model.transform_vector3(ray_dir);
+    let a = local_dir.length_squared();
+    if !a.is_finite() || a <= 1e-10 {
+        return None;
+    }
+    let b = 2.0 * local_origin.dot(local_dir);
+    let c = local_origin.length_squared() - CRYSTAL_LOCAL_HIT_RADIUS * CRYSTAL_LOCAL_HIT_RADIUS;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sqrt_d = disc.sqrt();
+    let t0 = (-b - sqrt_d) / (2.0 * a);
+    let t1 = (-b + sqrt_d) / (2.0 * a);
+    if t1 < 0.0 || t0 > max_t {
+        return None;
+    }
+    Some(t0.max(0.0))
+}
+
 /// Exact 3D ray-vs-crystal hit-test confined to `region.rect`.
 pub fn hit_test_crystal(
     region: GardenInteractiveRegion,
@@ -122,50 +165,32 @@ pub fn hit_test_crystal(
     let Some((ray_origin, ray_dir)) = screen_point_to_garden_ray(region, px, py) else {
         return false;
     };
-
-    let crystal = crystal_object_for_state(visual);
-    let inv_model = crystal.model_matrix().inverse();
-    if !inv_model.is_finite() {
-        return false;
-    }
-
-    // Transform ray into crystal local space and intersect against tight bounding sphere.
-    let local_origin = inv_model.transform_point3(ray_origin);
-    let local_dir = inv_model.transform_vector3(ray_dir);
-    let a = local_dir.length_squared();
-    if !a.is_finite() || a <= 1e-10 {
-        return false;
-    }
-    let b = 2.0 * local_origin.dot(local_dir);
-    let c = local_origin.length_squared() - CRYSTAL_LOCAL_HIT_RADIUS * CRYSTAL_LOCAL_HIT_RADIUS;
-    let disc = b * b - 4.0 * a * c;
-    if disc < 0.0 {
-        return false;
-    }
-    let sqrt_d = disc.sqrt();
-    let t0 = (-b - sqrt_d) / (2.0 * a);
-    let t1 = (-b + sqrt_d) / (2.0 * a);
-    // Intersection lies in front of the near plane and before the far plane.
-    t1 >= 0.0 && t0 <= 1.0
+    ray_hit_crystal_garden_space(ray_origin, ray_dir, 1.0, visual).is_some()
 }
 
-/// Exact 3D ray-vs-pedestal hit-test confined to `region.rect`.
-pub fn hit_test_pedestal(region: GardenInteractiveRegion, px: f32, py: f32) -> bool {
-    let Some((ray_origin, ray_dir)) = screen_point_to_garden_ray(region, px, py) else {
-        return false;
-    };
-
+/// Exact 3D ray-vs-pedestal intersection in garden space (`origin + dir * t`, `0 <= t <= max_t`).
+///
+/// Returns the nearest positive hit distance `t` if the ray hits the pedestal catch volume.
+pub(crate) fn ray_hit_pedestal_garden_space(
+    ray_origin: Vec3,
+    ray_dir: Vec3,
+    max_t: f32,
+) -> Option<f32> {
+    if !ray_origin.is_finite() || !ray_dir.is_finite() || !max_t.is_finite() || max_t <= 0.0 {
+        return None;
+    }
     let pedestal = pedestal_object();
     let inv_model = pedestal.model_matrix().inverse();
     if !inv_model.is_finite() {
-        return false;
+        return None;
     }
 
     let local_origin = inv_model.transform_point3(ray_origin);
     let local_dir = inv_model.transform_vector3(ray_dir);
-    ray_hits_aabb(
+    ray_hits_aabb_t(
         local_origin,
         local_dir,
+        max_t,
         Vec3::new(
             -PEDESTAL_LOCAL_HALF_X,
             PEDESTAL_LOCAL_MIN_Y,
@@ -179,19 +204,31 @@ pub fn hit_test_pedestal(region: GardenInteractiveRegion, px: f32, py: f32) -> b
     )
 }
 
-/// Project a pointer inside `region.rect` onto the horizontal crystal drag plane (`y = CRYSTAL_DRAG_Y`),
+/// Exact 3D ray-vs-pedestal hit-test confined to `region.rect`.
+pub fn hit_test_pedestal(region: GardenInteractiveRegion, px: f32, py: f32) -> bool {
+    let Some((ray_origin, ray_dir)) = screen_point_to_garden_ray(region, px, py) else {
+        return false;
+    };
+    ray_hit_pedestal_garden_space(ray_origin, ray_dir, 1.0).is_some()
+}
+
+/// Project a garden-space 3D ray onto the horizontal crystal drag plane (`y = CRYSTAL_DRAG_Y`),
 /// clamped to the near-island neighborhood so dragged visuals always stay finite and framed.
-pub fn project_pointer_to_crystal_plane(
-    region: GardenInteractiveRegion,
-    px: f32,
-    py: f32,
+pub(crate) fn project_ray_to_crystal_plane_garden_space(
+    ray_origin: Vec3,
+    ray_dir: Vec3,
+    max_t: f32,
 ) -> Option<[f32; 3]> {
-    let (ray_origin, ray_dir) = screen_point_to_garden_ray(region, px, py)?;
-    if ray_dir.y.abs() <= 1e-5 {
+    if !ray_origin.is_finite()
+        || !ray_dir.is_finite()
+        || !max_t.is_finite()
+        || max_t <= 0.0
+        || ray_dir.y.abs() <= 1e-5
+    {
         return None;
     }
     let t = (CRYSTAL_DRAG_Y - ray_origin.y) / ray_dir.y;
-    if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+    if !t.is_finite() || !(0.0..=max_t).contains(&t) {
         return None;
     }
     let hit = ray_origin + ray_dir * t;
@@ -205,6 +242,17 @@ pub fn project_pointer_to_crystal_plane(
     ])
 }
 
+/// Project a pointer inside `region.rect` onto the horizontal crystal drag plane (`y = CRYSTAL_DRAG_Y`),
+/// clamped to the near-island neighborhood so dragged visuals always stay finite and framed.
+pub fn project_pointer_to_crystal_plane(
+    region: GardenInteractiveRegion,
+    px: f32,
+    py: f32,
+) -> Option<[f32; 3]> {
+    let (ray_origin, ray_dir) = screen_point_to_garden_ray(region, px, py)?;
+    project_ray_to_crystal_plane_garden_space(ray_origin, ray_dir, 1.0)
+}
+
 /// Return `true` when `world_pos` is horizontally within the pedestal drop radius.
 #[inline]
 pub(super) fn is_world_pos_over_pedestal(world_pos: [f32; 3]) -> bool {
@@ -213,9 +261,9 @@ pub(super) fn is_world_pos_over_pedestal(world_pos: [f32; 3]) -> bool {
     (dx * dx + dz * dz) <= PEDESTAL_DROP_RADIUS * PEDESTAL_DROP_RADIUS
 }
 
-fn ray_hits_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> bool {
+fn ray_hits_aabb_t(origin: Vec3, dir: Vec3, max_t: f32, min: Vec3, max: Vec3) -> Option<f32> {
     let mut t_min = 0.0_f32;
-    let mut t_max = 1.0_f32;
+    let mut t_max = max_t;
     for axis in 0..3 {
         let o = origin[axis];
         let d = dir[axis];
@@ -223,7 +271,7 @@ fn ray_hits_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> bool {
         let hi = max[axis];
         if d.abs() <= 1e-8 {
             if o < lo || o > hi {
-                return false;
+                return None;
             }
         } else {
             let inv_d = 1.0 / d;
@@ -235,9 +283,9 @@ fn ray_hits_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> bool {
             t_min = t_min.max(t1);
             t_max = t_max.min(t2);
             if t_min > t_max {
-                return false;
+                return None;
             }
         }
     }
-    true
+    Some(t_min)
 }

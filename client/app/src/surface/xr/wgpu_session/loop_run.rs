@@ -24,6 +24,7 @@ use super::super::wgpu_overlays::{GpuController, XrOverlays};
 use super::bindings::{locate_aim, suggest_bindings};
 use super::render::{render_stereo_frame, update_controller_poses};
 use crate::dual_editor::DualEditorRenderer;
+use crate::gateway_scene::GatewaySceneRenderer;
 use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
@@ -171,6 +172,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         &mesh,
         Arc::clone(&shared),
     )?;
+    let mut gateway_scene =
+        pollster::block_on(GatewaySceneRenderer::new(bridge.device(), wgpu_format));
     // Start at 0 so a delayed XR session remounts any pending mesh Desktop already queued
     // (boot empty shell or Join remount), matching Desktop's mesh_epoch: 0 init (x007d).
     let mut mesh_epoch = 0u64;
@@ -358,6 +361,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             &shared,
             &mut mesh_epoch,
             &mut scene,
+            &mut gateway_scene,
             &mut overlays,
             &mut spatial_lens_gpu,
             &mut dual_editor,
@@ -366,6 +370,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             &views,
             eyes,
             depths,
+            width,
+            height,
             &render_models,
             &controller_gpu,
             &ctrl_roots,
@@ -419,6 +425,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     drop(overlays);
     drop(dual_editor);
     drop(spatial_lens_gpu);
+    drop(gateway_scene);
     drop(scene);
     drop(depth_right);
     drop(depth_left);

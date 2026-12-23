@@ -67,6 +67,23 @@ impl Default for GardenPerfBudget {
     }
 }
 
+impl GardenPerfBudget {
+    /// Target 90 Hz HMD stereo frame budget share allocated to the onboarding garden pass (s-995).
+    ///
+    /// Out of the 11.11 ms total 90 Hz frame budget (both eyes + overlays + Dash), the garden
+    /// reserves at most 1.5 ms CPU and 2.5 ms GPU so interactive responsiveness stays locked even
+    /// when optional scenery is downgraded.
+    #[cfg(test)]
+    pub const fn xr_hmd_90hz() -> Self {
+        Self {
+            max_cpu_ms: 1.5,
+            max_gpu_ms: 2.5,
+            max_memory_delta_bytes: MAX_SCENERY_RESIDENT_BYTES,
+            max_upload_bytes_per_frame: MAX_SCENERY_UPLOAD_BYTES_PER_FRAME,
+        }
+    }
+}
+
 /// Result of checking a [`GardenPerfSample`] against [`GardenPerfBudget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BudgetVerdict {
