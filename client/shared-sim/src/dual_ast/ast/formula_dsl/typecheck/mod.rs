@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod builtins;
 mod canonical;
 mod expr;
 mod impulse;

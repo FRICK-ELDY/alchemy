@@ -43,6 +43,7 @@ pub mod delta_codec;
 pub mod demo;
 pub mod dual_ast;
 pub mod ids;
+pub mod node_catalog;
 pub mod rigid_solver;
 pub mod scene_store;
 pub mod sim_arena;
@@ -90,6 +91,12 @@ pub use ids::{
     stable_from_entity_id, stable_uuid_from_bytes, stable_uuid_to_bytes, wire_from_entity_id,
     IdMapError, LocalSlotId, StableUuid, WireSlotId, WireToLocal, ROOT_UUID, SLOT_ABSENT,
     TRASH_ENTITY_ID, TRASH_UUID,
+};
+pub use node_catalog::{
+    catalog_entries, formula_catalog_entry, lookup_node_entry, node_category_children,
+    node_category_children_from, search_node_catalog, search_node_catalog_from, NodeCatalogEntry,
+    NodeCategoryChildren, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
+    FORMULA_NODE_CATALOG,
 };
 pub use scene_store::{
     actor_id_from_sub, apply_duplicate_plan, apply_duplicate_plan_sparse,

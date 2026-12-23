@@ -327,6 +327,24 @@ fn format_dataflow_expr(node: &FormulaGraphNode, names: &BTreeMap<ComponentId, S
             let ch = format_channel_suffix(node.field_channel).unwrap_or("x");
             format!("{}.{ch}", a())
         }
+        FormulaOp::Sin => format!("sin({})", a()),
+        FormulaOp::Cos => format!("cos({})", a()),
+        FormulaOp::Abs => format!("abs({})", a()),
+        FormulaOp::Min => format!("min({}, {})", a(), b()),
+        FormulaOp::Max => format!("max({}, {})", a(), b()),
+        FormulaOp::Pow => format!("pow({}, {})", a(), b()),
+        FormulaOp::Sqrt => format!("sqrt({})", a()),
+        FormulaOp::Mod => format!("mod({}, {})", a(), b()),
+        FormulaOp::Floor => format!("floor({})", a()),
+        FormulaOp::Ceil => format!("ceil({})", a()),
+        FormulaOp::Smoothstep => format!("smoothstep({}, {}, {})", a(), b(), c()),
+        FormulaOp::Dot => format!("dot({}, {})", a(), b()),
+        FormulaOp::Cross => format!("cross({}, {})", a(), b()),
+        FormulaOp::Length => format!("length({})", a()),
+        FormulaOp::Normalize => format!("normalize({})", a()),
+        FormulaOp::Distance => format!("distance({}, {})", a(), b()),
+        FormulaOp::ElapsedTime => "elapsed_time()".to_owned(),
+        FormulaOp::DeltaTime => "delta_time()".to_owned(),
         _ => format_value(node.const_value),
     }
 }
