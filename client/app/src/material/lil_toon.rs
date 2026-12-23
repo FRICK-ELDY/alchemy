@@ -1,24 +1,57 @@
-//! `LilToonMaterial` field resolution into [`MaterialToonUniform`] / [`MaterialPbsUniform`] (s-1043).
+//! `LilToonMaterial` field resolution into [`MaterialToonUniform`] / [`MaterialPbsUniform`]
+//! and [`LilToonTextureSlots`] (s-1043 / s-1044).
 //!
 //! Guarantees:
 //! - Resolves committed SceneStore values, `PendingEditOverlay`, `InspectorDraft`, and
 //!   Ring 2 volatile `emissive_overrides` against `(mat_owner, mat_cid)` without PSO rebuild.
+//! - Resolves all 5 `ComponentRole::Texture` slot refs (`BaseColorTex`, `NormalTex`,
+//!   `ShadowMaskTex`, `EmissionTex`, `AlphaMaskTex`) fail-closed to `None` (1×1 fallback)
+//!   when unset, detached, disabled, non-live, wrong-role, or carrying an invalid URI.
 //! - Defaults to the Toon pipeline; honors an explicit valid `LILTOON_SHADER_REF` pointing to
 //!   a live `ShaderRoot` (`ShaderMode::Pbs` / `DualAst` fall back safely to PBS).
 
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{
-    resolve_component_ref_by_role, ComponentKind, ComponentRole, FieldSpec, PropValue, ShaderMode,
-    LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT, LILTOON_DEFAULT_BASE_COLOR,
-    LILTOON_DEFAULT_EMISSIVE_RGBA, LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
-    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_SHADOW_2ND_BLUR,
+    resolve_component_ref_by_role, texture_2d_asset_view, ComponentKind, ComponentRole, FieldSpec,
+    PropValue, ShaderMode, LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT,
+    LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA, LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
+    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
+    LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_SHADOW_2ND_BLUR,
     LILTOON_DEFAULT_SHADOW_2ND_BORDER, LILTOON_DEFAULT_SHADOW_2ND_COLOR,
     LILTOON_DEFAULT_SHADOW_2ND_STRENGTH, LILTOON_DEFAULT_SHADOW_BLUR,
     LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
     LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH, LILTOON_DEFAULT_SHADOW_STRENGTH,
     LILTOON_MATERIAL_FIELD_SPECS, SHADER_ROOT_FIELD_SPECS, SHADER_ROOT_SCHEMA_VERSION_V1,
 };
+
+use super::texture_cache::TextureCacheKey;
+
+/// Resolved `Texture2D` cache keys for the 5 lilToon texture slots (s-1044).
+///
+/// `None` denotes an unset, disabled, detached, wrong-role, or invalid reference that
+/// falls back safely to the slot's 1×1 default texture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LilToonTextureSlots {
+    pub base_color: Option<TextureCacheKey>,
+    pub normal: Option<TextureCacheKey>,
+    pub shadow_mask: Option<TextureCacheKey>,
+    pub emission: Option<TextureCacheKey>,
+    pub alpha_mask: Option<TextureCacheKey>,
+}
+
+impl LilToonTextureSlots {
+    /// True when no texture slot references a valid `Texture2D` asset.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.base_color.is_none()
+            && self.normal.is_none()
+            && self.shadow_mask.is_none()
+            && self.emission.is_none()
+            && self.alpha_mask.is_none()
+    }
+}
 
 #[inline]
 fn lil_toon_field_spec(field_id: u32) -> Option<&'static FieldSpec> {
@@ -54,7 +87,7 @@ pub(super) fn resolve_lil_toon_slot(
     entity_id: u32,
     mat_owner: u32,
     mat_cid: u64,
-) -> ResolvedLilToonSlot {
+) -> (ResolvedLilToonSlot, LilToonTextureSlots) {
     let read_lil_toon = |field_id: u32| -> Option<PropValue> {
         lil_toon_field_spec(field_id).map(|spec| {
             crate::spatial_lens::frame_view::resolve_component_field(
@@ -155,13 +188,16 @@ pub(super) fn resolve_lil_toon_slot(
     }
 
     if matches!(resolved_mode, Some(ShaderMode::Pbs | ShaderMode::DualAst)) {
-        return ResolvedLilToonSlot::Pbs(
-            MaterialPbsUniform {
-                base_color_factor,
-                emissive_factor,
-                ..Default::default()
-            }
-            .sanitized(),
+        return (
+            ResolvedLilToonSlot::Pbs(
+                MaterialPbsUniform {
+                    base_color_factor,
+                    emissive_factor,
+                    ..Default::default()
+                }
+                .sanitized(),
+            ),
+            LilToonTextureSlots::default(),
         );
     }
 
@@ -214,6 +250,34 @@ pub(super) fn resolve_lil_toon_slot(
         edit_field_id::LILTOON_SHADOW_MAIN_STRENGTH,
         LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH,
     );
+    let normal_scale = read_f32(
+        edit_field_id::LILTOON_NORMAL_SCALE,
+        LILTOON_DEFAULT_NORMAL_SCALE,
+    );
+    let main_uv_st = read_f32x4(
+        edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET,
+        LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
+    );
+
+    let resolve_tex = |field_id: u32| -> Option<TextureCacheKey> {
+        let tex_ref = match read_lil_toon(field_id) {
+            Some(PropValue::ComponentRef(r)) => r,
+            _ => 0,
+        };
+        if tex_ref == 0 {
+            return None;
+        }
+        let tex_cid = resolve_component_ref_by_role(scene, Some(ComponentRole::Texture), tex_ref)?;
+        let view = texture_2d_asset_view(scene, tex_cid)?;
+        Some(TextureCacheKey::new(view.blake3, view.color_space))
+    };
+    let texture_slots = LilToonTextureSlots {
+        base_color: resolve_tex(edit_field_id::LILTOON_BASE_COLOR_TEX),
+        normal: resolve_tex(edit_field_id::LILTOON_NORMAL_TEX),
+        shadow_mask: resolve_tex(edit_field_id::LILTOON_SHADOW_MASK_TEX),
+        emission: resolve_tex(edit_field_id::LILTOON_EMISSION_TEX),
+        alpha_mask: resolve_tex(edit_field_id::LILTOON_ALPHA_MASK_TEX),
+    };
 
     let default_toon = MaterialToonUniform::default();
     let toon = MaterialToonUniform {
@@ -243,10 +307,16 @@ pub(super) fn resolve_lil_toon_slot(
             as_unlit,
             ambient_strength,
         ],
-        lighting_params: [light_min_limit, light_max_limit, shadow_main_strength, 0.0],
+        lighting_params: [
+            light_min_limit,
+            light_max_limit,
+            shadow_main_strength,
+            normal_scale,
+        ],
+        main_uv_st,
         ..default_toon
     }
     .sanitized();
 
-    ResolvedLilToonSlot::Toon(toon)
+    (ResolvedLilToonSlot::Toon(toon), texture_slots)
 }

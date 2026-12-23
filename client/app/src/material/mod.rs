@@ -1,7 +1,7 @@
 //! Material GPU uniform contracts (R1-2 PBS; R1-3 Toon; s-1040 cross-entity ref sync).
 //!
 //! # Guarantees
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (160 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (176 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`
 //!   layouts verbatim.
 //! - `sanitized()` clamps non-finite / out-of-range inputs so GGX roughness (`>= MIN_ROUGHNESS`),
@@ -29,12 +29,13 @@ mod texture_cache;
 
 #[allow(unused_imports)]
 pub use alchemy_client_core::material::{
-    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_LIGHT_LIMIT, MAX_OUTLINE_WIDTH,
-    MIN_ROUGHNESS, MIN_SHADE_BLUR,
+    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_LIGHT_LIMIT, MAX_NORMAL_SCALE,
+    MAX_OUTLINE_WIDTH, MAX_UV_ST, MIN_ROUGHNESS, MIN_SHADE_BLUR,
 };
 pub use cpu::{EntityMaterialSlot, MaterialTableCpu, MAX_MATERIAL_SLOTS};
 #[allow(unused_imports)]
 pub use gpu::{MaterialTableGpu, MaterialToonGpu};
+pub use lil_toon::LilToonTextureSlots;
 #[allow(unused_imports)]
 pub use texture_cache::{
     decode_texture2d_rgba, wgpu_format_for_color_space, DecodedTextureRgba, DefaultTextureKind,
@@ -47,6 +48,8 @@ pub use texture_cache::{
 mod tests;
 #[cfg(test)]
 mod tests_lil_toon;
+#[cfg(test)]
+mod tests_lil_toon_textures;
 #[cfg(test)]
 mod tests_ref_sync;
 #[cfg(test)]

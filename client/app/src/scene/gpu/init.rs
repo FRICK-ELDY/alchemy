@@ -12,8 +12,8 @@ use anyhow::Result;
 
 use crate::mesh::CpuMesh;
 use crate::scene::{
-    create_srgb_texture_bind_group, world_mesh_buffers, GpuWorldMesh, MeshVertex, SharedState,
-    Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY,
+    create_srgb_texture_and_bind_group, create_srgb_texture_bind_group, world_mesh_buffers,
+    GpuWorldMesh, MeshVertex, SharedState, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY,
 };
 
 use super::draw_prepare::MeshLodCache;
@@ -21,6 +21,7 @@ use super::primitives::{
     create_box_buffers, create_cone_meshes, create_quad_buffers, create_sphere_meshes,
     GpuPrimitiveMesh,
 };
+use super::toon_bind_group_cache::ToonBindGroupCache;
 use super::toon_pipeline::create_toon_pipelines;
 use super::uniform_pool::{DrawFrameCache, DrawUniformPool};
 
@@ -68,15 +69,19 @@ pub struct SceneGpu {
     pub(super) default_white_bg: wgpu::BindGroup,
     /// Per-entity dynamic-offset PBS & Toon material uniform table (S18).
     pub(super) material_table: crate::material::MaterialTableGpu,
-    /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3).
+    /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3 / s-1044).
     /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
     pub(super) toon_pipeline: wgpu::RenderPipeline,
     pub(super) toon_outline_pipeline: wgpu::RenderPipeline,
-    #[allow(dead_code)]
-    // P2-2: 未結線 — retained layout; per-draw Toon uses material_table dynamic offsets
     pub(super) toon_material_bgl: wgpu::BindGroupLayout,
-    /// Default Toon bind group (1x1 white baseColor + MatCap + dynamic Toon uniform buffer).
+    /// Default Toon bind group (1x1 white / flat-normal defaults + dynamic Toon uniform buffer).
     pub(super) toon_default_bg: wgpu::BindGroup,
+    /// `(blake3, color_space)`-keyed GPU texture cache with 1×1 fallbacks (s-1042 / s-1044).
+    pub(super) texture_cache: crate::material::GpuTextureCache,
+    /// Cached `@group(1)` Toon bind groups keyed by resident slots & GLB baseColor ID (s-1044).
+    pub(super) toon_bg_cache: ToonBindGroupCache,
+    /// Monotonic ID generator for uploaded GLB `baseColorTexture` views (s-1044).
+    pub(super) next_glb_tex_id: u64,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     pub(super) frame_lights_gpu: crate::lighting::FrameLightsGpu,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
@@ -242,24 +247,26 @@ impl SceneGpu {
             cache: None,
         });
 
+        let texture_cache = crate::material::GpuTextureCache::new(&device, &queue);
         let toon = create_toon_pipelines(
             &device,
-            &queue,
             surface_format,
             &bind_group_layout,
             &frame_lights_gpu.bgl,
             &base_color_sampler,
             &material_table.toon_buffer,
+            &texture_cache,
         );
 
         // Boot / Leave empty shell: no world GLB until Manifest remount upserts (#354).
         let empty_shell = mesh.indices.is_empty();
         let mut world_meshes = HashMap::new();
+        let mut next_glb_tex_id = 1u64;
         if !empty_shell {
             // Non-empty boot mesh (tests / rare): treat as anonymous key so draw can fall back.
             let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
-            let base_color_bg = mesh.base_color.as_ref().and_then(|img| {
-                create_srgb_texture_bind_group(
+            let uploaded = mesh.base_color.as_ref().and_then(|img| {
+                create_srgb_texture_and_bind_group(
                     &device,
                     &queue,
                     &material_bgl,
@@ -271,6 +278,14 @@ impl SceneGpu {
                     "world-mesh-base-color",
                 )
             });
+            let (base_color_bg, base_color_view, base_color_tex_id) = match uploaded {
+                Some((bg, view)) => {
+                    let id = next_glb_tex_id;
+                    next_glb_tex_id = next_glb_tex_id.wrapping_add(1).max(1);
+                    (Some(bg), Some(view), id)
+                }
+                None => (None, None, 0),
+            };
             world_meshes.insert(
                 String::new(),
                 GpuWorldMesh {
@@ -279,6 +294,8 @@ impl SceneGpu {
                     index_count,
                     radius: mesh.radius.max(1e-3),
                     base_color_bg,
+                    base_color_view,
+                    base_color_tex_id,
                     has_source_base_color: mesh.base_color.is_some(),
                 },
             );
@@ -341,6 +358,9 @@ impl SceneGpu {
             toon_outline_pipeline: toon.toon_outline_pipeline,
             toon_material_bgl: toon.toon_material_bgl,
             toon_default_bg: toon.toon_default_bg,
+            texture_cache,
+            toon_bg_cache: ToonBindGroupCache::new(),
+            next_glb_tex_id,
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
             coedit_presence_buf: HashMap::new(),

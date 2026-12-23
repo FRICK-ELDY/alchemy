@@ -42,7 +42,7 @@ fn material_pbs_sanitizes_zero_roughness_and_non_finite() {
 
 #[test]
 fn material_toon_uniform_matches_wgsl_alignment_and_size() {
-    assert_eq!(std::mem::size_of::<MaterialToonUniform>(), 160);
+    assert_eq!(std::mem::size_of::<MaterialToonUniform>(), 176);
     assert_eq!(std::mem::size_of::<MaterialToonUniform>() % 16, 0);
     assert_eq!(
         std::mem::offset_of!(MaterialToonUniform, base_color_factor),
@@ -69,6 +69,7 @@ fn material_toon_uniform_matches_wgsl_alignment_and_size() {
         std::mem::offset_of!(MaterialToonUniform, lighting_params),
         144
     );
+    assert_eq!(std::mem::offset_of!(MaterialToonUniform, main_uv_st), 160);
 }
 
 #[test]
@@ -84,6 +85,7 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
         shade_2nd_color: [-0.5, 2.5, f32::NAN, 3.0],
         shade_2nd_params: [5.0, 0.0, -0.5, 4.0],
         lighting_params: [0.8, 0.2, -1.0, 99.0],
+        main_uv_st: [5000.0, -5000.0, f32::NAN, f32::INFINITY],
     };
     let clean = dirty.sanitized();
 
@@ -96,10 +98,12 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
     assert_eq!(clean.matcap_color, [1.0, 1.0, 0.0, 0.0]);
     assert_eq!(clean.shade_2nd_color, [0.0, 1.0, 0.42, 1.0]);
     assert_eq!(clean.shade_2nd_params, [1.0, MIN_SHADE_BLUR, 0.0, 1.0]);
-    // light_max_limit (0.2) < light_min_limit (0.8) clamps up to light_min_limit (0.8).
-    assert_eq!(clean.lighting_params, [0.8, 0.8, 0.0, 0.0]);
+    // light_max_limit (0.2) < light_min_limit (0.8) clamps up to light_min_limit (0.8);
+    // normal_scale (99.0) clamps to MAX_NORMAL_SCALE (2.0).
+    assert_eq!(clean.lighting_params, [0.8, 0.8, 0.0, MAX_NORMAL_SCALE]);
+    assert_eq!(clean.main_uv_st, [MAX_UV_ST, -MAX_UV_ST, 0.0, 0.0]);
 
-    // Non-finite fallbacks for all w / toon_params / s-1043 channels.
+    // Non-finite fallbacks for all w / toon_params / s-1043 / s-1044 channels.
     let nan_toon = MaterialToonUniform {
         base_color_factor: [1.0, 1.0, 1.0, f32::NAN],
         shade_color: [0.5, 0.5, 0.5, f32::INFINITY],
@@ -109,6 +113,7 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
         shade_2nd_color: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
         shade_2nd_params: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
         lighting_params: [f32::NAN, MAX_LIGHT_LIMIT + 50.0, f32::NAN, f32::INFINITY],
+        main_uv_st: [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, f32::NAN],
         ..Default::default()
     }
     .sanitized();
@@ -119,7 +124,8 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
     assert_eq!(nan_toon.toon_params, [0.0, 0.08, 0.0, 0.0]);
     assert_eq!(nan_toon.shade_2nd_color, [0.42, 0.42, 0.42, 0.0]);
     assert_eq!(nan_toon.shade_2nd_params, [-0.25, 0.1, 0.0, 1.0]);
-    assert_eq!(nan_toon.lighting_params, [0.05, MAX_LIGHT_LIMIT, 1.0, 0.0]);
+    assert_eq!(nan_toon.lighting_params, [0.05, MAX_LIGHT_LIMIT, 1.0, 1.0]);
+    assert_eq!(nan_toon.main_uv_st, [1.0, 1.0, 0.0, 0.0]);
 }
 
 #[test]

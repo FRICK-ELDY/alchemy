@@ -12,7 +12,8 @@ use crate::scene::{scale_mul_draw_safe, ProceduralDrawShape, REMOTE_ROOT_HALF_EX
 
 use super::init::SceneGpu;
 use super::primitives::PrimitiveMeshSlot;
-use super::uniform_pool::PreparedMeshDraw;
+use super::toon_bind_group_cache::static_mesh_draw_base_color;
+use super::uniform_pool::{PreparedMeshDraw, PreparedToonBoxDraw};
 
 #[derive(Default)]
 pub(super) struct MeshLodCache {
@@ -53,6 +54,7 @@ impl SceneGpu {
         }
 
         self.draw_uniforms.begin_pass();
+        self.toon_bg_cache.begin_frame();
         self.draw_cache.mesh_draws.clear();
         self.draw_cache.static_mesh_draws.clear();
         self.draw_cache.pbs_box_draws.clear();
@@ -121,11 +123,34 @@ impl SceneGpu {
                     break;
                 };
                 let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+                let toon_bg_key = if entity_is_toon {
+                    let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
+                    let glb_base_color = (!use_proxy_box)
+                        .then(|| {
+                            gpu_mesh
+                                .base_color_view
+                                .as_ref()
+                                .map(|v| (gpu_mesh.base_color_tex_id, v))
+                        })
+                        .flatten();
+                    self.toon_bg_cache.ensure_bind_group(
+                        &self.device,
+                        &self.toon_material_bgl,
+                        &self.base_color_sampler,
+                        &self.material_table.toon_buffer,
+                        &self.texture_cache,
+                        slots,
+                        glb_base_color,
+                    )
+                } else {
+                    None
+                };
                 self.draw_cache.mesh_draws.push(PreparedMeshDraw {
                     pose_idx,
                     uniform_offset,
                     entity_is_toon,
                     mat_offset,
+                    toon_bg_key,
                     use_proxy_box,
                     presence_mode,
                 });
@@ -155,14 +180,35 @@ impl SceneGpu {
             let use_proxy_box =
                 gpu_mesh.is_none() || lod == crate::asset_decode_budget::MeshLodLevel::ProxyBox;
             let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
-            let has_base_color_tex = gpu_mesh.is_some_and(|m| m.base_color_bg.is_some());
-            // Toon binds `toon_default_bg` (white 1x1) rather than `gpu_mesh.base_color_bg`,
-            // so preserve `wire.color()` for Toon materials even when the GLB has a texture.
-            let mut color = if !use_proxy_box && !entity_is_toon && has_base_color_tex {
-                [1.0, 1.0, 1.0, 1.0]
+            let toon_bg_key = if entity_is_toon {
+                let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
+                let glb_base_color = (!use_proxy_box)
+                    .then(|| {
+                        gpu_mesh.and_then(|m| {
+                            m.base_color_view.as_ref().map(|v| (m.base_color_tex_id, v))
+                        })
+                    })
+                    .flatten();
+                self.toon_bg_cache.ensure_bind_group(
+                    &self.device,
+                    &self.toon_material_bgl,
+                    &self.base_color_sampler,
+                    &self.material_table.toon_buffer,
+                    &self.texture_cache,
+                    slots,
+                    glb_base_color,
+                )
             } else {
-                wire.color()
+                None
             };
+            let has_glb_base_color = gpu_mesh.is_some_and(|m| m.base_color_bg.is_some());
+            let has_material_base_color = toon_bg_key.is_some_and(|k| k.slots.base_color.is_some());
+            let mut color = static_mesh_draw_base_color(
+                use_proxy_box,
+                has_glb_base_color,
+                has_material_base_color,
+                wire.color(),
+            );
             let highlighted =
                 highlight_entity.is_some_and(|h| self.shared.grab_highlight_matches_drawn(h, id));
             if highlighted {
@@ -194,6 +240,7 @@ impl SceneGpu {
                 uniform_offset,
                 entity_is_toon,
                 mat_offset,
+                toon_bg_key,
                 use_proxy_box,
                 presence_mode,
             });
@@ -276,12 +323,22 @@ impl SceneGpu {
             };
             let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
             if entity_is_toon {
-                self.draw_cache.toon_box_draws.push((
+                let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
+                let toon_bg_key = self.toon_bg_cache.ensure_bind_group(
+                    &self.device,
+                    &self.toon_material_bgl,
+                    &self.base_color_sampler,
+                    &self.material_table.toon_buffer,
+                    &self.texture_cache,
+                    slots,
+                    None,
+                );
+                self.draw_cache.toon_box_draws.push(PreparedToonBoxDraw {
                     uniform_offset,
                     mat_offset,
-                    presence_mode,
+                    toon_bg_key,
                     mesh_slot,
-                ));
+                });
             } else {
                 self.draw_cache.pbs_box_draws.push((
                     uniform_offset,

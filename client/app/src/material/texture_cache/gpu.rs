@@ -62,8 +62,8 @@ fn upload_rgba8_texture(
     GpuTextureEntry { texture, view }
 }
 
-/// `(blake3, color_space)`-keyed GPU texture cache with `AssetDecodeBudget` guard and 1×1 fallbacks (s-1042).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
+/// `(blake3, color_space)`-keyed GPU texture cache with `AssetDecodeBudget` guard and 1×1 fallbacks (s-1042 / s-1044).
+// 未結線 (s-1042 / s-1044): バイナリ非同期 Texture2D fetch からの upload 呼び出しは後続スライスで結線
 #[allow(dead_code)]
 pub struct GpuTextureCache {
     default_white_srgb: GpuTextureEntry,
@@ -71,9 +71,10 @@ pub struct GpuTextureCache {
     default_flat_normal: GpuTextureEntry,
     index: TextureCacheIndex<GpuTextureEntry>,
     max_texture_edge: u32,
+    generation: u64,
 }
 
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
+// 未結線 (s-1042 / s-1044): バイナリ非同期 Texture2D fetch からの upload 呼び出しは後続スライスで結線
 #[allow(dead_code)]
 impl GpuTextureCache {
     /// Allocate 1×1 default fallback textures and an empty cache with production caps.
@@ -132,7 +133,38 @@ impl GpuTextureCache {
             default_flat_normal,
             index: TextureCacheIndex::new(max_entries, max_vram_bytes),
             max_texture_edge,
+            generation: 0,
         }
+    }
+
+    /// Monotonic generation bumped whenever cached entries are inserted or cleared (s-1044).
+    #[inline]
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// True when `key` is currently resident in GPU memory.
+    #[inline]
+    #[must_use]
+    pub fn contains_key(&self, key: &TextureCacheKey) -> bool {
+        self.index.contains_key(key)
+    }
+
+    /// Borrow a resident texture view without mutating LRU order, or fall back to `fallback` (s-1044).
+    #[inline]
+    #[must_use]
+    pub fn view_or_default(
+        &self,
+        key: Option<TextureCacheKey>,
+        fallback: DefaultTextureKind,
+    ) -> &wgpu::TextureView {
+        if let Some(k) = key {
+            if let Some(entry) = self.index.get(&k) {
+                return &entry.view;
+            }
+        }
+        self.default_view(fallback)
     }
 
     /// Borrow one of the built-in 1×1 default fallback views.
@@ -197,6 +229,7 @@ impl GpuTextureCache {
                     max_bytes: self.index.max_vram_bytes(),
                 });
             }
+            self.generation = self.generation.wrapping_add(1);
         }
         match self.index.get(&key) {
             Some(stored) => Ok(&stored.view),
@@ -243,6 +276,8 @@ impl GpuTextureCache {
                                 self.index.max_vram_bytes(),
                                 fallback
                             );
+                        } else {
+                            self.generation = self.generation.wrapping_add(1);
                         }
                     }
                 }
@@ -275,6 +310,9 @@ impl GpuTextureCache {
     }
 
     pub fn clear(&mut self) {
-        self.index.clear();
+        if !self.index.is_empty() {
+            self.index.clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 }

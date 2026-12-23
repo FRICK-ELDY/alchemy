@@ -66,12 +66,13 @@ pub(super) fn world_mesh_buffers(
     (vertex_buffer, index_buffer, mesh.indices.len() as u32)
 }
 
-/// Upload an RGBA8 sRGB texture and bind it with `sampler` to `@group(1)`.
+/// Upload an RGBA8 sRGB texture and return both its PBS `@group(1)` bind group and raw
+/// `TextureView` (shared by Toon `@group(1)` baseColor fallback · s-1044).
 ///
 /// Fail-closed: returns `None` when dimensions exceed `max_texture_dimension_2d`, are zero,
 /// overflow byte stride, or do not match `pixels.len()`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn create_srgb_texture_bind_group(
+pub(super) fn create_srgb_texture_and_bind_group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     bgl: &wgpu::BindGroupLayout,
@@ -81,7 +82,7 @@ pub(super) fn create_srgb_texture_bind_group(
     height: u32,
     pixels: &[u8],
     label: &str,
-) -> Option<wgpu::BindGroup> {
+) -> Option<(wgpu::BindGroup, wgpu::TextureView)> {
     let max_dim = device.limits().max_texture_dimension_2d;
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
         log::warn!("skipping texture `{label}`: dims {width}x{height} outside 1..={max_dim}");
@@ -130,7 +131,7 @@ pub(super) fn create_srgb_texture_bind_group(
         },
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: bgl,
         entries: &[
@@ -153,16 +154,48 @@ pub(super) fn create_srgb_texture_bind_group(
                 }),
             },
         ],
-    }))
+    });
+    Some((bg, view))
 }
 
-/// GPU buffers for one remounted world GLB (#354).
+/// Upload an RGBA8 sRGB texture and bind it with `sampler` to `@group(1)`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_srgb_texture_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bgl: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    material_pbs_buffer: &wgpu::Buffer,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    label: &str,
+) -> Option<wgpu::BindGroup> {
+    create_srgb_texture_and_bind_group(
+        device,
+        queue,
+        bgl,
+        sampler,
+        material_pbs_buffer,
+        width,
+        height,
+        pixels,
+        label,
+    )
+    .map(|(bg, _)| bg)
+}
+
+/// GPU buffers for one remounted world GLB (#354 / s-1044).
 pub(super) struct GpuWorldMesh {
     pub(super) vertex_buffer: wgpu::Buffer,
     pub(super) index_buffer: wgpu::Buffer,
     pub(super) index_count: u32,
     pub(super) radius: f32,
     pub(super) base_color_bg: Option<wgpu::BindGroup>,
+    /// Raw sRGB view of the GLB `baseColorTexture` for Toon `@group(1)` binding (s-1044).
+    pub(super) base_color_view: Option<wgpu::TextureView>,
+    /// Non-zero monotonic cache ID identifying `base_color_view` (`0` when untextured · s-1044).
+    pub(super) base_color_tex_id: u64,
     /// Tracks whether the source `CpuMesh` carried `base_color` so a rejected/oversized GPU
     /// texture upload does not trigger repeated re-upload attempts on subsequent polls.
     pub(super) has_source_base_color: bool,

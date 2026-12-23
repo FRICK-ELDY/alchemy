@@ -78,7 +78,9 @@ impl SceneGpu {
                 pass.set_bind_group(
                     1,
                     if draw.entity_is_toon {
-                        &self.toon_default_bg
+                        draw.toon_bg_key
+                            .and_then(|k| self.toon_bg_cache.get(&k))
+                            .unwrap_or(&self.toon_default_bg)
                     } else if draw.use_proxy_box {
                         &self.default_white_bg
                     } else {
@@ -136,7 +138,9 @@ impl SceneGpu {
             pass.set_bind_group(
                 1,
                 if draw.entity_is_toon {
-                    &self.toon_default_bg
+                    draw.toon_bg_key
+                        .and_then(|k| self.toon_bg_cache.get(&k))
+                        .unwrap_or(&self.toon_default_bg)
                 } else if let Some(gm) = gpu_mesh {
                     gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
                 } else {
@@ -241,17 +245,21 @@ impl SceneGpu {
         }
         if !self.draw_cache.toon_box_draws.is_empty() {
             pass.set_pipeline(&self.toon_pipeline);
-            for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
-                let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
-                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
-                pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+            for draw in &self.draw_cache.toon_box_draws {
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
+                let bg = draw
+                    .toon_bg_key
+                    .and_then(|k| self.toon_bg_cache.get(&k))
+                    .unwrap_or(&self.toon_default_bg);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                pass.set_bind_group(1, bg, &[draw.mat_offset]);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
             pass.set_pipeline(&self.toon_outline_pipeline);
-            for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
-                let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
-                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
-                pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+            for draw in &self.draw_cache.toon_box_draws {
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                pass.set_bind_group(1, &self.toon_default_bg, &[draw.mat_offset]);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
         }

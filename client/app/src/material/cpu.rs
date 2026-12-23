@@ -32,6 +32,8 @@
 
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 
+use super::lil_toon::LilToonTextureSlots;
+
 /// Maximum per-entity material slots per shader kind (slot 0 = default material · S18).
 pub const MAX_MATERIAL_SLOTS: usize = 256;
 
@@ -138,6 +140,7 @@ pub struct MaterialTableCpu {
     last_key: Option<MaterialSyncKey>,
     pbs_slots: Vec<MaterialPbsUniform>,
     toon_slots: Vec<MaterialToonUniform>,
+    toon_texture_slots: Vec<LilToonTextureSlots>,
     entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
     /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040).
     /// Maps draw target `entity_id -> (material_owner_entity_id, material_component_id)`.
@@ -156,6 +159,7 @@ impl Default for MaterialTableCpu {
             last_key: None,
             pbs_slots: vec![MaterialPbsUniform::default()],
             toon_slots: vec![MaterialToonUniform::default()],
+            toon_texture_slots: vec![LilToonTextureSlots::default()],
             entity_slots: std::collections::HashMap::new(),
             scratch_winning: std::collections::HashMap::new(),
             scratch_renderer_seen: std::collections::HashSet::new(),
@@ -183,6 +187,19 @@ impl MaterialTableCpu {
     #[inline]
     pub fn toon_slots(&self) -> &[MaterialToonUniform] {
         &self.toon_slots
+    }
+
+    /// Resolve the lilToon texture slots for `entity_id` (empty/default when non-Toon or unset · s-1044).
+    #[inline]
+    pub fn resolve_entity_toon_textures(&self, entity_id: u32) -> LilToonTextureSlots {
+        match self.resolve_entity(entity_id) {
+            EntityMaterialSlot::Toon(slot) => self
+                .toon_texture_slots
+                .get(slot as usize)
+                .copied()
+                .unwrap_or_default(),
+            EntityMaterialSlot::Pbs(_) => LilToonTextureSlots::default(),
+        }
     }
 
     #[inline]
@@ -232,6 +249,8 @@ impl MaterialTableCpu {
         self.pbs_slots.push(MaterialPbsUniform::default());
         self.toon_slots.clear();
         self.toon_slots.push(MaterialToonUniform::default());
+        self.toon_texture_slots.clear();
+        self.toon_texture_slots.push(LilToonTextureSlots::default());
         self.entity_slots.clear();
 
         let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
@@ -320,7 +339,7 @@ impl MaterialTableCpu {
                 .component(mat_cid)
                 .is_some_and(|rec| rec.kind == ComponentKind::LilToonMaterial)
             {
-                match super::lil_toon::resolve_lil_toon_slot(
+                let (resolved, tex_slots) = super::lil_toon::resolve_lil_toon_slot(
                     scene,
                     pending_ref,
                     draft,
@@ -328,11 +347,13 @@ impl MaterialTableCpu {
                     entity_id,
                     mat_owner,
                     mat_cid,
-                ) {
+                );
+                match resolved {
                     super::lil_toon::ResolvedLilToonSlot::Toon(toon) => {
                         if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
                             let slot = self.toon_slots.len() as u32;
                             self.toon_slots.push(toon);
+                            self.toon_texture_slots.push(tex_slots);
                             self.entity_slots
                                 .insert(entity_id, EntityMaterialSlot::Toon(slot));
                         } else {
@@ -441,6 +462,7 @@ impl MaterialTableCpu {
                     }
                     .sanitized();
                     self.toon_slots.push(toon);
+                    self.toon_texture_slots.push(LilToonTextureSlots::default());
                     self.entity_slots
                         .insert(entity_id, EntityMaterialSlot::Toon(slot));
                 } else {

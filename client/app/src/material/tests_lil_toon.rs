@@ -120,7 +120,8 @@ fn lil_toon_committed_1st_2nd_shadow_as_unlit_and_emission_sync() {
     assert!((u.toon_params[1] - 0.12).abs() < 1e-6);
     assert_eq!(u.shade_2nd_color, [0.2, 0.15, 0.3, 0.7]);
     assert_eq!(u.shade_2nd_params, [-0.35, 0.2, 0.3, 0.6]);
-    assert_eq!(u.lighting_params, [0.1, 2.5, 0.4, 0.0]);
+    assert_eq!(u.lighting_params, [0.1, 2.5, 0.4, 1.0]);
+    assert_eq!(u.main_uv_st, [1.0, 1.0, 0.0, 0.0]);
     assert_eq!(u.emissive_factor, [0.5, 1.0, 2.0, 0.0]);
 }
 

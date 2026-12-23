@@ -21,6 +21,13 @@ fn lil_toon_field_ids_band_and_fail_closed() {
         (13, edit_field_id::LILTOON_LIGHT_MAX_LIMIT),
         (14, edit_field_id::LILTOON_SHADOW_MAIN_STRENGTH),
         (15, edit_field_id::LILTOON_EMISSIVE_RGBA),
+        (16, edit_field_id::LILTOON_BASE_COLOR_TEX),
+        (17, edit_field_id::LILTOON_NORMAL_TEX),
+        (18, edit_field_id::LILTOON_SHADOW_MASK_TEX),
+        (19, edit_field_id::LILTOON_EMISSION_TEX),
+        (20, edit_field_id::LILTOON_ALPHA_MASK_TEX),
+        (21, edit_field_id::LILTOON_NORMAL_SCALE),
+        (22, edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET),
     ];
 
     let mut seen = std::collections::HashSet::new();
@@ -37,7 +44,7 @@ fn lil_toon_field_ids_band_and_fail_closed() {
     }
 
     // Unassigned offsets in band 3900..=3999 and adjacent reserved bands fail closed.
-    for unknown in [3899u32, 3916, 3920, 3950, 3999, 4000] {
+    for unknown in [3899u32, 3923, 3950, 3999, 4000] {
         assert!(
             !is_lil_toon_field_id(unknown),
             "unknown id {unknown} must not match is_lil_toon_field_id"

@@ -39,8 +39,10 @@ struct MaterialToonUniform {
     shade_2nd_color: vec4<f32>,
     // x = 2nd shade_border [-1, 1], y = 2nd shade_blur [0.001, 1], z = as_unlit [0, 1], w = ambient_strength [0, 1].
     shade_2nd_params: vec4<f32>,
-    // x = light_min_limit [0, 1], y = light_max_limit [min, 10], z = shadow_main_strength [0, 1], w = unused.
+    // x = light_min_limit [0, 1], y = light_max_limit [min, 10], z = shadow_main_strength [0, 1], w = normal_scale [0, 2].
     lighting_params: vec4<f32>,
+    // xy = main UV scale, zw = main UV offset (s-1044).
+    main_uv_st: vec4<f32>,
 }
 
 struct WorldLightsUniform {
@@ -65,6 +67,10 @@ struct PunctualLight {
 @group(1) @binding(1) var base_color_sampler: sampler;
 @group(1) @binding(2) var<uniform> material_toon: MaterialToonUniform;
 @group(1) @binding(3) var matcap_tex: texture_2d<f32>;
+@group(1) @binding(4) var normal_tex: texture_2d<f32>;
+@group(1) @binding(5) var shadow_mask_tex: texture_2d<f32>;
+@group(1) @binding(6) var emission_tex: texture_2d<f32>;
+@group(1) @binding(7) var alpha_mask_tex: texture_2d<f32>;
 @group(2) @binding(0) var<uniform> world_lights: WorldLightsUniform;
 @group(2) @binding(1) var<storage, read> punctual_lights: array<PunctualLight>;
 
@@ -80,6 +86,7 @@ struct VertexOutput {
     @location(0) world_normal: vec3<f32>,
     @location(1) uv0: vec2<f32>,
     @location(2) world_pos: vec3<f32>,
+    @location(3) world_tangent: vec4<f32>,
 }
 
 fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
@@ -175,6 +182,48 @@ fn resolve_model() -> mat4x4<f32> {
     return trs_model(row.pos, rot, scale);
 }
 
+fn transform_world_tangent(model: mat4x4<f32>, tangent: vec4<f32>) -> vec4<f32> {
+    let t_raw = (model * vec4<f32>(tangent.xyz, 0.0)).xyz;
+    let t_len2 = dot(t_raw, t_raw);
+    if (t_len2 < 1e-12 || abs(tangent.w) < 0.5) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let det_sign = select(1.0, -1.0, dot(model[0].xyz, cross(model[1].xyz, model[2].xyz)) < 0.0);
+    let handedness = select(1.0, -1.0, tangent.w < 0.0) * det_sign;
+    return vec4<f32>(t_raw * inverseSqrt(t_len2), handedness);
+}
+
+// Expand tangent-space normal map with Gram-Schmidt orthonormalization.
+// Degenerate tangents, parallel tangents, or near-zero normal_scale fall back safely to geom_n (s-1044).
+fn apply_tangent_normal(
+    geom_n: vec3<f32>,
+    world_tangent: vec4<f32>,
+    normal_sample: vec3<f32>,
+    normal_scale: f32,
+) -> vec3<f32> {
+    let n_base = safe_normalize(geom_n);
+    let scale = clamp(normal_scale, 0.0, 2.0);
+    if (scale <= 1e-6 || abs(world_tangent.w) < 0.5) {
+        return n_base;
+    }
+    let t_ortho = world_tangent.xyz - n_base * dot(n_base, world_tangent.xyz);
+    let t_len2 = dot(t_ortho, t_ortho);
+    if (t_len2 < 1e-12) {
+        return n_base;
+    }
+    let t = t_ortho * inverseSqrt(t_len2);
+    let handedness = select(1.0, -1.0, world_tangent.w < 0.0);
+    let b_raw = cross(n_base, t) * handedness;
+    let b_len2 = dot(b_raw, b_raw);
+    if (b_len2 < 1e-12) {
+        return n_base;
+    }
+    let b = b_raw * inverseSqrt(b_len2);
+    let ts_xy = (normal_sample.xy * 2.0 - vec2<f32>(1.0, 1.0)) * scale;
+    let ts_z = max(normal_sample.z * 2.0 - 1.0, 1e-4);
+    return safe_normalize(t * ts_xy.x + b * ts_xy.y + n_base * ts_z);
+}
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -185,6 +234,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let n_mat = normal_matrix_3x3(model);
     out.world_normal = safe_normalize(n_mat * in.normal);
     out.uv0 = in.uv0;
+    out.world_tangent = transform_world_tangent(model, in.tangent);
     return out;
 }
 
@@ -209,6 +259,7 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     out.world_pos = extruded;
     out.world_normal = world_n;
     out.uv0 = in.uv0;
+    out.world_tangent = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
 }
 
@@ -384,10 +435,22 @@ fn eval_toon_lighting(
 
 @fragment
 fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    // Sample textures in uniform control flow BEFORE non-uniform screen-door discard.
-    let tex_linear = textureSample(base_color_tex, base_color_sampler, in.uv0).rgb;
+    // Sample ALL textures in uniform control flow BEFORE non-uniform screen-door discard (s-1044).
+    let uv = in.uv0 * material_toon.main_uv_st.xy + material_toon.main_uv_st.zw;
+    let base_sample = textureSample(base_color_tex, base_color_sampler, uv);
+    let normal_sample = textureSample(normal_tex, base_color_sampler, uv).xyz;
+    let shadow_mask_sample = clamp(textureSample(shadow_mask_tex, base_color_sampler, uv).r, 0.0, 1.0);
+    let emission_sample = max(textureSample(emission_tex, base_color_sampler, uv).rgb, vec3<f32>(0.0));
+    let alpha_mask_sample = clamp(textureSample(alpha_mask_tex, base_color_sampler, uv).r, 0.0, 1.0);
+
     let n_raw = safe_normalize(in.world_normal);
-    let n = select(-n_raw, n_raw, is_front);
+    let n_geom = select(-n_raw, n_raw, is_front);
+    let n = apply_tangent_normal(
+        n_geom,
+        in.world_tangent,
+        normal_sample,
+        material_toon.lighting_params.w,
+    );
     let v = safe_normalize(uniforms.camera_pos.xyz - in.world_pos);
     let mc_uv = matcap_uv(n, v);
     let matcap_linear = textureSample(matcap_tex, base_color_sampler, mc_uv).rgb * material_toon.matcap_color.rgb;
@@ -401,13 +464,13 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     }
 
     var surface: SurfaceToon;
-    surface.base_color = uniforms.color.rgb * material_toon.base_color_factor.rgb * tex_linear;
+    surface.base_color = uniforms.color.rgb * material_toon.base_color_factor.rgb * base_sample.rgb;
     surface.shade_tint = clamp(material_toon.shade_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    surface.shade_strength = clamp(material_toon.shade_color.w, 0.0, 1.0);
+    surface.shade_strength = clamp(material_toon.shade_color.w, 0.0, 1.0) * shadow_mask_sample;
     surface.shade_border = clamp(material_toon.toon_params.x, -1.0, 1.0);
     surface.shade_blur = clamp(material_toon.toon_params.y, 0.001, 1.0);
     surface.shade_2nd_tint = clamp(material_toon.shade_2nd_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    surface.shade_2nd_strength = clamp(material_toon.shade_2nd_color.w, 0.0, 1.0);
+    surface.shade_2nd_strength = clamp(material_toon.shade_2nd_color.w, 0.0, 1.0) * shadow_mask_sample;
     surface.shade_2nd_border = clamp(material_toon.shade_2nd_params.x, -1.0, 1.0);
     surface.shade_2nd_blur = clamp(material_toon.shade_2nd_params.y, 0.001, 1.0);
     surface.as_unlit = clamp(material_toon.shade_2nd_params.z, 0.0, 1.0);
@@ -420,14 +483,19 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     surface.rim_intensity = clamp(material_toon.toon_params.z, 0.0, 4.0);
     surface.matcap_sample = matcap_linear;
     surface.matcap_intensity = clamp(material_toon.toon_params.w, 0.0, 2.0);
-    surface.emissive = max(material_toon.emissive_factor.rgb, vec3<f32>(0.0));
+    surface.emissive = max(material_toon.emissive_factor.rgb, vec3<f32>(0.0)) * emission_sample;
 
     let hdr_linear = eval_toon_lighting(surface, n, v, in.world_pos);
     var out_rgb = aces_tonemap(hdr_linear);
     if (uniforms.opacity.y > 0.5) {
         out_rgb = linear_to_srgb(out_rgb);
     }
-    return vec4<f32>(out_rgb, uniforms.color.a);
+    let out_alpha = clamp(
+        uniforms.color.a * material_toon.base_color_factor.a * base_sample.a * alpha_mask_sample,
+        0.0,
+        1.0,
+    );
+    return vec4<f32>(out_rgb, out_alpha);
 }
 
 @fragment

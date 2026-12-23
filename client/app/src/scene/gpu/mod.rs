@@ -9,6 +9,7 @@ mod draw_prepare;
 mod frame_sync;
 mod init;
 mod primitives;
+mod toon_bind_group_cache;
 mod toon_pipeline;
 mod uniform_pool;
 
@@ -18,5 +19,9 @@ pub use init::SceneGpu;
 pub use primitives::{create_depth_view, create_wgpu_for_window};
 #[cfg(test)]
 pub(super) use primitives::{unit_cube_mesh, unit_sphere_mesh};
+#[cfg(test)]
+pub(crate) use toon_bind_group_cache::{
+    resolve_toon_bind_group_key, static_mesh_draw_base_color, ToonBindGroupCacheIndex,
+};
 #[cfg(test)]
 pub(crate) use uniform_pool::{align_uniform_stride, DrawUniformStaging};

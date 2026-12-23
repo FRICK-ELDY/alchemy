@@ -1,7 +1,7 @@
 ---
 id: s-1044
 slug: liltoon-texture-slots
-status: planned
+status: done
 area: [protocol, shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1042, s-1043]
@@ -27,12 +27,12 @@ depends_on: [s-1042, s-1043]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`known.rs` に lilToon テクスチャ参照・UV スケール／オフセット・法線スケールフィールドが追加され、検証テストが緑
-- [ ] `toon_pipeline.rs` と `shader_toon.wgsl` の `@group(1)` レイアウトが全スロット対応で一致し、BindGroup キャッシュが毎フレーム再生成を行わない
-- [ ] `draw_prepare.rs` / `draw_pass.rs` で `StaticMesh` GLB ベースカラーテクスチャおよび `Texture2D` 参照が Toon パスへ正しくバインドされるテストが緑
-- [ ] 未設定・破損・無効化 `Texture2D` 参照時の 1×1 デフォルトフォールバックおよび退化タンジェント時の非 NaN 検証テストが緑
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`known.rs` に lilToon テクスチャ参照・UV スケール／オフセット・法線スケールフィールドが追加され、検証テストが緑
+- [x] `toon_pipeline.rs` と `shader_toon.wgsl` の `@group(1)` レイアウトが全スロット対応で一致し、BindGroup キャッシュが毎フレーム再生成を行わない
+- [x] `draw_prepare.rs` / `draw_pass.rs` で `StaticMesh` GLB ベースカラーテクスチャおよび `Texture2D` 参照が Toon パスへ正しくバインドされるテストが緑
+- [x] 未設定・破損・無効化 `Texture2D` 参照時の 1×1 デフォルトフォールバックおよび退化タンジェント時の非 NaN 検証テストが緑
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
