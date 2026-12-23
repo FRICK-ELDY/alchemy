@@ -17,6 +17,8 @@
 //! Non-guarantees: Steal; email verify UI; Quest standalone; WSL HMD;
 //! Quest/WebXR hotswitch; Virtual Desktop presence parity; macOS/Linux XR IME
 
+#[cfg(feature = "ai-experimental")]
+mod ai_consent;
 mod api;
 mod asset_decode_budget;
 mod boot_timing;

@@ -16,6 +16,8 @@ path = "src/main.rs"
 default = []
 # Tester / Linux bot path: OpenXR-free XR session + Desktop companion (x0121).
 xr-emulator = []
+# Optional Profile (s-998): local Mock AI consent & selection preview (default off; excluded from standard builds).
+ai-experimental = []
 
 [dependencies]
 alchemy-protocol = { workspace = true }

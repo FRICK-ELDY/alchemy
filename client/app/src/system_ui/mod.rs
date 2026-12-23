@@ -286,6 +286,15 @@ pub enum UiAction {
     /// "Keep audio for report and leave room" (x0154): keep the target's audio as the explicit
     /// draft, then Leave exactly like [`Self::WorldsLeave`].
     ReportKeepAndLeave,
+    /// Room → AI: toggle explicit user consent ON/OFF (s-998; omitted from standard builds).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiToggleConsent,
+    /// Room → AI: refresh pre-send confirmation snapshot for selected box (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiPreview,
+    /// Room → AI: confirm frozen snapshot and send to local Mock (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiConfirmSend,
 }
 
 /// Current UNIX timestamp in whole seconds (used to gate 1 Hz clock formatting).

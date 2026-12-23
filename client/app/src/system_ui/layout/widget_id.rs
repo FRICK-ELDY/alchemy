@@ -48,6 +48,18 @@ pub enum WidgetId {
     RoomKickSubmit,
     /// Room sub: Voice / personal space (x0152).
     RoomSubVoice,
+    /// Room sub: Optional Profile local Mock AI consent & preview (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomSubAi,
+    /// Room → AI: toggle explicit user consent ON/OFF (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiToggleConsent,
+    /// Room → AI: build pre-send confirmation snapshot for selected box (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiPreview,
+    /// Room → AI: confirm snapshot and send to local Mock (s-998).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiConfirmSend,
     /// Room → Voice: microphone mute toggle.
     VoiceMicToggle,
     /// Room → Voice: personal-space shield toggle (adult opt-out; locked for minors).

@@ -288,6 +288,11 @@ impl WidgetId {
             | Self::GatewayPrefsPanel
             | Self::OperatorMismatchReset
             | Self::ConnectionStatusRetry => LaserCursorKind::Interaction,
+            #[cfg(feature = "ai-experimental")]
+            Self::RoomSubAi
+            | Self::RoomAiToggleConsent
+            | Self::RoomAiPreview
+            | Self::RoomAiConfirmSend => LaserCursorKind::Interaction,
         }
     }
 }
