@@ -20,6 +20,9 @@
 
 use std::time::Instant;
 
+use glam::Vec3;
+
+use super::camera::first_person_forward;
 pub use super::camera::{GardenCameraCacheKey, GardenCameraSpec};
 use super::scene::BRIDGE_SCAFFOLD_Z;
 use super::state::BRIDGE_SCAFFOLD_COUNT;
@@ -166,6 +169,16 @@ impl GardenLocomotionState {
             yaw: self.yaw,
             pitch: self.pitch,
         }
+    }
+
+    /// Current first-person eye origin and normalized look direction in garden space (s-1034).
+    ///
+    /// Uses the exact same forward math as [`super::camera::garden_view_proj_for_camera`].
+    #[inline]
+    pub fn look_ray(&self) -> (Vec3, Vec3) {
+        let origin = Vec3::from_array(self.eye_position());
+        let dir = first_person_forward(self.yaw, self.pitch);
+        (origin, dir)
     }
 
     /// Apply raw mouse look delta (`dx` right, `dy` down in pixels) using the shared-world

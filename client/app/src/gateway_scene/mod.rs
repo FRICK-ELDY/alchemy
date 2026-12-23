@@ -45,6 +45,9 @@ mod hit_test;
 mod interaction;
 #[cfg(test)]
 mod interaction_tests;
+mod laser_grab;
+#[cfg(test)]
+mod laser_grab_tests;
 mod lifecycle;
 mod locomotion;
 #[cfg(test)]
@@ -59,8 +62,10 @@ mod state;
 mod tests;
 mod xr_interaction;
 
+pub use camera::garden_view_proj_for_camera;
 pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
+pub use laser_grab::{GardenLaserFeedback, GardenLaserGrabController, GARDEN_LASER_MAX_DISTANCE};
 pub use lifecycle::{GardenFrameInput, GardenRenderOutcome, GardenVisibilityInput};
 pub use locomotion::{GardenCameraSpec, GardenLocomotionState, GardenMoveKeys};
 pub use renderer::GatewaySceneRenderer;

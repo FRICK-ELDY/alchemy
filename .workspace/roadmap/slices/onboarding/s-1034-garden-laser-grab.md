@@ -1,7 +1,7 @@
 ---
 id: s-1034
 slug: garden-laser-grab
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-1027]
@@ -33,7 +33,7 @@ depends_on: [s-1027]
   - 現行の `GardenInputGate::allows_interaction()`（`gateway_scene/state.rs`）は `!context_radial_or_look_captured`（= `look_captured == false`）を要求するため、`look_captured` 中は庭入力が無効になる。レーザーグラブ経路では、この句を「Context Radial のみ遮断」に分離し、`look_captured` を許容する専用のゲート判定（モーダル・テキスト入力・IME・警告・Dash 開は引き続き遮断）を用意する。
   - `winit_handler/garden_input.rs` の `build_garden_frame_input()` は `allows_interaction()` が偽のとき `garden.clear_transient()` を呼び、`tick()` を止める。レーザーグラブ中（`look_captured` かつ一人称探索）はこの分岐で保持状態を消さないよう、`clear_transient()` を抑止し、`tick()` を継続させる。
 - **レーザー表示の扱い**:
-  - `app_frame/look_cursor.rs` の `desktop_laser_draw()` は現在 `garden_exploration_active()` で `None` を返す。庭では共有ワールドと同じく `ui.state.laser.show_lasers_in_desktop_mode` の設定に従い、設定 ON のときだけ庭のレーザーを描画する（OFF のときは描画しない）。庭の視線レイを `resolve_desktop_laser_draw` に渡す経路を追加し、共有ワールドの `held_grab` / world hit 経路には庭の結果を混ぜない。
+  - `app_frame/look_cursor.rs` の `desktop_laser_draw()` は現在 `garden_exploration_active()` で `None` を返す。庭では共有ワールドと同じく `ui.state.laser.show_lasers_in_desktop_mode` の設定に従い、設定 ON のときだけ庭のレーザーを描画する（OFF のときは描画しない）。庭の視線レイを `resolve_garden_desktop_laser_draw` に渡す経路を追加し、共有ワールドの `held_grab` / world hit 経路には庭の結果を混ぜない。
 - **庭ローカルの視線レイ判定とグラブ状態**:
   - `GardenLocomotionState` の一人称カメラ（`eye_position`・`yaw`/`pitch`）から庭空間の視線レイを構築し、既存の `gateway_scene/hit_test.rs`（結晶・台座のレイ判定およびドラッグ平面投影）を再利用する。
   - RMB 押下開始で結晶を掴み、保持中は視線レイに追従して `drag_world_pos` を更新（台座ヒット時は台座上へスナップし `pedestal_hovered` を立てる）、RMB 解放時に台座上なら `place_crystal_on_pedestal`、それ以外なら元のフェーズへ戻す。
@@ -45,13 +45,13 @@ depends_on: [s-1027]
 
 ## 完了条件
 
-- [ ] `gateway_scene/` に一人称視線レイによる結晶ホバー・RMB レーザーグラブ（開始・追従・台座設置・キャンセル・リセット）の状態遷移を追加し、ユニットテストで固定する
-- [ ] Desktop 入力経路（`client/app/src/surface/desktop/winit_handler/`）で、庭の一人称探索（`garden_exploration_active() && look_captured`）中に RMB で結晶をレーザーグラブでき、共有ワールドの `held_grab` / `MoveIntent` へ漏れないことをテストで固定する
-- [ ] Desktop 描画経路（`client/app/src/surface/desktop/grab_laser/`・`gpu/renderer.rs`・`winit_handler/redraw.rs`）で、庭の一人称探索中に庭カメラの `view_proj` に整合したレーザービームと先端カーソルが描画される
-- [ ] Welcome（Dash 開）時・未キャプチャ時の既存操作（クリック／ドラッグ／キーボード）および `Esc`・Dash 再オープン・フォーカス喪失・入室（Join / Host）・Leave 時のクリーンな解放をテストで固定する
-- [ ] 庭由来の HTTP / Zenoh / Intent / host 起動 / 共有 Entity がゼロであることを既存テスト含め維持する
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #1034`
+- [x] `gateway_scene/` に一人称視線レイによる結晶ホバー・RMB レーザーグラブ（開始・追従・台座設置・キャンセル・リセット）の状態遷移を追加し、ユニットテストで固定する
+- [x] Desktop 入力経路（`client/app/src/surface/desktop/winit_handler/`）で、庭の一人称探索（`garden_exploration_active() && look_captured`）中に RMB で結晶をレーザーグラブでき、共有ワールドの `held_grab` / `MoveIntent` へ漏れないことをテストで固定する
+- [x] Desktop 描画経路（`client/app/src/surface/desktop/grab_laser/`・`gpu/renderer.rs`・`winit_handler/redraw.rs`）で、庭の一人称探索中に庭カメラの `view_proj` に整合したレーザービームと先端カーソルが描画される
+- [x] Welcome（Dash 開）時・未キャプチャ時の既存操作（クリック／ドラッグ／キーボード）および `Esc`・Dash 再オープン・フォーカス喪失・入室（Join / Host）・Leave 時のクリーンな解放をテストで固定する
+- [x] 庭由来の HTTP / Zenoh / Intent / host 起動 / 共有 Entity がゼロであることを既存テスト含め維持する
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #1034`
 
 ## 主変更境界
 

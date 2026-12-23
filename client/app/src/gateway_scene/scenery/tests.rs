@@ -220,7 +220,8 @@ fn lightweight_and_reduced_motion_immediately_switch_to_minimal_static_garden() 
         modal_active: false,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     };
     assert_eq!(
         garden.on_keyboard_action(gate, GardenKey::FocusToggle, t0),

@@ -68,7 +68,8 @@ fn gate_for(
         modal_active: visibility.session_enter_active,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     }
 }
 

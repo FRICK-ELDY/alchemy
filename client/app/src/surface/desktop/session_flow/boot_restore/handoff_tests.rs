@@ -104,7 +104,8 @@ fn boot_restore_releases_crystal_focus_before_moving_to_main_hub_and_keeps_live_
         modal_active: false,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     };
     let t0 = Instant::now();
     // Focus crystal via keyboard AND actively grab/drag crystal with pointer during async restore.
