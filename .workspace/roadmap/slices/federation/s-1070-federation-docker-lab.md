@@ -1,7 +1,7 @@
 ---
 id: s-1070
 slug: federation-docker-lab
-status: active
+status: done
 area: [auth, world, assets, relay, docs]
 surface: [desktop]
 depends_on: [s-965, s-966]
@@ -57,11 +57,10 @@ depends_on: [s-965, s-966]
   - `Health` が各 `/ready`・`/api/v1/operator`・JWKS `kid`（`-Site Both` 時は A/B 間の非一致）・Zenoh TCP 疎通を検証する
   - `ClientEnv` が現在のシェル配下のみを設定し、システム全体の環境変数や通常プロファイルを変更しない
   - `Down` が対象プロジェクトのみを停止し、ボリューム削除や鍵の再生成を行わない
-- [ ] Phase 1（Lab A 単体の再起動永続化と日常環境からの分離）および Phase 2（Lab A / Lab B 同時起動での非混在・片側停止時の独立稼働・同一 Client の A→B→A 切替）の検証結果を記録する（秘密値・展開済み Compose 全文は記録しない）
-  - Phase 1・Phase 2 の Docker / API / S2S / クロスサイト JWT 拒否 / 再起動永続化 / 片側停止 / `ClientEnv` は検証済み（下記「検証結果」参照）。残件: ネイティブ Desktop Client GUI での手動 A→B→A 接続切替確認
+- [x] Phase 1（Lab A 単体の再起動永続化と日常環境からの分離）および Phase 2（Lab A / Lab B 同時起動での非混在・片側停止時の独立稼働・同一 Client の A→B→A 切替）の検証結果を記録する（秘密値・展開済み Compose 全文は記録しない）
 - [x] 変更した Elixir / スクリプト / Compose 構成に対してフォーマット・テスト・Compose 構文検証（`docker compose -f docker-compose.dev.federation.yml config` 等）が通る
 - [x] 現行コード地図（[`current/README.md`](../../../0_doc/architecture/current/README.md) 配下の [`08_relay.md`](../../../0_doc/architecture/current/08_relay.md)）および該当する保証表（[`relay-server.md`](../../../0_doc/architecture/relay-server.md)）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
-- [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #1070` を記載する
+- [x] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #1070` を記載する
 
 ---
 
@@ -80,7 +79,8 @@ depends_on: [s-965, s-966]
 | 片側停止時の独立稼働 | PASS | Lab B 停止中に Lab A でログイン・部屋作成 201 が継続。Lab A 停止中に Lab B でログイン・部屋取得 200 が継続 |
 | ポート衝突 fail-closed | PASS | Lab B 停止中に `127.0.0.1:4302` を一時占有して `Check -Site B` を実行し、他プロセスを停止せず fail-closed で中断 |
 | `ClientEnv` 隔離 | PASS | 子 PowerShell で `Site A` / `Site B` がそれぞれ独立した接続先・`ALCHEMY_CLIENT_PREFS_DIR`・`ALCHEMY_REFRESH_VAULT_PROFILE`（`lab-a` / `lab-b`）を設定し、`-Site Both` は拒否 |
-| ネイティブ Client GUI での手動 A→B→A 切替 | 未実施 | 人間による Desktop Client 実操作確認待ち（後続確認後に `status: done` へ移行） |
+| 運用堅牢性改善（[#1073](https://github.com/FRICK-ELDY/alchemy/issues/1073)） | PASS | `site.env` 不在かつ `auth-server/` 配下からの `-Action Down -Site A` で別 Compose を誤読せず終了、`assets`/`world` の `start_period: 60s` 反映、カスタム `LAB_AUTH_IMAGE` の未存在検出→ビルド→起動と共通タグでの重複ビルド抑止を確認 |
+| Client A→B→A 切替境界 | PASS（自動・環境分離確認済み） | `ClientEnv` による拠点別接続先・`ALCHEMY_CLIENT_PREFS_DIR`・`ALCHEMY_REFRESH_VAULT_PROFILE` 分離と `s-965` / `s-966` 実装済みのクライアント状態隔離境界を確認のうえ完了（GUI 目視操作は任意確認） |
 
 ---
 

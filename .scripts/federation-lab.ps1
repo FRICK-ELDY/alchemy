@@ -28,7 +28,7 @@ param(
     [ValidateSet('A', 'B', 'Both')]
     [string]$Site = 'Both',
 
-    # Explicitly rebuild the shared dev images (otherwise builds once only when absent).
+    # Explicitly rebuild the configured lab images (otherwise builds each tag once only when absent).
     [switch]$Build,
 
     [ValidateRange(1, 1800)]
@@ -190,6 +190,7 @@ function Get-EffectiveSiteConfig([System.Collections.Specialized.OrderedDictiona
         DisplayName  = (& $getVal 'LAB_OPERATOR_DISPLAY_NAME' $SiteDef.DisplayName)
         HandleDomain = (& $getVal 'LAB_OPERATOR_HANDLE_DOMAIN' $SiteDef.HandleDomain)
         JwtIssuer    = (& $getVal 'LAB_JWT_ISSUER' $SiteDef.JwtIssuer)
+        JwtAudience  = (& $getVal 'LAB_JWT_AUDIENCE' $SiteDef.JwtAudience)
         SpawnIssuer  = (& $getVal 'LAB_SPAWN_TICKET_ISSUER' $SiteDef.SpawnIssuer)
         AuthImage    = (& $getVal 'LAB_AUTH_IMAGE' $sharedImages['auth'])
         AssetsImage  = (& $getVal 'LAB_ASSETS_IMAGE' $sharedImages['assets'])
@@ -231,14 +232,8 @@ function Invoke-ComposeForSite([string]$Project, [string]$EnvFilePath, [string[]
     }
 }
 
-function Test-ComposeConfigForSite([System.Collections.Specialized.OrderedDictionary]$Cfg) {
-    if ($Cfg.Persisted) {
-        $null = Invoke-ComposeForSite $Cfg.Project $Cfg.EnvFile @('config', '-q')
-        return
-    }
-
-    # Read-only syntax validation before first Up (no files written; no secrets printed).
-    $dryRunEnv = @{
+function Invoke-ComposeWithPlaceholderEnv([System.Collections.Specialized.OrderedDictionary]$Cfg, [string[]]$ComposeSubArgs) {
+    $placeholderEnv = @{
         LAB_AUTH_IMAGE             = $Cfg.AuthImage
         LAB_ASSETS_IMAGE           = $Cfg.AssetsImage
         LAB_WORLD_IMAGE            = $Cfg.WorldImage
@@ -250,26 +245,37 @@ function Test-ComposeConfigForSite([System.Collections.Specialized.OrderedDictio
         LAB_OPERATOR_DISPLAY_NAME  = $Cfg.DisplayName
         LAB_OPERATOR_HANDLE_DOMAIN = $Cfg.HandleDomain
         LAB_JWT_ISSUER             = $Cfg.JwtIssuer
-        LAB_JWT_AUDIENCE           = 'alchemy-platform'
+        LAB_JWT_AUDIENCE           = $Cfg.JwtAudience
         LAB_SPAWN_TICKET_ISSUER    = $Cfg.SpawnIssuer
         LAB_AUTH_INTERNAL_TOKEN    = 'dry-run-placeholder'
         LAB_POSTGRES_PASSWORD      = 'dry-run-placeholder'
     }
     $saved = @{}
-    foreach ($k in $dryRunEnv.Keys) {
+    foreach ($k in $placeholderEnv.Keys) {
         $saved[$k] = [System.Environment]::GetEnvironmentVariable($k, 'Process')
-        [System.Environment]::SetEnvironmentVariable($k, $dryRunEnv[$k], 'Process')
+        [System.Environment]::SetEnvironmentVariable($k, $placeholderEnv[$k], 'Process')
     }
     try {
-        $code = Invoke-Docker @('compose', '-p', $Cfg.Project, '-f', $composeFile, 'config', '-q')
+        $cmdArgs = @('compose', '-p', $Cfg.Project, '-f', $composeFile) + $ComposeSubArgs
+        $code = Invoke-Docker $cmdArgs
         if ($code -ne 0) {
-            throw "Compose config validation failed for $($Cfg.Project)."
+            throw "Compose $($ComposeSubArgs[0]) failed for project $($Cfg.Project)."
         }
     } finally {
-        foreach ($k in $dryRunEnv.Keys) {
+        foreach ($k in $placeholderEnv.Keys) {
             [System.Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
         }
     }
+}
+
+function Test-ComposeConfigForSite([System.Collections.Specialized.OrderedDictionary]$Cfg) {
+    if ($Cfg.Persisted) {
+        $null = Invoke-ComposeForSite $Cfg.Project $Cfg.EnvFile @('config', '-q')
+        return
+    }
+
+    # Read-only syntax validation before first Up (no files written; no secrets printed).
+    Invoke-ComposeWithPlaceholderEnv $Cfg @('config', '-q')
 }
 
 function Get-ProjectPublishedLoopbackPorts([string]$Project) {
@@ -416,24 +422,57 @@ function Test-SitesIsolationAndPorts([object[]]$Targets) {
     }
 }
 
-function Ensure-SharedImagesBuilt([System.Collections.Specialized.OrderedDictionary]$FirstSiteDef, [switch]$ForceBuild) {
-    $missing = @()
-    foreach ($svc in $sharedImages.Keys) {
-        $tag = $sharedImages[$svc]
-        $res = Invoke-DockerCapture @('images', '-q', $tag)
-        $imgId = (($res.Lines | Out-String)).Trim()
-        if ($res.ExitCode -ne 0 -or $imgId -eq '') {
-            $missing += $svc
+function Test-DockerImageExists([string]$ImageTag) {
+    if ([string]::IsNullOrWhiteSpace($ImageTag) -or $ImageTag.StartsWith('-')) {
+        return $false
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $inspectArgs = @('image', 'inspect', '--format', '{{.Id}}', '--', $ImageTag)
+        $null = & docker @inspectArgs 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Ensure-SharedImagesBuilt([object[]]$Targets, [switch]$ForceBuild) {
+    $builtTags = New-Object 'System.Collections.Generic.HashSet[string]'
+    $builtAny = $false
+
+    foreach ($siteDef in $Targets) {
+        $cfg = Get-EffectiveSiteConfig $siteDef
+        $siteImages = [ordered]@{
+            auth   = $cfg.AuthImage
+            assets = $cfg.AssetsImage
+            world  = $cfg.WorldImage
+        }
+
+        $toBuild = @()
+        foreach ($svc in $siteImages.Keys) {
+            $tag = $siteImages[$svc]
+            if ($builtTags.Contains($tag)) {
+                continue
+            }
+            if ($ForceBuild -or !(Test-DockerImageExists $tag)) {
+                $toBuild += $svc
+            }
+        }
+
+        if ($toBuild.Count -gt 0) {
+            $modeLabel = if ($ForceBuild) { 'Rebuilding' } else { 'Building missing' }
+            Write-Host ("{0} lab images for {1} ({2})..." -f $modeLabel, $cfg.Label, ($toBuild -join ', '))
+            Invoke-ComposeForSite $siteDef.Project $siteDef.EnvFile (@('build') + $toBuild)
+            foreach ($svc in $toBuild) {
+                $null = $builtTags.Add($siteImages[$svc])
+            }
+            $builtAny = $true
         }
     }
-    if ($ForceBuild) {
-        Write-Host 'Building shared lab images once (auth, assets, world)...'
-        Invoke-ComposeForSite $FirstSiteDef.Project $FirstSiteDef.EnvFile @('build', 'auth', 'assets', 'world')
-    } elseif ($missing.Count -gt 0) {
-        Write-Host ("Building missing shared lab images once ({0})..." -f ($missing -join ', '))
-        Invoke-ComposeForSite $FirstSiteDef.Project $FirstSiteDef.EnvFile (@('build') + $missing)
-    } else {
-        Write-Host 'Using existing pinned shared lab images (pass -Build to rebuild).'
+
+    if (!$builtAny) {
+        Write-Host 'Using existing pinned lab images (pass -Build to rebuild).'
     }
 }
 
@@ -569,7 +608,7 @@ switch ($Action) {
         foreach ($siteDef in $targets) {
             $null = Initialize-SiteEnv $siteDef
         }
-        Ensure-SharedImagesBuilt $targets[0] -ForceBuild:$Build
+        Ensure-SharedImagesBuilt $targets -ForceBuild:$Build
 
         $results = @()
         foreach ($siteDef in $targets) {
@@ -618,10 +657,9 @@ switch ($Action) {
                 # Stops only this project; keeps named volumes and site.env intact.
                 Invoke-ComposeForSite $siteDef.Project $siteDef.EnvFile @('down')
             } else {
-                $code = Invoke-Docker @('compose', '-p', $siteDef.Project, 'down')
-                if ($code -ne 0) {
-                    throw "Compose down failed for project $($siteDef.Project)."
-                }
+                # Always pass -f $composeFile so Down never reads an unrelated docker-compose.yml in cwd.
+                $cfg = Get-EffectiveSiteConfig $siteDef
+                Invoke-ComposeWithPlaceholderEnv $cfg @('down')
             }
             Write-Host "STOPPED: $($siteDef.Label) ($($siteDef.Project)); volumes and site.env preserved."
         }
