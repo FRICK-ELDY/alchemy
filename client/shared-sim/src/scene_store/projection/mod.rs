@@ -24,6 +24,7 @@ mod body_scope;
 mod canvas_drive;
 mod draw;
 mod resolve;
+mod shader_views;
 mod texture_views;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ pub use resolve::{
     resolve_component_ref_by_role, resolve_same_entity_component_ref,
     resolve_same_entity_component_ref_by_role,
 };
+pub use shader_views::{entity_shader_asset_view, shader_asset_view};
 pub use texture_views::{
     entity_texture_2d_asset_view, texture_2d_asset_uri, texture_2d_asset_view,
 };

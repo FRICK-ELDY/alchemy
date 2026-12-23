@@ -12,8 +12,9 @@ use alchemy_protocol::edit_field_id;
 use crate::scene_store::components::catalog::ComponentKind;
 use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
-    decode_f32_prop, decode_f32x4_prop, decode_u32_prop, encode_f32_prop, encode_f32x4_prop,
-    encode_u32_prop, validate_non_neg_rgba, ComponentCategory, ComponentSpec, FieldSpec,
+    decode_component_ref_prop, decode_f32_prop, decode_f32x4_prop, decode_u32_prop,
+    encode_component_ref_prop, encode_f32_prop, encode_f32x4_prop, encode_u32_prop,
+    validate_component_ref, validate_non_neg_rgba, ComponentCategory, ComponentSpec, FieldSpec,
     FieldValueKind,
 };
 use crate::scene_store::PropValue;
@@ -74,6 +75,17 @@ pub static MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
         validate: validate_non_neg_rgba,
         wire_encode: encode_f32x4_prop,
         wire_decode: decode_f32x4_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::MATERIAL_SHADER_REF,
+        label: "Shader Ref",
+        kind: FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Shader),
+        },
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
     },
 ];
 

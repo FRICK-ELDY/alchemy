@@ -247,8 +247,8 @@ mod known;
 pub use known::{
     is_formula_field_id, is_logic_field_id, is_material_or_light_field_id,
     is_procedural_box_field_id, is_procedural_cone_field_id, is_procedural_quad_field_id,
-    is_procedural_sphere_field_id, is_rigid_body_field_id, is_static_mesh_field_id,
-    is_texture_2d_field_id, is_ui_field_id, known_field_id,
+    is_procedural_sphere_field_id, is_rigid_body_field_id, is_shader_root_field_id,
+    is_static_mesh_field_id, is_texture_2d_field_id, is_ui_field_id, known_field_id,
 };
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
@@ -343,6 +343,8 @@ pub fn pos_field_axis(field_id: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod cone_tests;
+#[cfg(test)]
+mod shader_root_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

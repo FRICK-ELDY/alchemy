@@ -1,4 +1,5 @@
-//! CPU-side per-entity material table and cross-entity `MeshRenderer.Material` resolution (S18 / S24 / s-1040).
+//! CPU-side per-entity material table, cross-entity `MeshRenderer.Material` resolution,
+//! and `Material.ShaderRef` -> `ShaderRoot` pipeline routing (S18 / S24 / s-1040 / s-1041).
 //!
 //! # Guarantees
 //! - Slot 0 of both `pbs_slots` and `toon_slots` is always the sanitized default material.
@@ -7,15 +8,21 @@
 //!   fail-closed under `ComponentRole::Material` (matching `entity_renderer_view`).
 //! - For live entities without an enabled `MeshRenderer` (legacy direct-attach compatibility),
 //!   the enabled `Material` with the largest `ComponentId` on the entity wins deterministically.
+//! - `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) is resolved with highest priority for
+//!   pipeline routing (`ShaderMode::Pbs` -> PBS, `ShaderMode::LilToon` -> Toon,
+//!   `ShaderMode::DualAst` -> safe PBS fallback until s-1049 async PSO). Unset (`0`), disabled,
+//!   detached, non-live, wrong-role, or invalid `ShaderRoot` references fail closed to legacy
+//!   `MATERIAL_SHADER`.
 //! - Committed values, `PendingEditOverlay`, `InspectorDraft`, and Ring 2 volatile emissive
-//!   overrides are resolved against the `Material` owner `(mat_owner, mat_cid)`.
+//!   overrides are resolved against the `Material` owner `(mat_owner, mat_cid)` and, when
+//!   applicable, the referenced `ShaderRoot` owner `(shader_owner, shader_cid)`.
 //! - [`MaterialTableCpu::sync_from_scene_with_overrides`] returns `false` and performs zero work
 //!   when the scene generation, pending overlay revision, active draft, and volatile revision
 //!   are unchanged.
 //!
 //! # Non-guarantees
 //! - Does not support multi-material submesh slot arrays per mesh.
-//! - Does not resolve `ComponentRole::Shader` or `ShaderRoot` references (s-1041).
+//! - Does not compile `ShaderNode` Dual-AST graphs or build custom PSOs (s-1047..s-1049).
 
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 
@@ -204,7 +211,7 @@ impl MaterialTableCpu {
         use alchemy_protocol::edit_field_id;
         use alchemy_shared_sim::{
             lookup_field_spec, resolve_component_ref_by_role, ComponentKind, ComponentRole,
-            PropValue,
+            PropValue, ShaderMode, SHADER_ROOT_SCHEMA_VERSION_V1,
         };
 
         let volatile_rev = emissive_overrides.map_or(0, |(rev, _)| rev);
@@ -225,6 +232,9 @@ impl MaterialTableCpu {
         let pending_ref = pending.unwrap_or(&empty_pending);
 
         let spec_shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER);
+        let spec_shader_ref = lookup_field_spec(edit_field_id::MATERIAL_SHADER_REF);
+        let spec_shader_mode = lookup_field_spec(edit_field_id::SHADER_ROOT_MODE);
+        let spec_shader_schema_ver = lookup_field_spec(edit_field_id::SHADER_ROOT_SCHEMA_VERSION);
         let spec_metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC);
         let spec_roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS);
         let spec_emissive = lookup_field_spec(edit_field_id::MATERIAL_EMISSIVE_RGBA);
@@ -292,9 +302,46 @@ impl MaterialTableCpu {
         for i in 0..self.scratch_owners.len() {
             let entity_id = self.scratch_owners[i];
             let (mat_owner, mat_cid) = self.scratch_winning[&entity_id];
-            let shader_kind = match resolve_field(mat_owner, mat_cid, spec_shader) {
-                Some(PropValue::U32(s)) => s,
+            // s-1041: resolve `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) first;
+            // unset (`0`) or invalid/disabled/detached/wrong-role refs fail closed to
+            // legacy `MATERIAL_SHADER`.
+            let shader_ref = match resolve_field(mat_owner, mat_cid, spec_shader_ref) {
+                Some(PropValue::ComponentRef(r)) => r,
                 _ => 0,
+            };
+            let resolved_shader_mode = (shader_ref != 0)
+                .then(|| {
+                    resolve_component_ref_by_role(scene, Some(ComponentRole::Shader), shader_ref)
+                })
+                .flatten()
+                .and_then(|shader_cid| {
+                    let shader_rec = scene.component(shader_cid)?;
+                    if shader_rec.kind != ComponentKind::ShaderRoot {
+                        return None;
+                    }
+                    let schema_ver =
+                        match resolve_field(shader_rec.owner, shader_cid, spec_shader_schema_ver) {
+                            Some(PropValue::U32(v)) => v,
+                            _ => return None,
+                        };
+                    if schema_ver != SHADER_ROOT_SCHEMA_VERSION_V1 {
+                        return None;
+                    }
+                    let mode_raw =
+                        match resolve_field(shader_rec.owner, shader_cid, spec_shader_mode) {
+                            Some(PropValue::U32(m)) => m,
+                            _ => return None,
+                        };
+                    ShaderMode::from_u32(mode_raw)
+                });
+            let use_toon = match resolved_shader_mode {
+                Some(ShaderMode::LilToon) => true,
+                // DualAst routes to safe PBS fallback until async PSO build lands in s-1049.
+                Some(ShaderMode::Pbs | ShaderMode::DualAst) => false,
+                None => matches!(
+                    resolve_field(mat_owner, mat_cid, spec_shader),
+                    Some(PropValue::U32(1))
+                ),
             };
             let metallic = match resolve_field(mat_owner, mat_cid, spec_metallic) {
                 Some(PropValue::F32(m)) => m,
@@ -332,7 +379,7 @@ impl MaterialTableCpu {
                 .node_color_rgba(entity_id)
                 .unwrap_or([1.0, 1.0, 1.0, 1.0]);
 
-            if shader_kind == 1 {
+            if use_toon {
                 if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
                     let slot = self.toon_slots.len() as u32;
                     let toon = MaterialToonUniform {

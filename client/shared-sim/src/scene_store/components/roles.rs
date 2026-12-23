@@ -14,7 +14,7 @@
 //! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
 
 use super::assets::{
-    cone_preset_index_for_sides, sphere_preset_index_for_segments, TextureColorSpace,
+    cone_preset_index_for_sides, sphere_preset_index_for_segments, ShaderMode, TextureColorSpace,
     TextureFilterMode, TextureWrapMode,
 };
 use super::physics::RigidBodyMotionType;
@@ -48,13 +48,15 @@ pub enum ComponentRole {
     Ui = 9,
     /// Physics dynamics body provider (e.g. `RigidBody` · s-787).
     PhysicsBody = 10,
-    /// Texture asset provider (e.g. `Texture2D` · s-1042; `11` reserved for `Shader`).
+    /// Shader asset provider (e.g. `ShaderRoot` · s-1041).
+    Shader = 11,
+    /// Texture asset provider (e.g. `Texture2D` · s-1042).
     Texture = 12,
 }
 
 impl ComponentRole {
     /// Total number of defined [`ComponentRole`] variants.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     /// All defined roles in deterministic order.
     pub const ALL: &'static [ComponentRole] = &[
@@ -68,6 +70,7 @@ impl ComponentRole {
         Self::Marker,
         Self::Ui,
         Self::PhysicsBody,
+        Self::Shader,
         Self::Texture,
     ];
 
@@ -85,7 +88,8 @@ impl ComponentRole {
             Self::Marker => 7,
             Self::Ui => 8,
             Self::PhysicsBody => 9,
-            Self::Texture => 10,
+            Self::Shader => 10,
+            Self::Texture => 11,
         }
     }
 
@@ -467,6 +471,14 @@ impl RigidBodyView {
             0.0
         }
     }
+}
+
+/// Ring 1 value-type view over a live, enabled [`ComponentRole::Shader`] component (s-1041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ShaderAssetView {
+    pub mode: ShaderMode,
+    pub unpacked: bool,
+    pub schema_version: u32,
 }
 
 /// Ring 1 value-type view over a live, enabled [`ComponentRole::Texture`] component (s-1042).

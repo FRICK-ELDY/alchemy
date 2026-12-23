@@ -1,4 +1,4 @@
-//! Edit-lane reject codes, `EditSetField` field IDs, and primitive kinds.
+//! Edit-lane reject codes and `EditSetField` field IDs.
 
 /// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
 pub mod edit_reject {
@@ -164,6 +164,11 @@ pub mod edit_field_id {
     pub const MESH_RENDERER_MATERIAL: u32 = 64;
     /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
     pub const BOX_COLLIDER_SIZE: u32 = 65;
+
+    // --- Material post-s-769 component band (ComponentKind = 1 → band 100..=199; s-1041) ---
+    /// Material shader `ComponentRef` (`u64` LE; `0` = unset / fallback to `MATERIAL_SHADER`,
+    /// accepts `ComponentRole::Shader` · s-1041).
+    pub const MATERIAL_SHADER_REF: u32 = 100;
 
     // --- BoxCollider post-s-769 component band (ComponentKind = 8 → band 800..=899; s-883) ---
     /// BoxCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
@@ -422,6 +427,14 @@ pub mod edit_field_id {
     /// ConeCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
     pub const CONE_COLLIDER_OFFSET: u32 = 3402;
 
+    // --- ShaderRoot (ComponentKind = 36 → band 3600..=3699; s-1041) ---
+    /// ShaderRoot pipeline mode (`u32` LE enum: `0 = PBS`, `1 = lilToon`, `2 = DualAST`; default `0` · s-1041).
+    pub const SHADER_ROOT_MODE: u32 = 3600;
+    /// ShaderRoot unpacked spatial editor visibility toggle (`u8` bool; default `false` = Packed · s-1041).
+    pub const SHADER_ROOT_UNPACKED: u32 = 3601;
+    /// ShaderRoot schema version (`u32` LE; `1..=1`, default `1`; unknown versions fail closed · s-1041).
+    pub const SHADER_ROOT_SCHEMA_VERSION: u32 = 3602;
+
     // --- Texture2D (ComponentKind = 38 → band 3800..=3899; s-1042) ---
     /// Texture2D federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-1042).
     pub const TEXTURE_2D_ASSET_URI: u32 = 3800;
@@ -437,61 +450,4 @@ pub mod edit_field_id {
     pub const NODE_BROWSER_DOMAIN: u32 = 4100;
     /// NodeBrowser current category path FNV-1a hash (`u32` LE; `0` = root).
     pub const NODE_BROWSER_CATEGORY_HASH: u32 = 4101;
-}
-
-/// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
-pub mod primitive_kind {
-    pub const EMPTY: u32 = 0;
-    pub const BOX: u32 = 1;
-    pub const SPHERE: u32 = 2;
-
-    #[inline]
-    pub const fn is_valid(kind: u32) -> bool {
-        matches!(kind, EMPTY | BOX | SPHERE)
-    }
-}
-
-/// `edit_field_id::TEXTURE_2D_COLOR_SPACE` values (s-1042).
-pub mod texture_color_space {
-    pub const SRGB: u32 = 0;
-    pub const LINEAR: u32 = 1;
-
-    #[inline]
-    pub const fn is_valid(v: u32) -> bool {
-        matches!(v, SRGB | LINEAR)
-    }
-}
-
-/// `edit_field_id::TEXTURE_2D_WRAP_MODE` values (s-1042).
-pub mod texture_wrap_mode {
-    pub const REPEAT: u32 = 0;
-    pub const CLAMP: u32 = 1;
-    pub const MIRROR: u32 = 2;
-
-    #[inline]
-    pub const fn is_valid(v: u32) -> bool {
-        matches!(v, REPEAT | CLAMP | MIRROR)
-    }
-}
-
-/// `edit_field_id::TEXTURE_2D_FILTER_MODE` values (s-1042).
-pub mod texture_filter_mode {
-    pub const LINEAR: u32 = 0;
-    pub const NEAREST: u32 = 1;
-
-    #[inline]
-    pub const fn is_valid(v: u32) -> bool {
-        matches!(v, LINEAR | NEAREST)
-    }
-}
-
-/// `edit_field_id::NODE_BROWSER_DOMAIN` values (s-1059).
-pub mod node_browser_domain {
-    pub const FORMULA: u32 = 0;
-    pub const SHADER: u32 = 1;
-
-    #[inline]
-    pub const fn is_valid(v: u32) -> bool {
-        matches!(v, FORMULA | SHADER)
-    }
 }
