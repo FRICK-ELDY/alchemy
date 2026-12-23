@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use super::observe::ApprovedExplainPayload;
 use super::wire::{
     decode_response, encode_cancel_request, encode_explain_request, encode_frame, read_frame,
-    AiServerResponse,
+    AiServerResponse, WireError,
 };
 
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
@@ -40,15 +40,23 @@ pub struct AiProcessCommand {
 }
 
 impl AiProcessCommand {
-    /// Reads the fixed local mock command from distribution environment configuration, if set.
+    /// Reads the fixed local `ai-server` command from distribution environment configuration.
     ///
+    /// Checks `ALCHEMY_AI_SERVER_BIN` / `ALCHEMY_AI_SERVER_ARGS` first, falling back to
+    /// `ALCHEMY_AI_MOCK_BIN` / `ALCHEMY_AI_MOCK_ARGS` for s-998 compatibility.
     /// Returns `None` when unconfigured (fail-closed: never auto-discovers binaries or models).
     pub fn from_fixed_env() -> Option<Self> {
-        let program_raw = std::env::var_os("ALCHEMY_AI_MOCK_BIN")?;
+        let (program_raw, args_key) = match std::env::var_os("ALCHEMY_AI_SERVER_BIN") {
+            Some(v) if !v.is_empty() => (v, "ALCHEMY_AI_SERVER_ARGS"),
+            _ => (
+                std::env::var_os("ALCHEMY_AI_MOCK_BIN")?,
+                "ALCHEMY_AI_MOCK_ARGS",
+            ),
+        };
         if program_raw.to_str().is_some_and(|s| s.trim().is_empty()) || program_raw.is_empty() {
             return None;
         }
-        let args = std::env::var("ALCHEMY_AI_MOCK_ARGS")
+        let args = std::env::var(args_key)
             .ok()
             .map(|raw| {
                 raw.split_whitespace()
@@ -68,6 +76,8 @@ impl AiProcessCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiTransportEvent {
     Response(AiServerResponse),
+    /// Response failed schema, candidate allowlist, or free-form/command rejection checks.
+    InvalidResponse(String),
     TransportError(String),
     ProcessExited,
 }
@@ -141,7 +151,7 @@ impl StdioAiTransport {
         if needs_spawn {
             self.shutdown();
             let spec = self.command.clone().ok_or_else(|| {
-                "local AI mock executable is not configured in distribution settings".to_string()
+                "local AI server executable is not configured in distribution settings".to_string()
             })?;
             let worker = spawn_worker(spec)?;
             #[cfg(test)]
@@ -234,7 +244,7 @@ fn spawn_worker(spec: AiProcessCommand) -> Result<ActiveWorker, String> {
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn local AI mock process: {e}"))?;
+        .map_err(|e| format!("failed to spawn local AI server process: {e}"))?;
 
     let stdin = match child.stdin.take() {
         Some(s) => s,
@@ -261,7 +271,7 @@ fn spawn_worker(spec: AiProcessCommand) -> Result<ActiveWorker, String> {
     let reader_cmd_tx = cmd_tx.clone();
     let reader_running = Arc::clone(&running);
     let reader_spawn = thread::Builder::new()
-        .name("ai-mock-stdout".into())
+        .name("ai-server-stdout".into())
         .spawn(move || {
             let mut reader = stdout;
             loop {
@@ -271,6 +281,10 @@ fn spawn_worker(spec: AiProcessCommand) -> Result<ActiveWorker, String> {
                             if reader_tx.send(AiTransportEvent::Response(resp)).is_err() {
                                 break;
                             }
+                        }
+                        Err(WireError::InvalidResponse(msg)) => {
+                            let _ = reader_tx.send(AiTransportEvent::InvalidResponse(msg));
+                            break;
                         }
                         Err(err) => {
                             let _ =
@@ -303,7 +317,7 @@ fn spawn_worker(spec: AiProcessCommand) -> Result<ActiveWorker, String> {
         child: Some(child),
     };
     let sup_handle = thread::Builder::new()
-        .name("ai-mock-supervisor".into())
+        .name("ai-server-supervisor".into())
         .spawn(move || {
             run_supervisor_loop(guarded_child, cmd_rx, event_tx, sup_running, sup_reaped);
         });
@@ -353,7 +367,7 @@ fn run_supervisor_loop(
                 if let Some(writer) = guarded_child.stdin.as_mut() {
                     if let Err(err) = writer.write_all(&frame).and_then(|()| writer.flush()) {
                         let _ = event_tx.send(AiTransportEvent::TransportError(format!(
-                            "write to local AI mock failed: {err}"
+                            "write to local AI server failed: {err}"
                         )));
                         break;
                     }

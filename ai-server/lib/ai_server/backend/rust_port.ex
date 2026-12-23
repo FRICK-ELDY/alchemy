@@ -26,6 +26,21 @@ defmodule AiServer.Backend.RustPort do
                         "check_rigid_body_constraints"
                       ])
 
+  @allowed_summaries MapSet.new([
+                       "No active RigidBody was observed on the box or its parent.",
+                       "RigidBody state could not be confirmed from the provided observation.",
+                       "An active RigidBody was observed; check kinematic or gravity constraints."
+                     ])
+
+  @allowed_checks MapSet.new([
+                    "Inspect whether a RigidBody component is attached to this box.",
+                    "Confirm whether RigidBody is enabled on the box or an ancestor slot.",
+                    "Verify that the RigidBody is not kinematic or locked on the vertical axis.",
+                    "Collider is present; check if it rests on another surface.",
+                    "No Collider was observed; attach one if contact is expected.",
+                    "Collider state is unknown; inspect Collider settings locally."
+                  ])
+
   @allowed_ok_top_keys MapSet.new(["version", "kind", "status", "result"])
   @allowed_err_top_keys MapSet.new(["version", "kind", "status", "error"])
   @allowed_result_keys MapSet.new([
@@ -280,11 +295,13 @@ defmodule AiServer.Backend.RustPort do
            "output_tokens" => out_tok
          } = result
        )
-       when is_binary(cand) and is_binary(model_id) and is_integer(in_tok) and in_tok >= 0 and
+       when is_binary(cand) and is_binary(model_id) and byte_size(model_id) > 0 and
+              byte_size(model_id) <= 128 and is_integer(in_tok) and in_tok >= 0 and
               is_integer(out_tok) and out_tok >= 0 do
     with true <- MapSet.member?(@allowed_candidates, cand),
-         :ok <- validate_optional_string(result, "summary"),
-         :ok <- validate_optional_string_list(result, "checks") do
+         true <- Protocol.valid_request_id?(model_id),
+         :ok <- validate_optional_allowed_string(result, "summary", @allowed_summaries),
+         :ok <- validate_optional_allowed_string_list(result, "checks", @allowed_checks) do
       {:ok, result}
     else
       _ -> :error
@@ -293,19 +310,28 @@ defmodule AiServer.Backend.RustPort do
 
   defp validate_result_fields(_other), do: :error
 
-  defp validate_optional_string(map, key) do
+  defp validate_optional_allowed_string(map, key, allowed_set) do
     case Map.fetch(map, key) do
       :error -> :ok
-      {:ok, v} when is_binary(v) -> :ok
+      {:ok, v} when is_binary(v) -> if(MapSet.member?(allowed_set, v), do: :ok, else: :error)
       _ -> :error
     end
   end
 
-  defp validate_optional_string_list(map, key) do
+  defp validate_optional_allowed_string_list(map, key, allowed_set) do
     case Map.fetch(map, key) do
-      :error -> :ok
-      {:ok, list} when is_list(list) -> if(Enum.all?(list, &is_binary/1), do: :ok, else: :error)
-      _ -> :error
+      :error ->
+        :ok
+
+      {:ok, list} when is_list(list) ->
+        if Enum.all?(list, &(is_binary(&1) and MapSet.member?(allowed_set, &1))) do
+          :ok
+        else
+          :error
+        end
+
+      _ ->
+        :error
     end
   end
 

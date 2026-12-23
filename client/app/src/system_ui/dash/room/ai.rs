@@ -1,10 +1,11 @@
-//! Room → AI sub-tab (Optional Profile · s-998, `ai-experimental` feature only).
+//! Room → AI sub-tab (Optional Profile · s-998 / s-1001, `ai-experimental` feature only).
 //!
 //! # Guarantees
 //! - Compiled only under `#[cfg(feature = "ai-experimental")]` (omitted from standard builds).
 //! - Renders the pre-send confirmation preview strictly from `state.ai_summary.preview_lines`
 //!   (derived from the same frozen `PendingConfirmationSnapshot` that is transmitted).
-//! - Displays observed facts and Mock candidate hints separately.
+//! - Strictly separates local observed facts (`local_fact_lines`) from the verified
+//!   read-only model-selected explanation (`response_title` / `response_lines`).
 //!
 //! # Non-guarantees
 //! - Free-form text input, voice prompts, or world editing controls.
@@ -19,6 +20,9 @@ pub(super) fn ai_content_height(state: &DashState, _cw: f32) -> f32 {
     let mut h = 24.0 + BTN_H + GAP + 26.0 + BTN_H + GAP;
     if !state.ai_summary.preview_lines.is_empty() {
         h += 24.0 + (state.ai_summary.preview_lines.len() as f32) * LINE_H + GAP + BTN_H + GAP;
+    }
+    if !state.ai_summary.local_fact_lines.is_empty() {
+        h += 24.0 + (state.ai_summary.local_fact_lines.len() as f32) * LINE_H + GAP;
     }
     if !state.ai_summary.response_title.is_empty() {
         h += 26.0 + (state.ai_summary.response_lines.len() as f32) * LINE_H + GAP;
@@ -36,7 +40,7 @@ pub(super) fn build_room_ai_view(
     let mut y = cy0;
     view.push_label(
         Rect::new(cx, y, cw, 18.0),
-        "Local Mock AI (experimental, default OFF)",
+        "Local AI Assistant (experimental, read-only, default OFF)",
         TEXT,
         1.1,
     );
@@ -140,7 +144,7 @@ pub(super) fn build_room_ai_view(
                 (confirm_rect.w - 20.0).max(1.0),
                 16.0,
             ),
-            "Confirm & send to Local Mock",
+            "Confirm & ask Local AI (read-only)",
             if confirm_enabled { TEXT } else { MUTED },
             1.0,
         );
@@ -148,6 +152,26 @@ pub(super) fn build_room_ai_view(
             view.register_hit(WidgetId::RoomAiConfirmSend, confirm_rect);
         }
         y += BTN_H + GAP;
+    }
+
+    if !state.ai_summary.local_fact_lines.is_empty() {
+        view.push_label(
+            Rect::new(cx, y, cw, 18.0),
+            "Observed facts (local client):",
+            Color::rgba(0.65, 0.80, 0.95, 1.0),
+            1.05,
+        );
+        y += 24.0;
+        for line in &state.ai_summary.local_fact_lines {
+            view.push_label(
+                Rect::new(cx + 8.0, y, (cw - 8.0).max(1.0), 18.0),
+                line,
+                TEXT,
+                1.0,
+            );
+            y += LINE_H;
+        }
+        y += GAP;
     }
 
     if !state.ai_summary.response_title.is_empty() {

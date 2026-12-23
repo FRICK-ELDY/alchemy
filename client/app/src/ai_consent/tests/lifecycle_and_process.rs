@@ -10,11 +10,8 @@ use super::*;
 fn mock_explain_ok(request_id: &str) -> AiTransportEvent {
     AiTransportEvent::Response(AiServerResponse::ExplainOk {
         request_id: request_id.to_string(),
-        candidate_id: "missing_rigid_body".to_string(),
-        mock: true,
-        slow: true,
-        summary: "No active RigidBody was observed on the box or its parent.".to_string(),
-        checks: vec!["Inspect whether a RigidBody component is attached to this box.".to_string()],
+        candidate_id: ExplanationCandidateId::MissingRigidBody,
+        backend: ExplanationBackend::Mock { slow: true },
     })
 }
 
@@ -305,8 +302,8 @@ fn valid_response_accepted_when_all_epochs_and_subject_unchanged() -> Result<(),
     let resp = ctrl
         .last_response()
         .ok_or_else(|| "expected accepted response".to_string())?;
-    assert_eq!(resp.candidate_id, "missing_rigid_body");
-    assert!(resp.mock);
+    assert_eq!(resp.candidate_id, ExplanationCandidateId::MissingRigidBody);
+    assert!(!resp.backend.is_real_model());
     assert_eq!(ctrl.status(), &AiConsentStatus::Completed);
     Ok(())
 }

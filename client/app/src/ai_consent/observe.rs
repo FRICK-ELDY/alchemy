@@ -2,8 +2,8 @@
 //!
 //! # Guarantees
 //! - Extracts only the allowed enum summary (`shape`, `collider`, `rigid_body`) from
-//!   [`SceneStore`] following existing physics rules (`entity_rigid_body_view` /
-//!   `entity_collider_asset_view` / `entity_projected_draw_mesh`).
+//!   [`SceneStore`] following existing physics rules (`entity_enclosing_rigid_body` /
+//!   `entity_object_root_collider_view` / `entity_projected_draw_mesh`).
 //! - Distinguishes `None` from `Unknown` when parent chains are truncated, cyclic,
 //!   or contain non-live ancestors.
 //! - Never reads or includes entity names, parent names, sibling slots, asset URIs,
@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use alchemy_shared_sim::scene_store::{
-    entity_collider_asset_view, entity_object_root_collider_view, entity_projected_draw_mesh,
+    entity_enclosing_rigid_body, entity_object_root_collider_view, entity_projected_draw_mesh,
     entity_rigid_body_view, ComponentKind, EntityId, MeshAssetView, SceneStore, MAX_PARENT_HOPS,
 };
 
@@ -167,7 +167,7 @@ impl PendingConfirmationSnapshot {
     /// Produces the exact human-readable preview lines from the frozen [`ApprovedExplainPayload`].
     pub fn preview_lines(&self) -> Vec<String> {
         vec![
-            "Destination: Local Mock (same device)".to_string(),
+            "Destination: Local AI server (same device, read-only)".to_string(),
             format!("Question: {}", self.payload.question_id.display_label()),
             format!("Shape: {}", self.payload.subject.shape.display_label()),
             format!(
@@ -345,46 +345,44 @@ pub fn subject_scope_has_imported_asset(store: &SceneStore, entity_id: EntityId)
     false
 }
 
-/// Observes effective `RigidBody` scope following `shared-sim` ancestor rules while
-/// distinguishing `None` (clean root reached) from `Unknown` (non-live parent / cycle / hop cap).
+/// Observes effective `RigidBody` scope using the same rule as [`entity_enclosing_rigid_body`],
+/// distinguishing `None` (root reached) from `Unknown` (non-live parent / cycle / hop cap).
 fn observe_rigid_body_scope(store: &SceneStore, entity_id: EntityId) -> ObservedRigidBodyScope {
-    if entity_rigid_body_view(store, entity_id).is_some() {
-        return ObservedRigidBodyScope::Self_;
+    if let Some(rb_owner) = entity_enclosing_rigid_body(store, entity_id) {
+        return if rb_owner == entity_id {
+            ObservedRigidBodyScope::Self_
+        } else {
+            ObservedRigidBodyScope::Parent
+        };
     }
 
     let mut visited = HashSet::new();
     visited.insert(entity_id);
     let mut cur = entity_id;
-
-    for _ in 0..=MAX_PARENT_HOPS {
+    for _ in 0..MAX_PARENT_HOPS {
         match store.parent(cur) {
             None | Some(0) => return ObservedRigidBodyScope::None,
             Some(parent_id) => {
                 if !store.is_live(parent_id) || !visited.insert(parent_id) {
                     return ObservedRigidBodyScope::Unknown;
                 }
-                if entity_rigid_body_view(store, parent_id).is_some() {
-                    return ObservedRigidBodyScope::Parent;
-                }
                 cur = parent_id;
             }
         }
     }
-
-    // Reached MAX_PARENT_HOPS without reaching root or finding a RigidBody.
-    ObservedRigidBodyScope::Unknown
+    match store.parent(cur) {
+        None | Some(0) => ObservedRigidBodyScope::None,
+        Some(_) => ObservedRigidBodyScope::Unknown,
+    }
 }
 
-/// Observes whether an enabled valid Collider exists for `entity_id`, returning `Unknown`
-/// if the ancestor chain needed to resolve the enclosing scope is incomplete or cyclic.
+/// Observes enabled valid Collider in enclosing scope ([`entity_object_root_collider_view`]).
 fn observe_collider(
     store: &SceneStore,
     entity_id: EntityId,
     rigid_body_scope: ObservedRigidBodyScope,
 ) -> ObservedCollider {
-    if entity_collider_asset_view(store, entity_id).is_some()
-        || entity_object_root_collider_view(store, entity_id).is_some()
-    {
+    if entity_object_root_collider_view(store, entity_id).is_some() {
         return ObservedCollider::Present;
     }
     if rigid_body_scope == ObservedRigidBodyScope::Unknown {
