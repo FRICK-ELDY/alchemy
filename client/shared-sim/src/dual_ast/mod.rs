@@ -19,8 +19,8 @@ pub use ast::{
     FormulaOutputPort, FormulaPullSpawnKind, FormulaPullSpawnPlan, FormulaPullSpawnReject,
     FormulaPullWireTarget, FormulaRefNodeSpawnSpec, FormulaRefSpawnMode, FormulaRefSpawnReject,
     FormulaValue, FormulaValueType, LogicCompareOp, LogicGraph, LogicGraphNode, LogicNodeKind,
-    LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1, MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH,
-    MAX_LOGIC_NODES_PER_TICK,
+    LogicTargetOp, FORMULA_ROOT_SCHEMA_VERSION_V1, MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_BLOCK_DEPTH,
+    MAX_FORMULA_DSL_EXPR_DEPTH, MAX_LOGIC_NODES_PER_TICK,
 };
 pub use diff::{
     extract_formula_root_graph, format_formula_root_dsl, plan_formula_create_new_root,

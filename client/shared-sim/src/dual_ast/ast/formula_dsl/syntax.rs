@@ -51,6 +51,10 @@ pub(super) enum ParsedItem {
         delta_pos_y: Option<ParsedExpr>,
         delta_yaw: Option<ParsedExpr>,
     },
+    Display {
+        span: FormulaDslSpan,
+        expr: ParsedExpr,
+    },
     OnBlock {
         span: FormulaDslSpan,
         trigger: ParsedTrigger,
@@ -131,6 +135,25 @@ pub(super) enum ParsedImpulseStmt {
         span: FormulaDslSpan,
         target: ParsedEntityRef,
         expr: ParsedExpr,
+    },
+    If {
+        span: FormulaDslSpan,
+        cond: ParsedExpr,
+        then_stmts: Vec<ParsedImpulseStmt>,
+        else_stmts: Vec<ParsedImpulseStmt>,
+    },
+    Delay {
+        span: FormulaDslSpan,
+        duration: ParsedExpr,
+        stmts: Vec<ParsedImpulseStmt>,
+    },
+    Sequence {
+        span: FormulaDslSpan,
+        stmts: Vec<ParsedImpulseStmt>,
+    },
+    Block {
+        span: FormulaDslSpan,
+        stmts: Vec<ParsedImpulseStmt>,
     },
 }
 

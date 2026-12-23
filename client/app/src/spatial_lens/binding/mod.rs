@@ -204,6 +204,12 @@ pub const ACTION_FORMULA_SCROLL_LEFT: u16 = 37;
 pub const ACTION_FORMULA_SCROLL_RIGHT: u16 = 38;
 /// Code editor diagnostic row click jump (`sub_slot` = diagnostic index `0..16` · s-1061).
 pub const ACTION_FORMULA_DIAG_JUMP: u16 = 39;
+/// Code editor inline completion trigger button (s-1062).
+pub const ACTION_FORMULA_COMPLETION_TRIGGER: u16 = 40;
+/// Code editor completion candidate row click (`sub_slot` = candidate index `0..16` · s-1062).
+pub const ACTION_FORMULA_COMPLETION_PICK: u16 = 41;
+/// Code editor starter template insert button (`sub_slot` = template index `0..16` · s-1062).
+pub const ACTION_FORMULA_TEMPLATE_INSERT: u16 = 42;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 
@@ -230,6 +236,64 @@ pub const fn decode_formula_diag_index(binding: u32) -> Option<usize> {
     if !matches!(dec.section, InspectorSection::ChromeAction)
         || dec.comp_slot != 0
         || dec.field_idx != ACTION_FORMULA_DIAG_JUMP
+    {
+        return None;
+    }
+    Some(dec.sub_slot as usize)
+}
+
+/// Encode a clickable Formula completion candidate row (`index` in `0..16` · s-1062).
+#[inline]
+pub const fn formula_completion_binding(index: usize) -> u32 {
+    if index >= 16 {
+        return 0;
+    }
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_FORMULA_COMPLETION_PICK,
+        index as u8,
+    )
+}
+
+/// Decode a clickable Formula completion candidate binding -> candidate index `0..16` (s-1062).
+#[inline]
+pub const fn decode_formula_completion_index(binding: u32) -> Option<usize> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.field_idx != ACTION_FORMULA_COMPLETION_PICK
+    {
+        return None;
+    }
+    Some(dec.sub_slot as usize)
+}
+
+/// Encode a clickable Formula starter template button (`index` in `0..16` · s-1062).
+#[inline]
+pub const fn formula_template_binding(index: usize) -> u32 {
+    if index >= 16 {
+        return 0;
+    }
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_FORMULA_TEMPLATE_INSERT,
+        index as u8,
+    )
+}
+
+/// Decode a clickable Formula starter template binding -> template index `0..16` (s-1062).
+#[inline]
+pub const fn decode_formula_template_index(binding: u32) -> Option<usize> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.field_idx != ACTION_FORMULA_TEMPLATE_INSERT
     {
         return None;
     }
@@ -344,138 +408,4 @@ pub const fn comp_field_binding(comp_slot: u16, field_idx: u16, sub_slot: u8) ->
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hierarchy_binding_roundtrips_and_never_sets_inspector_bit() {
-        for idx in [0u32, 1, 42, 1024] {
-            let b = encode_hierarchy_binding(idx);
-            assert_ne!(b, 0);
-            assert_eq!(b & INSPECTOR_BIT, 0);
-            assert_eq!(b & HIERARCHY_COLLAPSE_BIT, 0);
-            assert_eq!(decode_hierarchy_binding(b), Some(idx));
-            assert_eq!(decode_hierarchy_collapse_binding(b), None);
-            assert_eq!(decode_inspector_binding(b), None);
-        }
-        assert_eq!(decode_hierarchy_binding(0), None);
-        assert_eq!(decode_hierarchy_binding(HIERARCHY_COLLAPSE_BIT | 1), None);
-    }
-
-    #[test]
-    fn hierarchy_collapse_binding_roundtrips_without_collision() {
-        for idx in [0u32, 1, 42, 1024] {
-            let c = encode_hierarchy_collapse_binding(idx);
-            let r = encode_hierarchy_binding(idx);
-            assert_ne!(c, 0);
-            assert_ne!(c, r);
-            assert_eq!(c & INSPECTOR_BIT, 0);
-            assert_ne!(c & HIERARCHY_COLLAPSE_BIT, 0);
-            assert_eq!(decode_hierarchy_collapse_binding(c), Some(idx));
-            assert_eq!(decode_hierarchy_binding(c), None);
-            assert_eq!(decode_inspector_binding(c), None);
-        }
-        assert_eq!(decode_hierarchy_collapse_binding(0), None);
-        assert_eq!(
-            decode_hierarchy_collapse_binding(HIERARCHY_COLLAPSE_BIT),
-            None,
-            "zero payload with HIERARCHY_COLLAPSE_BIT must fail closed"
-        );
-        assert_eq!(
-            decode_hierarchy_collapse_binding(action_binding(ACTION_OPEN_ROOT)),
-            None
-        );
-        assert_eq!(
-            decode_hierarchy_collapse_binding(comp_header_binding(0, COMP_HEADER_COLLAPSE)),
-            None
-        );
-    }
-
-    #[test]
-    fn duplicate_component_slots_produce_distinct_bindings() {
-        let light0_range = comp_field_binding(0, 1, 0);
-        let light1_range = comp_field_binding(1, 1, 0);
-        assert_ne!(light0_range, light1_range);
-
-        let d0 = decode_inspector_binding(light0_range).expect("decode 0");
-        let d1 = decode_inspector_binding(light1_range).expect("decode 1");
-        assert_eq!(d0.section, InspectorSection::ComponentField);
-        assert_eq!(d0.comp_slot, 0);
-        assert_eq!(d0.field_idx, 1);
-        assert_eq!(d0.sub_slot, 0);
-        assert_eq!(d1.comp_slot, 1);
-        assert_eq!(d1.field_idx, 1);
-    }
-
-    #[test]
-    fn attach_browser_category_and_kind_bindings_roundtrip() {
-        let cat = attach_category_binding(3);
-        let dec = decode_inspector_binding(cat).expect("cat");
-        assert_eq!(dec.section, InspectorSection::ChromeAction);
-        assert_eq!(dec.field_idx, ACTION_ATTACH_SELECT_CATEGORY);
-        assert_eq!(dec.sub_slot, 3);
-        assert_eq!(decode_attach_category_slot(cat), Some(3));
-        assert_eq!(
-            decode_attach_category_slot(encode_inspector_binding(
-                InspectorSection::ChromeAction,
-                1,
-                ACTION_ATTACH_SELECT_CATEGORY,
-                3,
-            )),
-            None,
-            "non-zero comp_slot must fail closed for category binding"
-        );
-
-        let kind = attach_kind_binding(7);
-        assert_eq!(decode_attach_kind_disc(kind), Some(7));
-        assert_eq!(
-            decode_attach_kind_disc(encode_inspector_binding(
-                InspectorSection::ChromeAction,
-                1,
-                ACTION_ATTACH_KIND_BASE + 7,
-                0,
-            )),
-            None,
-            "non-zero comp_slot must fail closed for kind binding"
-        );
-        assert_eq!(
-            decode_attach_kind_disc(encode_inspector_binding(
-                InspectorSection::ChromeAction,
-                0,
-                ACTION_ATTACH_KIND_BASE + 7,
-                1,
-            )),
-            None,
-            "non-zero sub_slot must fail closed for kind binding"
-        );
-        assert_eq!(
-            decode_attach_kind_disc(action_binding(ACTION_TOGGLE_ATTACH_MENU)),
-            None
-        );
-        assert_eq!(
-            decode_attach_kind_disc(action_binding(ACTION_ATTACH_KIND_BASE)),
-            Some(0)
-        );
-        assert_eq!(decode_attach_kind_disc(attach_kind_binding(0)), Some(0));
-    }
-
-    #[test]
-    fn component_header_and_slot_attr_roundtrip() {
-        let collapse = comp_header_binding(3, COMP_HEADER_COLLAPSE);
-        let enabled = comp_header_binding(3, COMP_HEADER_ENABLED);
-        let remove = comp_header_binding(3, COMP_HEADER_REMOVE);
-        assert_ne!(collapse, enabled);
-        assert_ne!(enabled, remove);
-
-        let dec = decode_inspector_binding(remove).expect("decode remove");
-        assert_eq!(dec.section, InspectorSection::ComponentHeader);
-        assert_eq!(dec.comp_slot, 3);
-        assert_eq!(dec.sub_slot, COMP_HEADER_REMOVE);
-
-        let pos_y = slot_attr_binding(SLOT_ATTR_POS, 1);
-        let dec_pos = decode_inspector_binding(pos_y).expect("decode pos_y");
-        assert_eq!(dec_pos.section, InspectorSection::SlotAttr);
-        assert_eq!(dec_pos.field_idx, SLOT_ATTR_POS);
-        assert_eq!(dec_pos.sub_slot, 1);
-    }
-}
+mod tests;

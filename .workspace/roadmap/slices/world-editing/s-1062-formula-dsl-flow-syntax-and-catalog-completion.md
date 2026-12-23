@@ -1,7 +1,7 @@
 ---
 id: s-1062
 slug: formula-dsl-flow-syntax-and-catalog-completion
-status: planned
+status: done
 area: [shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1056, s-1057, s-1061]
@@ -27,12 +27,12 @@ depends_on: [s-1056, s-1057, s-1061]
 
 ## 完了条件
 
-- [ ] `if / else`・`delay(sec) { ... }`・`sequence { ... }`・`display(expr)` を含む Formula グラフの DSL フォーマット → 再パース → AST Diff Apply → 3D ノード構成一致の往復テストが緑
-- [ ] 非 `Bool` 条件の `if`・非 `F32` 引数の `delay`・ネスト上限超過などの構文／型エラーが構造化診断（行・列付き）で fail-closed 拒否され Op 0 件になるテストが緑
-- [ ] `node_catalog` の補完クエリ・シグネチャ整形・テンプレート出力の単体テストおよび全テンプレートが自前の DSL パーサ・型検証器をエラー 0 で通る検証テストが緑
-- [ ] `code_editor` の補完ポップアップ開閉・候補フィルタ・確定挿入・キャンセルおよびテンプレート挿入の単体テストが緑
-- [ ] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `if / else`・`delay(sec) { ... }`・`sequence { ... }`・`display(expr)` を含む Formula グラフの DSL フォーマット → 再パース → AST Diff Apply → 3D ノード構成一致の往復テストが緑
+- [x] 非 `Bool` 条件の `if`・非 `F32` 引数の `delay`・ネスト上限超過などの構文／型エラーが構造化診断（行・列付き）で fail-closed 拒否され Op 0 件になるテストが緑
+- [x] `node_catalog` の補完クエリ・シグネチャ整形・テンプレート出力の単体テストおよび全テンプレートが自前の DSL パーサ・型検証器をエラー 0 で通る検証テストが緑
+- [x] `code_editor` の補完ポップアップ開閉・候補フィルタ・確定挿入・キャンセルおよびテンプレート挿入の単体テストが緑
+- [x] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

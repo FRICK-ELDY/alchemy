@@ -12,15 +12,18 @@
 //!
 //! Non-guarantees:
 //! - Real-time character-level text CRDT across peers (edits remain local until AST Diff Apply).
-//! - External LSP integration, debugger breakpoints, multi-cursor editing, or `NodeCatalog`
-//!   auto-completion popup (s-1062).
+//! - External LSP integration, debugger breakpoints, multi-cursor editing, or `Shader` DSL
+//!   completion entries (populated in s-1063).
 
 #![forbid(unsafe_code)]
 
 mod buffer;
+mod completion;
 mod highlight;
 mod input;
 mod layout;
+mod popup_layout;
+mod utf8;
 
 pub use highlight::CodeLanguage;
 #[cfg(test)]

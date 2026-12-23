@@ -16,6 +16,10 @@
 
 use alchemy_shared_sim::MAX_DSL_TEXT_BYTES;
 
+use super::utf8::{
+    clamp_char_boundary, next_char_boundary, prev_char_boundary, sanitize_line_endings,
+};
+
 /// Maximum local Undo / Redo snapshots retained per buffer.
 pub const MAX_UNDO_HISTORY: usize = 64;
 
@@ -75,9 +79,11 @@ impl CodeBuffer {
     pub fn text(&self) -> &str {
         &self.text
     }
-
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    pub(crate) fn caret_byte(&self) -> usize {
+        self.caret
     }
 
     pub fn line_count(&self) -> usize {
@@ -374,8 +380,17 @@ impl CodeBuffer {
         self.apply_byte_replace(start, end, replacement)
     }
 
-    fn apply_byte_replace(&mut self, start: usize, end: usize, replacement: &str) -> bool {
-        if start > end || end > self.text.len() {
+    pub(crate) fn apply_byte_replace(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) -> bool {
+        if start > end
+            || end > self.text.len()
+            || !self.text.is_char_boundary(start)
+            || !self.text.is_char_boundary(end)
+        {
             return false;
         }
         let removed_bytes = end.saturating_sub(start);
@@ -437,63 +452,4 @@ impl CodeBuffer {
             self.dirty_lines.push(line);
         }
     }
-}
-
-/// Normalize CRLF/CR to LF. When `reject_control` is true, fail-closed on disallowed control chars;
-/// when `clamp_on_cap` is true, stop at the byte cap instead of returning `None`.
-fn sanitize_line_endings(raw: &str, reject_control: bool, clamp_on_cap: bool) -> Option<String> {
-    let mut out = String::with_capacity(raw.len().min(MAX_DSL_TEXT_BYTES));
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let norm = if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-            }
-            '\n'
-        } else {
-            ch
-        };
-        if norm.is_control() && !matches!(norm, '\n' | '\t') {
-            if reject_control {
-                return None;
-            }
-            continue;
-        }
-        if out.len() + norm.len_utf8() > MAX_DSL_TEXT_BYTES {
-            if clamp_on_cap {
-                break;
-            }
-            return None;
-        }
-        out.push(norm);
-    }
-    Some(out)
-}
-
-#[inline]
-fn clamp_char_boundary(s: &str, idx: usize) -> usize {
-    let mut clamped = idx.min(s.len());
-    while clamped > 0 && !s.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
-}
-
-#[inline]
-fn prev_char_boundary(s: &str, idx: usize) -> usize {
-    let clamped = clamp_char_boundary(s, idx);
-    s[..clamped]
-        .char_indices()
-        .next_back()
-        .map(|(byte_off, _)| byte_off)
-        .unwrap_or(0)
-}
-
-#[inline]
-fn next_char_boundary(s: &str, idx: usize) -> usize {
-    let clamped = clamp_char_boundary(s, idx);
-    let Some(ch) = s[clamped..].chars().next() else {
-        return s.len();
-    };
-    clamped + ch.len_utf8()
 }

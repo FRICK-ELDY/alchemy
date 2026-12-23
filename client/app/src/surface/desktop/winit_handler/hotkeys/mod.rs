@@ -128,6 +128,7 @@ pub(super) fn resolve_code_editor_key(
             KeyCode::KeyZ if shift => Some(CodeEditorKey::Redo),
             KeyCode::KeyZ => Some(CodeEditorKey::Undo),
             KeyCode::KeyY => Some(CodeEditorKey::Redo),
+            KeyCode::Space => Some(CodeEditorKey::TriggerCompletion),
             _ => None,
         };
     }
@@ -230,6 +231,11 @@ mod code_editor_tests {
             resolve_code_editor_key(KeyCode::KeyA, true, false),
             Some(CodeEditorKey::SelectAll)
         );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::Space, true, false),
+            Some(CodeEditorKey::TriggerCompletion)
+        );
+        assert_eq!(resolve_code_editor_key(KeyCode::Space, false, false), None);
         assert_eq!(
             desktop_lens_scroll_steps_xy(MouseScrollDelta::LineDelta(0.0, -1.0), false),
             (1, 0)

@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use super::buffer::CodeBuffer;
+use super::completion::CompletionPopupState;
 use super::highlight::{CodeLanguage, HighlightCache};
 
 /// Maximum diagnostic rows cached for zero-allocation steady-state rendering.
@@ -64,6 +65,7 @@ pub enum CodeEditorKey {
     SelectAll,
     Undo,
     Redo,
+    TriggerCompletion,
 }
 
 /// Modifier state accompanying a [`CodeEditorKey`].
@@ -187,6 +189,7 @@ pub struct CodeEditorState {
     pub diagnostics: Vec<CodeDiagnostic>,
     cached_diag_labels: Vec<Arc<str>>,
     pub highlight_cache: HighlightCache,
+    pub completion: CompletionPopupState,
     pub editing: bool,
     /// Last painted editor box rect `[x, y, w, h]` in panel canvas coordinates (unclipped).
     pub last_box_rect: [f32; 4],
@@ -209,6 +212,7 @@ impl CodeEditorState {
             diagnostics: Vec::new(),
             cached_diag_labels: Vec::new(),
             highlight_cache: HighlightCache::default(),
+            completion: CompletionPopupState::default(),
             editing: false,
             last_box_rect: [0.0; 4],
             last_visible_rect: [0.0; 4],
@@ -226,6 +230,7 @@ impl CodeEditorState {
     #[allow(dead_code)]
     pub fn set_language(&mut self, language: CodeLanguage) {
         self.language = language;
+        self.completion.close();
     }
 
     /// Synchronize the syntax highlight cache with the current buffer revision and language.
@@ -278,6 +283,7 @@ impl CodeEditorState {
 
     /// Reset text from an authoritative snapshot and clamp viewport.
     pub fn reset_from_snapshot(&mut self, text: &str) {
+        self.completion.close();
         self.buffer.reset_from_snapshot(text);
         self.viewport
             .clamp(self.buffer.line_count(), self.buffer.max_line_chars());
@@ -292,6 +298,7 @@ impl CodeEditorState {
     #[inline]
     pub fn end_edit(&mut self) {
         self.editing = false;
+        self.completion.close();
     }
 
     /// Handle typed UTF-8 characters (fail-closed when `read_only` or not editing).
@@ -302,6 +309,7 @@ impl CodeEditorState {
         }
         let changed = self.buffer.insert_text(text);
         if changed {
+            self.completion.refresh_if_open(&self.buffer, self.language);
             self.follow_caret();
         }
         changed
@@ -313,6 +321,7 @@ impl CodeEditorState {
         if read_only || !self.editing {
             return false;
         }
+        self.completion.close();
         let changed = self.buffer.paste(text);
         if changed {
             self.follow_caret();
@@ -330,6 +339,31 @@ impl CodeEditorState {
     ) -> bool {
         if !self.editing {
             return false;
+        }
+        if key == CodeEditorKey::TriggerCompletion {
+            let _ = self.trigger_completion(read_only);
+            return false;
+        }
+        if self.completion.open {
+            match key {
+                CodeEditorKey::Up => {
+                    self.completion.select_prev();
+                    return false;
+                }
+                CodeEditorKey::Down => {
+                    self.completion.select_next();
+                    return false;
+                }
+                CodeEditorKey::Enter | CodeEditorKey::Tab => {
+                    return self.confirm_completion(read_only);
+                }
+                CodeEditorKey::Escape => {
+                    self.cancel_completion();
+                    return false;
+                }
+                CodeEditorKey::Backspace | CodeEditorKey::Delete => {}
+                _ => self.completion.close(),
+            }
         }
         let mut mutated = false;
         match key {
@@ -382,6 +416,10 @@ impl CodeEditorState {
                     mutated = self.buffer.redo();
                 }
             }
+            CodeEditorKey::TriggerCompletion => {}
+        }
+        if mutated && self.completion.open {
+            self.completion.refresh_if_open(&self.buffer, self.language);
         }
         self.follow_caret();
         mutated
@@ -405,6 +443,7 @@ impl CodeEditorState {
         if line_1based == 0 {
             return false;
         }
+        self.completion.close();
         let line0 = line_1based.saturating_sub(1);
         let col0 = col_1based.saturating_sub(1);
         self.buffer.set_caret_line_col(line0, col0, false);
@@ -441,6 +480,7 @@ impl CodeEditorState {
 
     /// Place caret from a panel-space click UV inside `last_box_rect` and focus editing.
     pub fn click_at_uv(&mut self, uv_px: [f32; 2], read_only: bool) {
+        self.completion.close();
         if self.contains_uv(uv_px) {
             let local_x = uv_px[0] - self.last_box_rect[0];
             let local_y = uv_px[1] - self.last_box_rect[1];
@@ -451,7 +491,7 @@ impl CodeEditorState {
         self.begin_edit(read_only);
     }
 
-    fn follow_caret(&mut self) {
+    pub(super) fn follow_caret(&mut self) {
         let (line, col) = self.buffer.caret_line_col();
         self.viewport
             .ensure_caret_visible(line, col, self.buffer.line_count());

@@ -221,34 +221,7 @@ pub(super) fn is_valid_dsl_identifier(s: &str) -> bool {
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return false;
     }
-    !matches!(
-        s,
-        "bind"
-            | "var"
-            | "let"
-            | "drive"
-            | "on"
-            | "set"
-            | "true"
-            | "false"
-            | "bool"
-            | "i32"
-            | "f32"
-            | "vec3"
-            | "quat"
-            | "entity"
-            | "comp"
-            | "field"
-            | "lerp"
-            | "clamp"
-            | "select"
-            | "button"
-            | "timer"
-            | "grab_start"
-            | "grab_end"
-            | "pulse"
-            | "transform_delta"
-    )
+    !super::super::ast::is_reserved_formula_identifier(s)
 }
 
 fn decode_formula_node(

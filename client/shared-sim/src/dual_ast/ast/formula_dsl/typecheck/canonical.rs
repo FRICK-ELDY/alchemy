@@ -53,8 +53,10 @@ impl LowerCtx {
                     | FormulaOp::StateVar
                     | FormulaOp::DriveField
                     | FormulaOp::DriveTransformDelta
+                    | FormulaOp::Display
             ) && !n.op.is_impulse_trigger()
                 && !n.op.is_impulse_sink()
+                && !n.op.is_impulse_flow_control()
             {
                 pure_set.insert(i);
             }
@@ -104,7 +106,13 @@ impl LowerCtx {
             }
         }
         for (i, n) in self.nodes.iter().enumerate() {
-            if n.op.is_impulse_trigger() || n.op.is_impulse_sink() {
+            if n.op == FormulaOp::Display {
+                order.push(i);
+            }
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            if n.op.is_impulse_trigger() || n.op.is_impulse_sink() || n.op.is_impulse_flow_control()
+            {
                 order.push(i);
             }
         }
@@ -151,7 +159,7 @@ impl LowerCtx {
                 in_b,
                 in_c,
                 impulse_in,
-                impulse_in_slot: 0,
+                impulse_in_slot: d.impulse_in_slot,
                 source_entity: d.source_entity,
                 source_field_id: d.source_field_id,
                 target_entity: d.target_entity,

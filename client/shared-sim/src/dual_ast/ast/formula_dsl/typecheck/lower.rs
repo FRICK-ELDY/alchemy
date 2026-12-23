@@ -84,6 +84,7 @@ pub(super) struct DraftNode {
     pub(super) in_c_node: Option<usize>,
     pub(super) in_a_ext_comp: ComponentId,
     pub(super) impulse_in_node: Option<usize>,
+    pub(super) impulse_in_slot: u8,
     pub(super) source_entity: EntityId,
     pub(super) source_field_id: u32,
     pub(super) target_entity: EntityId,
@@ -105,6 +106,7 @@ impl DraftNode {
             in_c_node: None,
             in_a_ext_comp: 0,
             impulse_in_node: None,
+            impulse_in_slot: 0,
             source_entity: 0,
             source_field_id: 0,
             target_entity: 0,
@@ -269,6 +271,7 @@ impl LowerCtx {
                 }
                 ParsedItem::DriveField { .. }
                 | ParsedItem::DriveTransformDelta { .. }
+                | ParsedItem::Display { .. }
                 | ParsedItem::OnBlock { .. } => {}
             }
         }
@@ -353,16 +356,19 @@ impl LowerCtx {
                     node.in_b_node = in_b_node;
                     self.push_node(node, *span)?;
                 }
+                ParsedItem::Display { span, expr } => {
+                    let (val_idx, val_ty) = self.lower_expr(expr, program)?;
+                    let mut node = DraftNode::blank(FormulaOp::Display, val_ty);
+                    node.in_a_node = Some(val_idx);
+                    self.push_node(node, *span)?;
+                }
                 ParsedItem::OnBlock {
                     span,
                     trigger,
                     stmts,
                 } => {
                     let trig_idx = self.lower_trigger(*span, trigger, program)?;
-                    let mut prev_impulse = trig_idx;
-                    for stmt in stmts {
-                        prev_impulse = self.lower_impulse_stmt(prev_impulse, stmt, program)?;
-                    }
+                    self.lower_impulse_chain(trig_idx, 0, stmts, program)?;
                 }
                 ParsedItem::Bind { .. } | ParsedItem::Var { .. } | ParsedItem::Let { .. } => {}
             }

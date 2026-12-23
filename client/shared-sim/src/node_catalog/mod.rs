@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod completion;
 mod entry;
 mod formula;
 mod formula_core;
@@ -24,6 +25,11 @@ mod query;
 #[cfg(test)]
 mod tests;
 
+pub use completion::{
+    complete_dsl_symbols, complete_dsl_symbols_from, dsl_templates, format_node_insert_text,
+    format_node_signature, lookup_dsl_template, DslTemplate, NodeCompletionCandidate,
+    FORMULA_DSL_TEMPLATES,
+};
 pub use entry::{
     NodeCatalogEntry, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
 };

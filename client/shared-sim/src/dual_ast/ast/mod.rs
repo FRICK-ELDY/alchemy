@@ -33,9 +33,10 @@ pub use formula_connect::{
     FormulaPullSpawnReject, FormulaPullWireTarget, FormulaRefNodeSpawnSpec, FormulaRefSpawnMode,
     FormulaRefSpawnReject,
 };
+pub(crate) use formula_dsl::is_reserved_identifier as is_reserved_formula_identifier;
 pub use formula_dsl::{
     format_formula_dsl, parse_formula_dsl, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan,
-    MAX_FORMULA_DSL_EXPR_DEPTH,
+    MAX_FORMULA_DSL_BLOCK_DEPTH, MAX_FORMULA_DSL_EXPR_DEPTH,
 };
 pub use formula_graph::{FormulaFeedbackEdge, FormulaGraph, FormulaGraphNode, FormulaGraphRoot};
 pub use formula_types::{

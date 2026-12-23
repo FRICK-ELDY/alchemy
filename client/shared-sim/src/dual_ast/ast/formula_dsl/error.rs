@@ -17,6 +17,9 @@ use super::super::formula_types::FormulaFieldChannel;
 /// Hard ceiling on recursive expression nesting depth (parentheses, unary, calls, binary chains).
 pub const MAX_FORMULA_DSL_EXPR_DEPTH: usize = 64;
 
+/// Hard ceiling on nested Impulse control-flow block depth (`if` / `delay` / `sequence` / `{ ... }` · s-1062).
+pub const MAX_FORMULA_DSL_BLOCK_DEPTH: usize = 16;
+
 /// 1-based source location in Formula DSL text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FormulaDslSpan {
@@ -53,6 +56,9 @@ pub enum FormulaDslErrorKind {
         max: usize,
     },
     ExprDepthExceeded {
+        max: usize,
+    },
+    BlockDepthExceeded {
         max: usize,
     },
     ControlCharacter {
@@ -134,6 +140,9 @@ impl fmt::Display for FormulaDslError {
             }
             FormulaDslErrorKind::ExprDepthExceeded { max } => {
                 write!(f, "expression nesting depth exceeded (max {max})")
+            }
+            FormulaDslErrorKind::BlockDepthExceeded { max } => {
+                write!(f, "control-flow block nesting depth exceeded (max {max})")
             }
             FormulaDslErrorKind::ControlCharacter { byte } => {
                 write!(f, "forbidden control character 0x{byte:02x}")

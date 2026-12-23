@@ -246,6 +246,9 @@ fn layout_emission_skips_cache_rebuild_on_steady_frame_and_read_only_blocks_keys
         scroll_left_binding: 103,
         scroll_right_binding: 104,
         diag_binding: |idx| 200 + idx as u32,
+        trigger_completion_binding: 105,
+        completion_binding: |idx| 300 + idx as u32,
+        template_binding: |idx| 400 + idx as u32,
     };
 
     {
@@ -274,4 +277,114 @@ fn layout_emission_skips_cache_rebuild_on_steady_frame_and_read_only_blocks_keys
     assert!(!editor.on_key(CodeEditorKey::Enter, CodeEditorModifiers::default(), true));
     assert!(!editor.on_paste("extra", true));
     assert_eq!(editor.text(), snapshot);
+}
+
+#[test]
+fn completion_popup_open_filter_navigate_confirm_cancel_and_read_only() {
+    let mut editor = CodeEditorState::new(CodeLanguage::Formula);
+    editor.begin_edit(false);
+    assert!(editor.on_text_input("let y: f32 = sm", false));
+
+    // Read-only trigger fails closed
+    assert!(!editor.trigger_completion(true));
+    assert!(!editor.completion.open);
+
+    // Open at caret prefix "sm" -> smoothstep is first candidate
+    assert!(editor.trigger_completion(false));
+    assert!(editor.completion.open);
+    assert_eq!(editor.completion.prefix, "sm");
+    assert_eq!(editor.completion.candidates[0].label, "smoothstep");
+
+    // Cancel closes popup without altering text or dropping edit focus
+    assert!(!editor.on_key(CodeEditorKey::Escape, CodeEditorModifiers::default(), false));
+    assert!(!editor.completion.open);
+    assert!(editor.editing);
+    assert_eq!(editor.text(), "let y: f32 = sm");
+
+    // Re-open via TriggerCompletion key, confirm with Tab -> replaces "sm" with "smoothstep(edge0, edge1, x)"
+    assert!(!editor.on_key(
+        CodeEditorKey::TriggerCompletion,
+        CodeEditorModifiers::default(),
+        false
+    ));
+    assert!(editor.completion.open);
+    assert!(editor.on_key(CodeEditorKey::Tab, CodeEditorModifiers::default(), false));
+    assert!(!editor.completion.open);
+    assert_eq!(editor.text(), "let y: f32 = smoothstep(edge0, edge1, x)");
+
+    // Filter live while typing and navigate with Down/Up
+    assert!(editor.on_text_input(";\nlet t: f32 = d", false));
+    assert!(editor.trigger_completion(false));
+    assert!(editor.completion.candidates.len() >= 2);
+    let initial_selected = editor.completion.selected;
+    assert!(!editor.on_key(CodeEditorKey::Down, CodeEditorModifiers::default(), false));
+    assert_eq!(editor.completion.selected, initial_selected + 1);
+    assert!(!editor.on_key(CodeEditorKey::Up, CodeEditorModifiers::default(), false));
+    assert_eq!(editor.completion.selected, initial_selected);
+
+    // Typing more characters narrows prefix dynamically ("del" -> delay / delta_time)
+    assert!(editor.on_text_input("el", false));
+    assert!(editor.completion.open);
+    assert_eq!(editor.completion.prefix, "del");
+    assert!(editor
+        .completion
+        .candidates
+        .iter()
+        .any(|c| c.label == "delay"));
+    assert!(editor
+        .completion
+        .candidates
+        .iter()
+        .any(|c| c.label == "delta_time"));
+
+    // Shader language currently has empty catalog -> fails closed without opening popup
+    let mut shader_editor = CodeEditorState::new(CodeLanguage::Shader);
+    shader_editor.begin_edit(false);
+    assert!(!shader_editor.trigger_completion(false));
+    assert!(!shader_editor.completion.open);
+}
+
+#[test]
+fn template_insertion_populates_valid_formula_dsl_and_respects_read_only() {
+    let mut editor = CodeEditorState::new(CodeLanguage::Formula);
+    assert!(!editor.insert_template("formula.template.delayed_action", true));
+    assert!(editor.text().is_empty());
+
+    assert!(!editor.insert_template("formula.template.nonexistent", false));
+    assert!(editor.insert_template("formula.template.delayed_action", false));
+    assert!(editor.text().contains("delay(1.0)"));
+    assert!(editor.text().contains("sequence"));
+    assert!(alchemy_shared_sim::parse_formula_dsl(editor.text()).is_ok());
+
+    // Index-based insertion (used by UI template bar) also works and supports Undo
+    let mut editor2 = CodeEditorState::new(CodeLanguage::Formula);
+    assert!(editor2.insert_template_by_index(0, false));
+    assert!(alchemy_shared_sim::parse_formula_dsl(editor2.text()).is_ok());
+    assert!(editor2.on_key(CodeEditorKey::Undo, CodeEditorModifiers::default(), false));
+    assert!(editor2.text().is_empty());
+
+    // Mid-line caret appends template cleanly at EOF without splitting existing statements
+    editor2.reset_from_snapshot("var a: f32 = 1.0;");
+    editor2.begin_edit(false);
+    let _ = editor2.on_key(CodeEditorKey::Home, CodeEditorModifiers::default(), false);
+    assert!(editor2.insert_template("formula.template.toggle", false));
+    assert!(editor2.text().starts_with("var a: f32 = 1.0;\n"));
+
+    // Multibyte UTF-8 immediately preceding identifier prefix remains char-boundary safe
+    editor2.reset_from_snapshot("// 日本語 sm");
+    editor2.begin_edit(false);
+    let _ = editor2.on_key(CodeEditorKey::End, CodeEditorModifiers::default(), false);
+    assert!(editor2.trigger_completion(false));
+    assert!(editor2.confirm_completion(false));
+    assert_eq!(editor2.text(), "// 日本語 smoothstep(edge0, edge1, x)");
+
+    // MAX_DSL_TEXT_BYTES cap rejects completion & template insertion fail-closed
+    let pad = "a".repeat(alchemy_shared_sim::MAX_DSL_TEXT_BYTES - 3);
+    editor2.reset_from_snapshot(&format!("{pad} sm"));
+    editor2.begin_edit(false);
+    let _ = editor2.on_key(CodeEditorKey::End, CodeEditorModifiers::default(), false);
+    assert!(editor2.trigger_completion(false));
+    assert!(!editor2.confirm_completion(false));
+    assert!(!editor2.insert_template("formula.template.toggle", false));
+    assert_eq!(editor2.text().len(), alchemy_shared_sim::MAX_DSL_TEXT_BYTES);
 }

@@ -18,15 +18,20 @@ use super::super::syntax::{
 };
 
 /// True iff `ident` is a reserved DSL keyword or built-in name that cannot be declared as a symbol.
-pub(in super::super) fn is_reserved_identifier(ident: &str) -> bool {
+pub(crate) fn is_reserved_identifier(ident: &str) -> bool {
     matches!(
         ident,
         "bind"
             | "var"
             | "let"
             | "drive"
+            | "display"
             | "on"
             | "set"
+            | "if"
+            | "else"
+            | "delay"
+            | "sequence"
             | "true"
             | "false"
             | "comp"
@@ -80,6 +85,7 @@ pub(in super::super) fn parse_program(tokens: &[Token]) -> Result<ParsedProgram,
         tokens,
         pos: 0,
         depth: 0,
+        block_depth: 0,
     };
     let mut items = Vec::new();
     while !parser.at_eof() {
@@ -92,6 +98,7 @@ pub(super) struct Parser<'a> {
     pub(super) tokens: &'a [Token],
     pub(super) pos: usize,
     pub(super) depth: usize,
+    pub(super) block_depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -234,15 +241,25 @@ impl<'a> Parser<'a> {
             TokenKind::Var => self.parse_var(),
             TokenKind::Let => self.parse_let(),
             TokenKind::Drive => self.parse_drive(),
+            TokenKind::Display => self.parse_display(),
             TokenKind::On => self.parse_on_block(),
             _ => Err(FormulaDslError::new(
                 tok.span,
                 FormulaDslErrorKind::UnexpectedToken {
-                    expected: "'bind', 'var', 'let', 'drive', or 'on'",
+                    expected: "'bind', 'var', 'let', 'drive', 'display', or 'on'",
                     found: tok.kind.describe(),
                 },
             )),
         }
+    }
+
+    fn parse_display(&mut self) -> Result<ParsedItem, FormulaDslError> {
+        let span = self.expect(&TokenKind::Display, "'display'")?;
+        self.expect(&TokenKind::LParen, "'('")?;
+        let expr = self.parse_expr()?;
+        self.expect(&TokenKind::RParen, "')'")?;
+        self.expect(&TokenKind::Semi, "';'")?;
+        Ok(ParsedItem::Display { span, expr })
     }
 
     fn parse_bind(&mut self) -> Result<ParsedItem, FormulaDslError> {

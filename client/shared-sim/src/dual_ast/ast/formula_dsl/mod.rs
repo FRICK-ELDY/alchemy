@@ -14,12 +14,17 @@
 mod error;
 mod fields;
 mod formatter;
+mod formatter_impulse;
 mod lexer;
 mod parse;
 mod parser;
 mod syntax;
 mod typecheck;
 
-pub use error::{FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, MAX_FORMULA_DSL_EXPR_DEPTH};
+pub use error::{
+    FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, MAX_FORMULA_DSL_BLOCK_DEPTH,
+    MAX_FORMULA_DSL_EXPR_DEPTH,
+};
 pub use formatter::format_formula_dsl;
 pub use parse::parse_formula_dsl;
+pub(crate) use parser::is_reserved_identifier;

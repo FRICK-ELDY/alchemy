@@ -231,14 +231,7 @@ impl FormulaTextSurfaceState {
 
     /// Paste UTF-8 text from clipboard at the caret (fail-closed when `read_only` or byte cap exceeded).
     pub fn on_paste(&mut self, text: &str, read_only: bool) -> bool {
-        if read_only || self.root_entity_id.is_none() {
-            return false;
-        }
-        let changed = self.editor.on_paste(text, false);
-        if changed {
-            self.after_buffer_mutated();
-        }
-        changed
+        !read_only && self.mutate_buffer(|ed| ed.on_paste(text, false))
     }
 
     /// Route a navigation, selection, Undo/Redo, or editing key into the code editor.
@@ -248,14 +241,7 @@ impl FormulaTextSurfaceState {
         mods: CodeEditorModifiers,
         read_only: bool,
     ) -> bool {
-        if self.root_entity_id.is_none() {
-            return false;
-        }
-        let changed = self.editor.on_key(key, mods, read_only);
-        if changed {
-            self.after_buffer_mutated();
-        }
-        changed
+        self.mutate_buffer(|ed| ed.on_key(key, mods, read_only))
     }
 
     /// Delete selection or one character before the caret.
@@ -269,18 +255,40 @@ impl FormulaTextSurfaceState {
 
     /// Scroll the code editor viewport vertically and/or horizontally.
     pub fn on_scroll(&mut self, delta_lines: isize, delta_cols: isize) {
-        if self.root_entity_id.is_none() {
-            return;
+        if self.root_entity_id.is_some() {
+            self.editor.on_scroll(delta_lines, delta_cols);
         }
-        self.editor.on_scroll(delta_lines, delta_cols);
     }
 
     /// Click a structured diagnostic row to jump caret and scroll to its `(line, column)`.
     pub fn jump_to_diagnostic(&mut self, index: usize, read_only: bool) -> bool {
+        self.root_entity_id.is_some() && self.editor.jump_to_diagnostic(index, read_only)
+    }
+
+    /// Trigger inline `NodeCatalog` completion popup at caret (s-1062).
+    pub fn trigger_completion(&mut self, read_only: bool) -> bool {
+        self.root_entity_id.is_some() && self.editor.trigger_completion(read_only)
+    }
+
+    /// Confirm completion candidate `index` into buffer and mark dirty (s-1062).
+    pub fn confirm_completion_at(&mut self, index: usize, read_only: bool) -> bool {
+        self.mutate_buffer(|ed| ed.confirm_completion_at(Some(index), read_only))
+    }
+
+    /// Insert starter template `index` into buffer and mark dirty (s-1062).
+    pub fn insert_template_by_index(&mut self, index: usize, read_only: bool) -> bool {
+        self.mutate_buffer(|ed| ed.insert_template_by_index(index, read_only))
+    }
+
+    fn mutate_buffer(&mut self, f: impl FnOnce(&mut CodeEditorState) -> bool) -> bool {
         if self.root_entity_id.is_none() {
             return false;
         }
-        self.editor.jump_to_diagnostic(index, read_only)
+        let changed = f(&mut self.editor);
+        if changed {
+            self.after_buffer_mutated();
+        }
+        changed
     }
 
     /// Revert local buffer to the latest canonical `source_snapshot` from `SceneStore`.

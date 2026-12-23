@@ -14,4 +14,5 @@ mod expr;
 mod impulse;
 mod items;
 
-pub(super) use items::{is_reserved_identifier, parse_program};
+pub(crate) use items::is_reserved_identifier;
+pub(super) use items::parse_program;
