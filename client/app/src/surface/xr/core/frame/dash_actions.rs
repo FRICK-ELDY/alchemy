@@ -477,6 +477,10 @@ impl XrFrameCore {
             | UiAction::GrabRadialDuplicate(_)
             | UiAction::TosReconsentAccept
             | UiAction::None => {}
+            #[cfg(feature = "ai-experimental")]
+            UiAction::RoomAiToggleConsent
+            | UiAction::RoomAiPreview
+            | UiAction::RoomAiConfirmSend => {}
         }
     }
 }

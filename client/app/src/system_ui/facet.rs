@@ -184,8 +184,13 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::RoomSaveChanges
         | WidgetId::RoomKickSubField
         | WidgetId::RoomKickSubmit
-        | WidgetId::RoomSubVoice
-        | WidgetId::VoiceMicToggle
+        | WidgetId::RoomSubVoice => FacetId::Room,
+        #[cfg(feature = "ai-experimental")]
+        WidgetId::RoomSubAi
+        | WidgetId::RoomAiToggleConsent
+        | WidgetId::RoomAiPreview
+        | WidgetId::RoomAiConfirmSend => FacetId::Room,
+        WidgetId::VoiceMicToggle
         | WidgetId::VoiceShieldToggle
         | WidgetId::VoiceSafeModeToggle
         | WidgetId::VoiceVolumeDec

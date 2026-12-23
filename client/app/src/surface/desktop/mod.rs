@@ -35,6 +35,8 @@
 //! Linux/WSL: prefer Confined + `CursorMoved` (recenter). `Locked` often succeeds but
 //! yields no `DeviceEvent::MouseMotion`, so look appears dead.
 
+#[cfg(feature = "ai-experimental")]
+mod ai_flow;
 mod app_frame;
 mod gpu;
 mod grab_laser;
@@ -209,4 +211,7 @@ struct App {
     frame_interval: Option<std::time::Duration>,
     /// Next scheduled redraw deadline when `frame_interval` is active.
     next_redraw_at: Option<std::time::Instant>,
+    /// Optional Profile local Mock AI consent & process controller (s-998; omitted from standard builds).
+    #[cfg(feature = "ai-experimental")]
+    ai_consent: crate::ai_consent::AiConsentController,
 }

@@ -7,8 +7,11 @@ use super::voice::{build_voice_view, voice_content_height};
 const ROOM_PAD: f32 = 16.0;
 
 fn room_header_height(inner_w: f32) -> f32 {
-    // Title(28) + sub-tabs (1 row = 32, or 2 rows = 70 on very narrow) + gap(14).
+    // Title(28) + sub-tabs (1 row = 32; narrow <360dp wraps 2 cols: 4 tabs = 70, 5 tabs = 108) + gap(14).
+    #[cfg(not(feature = "ai-experimental"))]
     let sub_h = if inner_w < 360.0 { 70.0 } else { 32.0 };
+    #[cfg(feature = "ai-experimental")]
+    let sub_h = if inner_w < 360.0 { 108.0 } else { 32.0 };
     28.0 + sub_h + 14.0
 }
 
@@ -91,6 +94,8 @@ fn room_sub_content_height_for_width(state: &DashState, cw: f32) -> f32 {
         RoomSubTab::Users => room_users_content_height(state, cw),
         RoomSubTab::Permissions => 52.0,
         RoomSubTab::Voice => voice_content_height(state, cw),
+        #[cfg(feature = "ai-experimental")]
+        RoomSubTab::Ai => super::ai::ai_content_height(state, cw),
     }
 }
 
@@ -371,6 +376,7 @@ pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
         let sub_y = cy0 + 28.0;
         let sub_h = 32.0;
         let gap = 8.0;
+        #[cfg(not(feature = "ai-experimental"))]
         let subs = [
             (RoomSubTab::Settings, WidgetId::RoomSubSettings, "Session"),
             (RoomSubTab::Users, WidgetId::RoomSubUsers, "Users"),
@@ -381,8 +387,20 @@ pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
             ),
             (RoomSubTab::Voice, WidgetId::RoomSubVoice, "Voice"),
         ];
+        #[cfg(feature = "ai-experimental")]
+        let subs = [
+            (RoomSubTab::Settings, WidgetId::RoomSubSettings, "Session"),
+            (RoomSubTab::Users, WidgetId::RoomSubUsers, "Users"),
+            (
+                RoomSubTab::Permissions,
+                WidgetId::RoomSubPermissions,
+                "Permissions",
+            ),
+            (RoomSubTab::Voice, WidgetId::RoomSubVoice, "Voice"),
+            (RoomSubTab::Ai, WidgetId::RoomSubAi, "AI"),
+        ];
         let two_by_two = cw < 360.0;
-        let cols = if two_by_two { 2 } else { 4 };
+        let cols = if two_by_two { 2 } else { subs.len() };
         let sub_w = ((cw - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
         for (i, (sub, id, label)) in subs.iter().enumerate() {
             let col = i % cols;
@@ -430,6 +448,8 @@ pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
             super::users::build_room_permissions_view(view, viewport.x, y0, content_w);
         }
         RoomSubTab::Voice => build_voice_view(view, state, viewport.x, y0, content_w),
+        #[cfg(feature = "ai-experimental")]
+        RoomSubTab::Ai => super::ai::build_room_ai_view(view, state, viewport.x, y0, content_w),
     });
 
     if let Some(bar) = bar {

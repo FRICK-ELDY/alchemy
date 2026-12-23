@@ -109,6 +109,9 @@ pub enum RoomSubTab {
     Permissions,
     /// Microphone, output volume, personal space, per-peer mute / block (x0152).
     Voice,
+    /// Optional Profile local Mock AI consent & preview (s-998; omitted from standard builds).
+    #[cfg(feature = "ai-experimental")]
+    Ai,
 }
 
 /// Settings left-pane category (local per surface; not mirrored Desktop↔XR).

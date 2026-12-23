@@ -123,16 +123,17 @@ Job Object（Win）/ 親死亡シグナル（Linux）でクラッシュ道連れ
 
 ---
 
-## 任意起動 `ai-server`（Optional Profile・s-999）
+## 任意起動 `ai-server`（Optional Profile・s-999 / s-998）
 
 ```mermaid
 flowchart LR
-    caller["検証用呼び出し元<br/>（親プロセス）"]
+    caller["検証用クライアント (ai-experimental)<br/>または検証用呼び出し元"]
     ai["ai-server<br/>(Elixir/OTP・任意起動)"]
 
     caller <-->|"親子専用 stdin / stdout<br/>4B 長さ付き UTF-8 JSON (≤16 KiB)"| ai
 ```
 
-- 標準構成（`client` / `host-server` / `auth-server` / `world-server` / `assets-server` / `relay-server`）は `ai-server` を起動・接続・参照しない。
+- 標準構成（`client`［`default = []`］/ `host-server` / `auth-server` / `world-server` / `assets-server` / `relay-server`）は `ai-server` を起動・接続・参照せず、専用 UI・子プロセス管理コードを含まない。
+- 検証用配布（`client --features ai-experimental`・s-998）でも既定オフとし、起動直後・錬成の庭・未入室・本人同意前は起動・送信ゼロ。三者許可・専用試験ルーム・自作試験箱由来・送信前確認スナップショットを通過したときのみ配布設定固定の同一端末 Mock を親子専用 stdio で起動し、オフ／退出／切替／終了時に `cancel` 送信＋バックグラウンド回収を行う。
 - `ai-server` は公開ポート・分散 Erlang・外部ネットワーク・DB を開かず、親子専用の標準入出力のみを使う（診断ログは stderr 固定）。
-- 現段階（s-999）のバックエンドは固定入力に対する `AiServer.Backend.Mock` のみ。実モデル推論・クライアント連携・ワールド編集権限は持たない。
+- 現段階（s-999 / s-998）のバックエンドは固定入力に対する `AiServer.Backend.Mock` のみ。実モデル推論・ワールド編集権限は持たない。
