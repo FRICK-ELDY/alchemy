@@ -1,7 +1,7 @@
 //! Lightweight Desktop screen-space idle controls hint HUD (issue #361 / s-700).
 //!
 //! Guarantees:
-//! - Shows compact top-left keycap badges (`[Esc] Menu` · `[F5] POV` · `[1/2] Tool`) only when
+//! - Shows compact top-left keycap badges (`[Esc] Menu` · `[F5] POV` · `[1-3] Tool`) only when
 //!   `eligible` is true (Dash closed, non-XR Desktop input ownership, Settings toggle ON, no keys
 //!   held) and at least [`IDLE_SHOW_DELAY`] (3 seconds) has elapsed since the last user input or
 //!   eligibility transition.
@@ -155,7 +155,7 @@ fn build_help_layout_into(layout: &mut AdaptedLayout, canvas_w: f32, canvas_h: f
         &mut p,
         f5_x + f5_badge_w + GAP,
         PAD_Y,
-        "1/2",
+        "1-3",
         "Tool",
         tool_key_w,
     );

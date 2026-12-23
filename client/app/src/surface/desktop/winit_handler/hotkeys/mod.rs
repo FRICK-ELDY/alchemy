@@ -1,16 +1,16 @@
-//! Pure Desktop Common Tools & 3D Gizmo keyboard hotkey classification (s-934).
+//! Pure Desktop Common Tools & 3D Gizmo keyboard hotkey classification (s-934 / s-1058).
 //!
 //! Guarantees:
 //! - Maps unmodified Desktop key presses (while owning input, Dash closed, not editing text,
 //!   non-repeat, non-synthetic) to Common Tools actions: `Digit1` -> `Unequip`,
-//!   `Digit2` -> `Equip(CommonToolKind::DevTool)`.
-//! - Always prioritizes `Digit1` / `Digit2` tool hotkeys even while Spatial Lens (Inspector) is
-//!   visible; legacy `KeyU` toggle and `Digit1`/`Digit2`/`Digit3` Gizmo mode shortcuts are
-//!   removed while `KeyX` (World/Local) and `KeyG` (Snap) remain active.
+//!   `Digit2` -> `Equip(CommonToolKind::DevTool)`, `Digit3` -> `Equip(CommonToolKind::FluxTool)`.
+//! - Always prioritizes `Digit1` / `Digit2` / `Digit3` tool hotkeys even while Spatial Lens
+//!   (Inspector) is visible; legacy `KeyU` toggle and `Digit1`/`Digit2`/`Digit3` Gizmo mode
+//!   shortcuts are removed while `KeyX` (World/Local) and `KeyG` (Snap) remain active.
 //!
 //! Non-guarantees:
 //! - XR Emulator input forwarding (handled upstream before these resolvers run).
-//! - User-configurable keybinding remapping or `Digit3`..`Digit9` tool assignments.
+//! - User-configurable keybinding remapping or `Digit4`..`Digit9` tool assignments.
 
 use winit::keyboard::KeyCode;
 
@@ -24,7 +24,7 @@ mod tests;
 pub(super) enum DesktopToolHotkeyAction {
     /// Unequip the active tool (`1` key · bare hands).
     Unequip,
-    /// Explicitly equip a specific [`CommonToolKind`] (`2` key -> `DevTool`).
+    /// Explicitly equip a specific [`CommonToolKind`] (`2` key -> `DevTool`, `3` key -> `FluxTool`).
     Equip(CommonToolKind),
 }
 
@@ -60,6 +60,7 @@ pub(super) fn resolve_desktop_tool_hotkey(
     match code {
         KeyCode::Digit1 => Some(DesktopToolHotkeyAction::Unequip),
         KeyCode::Digit2 => Some(DesktopToolHotkeyAction::Equip(CommonToolKind::DevTool)),
+        KeyCode::Digit3 => Some(DesktopToolHotkeyAction::Equip(CommonToolKind::FluxTool)),
         _ => None,
     }
 }
@@ -89,7 +90,7 @@ pub(super) struct DesktopGizmoShortcutContext {
 
 /// Resolve a physical key event into a Desktop 3D Gizmo shortcut action, if eligible.
 ///
-/// Legacy `Digit1`/`Digit2`/`Digit3` mode switches were removed in s-934 so `1`/`2` always
+/// Legacy `Digit1`/`Digit2`/`Digit3` mode switches were removed in s-934 so `1`/`2`/`3` always
 /// drive Common Tools unequip/equip even while Inspector is open.
 pub(super) fn resolve_desktop_gizmo_shortcut(
     code: KeyCode,

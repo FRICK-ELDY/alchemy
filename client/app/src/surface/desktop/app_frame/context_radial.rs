@@ -17,7 +17,7 @@ use crate::surface::xr::input::{
     classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
 };
 use crate::system_ui::UiAction;
-use crate::tools::{resolve_grabbed_common_tool, CommonToolKind};
+use crate::tools::{resolve_flux_pack_target, resolve_grabbed_common_tool, CommonToolKind};
 use crate::world_hit::{desktop_look_orient, desktop_look_ray, screen_cursor_ray, Ray};
 
 use crate::surface::desktop::{inventory_flow, App};
@@ -68,6 +68,16 @@ impl App {
         let create_entity_enabled = self.ui.state.room_save_live()
             && self.zenoh.is_some()
             && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        let flux_can_edit = create_entity_enabled && !self.lens.state.read_only;
+        let flux_can_set_packing_root = self
+            .tools
+            .flux_selected_node()
+            .is_some_and(|eid| scene.is_live(eid));
+        let flux_has_selected_node = self
+            .tools
+            .flux_selected_node()
+            .is_some_and(|eid| crate::tools::is_live_deletable_flux_node(&scene, eid));
+        let flux_has_pack_target = resolve_flux_pack_target(&scene, &self.tools).is_some();
         self.context_radial
             .set_items(context_radial::build_items_with_history(
                 ContextRadialItemsInput {
@@ -80,6 +90,10 @@ impl App {
                     equipped_tool: self.tools.equipped_kind(),
                     grabbed_tool,
                     gizmo_mode: self.lens.state.gizmo_mode,
+                    flux_can_edit,
+                    flux_has_pack_target,
+                    flux_can_set_packing_root,
+                    flux_has_selected_node,
                 },
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
@@ -278,6 +292,25 @@ impl App {
                     // Same-frame Gizmo mode label update (sync_items ran before tick_interaction).
                     self.sync_context_radial_items();
                 }
+                None
+            }
+            ContextEvent::Fired(ContextItemId::OpenNodeBrowser) => {
+                self.handle_flux_open_node_browser();
+                None
+            }
+            ContextEvent::Fired(ContextItemId::PackUnpack) => {
+                self.handle_flux_pack_unpack();
+                self.sync_context_radial_items();
+                None
+            }
+            ContextEvent::Fired(ContextItemId::SetPackingRoot) => {
+                self.handle_flux_set_packing_root();
+                self.sync_context_radial_items();
+                None
+            }
+            ContextEvent::Fired(ContextItemId::DeleteNode) => {
+                self.handle_flux_delete_node();
+                self.sync_context_radial_items();
                 None
             }
             ContextEvent::Fired(ContextItemId::Scale) => {

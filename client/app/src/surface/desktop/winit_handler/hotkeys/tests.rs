@@ -41,18 +41,22 @@ fn eligible_gizmo_ctx() -> DesktopGizmoShortcutContext {
 }
 
 #[test]
-fn digit2_equips_dev_tool_digit1_unequips_and_legacy_key_u_is_removed() {
+fn digit2_equips_dev_tool_digit3_equips_flux_tool_digit1_unequips_and_legacy_key_u_is_removed() {
     let ctx = eligible_tool_ctx();
     assert_eq!(
         resolve_desktop_tool_hotkey(KeyCode::Digit2, ctx),
         Some(DesktopToolHotkeyAction::Equip(CommonToolKind::DevTool))
     );
     assert_eq!(
+        resolve_desktop_tool_hotkey(KeyCode::Digit3, ctx),
+        Some(DesktopToolHotkeyAction::Equip(CommonToolKind::FluxTool))
+    );
+    assert_eq!(
         resolve_desktop_tool_hotkey(KeyCode::Digit1, ctx),
         Some(DesktopToolHotkeyAction::Unequip)
     );
     assert_eq!(resolve_desktop_tool_hotkey(KeyCode::KeyU, ctx), None);
-    assert_eq!(resolve_desktop_tool_hotkey(KeyCode::Digit3, ctx), None);
+    assert_eq!(resolve_desktop_tool_hotkey(KeyCode::Digit4, ctx), None);
 }
 
 #[test]
@@ -293,10 +297,21 @@ fn inspector_open_prioritizes_tool_hotkeys_without_mutating_gizmo_mode() {
     assert_eq!(tools.equipped_kind(), None);
     assert_eq!(lens_state.gizmo_mode, GizmoMode::Scale);
 
-    // Pressing Digit3 or legacy KeyU leaves both tools and gizmo_mode untouched.
+    // Pressing Digit3 with Lens visible equips FluxTool and leaves gizmo_mode untouched.
     dispatch_key(
         KeyCode::Digit3,
         t0 + Duration::from_millis(200),
+        &mut tools,
+        &mut toast,
+        &mut lens_state,
+    );
+    assert!(tools.is_equipped_kind(CommonToolKind::FluxTool));
+    assert_eq!(lens_state.gizmo_mode, GizmoMode::Scale);
+
+    // Pressing unassigned Digit4 or legacy KeyU leaves both tools and gizmo_mode untouched.
+    dispatch_key(
+        KeyCode::Digit4,
+        t0 + Duration::from_millis(225),
         &mut tools,
         &mut toast,
         &mut lens_state,
@@ -308,7 +323,7 @@ fn inspector_open_prioritizes_tool_hotkeys_without_mutating_gizmo_mode() {
         &mut toast,
         &mut lens_state,
     );
-    assert_eq!(tools.equipped_kind(), None);
+    assert!(tools.is_equipped_kind(CommonToolKind::FluxTool));
     assert_eq!(lens_state.gizmo_mode, GizmoMode::Scale);
 
     // X (World/Local) and G (Snap) remain active without changing gizmo_mode.
@@ -400,4 +415,44 @@ fn repeated_digit2_stays_equipped_without_toast_and_repeated_digit1_is_silent_no
     let t4 = t3 + Duration::from_millis(50);
     assert_eq!(apply_unequip_common_tool(&mut tools, &mut toast, t4), None);
     assert_eq!(toast.active_at(t4), None);
+
+    // Digit3 equips FluxTool, re-pressing Digit3 is idempotent, and Digit1 unequips cleanly.
+    let t5 = t4 + Duration::from_millis(50);
+    assert_eq!(
+        apply_equip_common_tool(
+            &mut tools,
+            &mut toast,
+            CommonToolKind::FluxTool,
+            &scene,
+            true,
+            t5,
+        ),
+        ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::FluxTool)
+    );
+    assert!(tools.is_equipped_kind(CommonToolKind::FluxTool));
+    assert!(tools.set_flux_packing_root(Some(77)));
+
+    toast.clear();
+    let t6 = t5 + Duration::from_millis(50);
+    assert_eq!(
+        apply_equip_common_tool(
+            &mut tools,
+            &mut toast,
+            CommonToolKind::FluxTool,
+            &scene,
+            true,
+            t6,
+        ),
+        ToolEquipOutcome::AlreadyEquipped(CommonToolKind::FluxTool)
+    );
+    assert_eq!(tools.flux_packing_root(), Some(77));
+    assert_eq!(toast.active_at(t6), None);
+
+    let t7 = t6 + Duration::from_millis(50);
+    assert_eq!(
+        apply_unequip_common_tool(&mut tools, &mut toast, t7),
+        Some(CommonToolKind::FluxTool)
+    );
+    assert_eq!(tools.equipped_kind(), None);
+    assert_eq!(tools.flux_packing_root(), None);
 }

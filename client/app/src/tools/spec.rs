@@ -1,17 +1,17 @@
-//! Common Tools catalog, per-tool specification, and live entity identification (s-933 / s-936).
+//! Common Tools catalog, per-tool specification, and live entity identification (s-933 / s-936 / s-1058).
 //!
 //! Guarantees:
-//! - Defines [`CommonToolKind`] (initial variant: `DevTool`) and immutable [`CommonToolSpec`]
+//! - Defines [`CommonToolKind`] (`DevTool`, `FluxTool`) and immutable [`CommonToolSpec`]
 //!   metadata without allocating or hardcoding tool identity across callers.
 //! - Provides a single source of truth for entity identification ([`identify_common_tool_entity`],
 //!   [`resolve_grabbed_common_tool`]) and lowest-ID live tool lookup
 //!   ([`find_live_common_tool_entity`]) shared identically by Desktop and XR.
-//! - Prefers explicit marker components (`ComponentKind::DevTool`) so renamed tool Slots remain
-//!   identifiable, fails closed when an attached marker is disabled, and preserves backward
-//!   compatibility with legacy markerless `DevTool` prefabs.
+//! - Prefers explicit marker components (`ComponentKind::DevTool`, `ComponentKind::FluxTool`) so
+//!   renamed tool Slots remain identifiable, fails closed when an attached marker is disabled, and
+//!   preserves backward compatibility with legacy markerless `DevTool` prefabs.
 //!
 //! Non-guarantees:
-//! - Additional Common Tools beyond `DevTool` (Shape / Material / Color / ProtoFlux).
+//! - Additional Common Tools beyond `DevTool` and `FluxTool` (Shape / Material / Color).
 //! - Protocol wire markers or persisted tool-shelf schemas.
 
 use alchemy_shared_sim::{ComponentKind, SceneStore};
@@ -20,15 +20,18 @@ use super::dev_tool::{
     find_live_legacy_dev_tool_entity, is_legacy_dev_tool_entity, DEV_TOOL_COLOR_YELLOW,
     DEV_TOOL_EMISSIVE_YELLOW, DEV_TOOL_SLOT_NAME,
 };
+use super::flux_tool::{FLUX_TOOL_COLOR_CYAN, FLUX_TOOL_EMISSIVE_CYAN, FLUX_TOOL_SLOT_NAME};
 
-/// Resonite-style Common Tool kinds supported by the client (s-933).
+/// Resonite-style Common Tool kinds supported by the client (s-933 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommonToolKind {
     /// Yellow-cone Dev Tool (tip selection, Open Inspector, root Empty create · s-701 / s-720).
     DevTool,
+    /// Cyan-cone Flux Tool (spatial node selection, Node Browser, Pack/Unpack, Packing Root, Delete · s-1058).
+    FluxTool,
 }
 
-/// Tool-specific Context Radial actions offered while a [`CommonToolKind`] is equipped (s-935).
+/// Tool-specific Context Radial actions offered while a [`CommonToolKind`] is equipped (s-935 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommonToolContextAction {
     /// Create a root Empty entity (`CreateNode` parent=0 · s-720).
@@ -37,6 +40,14 @@ pub enum CommonToolContextAction {
     OpenInspector,
     /// Cycle 3D Gizmo manipulation mode (`Translate -> Rotate -> Scale` · s-935).
     GizmoMode,
+    /// Open the Node Browser panel (Flux Tool · s-1058; panel UI in s-1059).
+    OpenNodeBrowser,
+    /// Toggle `FORMULA_ROOT_UNPACKED` on the active packing root or selected node's root (Flux Tool · s-1058).
+    PackUnpack,
+    /// Bind `packing_root_entity_id` to the selected node's `FormulaRoot` or entity (Flux Tool · s-1058).
+    SetPackingRoot,
+    /// Delete the selected spatial node via `DeleteNode` (Flux Tool · s-1058).
+    DeleteNode,
 }
 
 /// Static specification for a [`CommonToolKind`].
@@ -64,6 +75,13 @@ const DEV_TOOL_CONTEXT_ACTIONS: &[CommonToolContextAction] = &[
     CommonToolContextAction::GizmoMode,
 ];
 
+const FLUX_TOOL_CONTEXT_ACTIONS: &[CommonToolContextAction] = &[
+    CommonToolContextAction::OpenNodeBrowser,
+    CommonToolContextAction::PackUnpack,
+    CommonToolContextAction::SetPackingRoot,
+    CommonToolContextAction::DeleteNode,
+];
+
 const DEV_TOOL_SPEC: CommonToolSpec = CommonToolSpec {
     kind: CommonToolKind::DevTool,
     marker_component: ComponentKind::DevTool,
@@ -74,12 +92,23 @@ const DEV_TOOL_SPEC: CommonToolSpec = CommonToolSpec {
     context_actions: DEV_TOOL_CONTEXT_ACTIONS,
 };
 
+const FLUX_TOOL_SPEC: CommonToolSpec = CommonToolSpec {
+    kind: CommonToolKind::FluxTool,
+    marker_component: ComponentKind::FluxTool,
+    slot_name: FLUX_TOOL_SLOT_NAME,
+    display_name: "Flux Tool",
+    color_rgba: FLUX_TOOL_COLOR_CYAN,
+    emissive_rgba: FLUX_TOOL_EMISSIVE_CYAN,
+    context_actions: FLUX_TOOL_CONTEXT_ACTIONS,
+};
+
 impl CommonToolKind {
     /// Static specification for this Common Tool kind.
     #[inline]
     pub const fn spec(self) -> &'static CommonToolSpec {
         match self {
             Self::DevTool => &DEV_TOOL_SPEC,
+            Self::FluxTool => &FLUX_TOOL_SPEC,
         }
     }
 
@@ -110,19 +139,24 @@ pub fn identify_common_tool_entity(scene: &SceneStore, entity_id: u32) -> Option
     if !scene.is_live(entity_id) {
         return None;
     }
-    let mut saw_dev_tool_marker = false;
+    let mut saw_tool_marker = false;
     for comp in scene.entity_components(entity_id) {
         if !comp.attached {
             continue;
         }
-        if comp.kind == ComponentKind::DevTool {
-            saw_dev_tool_marker = true;
+        let marker_kind = match comp.kind {
+            ComponentKind::DevTool => Some(CommonToolKind::DevTool),
+            ComponentKind::FluxTool => Some(CommonToolKind::FluxTool),
+            _ => None,
+        };
+        if let Some(kind) = marker_kind {
+            saw_tool_marker = true;
             if comp.enabled {
-                return Some(CommonToolKind::DevTool);
+                return Some(kind);
             }
         }
     }
-    if saw_dev_tool_marker {
+    if saw_tool_marker {
         return None;
     }
     if is_legacy_dev_tool_entity(scene, entity_id) {
@@ -163,6 +197,7 @@ pub fn find_live_common_tool_entity(scene: &SceneStore, kind: CommonToolKind) ->
     }
     let legacy = match kind {
         CommonToolKind::DevTool => find_live_legacy_dev_tool_entity(scene, best),
+        CommonToolKind::FluxTool => None,
     };
     legacy.or(best)
 }

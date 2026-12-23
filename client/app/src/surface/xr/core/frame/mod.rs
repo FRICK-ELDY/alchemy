@@ -20,4 +20,6 @@ mod tools_step;
 mod ui_pack;
 
 #[cfg(test)]
+mod flux_tool_tests;
+#[cfg(test)]
 mod tools_tests;

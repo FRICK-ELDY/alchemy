@@ -21,15 +21,31 @@ use crate::spatial_lens::{FrameViewPair, InspectorAction};
 use crate::surface::desktop::hud_toast::{
     HudToastState, DEV_TOOL_CREATE_ENTITY_REQUESTED_MSG, DEV_TOOL_CREATE_ENTITY_UNAVAILABLE_MSG,
     DEV_TOOL_EQUIPPED_MSG, DEV_TOOL_ROOT_SELECTED_MSG, DEV_TOOL_SELECTED_MSG,
-    DEV_TOOL_TOAST_DURATION, DEV_TOOL_UNEQUIPPED_MSG,
+    DEV_TOOL_TOAST_DURATION, DEV_TOOL_UNEQUIPPED_MSG, FLUX_TOOL_CLEARED_MSG,
+    FLUX_TOOL_EQUIPPED_MSG, FLUX_TOOL_SELECTED_MSG, FLUX_TOOL_UNEQUIPPED_MSG,
 };
 use crate::tools::{
-    compute_dev_tool_spawn_pose, publish_spawn_dev_tool, CommonToolKind, DevToolTipSelectResult,
-    ToolEquipOutcome, ToolEquipState,
+    compute_dev_tool_spawn_pose, compute_flux_tool_spawn_pose, publish_spawn_dev_tool,
+    publish_spawn_flux_tool, resolve_flux_pack_target, resolve_formula_root_for_entity,
+    CommonToolKind, DevToolTipSelectResult, FluxToolSelectResult, ToolEquipOutcome, ToolEquipState,
 };
 use crate::world_hit::desktop_look_ray;
 
 use crate::surface::desktop::App;
+
+fn equip_toast_msg(kind: CommonToolKind) -> &'static str {
+    match kind {
+        CommonToolKind::DevTool => DEV_TOOL_EQUIPPED_MSG,
+        CommonToolKind::FluxTool => FLUX_TOOL_EQUIPPED_MSG,
+    }
+}
+
+fn unequip_toast_msg(kind: CommonToolKind) -> &'static str {
+    match kind {
+        CommonToolKind::DevTool => DEV_TOOL_UNEQUIPPED_MSG,
+        CommonToolKind::FluxTool => FLUX_TOOL_UNEQUIPPED_MSG,
+    }
+}
 
 /// Apply explicit Common Tool unequip and show feedback toast only when a tool was equipped (s-934).
 pub(in crate::surface::desktop) fn apply_unequip_common_tool(
@@ -38,7 +54,7 @@ pub(in crate::surface::desktop) fn apply_unequip_common_tool(
     now: Instant,
 ) -> Option<CommonToolKind> {
     let prev = tools.unequip()?;
-    hud_toast.show_hint(DEV_TOOL_UNEQUIPPED_MSG, DEV_TOOL_TOAST_DURATION, now);
+    hud_toast.show_hint(unequip_toast_msg(prev), DEV_TOOL_TOAST_DURATION, now);
     log::info!("common_tool unequipped tool={}", prev.display_name());
     Some(prev)
 }
@@ -53,21 +69,21 @@ fn record_equip_outcome_feedback(
             log::debug!("common_tool already equipped tool={}", kind.display_name());
         }
         ToolEquipOutcome::EquippedExisting { kind, entity_id } => {
-            hud_toast.show_hint(DEV_TOOL_EQUIPPED_MSG, DEV_TOOL_TOAST_DURATION, now);
+            hud_toast.show_hint(equip_toast_msg(kind), DEV_TOOL_TOAST_DURATION, now);
             log::info!(
                 "common_tool equipped existing tool={} entity={entity_id}",
                 kind.display_name()
             );
         }
         ToolEquipOutcome::EquippedNeedsSpawn(kind) => {
-            hud_toast.show_hint(DEV_TOOL_EQUIPPED_MSG, DEV_TOOL_TOAST_DURATION, now);
+            hud_toast.show_hint(equip_toast_msg(kind), DEV_TOOL_TOAST_DURATION, now);
             log::info!(
                 "common_tool equipped (spawn requested) tool={}",
                 kind.display_name()
             );
         }
         ToolEquipOutcome::EquippedLocal(kind) => {
-            hud_toast.show_hint(DEV_TOOL_EQUIPPED_MSG, DEV_TOOL_TOAST_DURATION, now);
+            hud_toast.show_hint(equip_toast_msg(kind), DEV_TOOL_TOAST_DURATION, now);
             log::info!("common_tool equipped (local) tool={}", kind.display_name());
         }
     }
@@ -213,18 +229,28 @@ impl App {
     }
 
     fn spawn_common_tool_if_needed(&mut self, outcome: ToolEquipOutcome) {
-        if let ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool) = outcome {
-            let (eye, look) = self.eye_and_look();
-            let ray = desktop_look_ray(eye, look);
-            let (pos, rot) = compute_dev_tool_spawn_pose(ray.origin, ray.dir);
-            if let Some(zenoh) = self.zenoh.as_ref() {
-                if let Err(err) = publish_spawn_dev_tool(&self.shared, zenoh, pos, rot) {
-                    log::warn!("dev_tool spawn failed: {err:#}");
-                    self.tools.clear_spawn_pending();
-                }
-            } else {
-                self.tools.clear_spawn_pending();
+        let ToolEquipOutcome::EquippedNeedsSpawn(kind) = outcome else {
+            return;
+        };
+        let (eye, look) = self.eye_and_look();
+        let ray = desktop_look_ray(eye, look);
+        let Some(zenoh) = self.zenoh.as_ref() else {
+            self.tools.clear_spawn_pending();
+            return;
+        };
+        let res = match kind {
+            CommonToolKind::DevTool => {
+                let (pos, rot) = compute_dev_tool_spawn_pose(ray.origin, ray.dir);
+                publish_spawn_dev_tool(&self.shared, zenoh, pos, rot)
             }
+            CommonToolKind::FluxTool => {
+                let (pos, rot) = compute_flux_tool_spawn_pose(ray.origin, ray.dir);
+                publish_spawn_flux_tool(&self.shared, zenoh, pos, rot)
+            }
+        };
+        if let Err(err) = res {
+            log::warn!("common_tool spawn failed tool={kind:?}: {err:#}");
+            self.tools.clear_spawn_pending();
         }
     }
 
@@ -255,5 +281,121 @@ impl App {
             }
             DevToolTipSelectResult::IgnoredSelf | DevToolTipSelectResult::NotEquipped => {}
         }
+    }
+
+    /// Select a spatial node or FormulaRoot target with the equipped Flux Tool (self-hit excluded · s-1058).
+    pub(in crate::surface::desktop) fn select_flux_tool_target(&mut self, hit_eid: Option<u32>) {
+        if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
+            return;
+        }
+        let now = Instant::now();
+        match self.tools.select_flux_node(hit_eid) {
+            FluxToolSelectResult::Selected(eid) => {
+                self.hud_toast
+                    .show_hint(FLUX_TOOL_SELECTED_MSG, DEV_TOOL_TOAST_DURATION, now);
+                log::info!("flux_tool selected entity={eid}");
+            }
+            FluxToolSelectResult::Cleared => {
+                self.hud_toast
+                    .show_hint(FLUX_TOOL_CLEARED_MSG, DEV_TOOL_TOAST_DURATION, now);
+                log::info!("flux_tool selection cleared");
+            }
+            FluxToolSelectResult::IgnoredSelf | FluxToolSelectResult::NotEquipped => {}
+        }
+    }
+
+    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (panel UI arrives in s-1059 · s-1058).
+    pub(in crate::surface::desktop) fn handle_flux_open_node_browser(&mut self) {
+        if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
+            return;
+        }
+        self.context_radial
+            .set_status("Node Browser (available in s-1059)");
+        log::info!("flux_tool open_node_browser requested");
+    }
+
+    /// Flux Tool Context Radial: toggle `FORMULA_ROOT_UNPACKED` on active Packing Root or selected node's root (s-1058).
+    pub(in crate::surface::desktop) fn handle_flux_pack_unpack(&mut self) {
+        if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
+            return;
+        }
+        let read_only = !self.ui.state.room_save_live()
+            || self.zenoh.is_none()
+            || self.lens.state.read_only
+            || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        let scene = self.shared.scene_store.load();
+        self.tools.sync_from_scene(&scene);
+        let Some(root_eid) = resolve_flux_pack_target(&scene, &self.tools) else {
+            self.context_radial
+                .set_status("Pack / Unpack needs a FormulaRoot target");
+            return;
+        };
+        let Some(cmd) =
+            crate::dual_editor::build_toggle_pack_unpack_command(&scene, root_eid, read_only)
+        else {
+            self.context_radial
+                .set_status("Pack / Unpack needs Live edit permission");
+            return;
+        };
+        self.dispatch_dual_editor_command(cmd);
+        self.context_radial.set_status("Pack / Unpack sent");
+        log::info!("flux_tool pack_unpack root_entity={root_eid}");
+    }
+
+    /// Flux Tool Context Radial: bind `packing_root_entity_id` to the selected node's FormulaRoot or entity (s-1058).
+    pub(in crate::surface::desktop) fn handle_flux_set_packing_root(&mut self) {
+        if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
+            return;
+        }
+        let scene = self.shared.scene_store.load();
+        self.tools.sync_from_scene(&scene);
+        let Some(sel) = self.tools.flux_selected_node() else {
+            self.context_radial
+                .set_status("Select a node or FormulaRoot first");
+            return;
+        };
+        if !scene.is_live(sel) {
+            self.context_radial
+                .set_status("Selected entity is no longer live");
+            return;
+        }
+        let target = resolve_formula_root_for_entity(&scene, sel).unwrap_or(sel);
+        if self.tools.set_flux_packing_root(Some(target)) {
+            self.context_radial
+                .set_status(format!("Packing Root set (#{target})"));
+            log::info!("flux_tool packing_root set entity={target}");
+        }
+    }
+
+    /// Flux Tool Context Radial: delete the selected spatial node via `InspectorAction::DeleteNode` (s-1058).
+    pub(in crate::surface::desktop) fn handle_flux_delete_node(&mut self) {
+        if !self.tools.is_equipped_kind(CommonToolKind::FluxTool) {
+            return;
+        }
+        let can_edit = self.ui.state.room_save_live()
+            && self.zenoh.is_some()
+            && !self.lens.state.read_only
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        if !can_edit {
+            self.context_radial
+                .set_status("Delete Node needs Live edit permission");
+            return;
+        }
+        let scene = self.shared.scene_store.load();
+        self.tools.sync_from_scene(&scene);
+        let Some(entity_id) = self.tools.flux_selected_node() else {
+            self.context_radial
+                .set_status("Delete Node needs a selected node");
+            return;
+        };
+        if !crate::tools::is_live_deletable_flux_node(&scene, entity_id) {
+            self.context_radial
+                .set_status("Selected node cannot be deleted (locked or not a FormulaNode)");
+            return;
+        }
+        self.dispatch_inspector_action(InspectorAction::DeleteNode { entity_id });
+        let _ = self.tools.select_flux_node(None);
+        self.context_radial.set_status("Delete Node sent");
+        log::info!("flux_tool delete_node entity={entity_id}");
     }
 }

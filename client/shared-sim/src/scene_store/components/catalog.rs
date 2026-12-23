@@ -16,7 +16,9 @@ use super::assets::{
     TEXTURE_2D_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
-use super::interaction::{DEV_TOOL_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC};
+use super::interaction::{
+    DEV_TOOL_COMPONENT_SPEC, FLUX_TOOL_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC,
+};
 use super::node_fields::NODE_FIELD_SPECS;
 use super::physics::{
     BOX_COLLIDER_COMPONENT_SPEC, CONE_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC,
@@ -202,6 +204,8 @@ define_component_registry! {
     DevTool = 35 => DEV_TOOL_COMPONENT_SPEC,
     /// Content-addressed 2D texture asset component via `alch://` URI (s-1042; band `3800..=3899`).
     Texture2D = 38 => TEXTURE_2D_COMPONENT_SPEC,
+    /// Common Tool (`FluxTool`) marker component (s-1058; band `4000..=4099` reserved).
+    FluxTool = 40 => FLUX_TOOL_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

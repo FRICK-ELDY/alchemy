@@ -106,12 +106,22 @@ impl XrFrameCore {
         let left_hits_body = matches!(left_hit.map(|h| h.kind), Some(DualEditorHitKind::NodeBody));
         let left_hits_port = matches!(left_hit.map(|h| h.kind), Some(DualEditorHitKind::Port(_)));
 
+        let right_flux_equipped = self
+            .tools
+            .hand(HandSide::Right)
+            .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
+        let left_flux_equipped = self
+            .tools
+            .hand(HandSide::Left)
+            .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
         match arbitrate_xr_grip(
             blocked,
             self.dual_editor.active_hand(),
+            right_flux_equipped,
             right_rising,
             right_hits_body,
             right_hits_port,
+            left_flux_equipped,
             left_rising,
             left_hits_body,
             left_hits_port,
@@ -263,8 +273,13 @@ impl XrFrameCore {
             dual_hit.map(|h| h.kind),
             Some(DualEditorHitKind::Port(p)) if p.as_output().is_some()
         );
+        let hand_flux_equipped = self
+            .tools
+            .hand(hand)
+            .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
         match arbitrate_xr_trigger(
             Some(hand),
+            hand_flux_equipped,
             self.lens.hit_t().is_some(),
             self.lens.gizmo.captures_pointer(),
             self.lens.is_holding_ref(),
@@ -298,6 +313,13 @@ impl XrFrameCore {
                 if started {
                     self.world_ui_volatile.cancel_drags();
                 }
+                true
+            }
+            XrTriggerTarget::FluxToolSelectNode(h) => {
+                let _ = self
+                    .tools
+                    .hand_mut(h)
+                    .select_flux_node(dual_hit.map(|hit| hit.owner_entity_id));
                 true
             }
             XrTriggerTarget::PassThrough => false,

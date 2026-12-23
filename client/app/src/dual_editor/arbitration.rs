@@ -1,12 +1,15 @@
 //! Desktop (LMB/RMB) and OpenXR (Trigger/Grip, Left/Right hand) input arbitration for
-//! Unpacked `FormulaNode` spatial editing (s-914).
+//! Unpacked `FormulaNode` spatial editing and `FluxTool` priority (s-914 / s-1058).
 //!
 //! Guarantees:
 //! - When aiming at an Unpacked `FormulaNode` card or port (or actively dragging a node/wire),
 //!   world physical Grab and World UI clicks are suppressed so spatial node editing never
 //!   conflicts with Grab or UIX.
-//! - Outside Unpacked nodes/ports (or when Packed / hidden), normal world Grab and World UI
-//!   run unhindered.
+//! - While `CommonToolKind::FluxTool` is equipped, Unpacked node/port operations take strict
+//!   priority over world Grab (and overlapping Inspector ref-grab on RMB / non-FluxTool opposite
+//!   hand on XR Grip), and primary LMB/Trigger on a node body selects the node for `FluxTool`.
+//! - Outside Unpacked nodes/ports (or when Packed / hidden / unequipped), normal world Grab and
+//!   World UI run unhindered.
 //! - OpenXR Left/Right hand arbitration tracks the owning hand independently for Grip node-move
 //!   and Trigger wire-drag so the opposite hand cannot steal or corrupt an active gesture.
 //!
@@ -17,10 +20,11 @@
 
 use crate::context_radial::HandSide;
 
-/// Desktop RMB arbitration decision when the user presses RMB (s-914).
+/// Desktop RMB arbitration decision when the user presses RMB (s-914 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopRmbTarget {
-    /// Start a Spatial Lens `HeldRefGrab` (highest priority when over an Inspector panel).
+    /// Start a Spatial Lens `HeldRefGrab` (highest priority when over an Inspector panel unless
+    /// `FluxTool` is actively targeting an Unpacked node/port).
     InspectorRefGrab,
     /// Start moving an Unpacked `FormulaNode` card (suppresses world Grab).
     DualEditorNodeMove,
@@ -32,18 +36,20 @@ pub enum DesktopRmbTarget {
     WorldGrab,
 }
 
-/// Desktop LMB arbitration decision when the user presses LMB (s-914).
+/// Desktop LMB arbitration decision when the user presses LMB (s-914 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopLmbTarget {
     /// Apply a Spatial Lens `HeldRefGrab` onto an Unpacked `FormulaNode` (Primary interact).
     DualEditorApplyHeldRef,
     /// Begin dragging a wire from an Unpacked `FormulaNode` output port.
     DualEditorWireDrag,
+    /// Select an Unpacked `FormulaNode` with the equipped `FluxTool` (s-1058).
+    FluxToolSelectNode,
     /// Fall through to Spatial Lens / Gizmo / World UI / normal LMB.
     PassThrough,
 }
 
-/// OpenXR per-hand Grip arbitration decision (s-914).
+/// OpenXR per-hand Grip arbitration decision (s-914 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XrGripTarget {
     /// Start moving an Unpacked `FormulaNode` with this hand (suppresses world Grab).
@@ -56,13 +62,15 @@ pub enum XrGripTarget {
     Blocked,
 }
 
-/// OpenXR per-hand Trigger arbitration decision (s-914).
+/// OpenXR per-hand Trigger arbitration decision (s-914 / s-1058).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XrTriggerTarget {
     /// Apply a held `s-905` `HeldRefGrab` onto an Unpacked `FormulaNode`.
     DualEditorApplyHeldRef(HandSide),
     /// Begin dragging a wire from an Unpacked `FormulaNode` output port with this hand.
     DualEditorWireDrag(HandSide),
+    /// Select an Unpacked `FormulaNode` with the hand's equipped `FluxTool` (s-1058).
+    FluxToolSelectNode(HandSide),
     /// Fall through to Spatial Lens / World UI / normal Trigger.
     PassThrough,
 }
@@ -78,14 +86,29 @@ pub const fn dual_editor_suppresses_world_grab(
 }
 
 /// Arbitrate a Desktop RMB press among Inspector `HeldRefGrab`, DualEditor node move / port
-/// disconnect / output-port grab suppression, and normal world physical Grab.
+/// disconnect / output-port grab suppression, and normal world physical Grab (s-914 / s-1058).
+///
+/// When `flux_tool_equipped` is `true` and the ray hits an Unpacked node or port, spatial node
+/// manipulation takes priority over both `InspectorRefGrab` and `WorldGrab`. Outside Unpacked
+/// nodes/ports (or when unequipped), existing arbitration applies unchanged.
 #[inline]
 pub const fn arbitrate_desktop_rmb(
+    flux_tool_equipped: bool,
     inspector_ref_grab_hit: bool,
     dual_hit_is_body: bool,
     dual_hit_is_input_port: bool,
     dual_hit_is_output_port: bool,
 ) -> DesktopRmbTarget {
+    let dual_hit_any = dual_hit_is_body || dual_hit_is_input_port || dual_hit_is_output_port;
+    if flux_tool_equipped && dual_hit_any {
+        if dual_hit_is_input_port {
+            return DesktopRmbTarget::DualEditorDisconnectPort;
+        } else if dual_hit_is_body {
+            return DesktopRmbTarget::DualEditorNodeMove;
+        } else {
+            return DesktopRmbTarget::DualEditorSuppressGrab;
+        }
+    }
     if inspector_ref_grab_hit {
         DesktopRmbTarget::InspectorRefGrab
     } else if dual_hit_is_input_port {
@@ -100,9 +123,10 @@ pub const fn arbitrate_desktop_rmb(
 }
 
 /// Arbitrate a Desktop LMB press among `HeldRefGrab` apply on a `FormulaNode`, output-port
-/// wire drag, and normal pass-through.
+/// wire drag, `FluxTool` node selection, and normal pass-through (s-914 / s-1058).
 #[inline]
 pub const fn arbitrate_desktop_lmb(
+    flux_tool_equipped: bool,
     lens_hit: bool,
     gizmo_captures: bool,
     holding_ref: bool,
@@ -118,19 +142,27 @@ pub const fn arbitrate_desktop_lmb(
     if !holding_ref && dual_hit_is_output_port {
         return DesktopLmbTarget::DualEditorWireDrag;
     }
+    if !holding_ref && flux_tool_equipped && dual_hit_any {
+        return DesktopLmbTarget::FluxToolSelectNode;
+    }
     DesktopLmbTarget::PassThrough
 }
 
-/// Arbitrate OpenXR Grip rising edges across Right then Left hand (matching XR primary-hand
-/// priority) so DualEditor node-move and port hits never conflict with world Grab.
+/// Arbitrate OpenXR Grip rising edges across Right and Left hands so DualEditor node-move and
+/// port hits never conflict with world Grab (s-914 / s-1058).
+///
+/// Hands with `FluxTool` equipped are checked first (Right then Left) before unequipped hands
+/// (Right then Left) so an equipped `FluxTool` hand takes priority for spatial node manipulation.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub const fn arbitrate_xr_grip(
     blocked_by_ui: bool,
     active_dual_hand: Option<HandSide>,
+    right_flux_equipped: bool,
     right_rising: bool,
     right_hits_dual_body: bool,
     right_hits_dual_port: bool,
+    left_flux_equipped: bool,
     left_rising: bool,
     left_hits_dual_body: bool,
     left_hits_dual_port: bool,
@@ -138,6 +170,20 @@ pub const fn arbitrate_xr_grip(
     if blocked_by_ui || active_dual_hand.is_some() {
         return XrGripTarget::Blocked;
     }
+    // Pass 1: FluxTool-equipped hands targeting an Unpacked node/port take strict priority.
+    if right_flux_equipped && right_rising && right_hits_dual_body {
+        return XrGripTarget::DualEditorNodeMove(HandSide::Right);
+    }
+    if right_flux_equipped && right_rising && right_hits_dual_port {
+        return XrGripTarget::DualEditorSuppressGrab(HandSide::Right);
+    }
+    if left_flux_equipped && left_rising && left_hits_dual_body {
+        return XrGripTarget::DualEditorNodeMove(HandSide::Left);
+    }
+    if left_flux_equipped && left_rising && left_hits_dual_port {
+        return XrGripTarget::DualEditorSuppressGrab(HandSide::Left);
+    }
+    // Pass 2: Unequipped hands targeting an Unpacked node/port (Right then Left).
     if right_rising && right_hits_dual_body {
         return XrGripTarget::DualEditorNodeMove(HandSide::Right);
     }
@@ -154,10 +200,11 @@ pub const fn arbitrate_xr_grip(
 }
 
 /// Arbitrate OpenXR Trigger rising edge for `active_hand` between `HeldRefGrab` apply,
-/// output-port wire drag, and normal pass-through.
+/// output-port wire drag, `FluxTool` node selection, and normal pass-through (s-914 / s-1058).
 #[inline]
 pub const fn arbitrate_xr_trigger(
     active_hand: Option<HandSide>,
+    hand_flux_equipped: bool,
     lens_hit: bool,
     gizmo_captures: bool,
     holding_ref: bool,
@@ -175,6 +222,9 @@ pub const fn arbitrate_xr_trigger(
     }
     if !holding_ref && dual_hit_is_output_port {
         return XrTriggerTarget::DualEditorWireDrag(hand);
+    }
+    if !holding_ref && hand_flux_equipped && dual_hit_any {
+        return XrTriggerTarget::FluxToolSelectNode(hand);
     }
     XrTriggerTarget::PassThrough
 }

@@ -678,70 +678,76 @@ fn pack_unpack_hides_render_and_picking_then_restores_3d_positions() {
 
 #[test]
 fn desktop_and_openxr_input_arbitration_suppresses_grab_on_nodes_and_allows_in_open_space() {
-    // Desktop RMB: InspectorRefGrab > Port Disconnect > Node Move > Output Port Suppress > WorldGrab.
+    // Desktop RMB (unequipped): InspectorRefGrab > Port Disconnect > Node Move > Output Port Suppress > WorldGrab.
     assert_eq!(
-        arbitrate_desktop_rmb(true, true, false, false),
+        arbitrate_desktop_rmb(false, true, true, false, false),
         DesktopRmbTarget::InspectorRefGrab
     );
     assert_eq!(
-        arbitrate_desktop_rmb(false, false, true, false),
+        arbitrate_desktop_rmb(false, false, false, true, false),
         DesktopRmbTarget::DualEditorDisconnectPort
     );
     assert_eq!(
-        arbitrate_desktop_rmb(false, true, false, false),
+        arbitrate_desktop_rmb(false, false, true, false, false),
         DesktopRmbTarget::DualEditorNodeMove
     );
     assert_eq!(
-        arbitrate_desktop_rmb(false, false, false, true),
+        arbitrate_desktop_rmb(false, false, false, false, true),
         DesktopRmbTarget::DualEditorSuppressGrab
     );
     assert_eq!(
-        arbitrate_desktop_rmb(false, false, false, false),
+        arbitrate_desktop_rmb(false, false, false, false, false),
         DesktopRmbTarget::WorldGrab
     );
 
-    // Desktop LMB: HeldRef apply on node, Output port wire drag, PassThrough outside.
+    // Desktop LMB (unequipped): HeldRef apply on node, Output port wire drag, PassThrough outside.
     assert_eq!(
-        arbitrate_desktop_lmb(false, false, true, true, false),
+        arbitrate_desktop_lmb(false, false, false, true, true, false),
         DesktopLmbTarget::DualEditorApplyHeldRef
     );
     assert_eq!(
-        arbitrate_desktop_lmb(false, false, false, true, true),
+        arbitrate_desktop_lmb(false, false, false, false, true, true),
         DesktopLmbTarget::DualEditorWireDrag
     );
     assert_eq!(
-        arbitrate_desktop_lmb(false, false, false, false, false),
+        arbitrate_desktop_lmb(false, false, false, false, true, false),
         DesktopLmbTarget::PassThrough
     );
     assert_eq!(
-        arbitrate_desktop_lmb(true, false, true, true, true),
+        arbitrate_desktop_lmb(false, false, false, false, false, false),
+        DesktopLmbTarget::PassThrough
+    );
+    assert_eq!(
+        arbitrate_desktop_lmb(false, true, false, true, true, true),
         DesktopLmbTarget::PassThrough
     );
 
-    // OpenXR Grip: Right priority over Left, port hits suppress WorldGrab, blocked while active
+    // OpenXR Grip (unequipped): Right priority over Left, port hits suppress WorldGrab, blocked while active
     // hand holds a gesture, WorldGrab when outside nodes/ports.
     assert_eq!(
-        arbitrate_xr_grip(false, None, true, true, false, true, true, false),
+        arbitrate_xr_grip(false, None, false, true, true, false, false, true, true, false),
         XrGripTarget::DualEditorNodeMove(HandSide::Right)
     );
     assert_eq!(
-        arbitrate_xr_grip(false, None, true, false, true, false, false, false),
+        arbitrate_xr_grip(false, None, false, true, false, true, false, false, false, false),
         XrGripTarget::DualEditorSuppressGrab(HandSide::Right)
     );
     assert_eq!(
-        arbitrate_xr_grip(false, None, false, false, false, true, true, false),
+        arbitrate_xr_grip(false, None, false, false, false, false, false, true, true, false),
         XrGripTarget::DualEditorNodeMove(HandSide::Left)
     );
     assert_eq!(
-        arbitrate_xr_grip(false, None, false, false, false, true, false, true),
+        arbitrate_xr_grip(false, None, false, false, false, false, false, true, false, true),
         XrGripTarget::DualEditorSuppressGrab(HandSide::Left)
     );
     assert_eq!(
         arbitrate_xr_grip(
             false,
             Some(HandSide::Left),
+            false,
             true,
             true,
+            false,
             false,
             false,
             false,
@@ -750,18 +756,38 @@ fn desktop_and_openxr_input_arbitration_suppresses_grab_on_nodes_and_allows_in_o
         XrGripTarget::Blocked
     );
     assert_eq!(
-        arbitrate_xr_grip(false, None, true, false, false, false, false, false),
+        arbitrate_xr_grip(false, None, false, true, false, false, false, false, false, false),
         XrGripTarget::WorldGrab
     );
 
-    // OpenXR Trigger: Left/Right hand integrity.
+    // OpenXR Trigger (unequipped): Left/Right hand integrity.
     assert_eq!(
-        arbitrate_xr_trigger(Some(HandSide::Left), false, false, true, true, false),
+        arbitrate_xr_trigger(Some(HandSide::Left), false, false, false, true, true, false),
         XrTriggerTarget::DualEditorApplyHeldRef(HandSide::Left)
     );
     assert_eq!(
-        arbitrate_xr_trigger(Some(HandSide::Right), false, false, false, true, true),
+        arbitrate_xr_trigger(
+            Some(HandSide::Right),
+            false,
+            false,
+            false,
+            false,
+            true,
+            true
+        ),
         XrTriggerTarget::DualEditorWireDrag(HandSide::Right)
+    );
+    assert_eq!(
+        arbitrate_xr_trigger(
+            Some(HandSide::Right),
+            false,
+            false,
+            false,
+            false,
+            true,
+            false
+        ),
+        XrTriggerTarget::PassThrough
     );
     assert!(dual_editor_suppresses_world_grab(true, false));
     assert!(!dual_editor_suppresses_world_grab(false, false));
@@ -769,4 +795,90 @@ fn desktop_and_openxr_input_arbitration_suppresses_grab_on_nodes_and_allows_in_o
     // Port enum helpers sanity check.
     assert_eq!(DualEditorPort::DataOut.as_input(), None);
     assert_eq!(DualEditorPort::DataIn(0).as_output(), None);
+}
+
+#[test]
+fn flux_tool_equipped_prioritizes_spatial_node_ops_and_falls_back_in_open_space() {
+    // Desktop RMB with FluxTool equipped: Unpacked node/port ops beat both WorldGrab and InspectorRefGrab.
+    assert_eq!(
+        arbitrate_desktop_rmb(true, true, true, false, false),
+        DesktopRmbTarget::DualEditorNodeMove
+    );
+    assert_eq!(
+        arbitrate_desktop_rmb(true, true, false, true, false),
+        DesktopRmbTarget::DualEditorDisconnectPort
+    );
+    assert_eq!(
+        arbitrate_desktop_rmb(true, true, false, false, true),
+        DesktopRmbTarget::DualEditorSuppressGrab
+    );
+    // Outside Unpacked nodes/ports: normal InspectorRefGrab / WorldGrab still applies.
+    assert_eq!(
+        arbitrate_desktop_rmb(true, true, false, false, false),
+        DesktopRmbTarget::InspectorRefGrab
+    );
+    assert_eq!(
+        arbitrate_desktop_rmb(true, false, false, false, false),
+        DesktopRmbTarget::WorldGrab
+    );
+
+    // Desktop LMB with FluxTool equipped: node body selects for FluxTool, output port still wire-drags,
+    // open space passes through.
+    assert_eq!(
+        arbitrate_desktop_lmb(true, false, false, false, true, false),
+        DesktopLmbTarget::FluxToolSelectNode
+    );
+    assert_eq!(
+        arbitrate_desktop_lmb(true, false, false, false, true, true),
+        DesktopLmbTarget::DualEditorWireDrag
+    );
+    assert_eq!(
+        arbitrate_desktop_lmb(true, false, false, true, true, false),
+        DesktopLmbTarget::DualEditorApplyHeldRef
+    );
+    assert_eq!(
+        arbitrate_desktop_lmb(true, false, false, false, false, false),
+        DesktopLmbTarget::PassThrough
+    );
+    assert_eq!(
+        arbitrate_desktop_lmb(true, true, false, false, true, false),
+        DesktopLmbTarget::PassThrough
+    );
+
+    // OpenXR Grip: Left hand with FluxTool equipped takes priority over unequipped Right hand on dual hits,
+    // while open space still falls through to WorldGrab.
+    assert_eq!(
+        arbitrate_xr_grip(false, None, false, true, true, false, true, true, true, false),
+        XrGripTarget::DualEditorNodeMove(HandSide::Left)
+    );
+    assert_eq!(
+        arbitrate_xr_grip(false, None, false, true, false, false, true, true, false, true),
+        XrGripTarget::DualEditorSuppressGrab(HandSide::Left)
+    );
+    assert_eq!(
+        arbitrate_xr_grip(false, None, true, true, false, false, true, true, false, false),
+        XrGripTarget::WorldGrab
+    );
+
+    // OpenXR Trigger with FluxTool equipped: node body selects, output port wire-drags, open space passes through.
+    assert_eq!(
+        arbitrate_xr_trigger(Some(HandSide::Left), true, false, false, false, true, false),
+        XrTriggerTarget::FluxToolSelectNode(HandSide::Left)
+    );
+    assert_eq!(
+        arbitrate_xr_trigger(Some(HandSide::Left), true, false, false, false, true, true),
+        XrTriggerTarget::DualEditorWireDrag(HandSide::Left)
+    );
+    assert_eq!(
+        arbitrate_xr_trigger(
+            Some(HandSide::Left),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false
+        ),
+        XrTriggerTarget::PassThrough
+    );
 }
