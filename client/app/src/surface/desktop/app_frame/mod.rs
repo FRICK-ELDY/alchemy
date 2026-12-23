@@ -7,6 +7,7 @@ mod context_radial;
 mod dev_tool;
 mod grab_scale;
 mod look_cursor;
+mod node_browser;
 mod ownership_peers;
 mod spatial_lens;
 mod spatial_lens_actions;

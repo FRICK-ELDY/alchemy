@@ -55,6 +55,7 @@ fn core_for_logic_tests() -> XrFrameCore {
         held_grab: None,
         ref_grab_hand: None,
         dual_editor: crate::dual_editor::DualEditorInteraction::new(),
+        node_browser: crate::node_browser::NodeBrowserController::new(),
         dual_editor_trigger_was_down: [false; 2],
         grip_held: [false; 2],
         tools: crate::tools::PerHandToolEquipState::new(),

@@ -108,6 +108,8 @@ pub struct XrFrameCore {
     ref_grab_hand: Option<HandSide>,
     /// Spatial Formula node editor local interaction state (s-914).
     pub dual_editor: crate::dual_editor::DualEditorInteraction,
+    /// Shared spatial `NodeBrowser` panel controller (s-1059).
+    pub node_browser: crate::node_browser::NodeBrowserController,
     dual_editor_trigger_was_down: [bool; 2],
     /// Per-hand controller grip hysteresis state `[left, right]` (#560).
     grip_held: [bool; 2],

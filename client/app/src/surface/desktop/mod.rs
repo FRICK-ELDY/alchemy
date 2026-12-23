@@ -149,6 +149,8 @@ struct App {
     /// Local volatile `Slider` drag preview and `ScrollRect` offsets (0-Byte network · s-868).
     world_ui_volatile: crate::world_ui::WorldUiVolatileState,
     dual_editor: crate::dual_editor::DualEditorInteraction,
+    /// Shared spatial `NodeBrowser` panel controller (s-1059).
+    node_browser: crate::node_browser::NodeBrowserController,
     /// Latest frame World UI widget hit (for cursor kind, laser tip, and wheel scroll routing).
     world_ui_hit: Option<crate::world_ui::WorldUiHit>,
     /// Merged Lens + Dash/Context headers for one upload.

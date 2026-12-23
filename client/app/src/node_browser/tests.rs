@@ -207,6 +207,28 @@ fn materialize_prefab_into_scene(
         panic!("remap_subtree_with_fixed_map must succeed");
     };
     assert!(apply_duplicate_plan_sparse(scene, &plan));
+    // Mirror host-server Ring 2 TRS placement into SceneStore POS_*/ROT_QUAT for offline tests.
+    use alchemy_protocol::edit_field_id as fid;
+    use alchemy_shared_sim::{CrdtOp, PropValue};
+    for n in &prefab.nodes {
+        let eid = eid_base + n.local_entity_id;
+        for (key, val) in [
+            (fid::POS_X, PropValue::F32(n.x as f32)),
+            (fid::POS_Y, PropValue::F32(n.y as f32)),
+            (fid::POS_Z, PropValue::F32(n.z as f32)),
+            (
+                fid::ROT_QUAT,
+                PropValue::F32x4([n.qx as f32, n.qy as f32, n.qz as f32, n.qw as f32]),
+            ),
+        ] {
+            let _ = scene.apply_sparse(CrdtOp::SetProperty {
+                node: eid,
+                prop_key: key,
+                value: val,
+                ts: OpTimestamp::new(ts_tick + 1, 1),
+            });
+        }
+    }
 }
 
 #[test]
@@ -355,4 +377,121 @@ fn formula_node_spawn_prefab_existing_root_auto_root_and_fail_closed() {
             default_value_type: FormulaValueType::F32,
         }
     );
+}
+
+#[test]
+fn spawned_formula_nodes_are_immediately_visible_and_wirable_in_dual_editor() {
+    use crate::dual_editor::{DualEditorCommand, DualEditorInteraction, PoseSource};
+    use crate::world_hit::Ray;
+
+    let mut scene = SceneStore::new();
+    let const_entry = match lookup_node_entry("formula.input.const") {
+        Some(e) => e,
+        None => panic!("formula.input.const must exist in catalog"),
+    };
+    let add_entry = match lookup_node_entry("formula.math.add") {
+        Some(e) => e,
+        None => panic!("formula.math.add must exist in catalog"),
+    };
+    let ok_auth = NodeSpawnAuthContext {
+        read_only: false,
+        edit_caps: EDIT_SCENE,
+        scene_flags: 0,
+    };
+
+    // 1. Auto-create FormulaRoot + Const node at (0.0, 1.0, 0.0).
+    let Some(auto_prefab) = build_formula_node_spawn_prefab(
+        &scene,
+        const_entry,
+        Vec3::new(0.0, 1.0, 0.0),
+        None,
+        ok_auth,
+    ) else {
+        panic!("auto FormulaRoot + Const spawn must succeed");
+    };
+    materialize_prefab_into_scene(&mut scene, &auto_prefab, None, 100, 1000, 10);
+    let root_eid = 101;
+    let const_eid = 102;
+
+    // 2. Spawn Add node under the live FormulaRoot at (0.8, 1.0, 0.0).
+    let Some(add_prefab) = build_formula_node_spawn_prefab(
+        &scene,
+        add_entry,
+        Vec3::new(0.8, 1.0, 0.0),
+        Some(root_eid),
+        ok_auth,
+    ) else {
+        panic!("child Add spawn under FormulaRoot must succeed");
+    };
+    materialize_prefab_into_scene(&mut scene, &add_prefab, Some(root_eid), 200, 2000, 20);
+    let add_eid = 201;
+
+    // 3. DualEditorInteraction picks Const output port and wires it to Add input port 0.
+    let mut inter = DualEditorInteraction::new();
+    let const_out_pos = Vec3::new(0.0, 1.0, 0.0) + Vec3::new(0.14, -0.0064, 0.002);
+    let add_in0_pos = Vec3::new(0.8, 1.0, 0.0) + Vec3::new(-0.14, 0.0128, 0.002);
+    let ray_to = |target: Vec3| Ray {
+        origin: target + Vec3::new(0.0, 0.0, 1.0),
+        dir: Vec3::NEG_Z,
+    };
+
+    let hit_const = inter.pick(&scene, PoseSource::StoreOnly, ray_to(const_out_pos));
+    assert_eq!(hit_const.map(|h| h.owner_entity_id), Some(const_eid));
+    assert!(inter.begin_wire_drag(
+        &scene,
+        PoseSource::StoreOnly,
+        ray_to(const_out_pos),
+        None,
+        false,
+    ));
+    let cmd = inter.end_wire_drag(&scene, PoseSource::StoreOnly, ray_to(add_in0_pos), false);
+    assert!(matches!(
+        cmd,
+        Some(DualEditorCommand::SetComponentField {
+            entity_id,
+            field_id,
+            ..
+        }) if entity_id == add_eid
+            && field_id == alchemy_protocol::edit_field_id::FORMULA_NODE_IN_A
+    ));
+}
+
+#[test]
+fn node_browser_controller_sync_click_and_fail_closed_operate_gate() {
+    use super::{NodeBrowserClickOutcome, NodeBrowserController};
+    use crate::scene::SharedState;
+    use crate::world_hit::Ray;
+
+    let shared = SharedState::new_for_test();
+    let mut scene = SceneStore::new();
+    let Some(panel_prefab) = build_shared_node_browser_prefab(
+        Vec3::new(0.0, 1.4, -1.2),
+        Quat::IDENTITY,
+        NODE_BROWSER_DEFAULT_WIDTH_M,
+        NODE_BROWSER_DEFAULT_HEIGHT_M,
+        NODE_BROWSER_DEFAULT_RES_X,
+        NODE_BROWSER_DEFAULT_RES_Y,
+        NodeDomain::Formula,
+        0,
+    ) else {
+        panic!("valid NodeBrowser prefab expected");
+    };
+    materialize_prefab_into_scene(&mut scene, &panel_prefab, None, 500, 5000, 10);
+
+    let mut ctrl = NodeBrowserController::new();
+    ctrl.sync_from_scene(&shared, &scene, None, glam::Mat4::IDENTITY);
+    assert!(ctrl.is_visible());
+    assert_eq!(ctrl.bound_slot_entity_id(), Some(501));
+
+    // Ray straight at panel center hits the panel; can_operate=false fails closed with Denied.
+    let center_ray = Ray {
+        origin: Vec3::new(0.0, 1.4, 0.0),
+        dir: Vec3::NEG_Z,
+    };
+    assert!(ctrl.pick_ray(center_ray).is_some());
+    assert_eq!(
+        ctrl.handle_primary_click(center_ray, false),
+        Some(NodeBrowserClickOutcome::Denied)
+    );
+    assert_eq!(ctrl.state.domain(), NodeDomain::Formula);
 }

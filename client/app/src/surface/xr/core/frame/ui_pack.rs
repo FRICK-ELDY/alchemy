@@ -441,6 +441,7 @@ impl XrFrameCore {
                     .needs_tier2_rebake(&scene_snap, &self.world_ui_volatile);
             if newly_begun {
                 self.dash_pack.begin_boards_tier2_frame();
+                boards_tier2_begun = true;
             }
             self.world_ui.sync_with_volatile(
                 &scene_snap,
@@ -467,9 +468,15 @@ impl XrFrameCore {
             );
             self.ui_upload_headers.len() > before
         };
+        let has_node_browser = self.node_browser.pack_panel(
+            &mut self.dash_pack,
+            &mut self.ui_upload_headers,
+            &mut self.ui_upload_prims,
+            &mut boards_tier2_begun,
+        );
 
         UiPackOutput {
-            draw_ui_panels: draw_ui_panels || has_nameplates || has_world_ui,
+            draw_ui_panels: draw_ui_panels || has_nameplates || has_world_ui || has_node_browser,
             xr_world_ui_hit,
             xr_world_ui_tip_stage,
         }

@@ -175,25 +175,6 @@ impl XrFrameCore {
         }
     }
 
-    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (s-1059).
-    pub(super) fn handle_xr_flux_open_node_browser(&mut self) {
-        let owner = self.context_owner_hand();
-        if !self
-            .tools
-            .hand(owner)
-            .is_equipped_kind(CommonToolKind::FluxTool)
-        {
-            return;
-        }
-        if self.lens.state.read_only {
-            self.context_radial
-                .set_status("Node Browser requires Live edit permission");
-            return;
-        }
-        self.context_radial.set_status("Node Browser ready");
-        log::info!("XR flux_tool open_node_browser hand={owner:?}");
-    }
-
     /// Flux Tool Context Radial: queue a `Pack / Unpack` toggle command for the owner hand (s-1058).
     pub(super) fn handle_xr_flux_pack_unpack(&mut self, scene: &SceneStore, shared: &SharedState) {
         let owner = self.context_owner_hand();
@@ -371,6 +352,8 @@ impl XrFrameCore {
         trigger: [f32; 2],
         select_bool: bool,
         laser_hand: Option<HandSide>,
+        smooth_left: Option<(Vec3, Quat)>,
+        smooth_right: Option<(Vec3, Quat)>,
         world_hit_pairs: &[Option<(BoxHit, HeldGrabState)>; 2],
         context_closed_this_frame: bool,
         grab_released_this_frame: bool,
@@ -378,6 +361,8 @@ impl XrFrameCore {
         dual_editor_trigger_consumed: bool,
         xr_world_ui_hit: Option<crate::world_ui::WorldUiHit>,
         lens_active: bool,
+        floor_model: Mat4,
+        shared: &SharedState,
     ) {
         let mut next_down = [false; 2];
         for i in 0..2 {
@@ -409,9 +394,13 @@ impl XrFrameCore {
             return;
         }
 
+        let hand_aims = [smooth_left, smooth_right];
         for hand in [HandSide::Left, HandSide::Right] {
             let idx = hand_index(hand);
             if !rising[idx] {
+                continue;
+            }
+            if self.try_handle_xr_node_browser_click(hand_aims[idx], shared) {
                 continue;
             }
             let hit_eid = world_hit_pairs[idx].map(|(_, state)| state.entity_id);
@@ -429,6 +418,16 @@ impl XrFrameCore {
                     }
                 }
                 Some(CommonToolKind::FluxTool) => {
+                    let hit_t = world_hit_pairs[idx].map(|(hit, _)| hit.t);
+                    if self.try_spawn_xr_flux_node_at_hand(
+                        hand,
+                        hand_aims[idx],
+                        hit_t,
+                        floor_model,
+                        shared,
+                    ) {
+                        continue;
+                    }
                     match self.tools.hand_mut(hand).select_flux_node(hit_eid) {
                         FluxToolSelectResult::Selected(eid) => {
                             log::info!("XR flux_tool selected hand={hand:?} entity={eid}");

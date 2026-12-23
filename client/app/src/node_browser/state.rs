@@ -63,6 +63,7 @@ impl NodeBrowserState {
     }
 
     /// Whether the panel is currently open.
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn is_open(&self) -> bool {
@@ -144,6 +145,7 @@ impl NodeBrowserState {
     }
 
     /// Navigate up one breadcrumb level. Returns `false` when already at root.
+    #[cfg(test)]
     pub fn navigate_up(&mut self) -> bool {
         self.category_path.pop().is_some()
     }
@@ -154,11 +156,13 @@ impl NodeBrowserState {
     }
 
     /// Return to the root category of the active domain.
+    #[cfg(test)]
     pub fn navigate_root(&mut self) {
         self.category_path.clear();
     }
 
     /// Update the incremental search query (trimmed of control characters).
+    #[cfg(test)]
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         let raw = query.into();
         self.search_query = raw.chars().filter(|c| !c.is_control()).take(64).collect();

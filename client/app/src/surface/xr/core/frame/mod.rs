@@ -14,6 +14,7 @@ mod grab_step;
 mod laser_beams;
 mod lens_step;
 mod lifecycle;
+mod node_browser_step;
 mod ref_grab_step;
 mod step;
 mod tools_step;

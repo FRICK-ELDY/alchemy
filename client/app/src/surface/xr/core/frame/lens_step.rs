@@ -59,6 +59,12 @@ impl XrFrameCore {
                 q.push(sync_cmd);
             }
         }
+        self.node_browser.sync_from_scene(
+            shared,
+            &frame.scene,
+            frame.display.as_deref(),
+            floor_model,
+        );
 
         // S10: Device-agnostic Spatial Lens driven by active XR hand laser + trigger + Virtual Keyboard.
         let lens_active = self.lens.is_visible()

@@ -56,6 +56,24 @@ pub enum SpatialLensCommand {
     },
     /// Despawn a bound shared `SceneInspector` Slot without recording Undo (s-886).
     DespawnSharedInspector { entity_id: u32 },
+    /// Spawn a shared room `NodeBrowser` Slot at `(pos, rot)` in world space (s-1059).
+    SpawnSharedNodeBrowser {
+        pos: Vec3,
+        rot: Quat,
+        domain: alchemy_shared_sim::NodeDomain,
+        category_hash: u32,
+    },
+    /// Despawn a bound shared `NodeBrowser` Slot without recording Undo (s-1059).
+    DespawnSharedNodeBrowser { entity_id: u32 },
+    /// Sync shared `NodeBrowser` component fields (`domain`, `category_hash`) without Undo (s-1059).
+    SyncNodeBrowserFields {
+        entity_id: u32,
+        component_id: u64,
+        domain: u32,
+        category_hash: u32,
+    },
+    /// Publish an atomic `EditSpawnPrefab` for a `FluxTool` Primary `FormulaNode` spawn (s-1059).
+    SpawnFormulaNodePrefab(alchemy_protocol::EditSpawnPrefab),
     /// Spatial Formula node editor command (node move POS batch, port wire, HeldRef bind · s-914).
     DualEditor(crate::dual_editor::DualEditorCommand),
 }

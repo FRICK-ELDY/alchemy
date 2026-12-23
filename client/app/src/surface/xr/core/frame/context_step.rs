@@ -262,7 +262,13 @@ impl XrFrameCore {
                             ));
                     }
                     ContextEvent::Fired(ContextItemId::OpenNodeBrowser) => {
-                        self.handle_xr_flux_open_node_browser();
+                        self.handle_xr_flux_open_node_browser(
+                            head_pos,
+                            head_orient,
+                            *smooth_owner_aim,
+                            floor_model,
+                            shared,
+                        );
                     }
                     ContextEvent::Fired(ContextItemId::PackUnpack) => {
                         self.handle_xr_flux_pack_unpack(&scene, shared);
