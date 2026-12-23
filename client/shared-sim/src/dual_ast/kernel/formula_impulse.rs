@@ -183,9 +183,7 @@ fn advance_delay_queue(prog: &mut CompiledFormulaProgram, idx: usize, dt: f32) -
             write += 1;
         }
     }
-    for slot in write..len {
-        prog.pending_delays[idx][slot] = 0.0;
-    }
+    prog.pending_delays[idx][write..len].fill(0.0);
     prog.pending_delay_len[idx] = write as u8;
     matured
 }
