@@ -182,3 +182,23 @@ pub(super) fn sync_xr_hotswitch_ui(ui: &mut SystemUi, shared: &SharedState) {
         ui.rebuild();
     }
 }
+
+pub(super) fn cancel_xr_boot_restore(ui: &mut crate::system_ui::SystemUi, shared: &SharedState) {
+    if !shared.boot_restore_active() {
+        return;
+    }
+    shared.cancel_boot_restore();
+    if ui.state.connection.home_status != crate::api::operator::CHECKING_SIGN_IN_STATUS {
+        return;
+    }
+    let is_step1 = ui.state.connection.shell == crate::system_ui::OnboardingShell::Step1Operator;
+    ui.state.connection.home_status = if is_step1 {
+        "Choose where to connect"
+    } else {
+        "Sign in to continue"
+    }
+    .into();
+    ui.mark_dash_logic_dirty();
+    ui.push_dash_logic(shared);
+    ui.rebuild();
+}

@@ -16,6 +16,7 @@
 
 use alchemy_shared_sim::scene_store::SceneStore;
 
+use super::box_row::{BoxRowProposalState, PendingBoxRowPreview, ValidatedBoxRowPlan};
 use super::controller::{AiConsentController, InFlightCorrelation};
 use super::explain::{
     build_local_fallback_checks, build_local_observed_facts, build_model_selected_explanation,
@@ -85,6 +86,36 @@ impl AiConsentController {
             }
         }
 
+        // Proactively invalidate pending box-row request if anchor/epochs/scene_rev changed.
+        if let Some(snapshot) = self.pending_box_row_request {
+            if snapshot.epochs != self.epochs
+                || self.box_row_anchor != Some(snapshot.anchor)
+                || snapshot.base_scene_rev != self.current_scene_rev
+            {
+                self.pending_box_row_request = None;
+                self.status = AiConsentStatus::TargetChangedNeedsReconfirm;
+                changed = true;
+            }
+        }
+
+        // Proactively cancel and clear an in-flight box-row request if context invalidated.
+        if let Some(corr) = self.in_flight_box_row.as_ref() {
+            if !self.box_row_correlation_still_valid(corr) {
+                if let Some(stale) = self.in_flight_box_row.take() {
+                    let cancel_id = self.next_opaque_request_id("cancel");
+                    self.transport.send_cancel(cancel_id, stale.request_id);
+                }
+                if self.status == AiConsentStatus::InFlight {
+                    self.status = if self.user_consent.is_granted() {
+                        AiConsentStatus::TargetChangedNeedsReconfirm
+                    } else {
+                        AiConsentStatus::Disabled
+                    };
+                    changed = true;
+                }
+            }
+        }
+
         while let Some(event) = self.transport.try_recv_event() {
             match event {
                 AiTransportEvent::Response(resp) => {
@@ -101,6 +132,10 @@ impl AiConsentController {
                             build_local_fallback_checks(corr.sent_payload.subject);
                         self.status = AiConsentStatus::ResponseRejected(msg);
                         changed = true;
+                    } else if self.in_flight_box_row.take().is_some() {
+                        self.invalidate_box_row_preview();
+                        self.status = AiConsentStatus::ResponseRejected(msg);
+                        changed = true;
                     }
                 }
                 AiTransportEvent::TransportError(msg) => {
@@ -110,6 +145,10 @@ impl AiConsentController {
                         self.last_response = None;
                         self.last_observed_facts =
                             build_local_fallback_checks(corr.sent_payload.subject);
+                        self.status = AiConsentStatus::InferenceUnavailable(msg);
+                        changed = true;
+                    } else if self.in_flight_box_row.take().is_some() {
+                        self.invalidate_box_row_preview();
                         self.status = AiConsentStatus::InferenceUnavailable(msg);
                         changed = true;
                     }
@@ -125,6 +164,14 @@ impl AiConsentController {
                             );
                             changed = true;
                         }
+                    } else if self.in_flight_box_row.take().is_some()
+                        && self.user_consent.is_granted()
+                    {
+                        self.invalidate_box_row_preview();
+                        self.status = AiConsentStatus::InferenceUnavailable(
+                            "local AI process exited before responding".into(),
+                        );
+                        changed = true;
                     }
                 }
             }
@@ -142,6 +189,19 @@ impl AiConsentController {
                 backend,
             } => {
                 let Some(corr) = self.in_flight.as_ref() else {
+                    // Explain response must NEVER open a box-row preview even if request_id matches.
+                    if self
+                        .in_flight_box_row
+                        .as_ref()
+                        .is_some_and(|c| c.request_id == request_id)
+                    {
+                        self.in_flight_box_row = None;
+                        self.invalidate_box_row_preview();
+                        self.status = AiConsentStatus::ResponseRejected(
+                            "explain response cannot open a box-row placement preview".into(),
+                        );
+                        return true;
+                    }
                     return false;
                 };
                 if corr.request_id != request_id {
@@ -187,29 +247,102 @@ impl AiConsentController {
                     }
                 }
             }
+            AiServerResponse::ProposeBoxRowOk {
+                request_id,
+                spec,
+                backend,
+            } => {
+                let Some(corr) = self.in_flight_box_row.as_ref() else {
+                    if self
+                        .in_flight
+                        .as_ref()
+                        .is_some_and(|c| c.request_id == request_id)
+                    {
+                        self.in_flight = None;
+                        self.status = AiConsentStatus::ResponseRejected(
+                            "box-row response cannot satisfy an explain request".into(),
+                        );
+                        return true;
+                    }
+                    return false;
+                };
+                if corr.request_id != request_id {
+                    return false;
+                }
+                let Some(corr) = self.in_flight_box_row.take() else {
+                    return false;
+                };
+                if !self.box_row_correlation_still_valid(&corr) {
+                    return self.clear_stuck_in_flight_status();
+                }
+                self.next_plan_seq = self.next_plan_seq.wrapping_add(1);
+                match ValidatedBoxRowPlan::compute(self.next_plan_seq, corr.anchor, spec) {
+                    Ok(plan) => {
+                        self.box_row_preview_mesh = Some(
+                            super::box_row::build_box_row_preview_gizmo_mesh(&plan, plan.plan_id),
+                        );
+                        self.box_row_state =
+                            BoxRowProposalState::Previewing(PendingBoxRowPreview {
+                                plan,
+                                backend,
+                                base_scene_rev: corr.base_scene_rev,
+                                epochs: corr.epochs,
+                                consumed: false,
+                            });
+                        self.status = AiConsentStatus::BoxRowPreviewReady;
+                        true
+                    }
+                    Err(msg) => {
+                        self.invalidate_box_row_preview();
+                        self.status = AiConsentStatus::ResponseRejected(msg.into());
+                        true
+                    }
+                }
+            }
             AiServerResponse::Error {
                 request_id,
                 code,
                 message,
             } => {
-                let Some(corr) = self.in_flight.as_ref() else {
+                if let Some(corr) = self.in_flight.as_ref() {
+                    if let Some(ref resp_id) = request_id {
+                        if resp_id != &corr.request_id {
+                            return false;
+                        }
+                    }
+                    let Some(corr) = self.in_flight.take() else {
+                        return false;
+                    };
+                    if !self.correlation_still_valid(&corr, store) {
+                        return self.clear_stuck_in_flight_status();
+                    }
+                    self.last_response = None;
+                    self.last_observed_facts =
+                        build_local_fallback_checks(corr.sent_payload.subject);
+                    self.status = if is_response_rejected_error_code(&code) {
+                        AiConsentStatus::ResponseRejected(format!("{code}: {message}"))
+                    } else if is_inference_unavailable_error_code(&code) {
+                        AiConsentStatus::InferenceUnavailable(format!("{code}: {message}"))
+                    } else {
+                        AiConsentStatus::Error(format!("{code}: {message}"))
+                    };
+                    return true;
+                }
+                let Some(corr) = self.in_flight_box_row.as_ref() else {
                     return false;
                 };
-                // Accept both request-correlated errors and protocol-level errors without request_id
-                // (`request_id: None`), so an unparseable/protocol error never leaves UI stuck InFlight.
                 if let Some(ref resp_id) = request_id {
                     if resp_id != &corr.request_id {
                         return false;
                     }
                 }
-                let Some(corr) = self.in_flight.take() else {
+                let Some(corr) = self.in_flight_box_row.take() else {
                     return false;
                 };
-                if !self.correlation_still_valid(&corr, store) {
+                if !self.box_row_correlation_still_valid(&corr) {
                     return self.clear_stuck_in_flight_status();
                 }
-                self.last_response = None;
-                self.last_observed_facts = build_local_fallback_checks(corr.sent_payload.subject);
+                self.invalidate_box_row_preview();
                 self.status = if is_response_rejected_error_code(&code) {
                     AiConsentStatus::ResponseRejected(format!("{code}: {message}"))
                 } else if is_inference_unavailable_error_code(&code) {

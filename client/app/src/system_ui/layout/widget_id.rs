@@ -60,6 +60,18 @@ pub enum WidgetId {
     /// Room → AI: confirm snapshot and send to local Mock (s-998).
     #[cfg(feature = "ai-experimental")]
     RoomAiConfirmSend,
+    /// Room → AI: set client-local anchor point for box-row placement (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiSetBoxRowAnchor,
+    /// Room → AI: prepare pre-send confirmation for red 3-box row proposal (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiPreviewBoxRow,
+    /// Room → AI: explicitly approve local box-row preview and publish one `EditSpawnPrefab` (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiApproveBoxRow,
+    /// Room → AI: discard local box-row preview with zero world side effects (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiDiscardBoxRow,
     /// Room → Voice: microphone mute toggle.
     VoiceMicToggle,
     /// Room → Voice: personal-space shield toggle (adult opt-out; locked for minors).

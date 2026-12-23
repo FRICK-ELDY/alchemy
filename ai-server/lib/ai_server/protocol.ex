@@ -23,11 +23,17 @@ defmodule AiServer.Protocol do
   @top_level_keys MapSet.new(["version", "request_id", "kind", "payload"])
   @explain_payload_keys MapSet.new(["question_id", "subject"])
   @subject_keys MapSet.new(["shape", "collider", "rigid_body"])
+  @propose_box_row_payload_keys MapSet.new(["proposal_id"])
   @cancel_payload_keys MapSet.new(["target_request_id"])
 
   @question_ids %{
     "why_box_not_falling" => :why_box_not_falling,
     "slow_mock_explain" => :slow_mock_explain
+  }
+
+  @proposal_ids %{
+    "red_box_row_three" => :red_box_row_three,
+    "slow_mock_box_row" => :slow_mock_box_row
   }
 
   @shapes %{
@@ -48,6 +54,7 @@ defmodule AiServer.Protocol do
   }
 
   @type question_id :: :why_box_not_falling | :slow_mock_explain
+  @type proposal_id :: :red_box_row_three | :slow_mock_box_row
   @type shape :: :box
   @type collider :: :present | :none | :unknown
   @type rigid_body :: :self | :parent | :none | :unknown
@@ -61,8 +68,13 @@ defmodule AiServer.Protocol do
           }
         }
 
+  @type propose_box_row_input :: %{
+          proposal_id: proposal_id()
+        }
+
   @type request ::
           {:explain, String.t(), explain_input()}
+          | {:propose_box_row, String.t(), propose_box_row_input()}
           | {:cancel, String.t(), String.t()}
 
   @type error_code ::
@@ -111,6 +123,21 @@ defmodule AiServer.Protocol do
       "version" => @protocol_version,
       "request_id" => request_id,
       "kind" => "explain_result",
+      "status" => "ok",
+      "result" => result
+    })
+  end
+
+  @doc """
+  `propose_box_row` 成功応答を JSON バイト列へエンコードする。
+  """
+  @spec encode_propose_box_row_ok(String.t(), map()) :: binary()
+  def encode_propose_box_row_ok(request_id, result)
+      when is_binary(request_id) and is_map(result) do
+    JSON.encode!(%{
+      "version" => @protocol_version,
+      "request_id" => request_id,
+      "kind" => "propose_box_row_result",
       "status" => "ok",
       "result" => result
     })
@@ -226,6 +253,7 @@ defmodule AiServer.Protocol do
   defp validate_kind(map, req_id) do
     case Map.fetch(map, "kind") do
       {:ok, "explain"} -> {:ok, :explain}
+      {:ok, "propose_box_row"} -> {:ok, :propose_box_row}
       {:ok, "cancel"} -> {:ok, :cancel}
       {:ok, k} when is_binary(k) -> {:error, :unsupported_kind, req_id}
       _ -> {:error, :invalid_request, req_id}
@@ -257,6 +285,13 @@ defmodule AiServer.Protocol do
             rigid_body: rigid_body
           }
         }}}
+    end
+  end
+
+  defp validate_kind_payload(:propose_box_row, req_id, payload) do
+    with :ok <- check_known_keys(payload, @propose_box_row_payload_keys, req_id),
+         {:ok, proposal_id} <- fetch_enum(payload, "proposal_id", @proposal_ids, req_id) do
+      {:ok, {:propose_box_row, req_id, %{proposal_id: proposal_id}}}
     end
   end
 

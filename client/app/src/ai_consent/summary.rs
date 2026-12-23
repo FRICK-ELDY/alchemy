@@ -11,6 +11,7 @@
 //! # Non-guarantees
 //! - Direct mutation of consent state or world scene (read-only snapshot pushed to `DashState`).
 
+use super::box_row::{BoxRowAnchor, BoxRowProposalState, PendingBoxRowRequestSnapshot};
 use super::explain::ExplanationVerdict;
 use super::observe::{ApprovedExplainPayload, BoxObserveError, PendingConfirmationSnapshot};
 use super::policy::AiEligibilityDenyReason;
@@ -46,6 +47,26 @@ pub enum AiConsentStatus {
     /// Model response was rejected (unknown candidate ID, contradicted observation, or free-form/command).
     ResponseRejected(String),
     TargetChangedNeedsReconfirm,
+    /// Local 3-box row preview is active (not yet submitted or applied to the shared world).
+    BoxRowPreviewReady,
+    /// Signed `EditSpawnPrefab` was submitted to host; NOT yet confirmed.
+    ProposalSubmittedAwaitingHost {
+        op_id: u64,
+    },
+    /// Host verified and accepted the `EditSpawnPrefab` commit.
+    ProposalConfirmed {
+        op_id: u64,
+        scene_rev: u64,
+    },
+    /// Host rejected the `EditSpawnPrefab` commit (no partial boxes left behind).
+    ProposalRejected {
+        op_id: u64,
+        reject_reason: u32,
+    },
+    /// Host response outcome is unknown; do not auto-retry, sync scene first.
+    ProposalOutcomeUnknown {
+        op_id: u64,
+    },
     Error(String),
 }
 
@@ -82,6 +103,25 @@ impl AiConsentStatus {
             Self::TargetChangedNeedsReconfirm => {
                 "Selection or box changed — please preview and confirm again.".to_string()
             }
+            Self::BoxRowPreviewReady => {
+                "Local preview ready (visible only to you). Discard or explicitly approve to propose."
+                    .to_string()
+            }
+            Self::ProposalSubmittedAwaitingHost { op_id } => {
+                format!("Proposal submitted (op #{op_id}) — awaiting host confirmation (not yet applied).")
+            }
+            Self::ProposalConfirmed { op_id, scene_rev } => {
+                format!("Host confirmed 3 red boxes (op #{op_id}, scene_rev {scene_rev}). Save manually if needed.")
+            }
+            Self::ProposalRejected {
+                op_id,
+                reject_reason,
+            } => {
+                format!("Host rejected proposal (op #{op_id}, reason {reject_reason}) — no boxes were added.")
+            }
+            Self::ProposalOutcomeUnknown { op_id } => {
+                format!("Host outcome unknown (op #{op_id}) — not retried; sync room state before retrying.")
+            }
             Self::Error(msg) => format!("Local AI error: {msg}"),
         }
     }
@@ -95,6 +135,16 @@ pub struct AiUiSummary {
     pub preview_lines: Vec<String>,
     pub can_confirm_send: bool,
     pub in_flight: bool,
+    /// Client-local box-row anchor display string (never sent to `ai-server`).
+    pub box_row_anchor_label: String,
+    /// Local-only box-row preview summary lines (empty when no preview is active).
+    pub box_row_preview_lines: Vec<String>,
+    /// True only when an unconsumed local preview can be explicitly approved with edit permission.
+    pub can_approve_box_row: bool,
+    /// True when a local preview can be discarded.
+    pub can_discard_box_row: bool,
+    /// Proposal/host-confirmation distinction status line for s-1002.
+    pub box_row_outcome_text: String,
     /// Purely local observed facts (always separated from model-selected explanation).
     pub local_fact_lines: Vec<String>,
     /// Title for the verified model-selected explanation (empty when rejected or unavailable).
@@ -104,17 +154,82 @@ pub struct AiUiSummary {
 }
 
 /// Builds a read-only [`AiUiSummary`] from the current controller state.
+#[allow(clippy::too_many_arguments)]
 pub fn build_ui_summary(
     user_consent_on: bool,
     status: &AiConsentStatus,
     pending_confirmation: Option<&PendingConfirmationSnapshot>,
+    pending_box_row_request: Option<&PendingBoxRowRequestSnapshot>,
+    box_row_anchor: Option<BoxRowAnchor>,
+    box_row_state: &BoxRowProposalState,
+    can_edit: bool,
     in_flight: bool,
     last_observed_facts: &[String],
     last_response: Option<&AiExplanationDisplay>,
 ) -> AiUiSummary {
-    let preview_lines = pending_confirmation
-        .map(PendingConfirmationSnapshot::preview_lines)
-        .unwrap_or_default();
+    let preview_lines = if let Some(snap) = pending_confirmation {
+        snap.preview_lines()
+    } else if let Some(snap) = pending_box_row_request {
+        snap.preview_lines()
+    } else {
+        Vec::new()
+    };
+
+    let box_row_anchor_label = match box_row_anchor {
+        Some(a) => format!(
+            "Anchor (local): ({:.2}, {:.2}, {:.2})",
+            a.position[0], a.position[1], a.position[2]
+        ),
+        None => "Anchor (local): not set (use button to set in front of you)".to_string(),
+    };
+
+    let (box_row_preview_lines, can_approve_box_row, can_discard_box_row, box_row_outcome_text) =
+        match box_row_state {
+            BoxRowProposalState::Idle => (Vec::new(), false, false, String::new()),
+            BoxRowProposalState::Previewing(p) => (
+                p.plan.preview_lines(&p.backend),
+                user_consent_on && can_edit && !p.consumed && !in_flight,
+                !p.consumed,
+                "Preview only (local) — shared scene, physics, Undo, and Save are unchanged."
+                    .to_string(),
+            ),
+            BoxRowProposalState::SubmittedAwaitingHost { op_id, .. } => (
+                Vec::new(),
+                false,
+                false,
+                format!("Submitted proposal (op #{op_id}) — waiting for host EditCommit."),
+            ),
+            BoxRowProposalState::Confirmed {
+                op_id,
+                root_entity_id,
+                scene_rev,
+                ..
+            } => (
+                Vec::new(),
+                false,
+                false,
+                format!(
+                    "Host confirmed (op #{op_id}, root #{root_entity_id}, scene_rev {scene_rev})."
+                ),
+            ),
+            BoxRowProposalState::Rejected {
+                op_id,
+                reject_reason,
+            } => (
+                Vec::new(),
+                false,
+                false,
+                format!("Host rejected (op #{op_id}, reason {reject_reason})."),
+            ),
+            BoxRowProposalState::OutcomeUnknownNeedsSync { op_id, .. } => (
+                Vec::new(),
+                false,
+                false,
+                format!(
+                    "Outcome unknown (op #{op_id}) — auto-retry disabled; sync room state to check."
+                ),
+            ),
+        };
 
     let (local_fact_lines, response_title, response_lines) = match last_response {
         Some(resp) => {
@@ -140,8 +255,14 @@ pub fn build_ui_summary(
         user_consent_on,
         status_text: status.summary_text(),
         preview_lines,
-        can_confirm_send: pending_confirmation.is_some() && !in_flight,
+        can_confirm_send: (pending_confirmation.is_some() || pending_box_row_request.is_some())
+            && !in_flight,
         in_flight,
+        box_row_anchor_label,
+        box_row_preview_lines,
+        can_approve_box_row,
+        can_discard_box_row,
+        box_row_outcome_text,
         local_fact_lines,
         response_title,
         response_lines,

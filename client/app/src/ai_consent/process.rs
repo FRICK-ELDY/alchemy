@@ -22,10 +22,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::box_row::{encode_propose_box_row_request, BoxRowProposalId};
 use super::observe::ApprovedExplainPayload;
 use super::wire::{
     decode_response, encode_cancel_request, encode_explain_request, encode_frame, read_frame,
-    AiServerResponse, WireError,
+    valid_request_id, AiServerResponse, WireError,
 };
 
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
@@ -73,7 +74,7 @@ impl AiProcessCommand {
 }
 
 /// Asynchronous events emitted from the local AI transport back to the controller.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AiTransportEvent {
     Response(AiServerResponse),
     /// Response failed schema, candidate allowlist, or free-form/command rejection checks.
@@ -89,6 +90,13 @@ pub trait AiTransport: Send {
         &mut self,
         request_id: String,
         payload: ApprovedExplainPayload,
+    ) -> Result<(), String>;
+
+    /// Sends an approved `propose_box_row` payload with an opaque `request_id` without blocking.
+    fn send_propose_box_row(
+        &mut self,
+        request_id: String,
+        proposal_id: BoxRowProposalId,
     ) -> Result<(), String>;
 
     /// Sends a best-effort cancel request for `target_request_id` without blocking the caller.
@@ -179,6 +187,24 @@ impl AiTransport for StdioAiTransport {
         payload: ApprovedExplainPayload,
     ) -> Result<(), String> {
         let json = encode_explain_request(&request_id, &payload).map_err(|e| e.to_string())?;
+        let frame = encode_frame(&json).map_err(|e| e.to_string())?;
+        let worker = self.ensure_worker()?;
+        worker
+            .cmd_tx
+            .send(WorkerCommand::WriteFrame(frame))
+            .map_err(|_| "local AI worker channel closed".to_string())
+    }
+
+    fn send_propose_box_row(
+        &mut self,
+        request_id: String,
+        proposal_id: BoxRowProposalId,
+    ) -> Result<(), String> {
+        if !valid_request_id(&request_id) {
+            return Err(WireError::InvalidRequestId.to_string());
+        }
+        let json =
+            encode_propose_box_row_request(&request_id, proposal_id).map_err(|e| e.to_string())?;
         let frame = encode_frame(&json).map_err(|e| e.to_string())?;
         let worker = self.ensure_worker()?;
         worker

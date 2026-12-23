@@ -17,9 +17,19 @@ const BTN_H: f32 = 34.0;
 const GAP: f32 = 8.0;
 
 pub(super) fn ai_content_height(state: &DashState, _cw: f32) -> f32 {
-    let mut h = 24.0 + BTN_H + GAP + 26.0 + BTN_H + GAP;
+    let mut h = 24.0 + BTN_H + GAP + 26.0 + BTN_H + GAP + 22.0 + BTN_H + GAP;
     if !state.ai_summary.preview_lines.is_empty() {
         h += 24.0 + (state.ai_summary.preview_lines.len() as f32) * LINE_H + GAP + BTN_H + GAP;
+    }
+    if !state.ai_summary.box_row_preview_lines.is_empty() {
+        h += 24.0
+            + (state.ai_summary.box_row_preview_lines.len() as f32) * LINE_H
+            + GAP
+            + BTN_H
+            + GAP;
+    }
+    if !state.ai_summary.box_row_outcome_text.is_empty() {
+        h += LINE_H + GAP;
     }
     if !state.ai_summary.local_fact_lines.is_empty() {
         h += 24.0 + (state.ai_summary.local_fact_lines.len() as f32) * LINE_H + GAP;
@@ -40,7 +50,7 @@ pub(super) fn build_room_ai_view(
     let mut y = cy0;
     view.push_label(
         Rect::new(cx, y, cw, 18.0),
-        "Local AI Assistant (experimental, read-only, default OFF)",
+        "Local AI Assistant (experimental, local preview only, default OFF)",
         TEXT,
         1.1,
     );
@@ -107,6 +117,60 @@ pub(super) fn build_room_ai_view(
     }
     y += BTN_H + GAP;
 
+    view.push_label(
+        Rect::new(cx, y, cw, 18.0),
+        &state.ai_summary.box_row_anchor_label,
+        MUTED,
+        0.95,
+    );
+    y += 22.0;
+
+    let half_w = ((cw - GAP) * 0.5).clamp(120.0, 220.0);
+    let anchor_rect = Rect::new(cx, y, half_w, BTN_H);
+    let anchor_base = if preview_enabled {
+        state.interact(WidgetId::RoomAiSetBoxRowAnchor, BTN)
+    } else {
+        Color::rgba(0.18, 0.18, 0.22, 0.65)
+    };
+    view.push_rect(anchor_rect, anchor_base);
+    view.push_label(
+        Rect::new(
+            anchor_rect.x + 10.0,
+            anchor_rect.y + 8.0,
+            (anchor_rect.w - 20.0).max(1.0),
+            16.0,
+        ),
+        "Set anchor in front",
+        if preview_enabled { TEXT } else { MUTED },
+        1.0,
+    );
+    if preview_enabled {
+        view.register_hit(WidgetId::RoomAiSetBoxRowAnchor, anchor_rect);
+    }
+
+    let box_row_rect = Rect::new(cx + half_w + GAP, y, half_w, BTN_H);
+    let box_row_base = if preview_enabled {
+        state.interact(WidgetId::RoomAiPreviewBoxRow, BTN)
+    } else {
+        Color::rgba(0.18, 0.18, 0.22, 0.65)
+    };
+    view.push_rect(box_row_rect, box_row_base);
+    view.push_label(
+        Rect::new(
+            box_row_rect.x + 10.0,
+            box_row_rect.y + 8.0,
+            (box_row_rect.w - 20.0).max(1.0),
+            16.0,
+        ),
+        "Propose 3 red boxes",
+        if preview_enabled { TEXT } else { MUTED },
+        1.0,
+    );
+    if preview_enabled {
+        view.register_hit(WidgetId::RoomAiPreviewBoxRow, box_row_rect);
+    }
+    y += BTN_H + GAP;
+
     if !state.ai_summary.preview_lines.is_empty() {
         view.push_label(
             Rect::new(cx, y, cw, 18.0),
@@ -152,6 +216,87 @@ pub(super) fn build_room_ai_view(
             view.register_hit(WidgetId::RoomAiConfirmSend, confirm_rect);
         }
         y += BTN_H + GAP;
+    }
+
+    if !state.ai_summary.box_row_preview_lines.is_empty() {
+        view.push_label(
+            Rect::new(cx, y, cw, 18.0),
+            "Local 3-box row preview (not yet applied):",
+            Color::rgba(0.95, 0.60, 0.55, 1.0),
+            1.05,
+        );
+        y += 24.0;
+        for line in &state.ai_summary.box_row_preview_lines {
+            view.push_label(
+                Rect::new(cx + 8.0, y, (cw - 8.0).max(1.0), 18.0),
+                line,
+                TEXT,
+                1.0,
+            );
+            y += LINE_H;
+        }
+        y += GAP;
+
+        let act_w = ((cw - GAP) * 0.5).clamp(130.0, 220.0);
+        let discard_rect = Rect::new(cx, y, act_w, BTN_H);
+        let discard_enabled = state.ai_summary.can_discard_box_row;
+        let discard_base = if discard_enabled {
+            state.interact(WidgetId::RoomAiDiscardBoxRow, BTN)
+        } else {
+            Color::rgba(0.18, 0.18, 0.22, 0.65)
+        };
+        view.push_rect(discard_rect, discard_base);
+        view.push_label(
+            Rect::new(
+                discard_rect.x + 10.0,
+                discard_rect.y + 8.0,
+                (discard_rect.w - 20.0).max(1.0),
+                16.0,
+            ),
+            "Discard preview",
+            if discard_enabled { TEXT } else { MUTED },
+            1.0,
+        );
+        if discard_enabled {
+            view.register_hit(WidgetId::RoomAiDiscardBoxRow, discard_rect);
+        }
+
+        let approve_rect = Rect::new(cx + act_w + GAP, y, act_w, BTN_H);
+        let approve_enabled = state.ai_summary.can_approve_box_row;
+        let approve_base = if approve_enabled {
+            state.interact(
+                WidgetId::RoomAiApproveBoxRow,
+                Color::rgba(0.24, 0.48, 0.30, 0.95),
+            )
+        } else {
+            Color::rgba(0.18, 0.18, 0.22, 0.65)
+        };
+        view.push_rect(approve_rect, approve_base);
+        view.push_label(
+            Rect::new(
+                approve_rect.x + 10.0,
+                approve_rect.y + 8.0,
+                (approve_rect.w - 20.0).max(1.0),
+                16.0,
+            ),
+            "Approve & propose",
+            if approve_enabled { TEXT } else { MUTED },
+            1.0,
+        );
+        if approve_enabled {
+            view.register_hit(WidgetId::RoomAiApproveBoxRow, approve_rect);
+        }
+        y += BTN_H + GAP;
+    }
+
+    if !state.ai_summary.box_row_outcome_text.is_empty() {
+        view.push_label(
+            Rect::new(cx, y, cw, 18.0),
+            &state.ai_summary.box_row_outcome_text,
+            MUTED,
+            0.95,
+        );
+        y += LINE_H + GAP;
     }
 
     if !state.ai_summary.local_fact_lines.is_empty() {

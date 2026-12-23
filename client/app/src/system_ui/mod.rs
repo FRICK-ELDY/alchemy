@@ -295,6 +295,18 @@ pub enum UiAction {
     /// Room → AI: confirm frozen snapshot and send to local Mock (s-998).
     #[cfg(feature = "ai-experimental")]
     RoomAiConfirmSend,
+    /// Room → AI: set client-local anchor point for box-row placement (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiSetBoxRowAnchor,
+    /// Room → AI: prepare pre-send confirmation for red 3-box row proposal (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiPreviewBoxRow,
+    /// Room → AI: explicitly approve local box-row preview and publish one `EditSpawnPrefab` (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiApproveBoxRow,
+    /// Room → AI: discard local box-row preview with zero world side effects (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    RoomAiDiscardBoxRow,
 }
 
 /// Current UNIX timestamp in whole seconds (used to gate 1 Hz clock formatting).

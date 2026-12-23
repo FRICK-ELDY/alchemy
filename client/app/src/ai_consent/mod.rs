@@ -24,6 +24,8 @@
 //!   real-model inference quality, or world editing proposals.
 //! - Undoing transmission of information that was already sent prior to revocation.
 
+mod box_row;
+mod box_row_flow;
 mod controller;
 mod explain;
 mod observe;
@@ -35,6 +37,7 @@ mod summary;
 mod tests;
 mod wire;
 
+pub use box_row::BoxRowProposalId;
 pub use controller::AiConsentController;
 pub use observe::{subject_scope_has_imported_asset, QuestionId};
 pub use policy::{
