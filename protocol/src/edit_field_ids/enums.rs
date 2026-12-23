@@ -1,0 +1,70 @@
+//! Wire enum value constants and fail-closed `is_valid` predicates for `EditSetField` / `EditCreateNode`.
+
+/// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
+pub mod primitive_kind {
+    pub const EMPTY: u32 = 0;
+    pub const BOX: u32 = 1;
+    pub const SPHERE: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(kind: u32) -> bool {
+        matches!(kind, EMPTY | BOX | SPHERE)
+    }
+}
+
+/// `edit_field_id::SHADER_ROOT_MODE` values (s-1041).
+pub mod shader_mode {
+    pub const PBS: u32 = 0;
+    pub const LIL_TOON: u32 = 1;
+    pub const DUAL_AST: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, PBS | LIL_TOON | DUAL_AST)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_COLOR_SPACE` values (s-1042).
+pub mod texture_color_space {
+    pub const SRGB: u32 = 0;
+    pub const LINEAR: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, SRGB | LINEAR)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_WRAP_MODE` values (s-1042).
+pub mod texture_wrap_mode {
+    pub const REPEAT: u32 = 0;
+    pub const CLAMP: u32 = 1;
+    pub const MIRROR: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, REPEAT | CLAMP | MIRROR)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_FILTER_MODE` values (s-1042).
+pub mod texture_filter_mode {
+    pub const LINEAR: u32 = 0;
+    pub const NEAREST: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, LINEAR | NEAREST)
+    }
+}
+
+/// `edit_field_id::NODE_BROWSER_DOMAIN` values (s-1059).
+pub mod node_browser_domain {
+    pub const FORMULA: u32 = 0;
+    pub const SHADER: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, FORMULA | SHADER)
+    }
+}

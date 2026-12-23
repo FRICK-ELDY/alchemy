@@ -11,6 +11,7 @@ pub fn is_material_or_light_field_id(field_id: u32) -> bool {
             | edit_field_id::MATERIAL_METALLIC
             | edit_field_id::MATERIAL_ROUGHNESS
             | edit_field_id::MATERIAL_EMISSIVE_RGBA
+            | edit_field_id::MATERIAL_SHADER_REF
             | edit_field_id::LIGHT_KIND
             | edit_field_id::LIGHT_COLOR_RGBA
             | edit_field_id::LIGHT_RANGE
@@ -210,6 +211,17 @@ pub fn is_procedural_cone_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a `ShaderRoot` component property (band `3600..=3699` · s-1041).
+#[inline]
+pub fn is_shader_root_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::SHADER_ROOT_MODE
+            | edit_field_id::SHADER_ROOT_UNPACKED
+            | edit_field_id::SHADER_ROOT_SCHEMA_VERSION
+    )
+}
+
 /// True when `field_id` is a `Texture2D` component property (band `3800..=3899` · s-1042).
 #[inline]
 pub fn is_texture_2d_field_id(field_id: u32) -> bool {
@@ -251,5 +263,6 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_static_mesh_field_id(field_id)
         || is_formula_field_id(field_id)
         || is_procedural_cone_field_id(field_id)
+        || is_shader_root_field_id(field_id)
         || is_texture_2d_field_id(field_id)
 }

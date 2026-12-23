@@ -22,22 +22,26 @@ mod world;
 #[cfg(test)]
 mod cone_tests;
 #[cfg(test)]
+mod shader_root_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod texture_2d_tests;
 
 pub use assets::{
     cone_preset_index_for_sides, cone_sides_count_for_preset, sphere_preset_index_for_segments,
-    sphere_segment_count_for_preset, TextureColorSpace, TextureFilterMode, TextureWrapMode,
-    BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, CONE_MESH_DEFAULT_HEIGHT,
+    sphere_segment_count_for_preset, ShaderMode, TextureColorSpace, TextureFilterMode,
+    TextureWrapMode, BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, CONE_MESH_DEFAULT_HEIGHT,
     CONE_MESH_DEFAULT_RADIUS, CONE_MESH_DEFAULT_SIDES_PRESET, CONE_MESH_SIDES_COUNTS,
     CONE_MESH_SIDES_PRESET_LABELS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS,
     QUAD_MESH_COMPONENT_SPEC, QUAD_MESH_DEFAULT_DEPTH, QUAD_MESH_DEFAULT_WIDTH,
-    SPHERE_MESH_COMPONENT_SPEC, SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
-    SPHERE_MESH_SEGMENT_COUNTS, SPHERE_MESH_SEGMENT_PRESET_LABELS, STATIC_MESH_COMPONENT_SPEC,
-    STATIC_MESH_FIELD_SPECS, TEXTURE_2D_COLOR_SPACE_LABELS, TEXTURE_2D_COMPONENT_SPEC,
-    TEXTURE_2D_DEFAULT_COLOR_SPACE, TEXTURE_2D_DEFAULT_FILTER_MODE, TEXTURE_2D_DEFAULT_WRAP_MODE,
-    TEXTURE_2D_FIELD_SPECS, TEXTURE_2D_FILTER_MODE_LABELS, TEXTURE_2D_WRAP_MODE_LABELS,
+    SHADER_ROOT_COMPONENT_SPEC, SHADER_ROOT_DEFAULT_MODE, SHADER_ROOT_FIELD_SPECS,
+    SHADER_ROOT_MODE_LABELS, SHADER_ROOT_SCHEMA_VERSION_V1, SPHERE_MESH_COMPONENT_SPEC,
+    SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET, SPHERE_MESH_SEGMENT_COUNTS,
+    SPHERE_MESH_SEGMENT_PRESET_LABELS, STATIC_MESH_COMPONENT_SPEC, STATIC_MESH_FIELD_SPECS,
+    TEXTURE_2D_COLOR_SPACE_LABELS, TEXTURE_2D_COMPONENT_SPEC, TEXTURE_2D_DEFAULT_COLOR_SPACE,
+    TEXTURE_2D_DEFAULT_FILTER_MODE, TEXTURE_2D_DEFAULT_WRAP_MODE, TEXTURE_2D_FIELD_SPECS,
+    TEXTURE_2D_FILTER_MODE_LABELS, TEXTURE_2D_WRAP_MODE_LABELS,
 };
 pub use catalog::{
     categories_with_component_specs, category_path_children, category_path_children_from,
@@ -59,7 +63,7 @@ pub use physics::{
 pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
 pub use roles::{
     ColliderAssetView, ComponentRole, MaterialAssetView, MeshAssetView, ResolvedRendererView,
-    RigidBodyView, Texture2DAssetView,
+    RigidBodyView, ShaderAssetView, Texture2DAssetView,
 };
 pub use spec::{
     decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,

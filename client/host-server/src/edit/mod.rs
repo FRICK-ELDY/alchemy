@@ -50,6 +50,8 @@ mod ops;
 mod prefab;
 mod save;
 #[cfg(test)]
+mod shader_root_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod texture_2d_tests;

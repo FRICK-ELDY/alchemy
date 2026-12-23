@@ -1,7 +1,7 @@
 ---
 id: s-1041
 slug: shader-role-and-root-ref
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1040]
@@ -28,12 +28,12 @@ depends_on: [s-1040]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs,tests.rs}` に `MATERIAL_SHADER_REF = 100` と `SHADER_ROOT_*`（`3600..=3602`）が登録され、帯域衝突・未知 ID の fail-closed テストが緑
-- [ ] `client/shared-sim/src/scene_store/components/` に `ComponentRole::Shader`、`ShaderMode`、`ShaderAssetView`、`ComponentKind::ShaderRoot = 36` が登録され、`components/tests.rs` と `shader_asset_view` の投影テストが緑
-- [ ] `client/app/src/material/` で `MATERIAL_SHADER_REF` 経由の PBS / lilToon 切替、`ShaderRoot` の `Mode` 変更への即時追従、無効化・別ロール参照時の fail-closed フォールバックテストが緑
-- [ ] `client/host-server/src/edit/` で `ShaderRoot` の Attach / SetField / `RoomSnapshot` 往復と不正 `schema_version` / 範囲外 `Mode` 拒否テストが緑
-- [ ] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs,tests.rs}` に `MATERIAL_SHADER_REF = 100` と `SHADER_ROOT_*`（`3600..=3602`）が登録され、帯域衝突・未知 ID の fail-closed テストが緑
+- [x] `client/shared-sim/src/scene_store/components/` に `ComponentRole::Shader`、`ShaderMode`、`ShaderAssetView`、`ComponentKind::ShaderRoot = 36` が登録され、`components/tests.rs` と `shader_asset_view` の投影テストが緑
+- [x] `client/app/src/material/` で `MATERIAL_SHADER_REF` 経由の PBS / lilToon 切替、`ShaderRoot` の `Mode` 変更への即時追従、無効化・別ロール参照時の fail-closed フォールバックテストが緑
+- [x] `client/host-server/src/edit/` で `ShaderRoot` の Attach / SetField / `RoomSnapshot` 往復と不正 `schema_version` / 範囲外 `Mode` 拒否テストが緑
+- [x] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

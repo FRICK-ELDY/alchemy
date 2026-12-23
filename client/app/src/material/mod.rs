@@ -47,4 +47,6 @@ mod tests;
 #[cfg(test)]
 mod tests_ref_sync;
 #[cfg(test)]
+mod tests_shader_ref;
+#[cfg(test)]
 mod tests_texture_cache;
