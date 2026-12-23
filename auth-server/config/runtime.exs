@@ -141,6 +141,38 @@ if config_env() == :dev and System.get_env("AUTH_DEV_GUEST_ROOM") == "true" do
   config :phoenix, :filter_parameters, ~w(identifier password token secret)
 end
 
+# s-1070: allow independent dev sites (e.g. federation lab) to isolate signer key
+# and JWT claims without depending on AUTH_DEV_GUEST_ROOM. `:test` stays pinned to
+# test.exs; `:prod` keeps its own strict block below.
+if config_env() == :dev do
+  case System.get_env("JWT_PRIVATE_KEY_PATH") do
+    path when is_binary(path) ->
+      trimmed = String.trim(path)
+      if trimmed != "", do: config(:auth, :jwt_private_key_path, trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("JWT_ISSUER") do
+    issuer when is_binary(issuer) ->
+      trimmed = String.trim(issuer)
+      if trimmed != "", do: config(:auth, :jwt_issuer, trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("JWT_AUDIENCE") do
+    audience when is_binary(audience) ->
+      trimmed = String.trim(audience)
+      if trimmed != "", do: config(:auth, :jwt_audience, trimmed)
+
+    _ ->
+      :ok
+  end
+end
+
 if config_env() != :test and System.get_env("BIND_ALL") in ~w(true 1) do
   config :auth, AuthWeb.Endpoint,
     http: [

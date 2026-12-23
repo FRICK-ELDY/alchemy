@@ -1,0 +1,155 @@
+# s-1070: Federation Lab — isolated operator site template (federation OFF).
+#
+# Launch via .scripts/federation-lab.ps1 with a distinct project name (-p alchemy-lab-a /
+# -p alchemy-lab-b) and site-scoped --env-file (.run/federation-lab/lab-{a,b}/site.env).
+# Do NOT set a fixed top-level `name:`, fixed `container_name:`, shared network name,
+# external volumes, or host-state bind mounts (.:/app) in this template.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: alchemy_auth
+      POSTGRES_PASSWORD: ${LAB_POSTGRES_PASSWORD:?LAB_POSTGRES_PASSWORD is required}
+      POSTGRES_DB: alchemy_auth_dev
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "alchemy_auth", "-d", "alchemy_auth_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  auth:
+    image: ${LAB_AUTH_IMAGE:-alchemy-lab-auth:dev}
+    build:
+      context: .
+      dockerfile: auth-server/Dockerfile
+      target: dev
+    ports:
+      - "127.0.0.1:${LAB_AUTH_PORT:?LAB_AUTH_PORT is required}:4002"
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      PORT: "4002"
+      DATABASE_URL: ecto://alchemy_auth:${LAB_POSTGRES_PASSWORD:?LAB_POSTGRES_PASSWORD is required}@postgres:5432/alchemy_auth_dev
+      WORLD_INTERNAL_URL: http://world:4003
+      AUTH_INTERNAL_TOKEN: ${LAB_AUTH_INTERNAL_TOKEN:?LAB_AUTH_INTERNAL_TOKEN is required}
+      JWT_PRIVATE_KEY_PATH: /var/lib/alchemy/jwt_private.pem
+      JWT_ISSUER: ${LAB_JWT_ISSUER:?LAB_JWT_ISSUER is required}
+      JWT_AUDIENCE: ${LAB_JWT_AUDIENCE:-alchemy-platform}
+      OPERATOR_ID: ${LAB_OPERATOR_ID:?LAB_OPERATOR_ID is required}
+      OPERATOR_DISPLAY_NAME: ${LAB_OPERATOR_DISPLAY_NAME:?LAB_OPERATOR_DISPLAY_NAME is required}
+      OPERATOR_HANDLE_DOMAIN: ${LAB_OPERATOR_HANDLE_DOMAIN:?LAB_OPERATOR_HANDLE_DOMAIN is required}
+      AUTH_CORS_ORIGINS: ""
+    volumes:
+      - auth_data:/var/lib/alchemy
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        mix ash.setup
+        mix run priv/repo/seeds.exs >/dev/null
+        exec mix phx.server
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4002/ready"]
+      interval: 3s
+      timeout: 3s
+      start_period: 60s
+      retries: 20
+
+  assets:
+    image: ${LAB_ASSETS_IMAGE:-alchemy-lab-assets:dev}
+    build:
+      context: .
+      dockerfile: assets-server/Dockerfile
+      target: dev
+    ports:
+      - "127.0.0.1:${LAB_ASSETS_PORT:?LAB_ASSETS_PORT is required}:4004"
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      PORT: "4004"
+      DATABASE_PATH: /var/lib/alchemy/assets.sqlite3
+      ASSETS_CAS_PATH: /var/lib/alchemy/cas
+      ASSETS_CAS_BACKEND: local
+      SPAWN_TICKET_PRIVATE_KEY_PATH: /var/lib/alchemy/spawn_ticket_private.pem
+      SPAWN_TICKET_GENERATE_KEY: "true"
+      SPAWN_TICKET_ISSUER: ${LAB_SPAWN_TICKET_ISSUER:?LAB_SPAWN_TICKET_ISSUER is required}
+      AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
+      AUTH_JWT_ISSUER: ${LAB_JWT_ISSUER:?LAB_JWT_ISSUER is required}
+      AUTH_JWT_AUDIENCE: ${LAB_JWT_AUDIENCE:-alchemy-platform}
+      WORLD_JWKS_URL: http://world:4003/.well-known/jwks.json
+      WORLD_BASE_URL: http://world:4003
+      OPERATOR_ID: ${LAB_OPERATOR_ID:?LAB_OPERATOR_ID is required}
+      OPERATOR_DISPLAY_NAME: ${LAB_OPERATOR_DISPLAY_NAME:?LAB_OPERATOR_DISPLAY_NAME is required}
+      OPERATOR_HANDLE_DOMAIN: ${LAB_OPERATOR_HANDLE_DOMAIN:?LAB_OPERATOR_HANDLE_DOMAIN is required}
+    volumes:
+      - assets_data:/var/lib/alchemy
+    depends_on:
+      auth:
+        condition: service_healthy
+    command: ["sh", "-ec", "mix ecto.create && mix ecto.migrate && exec mix phx.server"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4004/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  world:
+    image: ${LAB_WORLD_IMAGE:-alchemy-lab-world:dev}
+    build:
+      context: .
+      dockerfile: world-server/Dockerfile
+      target: dev
+    ports:
+      - "127.0.0.1:${LAB_WORLD_PORT:?LAB_WORLD_PORT is required}:4003"
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      PORT: "4003"
+      WORLD_DATABASE_PATH: /var/lib/alchemy/world.db
+      ROOM_TOKEN_PRIVATE_KEY_PATH: /var/lib/alchemy/room_jwt_private.pem
+      ROOM_TOKEN_GENERATE_KEY: "true"
+      WORLD_ALLOW_ANON_TOKENS: "false"
+      AUTH_INTERNAL_URL: http://auth:4002
+      AUTH_INTERNAL_TOKEN: ${LAB_AUTH_INTERNAL_TOKEN:?LAB_AUTH_INTERNAL_TOKEN is required}
+      AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
+      AUTH_JWT_ISSUER: ${LAB_JWT_ISSUER:?LAB_JWT_ISSUER is required}
+      AUTH_JWT_AUDIENCE: ${LAB_JWT_AUDIENCE:-alchemy-platform}
+      ASSETS_JWKS_URL: http://assets:4004/.well-known/jwks.json
+      ASSETS_JWT_ISSUER: ${LAB_SPAWN_TICKET_ISSUER:?LAB_SPAWN_TICKET_ISSUER is required}
+      ZENOH_CONNECT: tcp/zenohd:7447
+      OPERATOR_ID: ${LAB_OPERATOR_ID:?LAB_OPERATOR_ID is required}
+      OPERATOR_DISPLAY_NAME: ${LAB_OPERATOR_DISPLAY_NAME:?LAB_OPERATOR_DISPLAY_NAME is required}
+      OPERATOR_HANDLE_DOMAIN: ${LAB_OPERATOR_HANDLE_DOMAIN:?LAB_OPERATOR_HANDLE_DOMAIN is required}
+    volumes:
+      - world_data:/var/lib/alchemy
+    depends_on:
+      assets:
+        condition: service_healthy
+      zenohd:
+        condition: service_started
+    command: ["sh", "-ec", "mix ash.setup && exec mix phx.server"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4003/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  zenohd:
+    image: eclipse/zenoh:1.10.1
+    ports:
+      - "127.0.0.1:${LAB_ZENOH_PORT:?LAB_ZENOH_PORT is required}:7447"
+    volumes:
+      - ./relay-server/config.lab.json5:/config.json5:ro
+    command: ["--config", "/config.json5"]
+
+volumes:
+  postgres_data:
+  auth_data:
+  assets_data:
+  world_data:

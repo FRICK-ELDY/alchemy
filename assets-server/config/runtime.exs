@@ -86,6 +86,25 @@ if config_env() != :test do
     config :assets, auth_jwks_fetch_on_start: false
   end
 
+  # s-1070: allow site-scoped Auth JWT issuer / audience overrides outside `:test`.
+  case System.get_env("AUTH_JWT_ISSUER") do
+    iss when is_binary(iss) ->
+      trimmed = String.trim(iss)
+      if trimmed != "", do: config(:assets, auth_jwt_issuer: trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("AUTH_JWT_AUDIENCE") do
+    aud when is_binary(aud) ->
+      trimmed = String.trim(aud)
+      if trimmed != "", do: config(:assets, auth_jwt_audience: trimmed)
+
+    _ ->
+      :ok
+  end
+
   # x006b PlaceRead
   if url = System.get_env("WORLD_JWKS_URL") do
     config :assets, world_jwks_url: url

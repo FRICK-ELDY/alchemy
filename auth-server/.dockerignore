@@ -9,3 +9,8 @@
 *.ez
 erl_crash.dump
 auth-*.tar
+
+# Secrets and local env files must not bake into images (s-1070).
+priv/*.pem
+.env
+.env.*
