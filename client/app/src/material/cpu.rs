@@ -173,6 +173,7 @@ impl MaterialTableCpu {
     }
 
     #[inline]
+    // テスト専用 (s-1040): MaterialTableCpu の再構築スキップ検証用
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn rebuild_count(&self) -> u64 {
         self.rebuild_count
@@ -180,7 +181,8 @@ impl MaterialTableCpu {
 
     /// Rebuild slots from `scene` (+ optional uncommitted `pending` / `draft` overlay)
     /// only when inputs changed. Returns `true` if a GPU upload is required.
-    #[cfg_attr(not(test), allow(dead_code))] // P2-2: 公開API — prod uses sync_from_scene_with_overrides
+    // 公開API (s-1040): 本番は sync_from_scene_with_overrides を使用
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync_from_scene(
         &mut self,
         scene: &alchemy_shared_sim::SceneStore,

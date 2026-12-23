@@ -18,7 +18,7 @@ pub struct MaterialToonGpu {
     pub buffer: wgpu::Buffer,
 }
 
-// P2-2: 未結線 — production uses MaterialTableGpu
+// 未結線 (s-1040): 本番描画パスは MaterialTableGpu を使用
 #[allow(dead_code)]
 impl MaterialToonGpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, initial: MaterialToonUniform) -> Self {
@@ -34,7 +34,8 @@ impl MaterialToonGpu {
     }
 
     /// Upload sanitized Toon parameters to the GPU without rebuilding any pipeline.
-    #[allow(dead_code)] // P2-2: 未結線 — production uses MaterialTableGpu
+    // 未結線 (s-1040): 本番描画パスは MaterialTableGpu を使用
+    #[allow(dead_code)]
     pub fn upload(&self, queue: &wgpu::Queue, params: MaterialToonUniform) {
         let sanitized = params.sanitized();
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&sanitized));
@@ -88,7 +89,8 @@ impl MaterialTableGpu {
 
     /// Sync from `scene` (+ optional overlays) and upload in batched `write_buffer` calls
     /// only when dirty (S18).
-    #[allow(dead_code)] // P2-2: 公開API — prod uses upload_if_dirty_with_overrides
+    // 公開API (s-1040): 本番は upload_if_dirty_with_overrides を使用
+    #[allow(dead_code)]
     pub fn upload_if_dirty(
         &mut self,
         queue: &wgpu::Queue,
