@@ -510,3 +510,27 @@ fn formula_root_and_node_field_ids_band_and_fail_closed() {
         );
     }
 }
+
+#[test]
+fn flux_tool_reserved_band_4000_to_4099_fails_closed() {
+    // ComponentKind::FluxTool = 40 is a marker-only component; band 4000..=4099 is reserved
+    // with zero assigned edit_field_id constants so every offset fails closed (s-1058).
+    assert_eq!(edit_field_id::component_field_id(40, 0), Some(4000));
+    assert_eq!(edit_field_id::component_field_id(40, 99), Some(4099));
+    assert_eq!(edit_field_id::component_field_id(40, 100), None);
+    assert!(edit_field_id::is_in_component_band(40, 4000));
+    assert!(edit_field_id::is_in_component_band(40, 4099));
+    assert!(!edit_field_id::is_in_component_band(40, 3999));
+    assert!(!edit_field_id::is_in_component_band(40, 4100));
+    assert!(!edit_field_id::is_legacy_frozen(4000));
+
+    for reserved in [4000u32, 4001, 4050, 4099] {
+        assert!(
+            !known_field_id(reserved),
+            "marker-only FluxTool reserved field_id {reserved} must fail closed"
+        );
+        assert!(!is_formula_field_id(reserved));
+        assert!(!is_ui_field_id(reserved));
+        assert!(!is_logic_field_id(reserved));
+    }
+}

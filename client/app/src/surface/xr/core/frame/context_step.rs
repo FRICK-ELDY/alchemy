@@ -261,6 +261,48 @@ impl XrFrameCore {
                                 ),
                             ));
                     }
+                    ContextEvent::Fired(ContextItemId::OpenNodeBrowser) => {
+                        self.handle_xr_flux_open_node_browser();
+                    }
+                    ContextEvent::Fired(ContextItemId::PackUnpack) => {
+                        self.handle_xr_flux_pack_unpack(&scene, shared);
+                        if self.context_radial.open {
+                            self.context_radial.set_items(
+                                context_radial::build_items_with_history(
+                                    self.build_xr_context_items_input(
+                                        &scene,
+                                        shared,
+                                        grab_save,
+                                        grab_duplicate,
+                                        can_undo,
+                                        can_redo,
+                                        scale_mode,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    ContextEvent::Fired(ContextItemId::SetPackingRoot) => {
+                        self.handle_xr_flux_set_packing_root(&scene);
+                        if self.context_radial.open {
+                            self.context_radial.set_items(
+                                context_radial::build_items_with_history(
+                                    self.build_xr_context_items_input(
+                                        &scene,
+                                        shared,
+                                        grab_save,
+                                        grab_duplicate,
+                                        can_undo,
+                                        can_redo,
+                                        scale_mode,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    ContextEvent::Fired(ContextItemId::DeleteNode) => {
+                        self.handle_xr_flux_delete_node(&scene, shared);
+                    }
                     ContextEvent::Fired(ContextItemId::Inspector) => {
                         let visible = self.handle_xr_context_inspector(
                             head_pos,

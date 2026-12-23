@@ -1,7 +1,7 @@
 ---
 id: s-1058
 slug: flux-common-tool-and-context-radial
-status: planned
+status: done
 area: [protocol, shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-914, s-936]
@@ -27,12 +27,12 @@ depends_on: [s-914, s-936]
 
 ## 完了条件
 
-- [ ] `ComponentKind::FluxTool = 40` が `catalog.rs`・`interaction/flux_tool.rs`・`protocol` 帯域整合テストに登録され、無効／デタッチ時は fail-closed となるテストが緑
-- [ ] `ToolEquipState` / `PerHandToolEquipState` が `DevTool` ⇄ `FluxTool` 切替・再装備冪等・解除・ルーム切替時の状態クリア（`packing_root_entity_id` 含む）・非生存エンティティ自動剪定をテストで検証できる
-- [ ] Desktop ホットキー（`1`=解除 / `2`=DevTool / `3`=FluxTool）および XR 左右ハンド装備・Context Radial の `FluxTool` 専用アクション一覧と実行ルーティングの単体テストが緑
-- [ ] `dual_editor/arbitration.rs` の入力アービトレーションテストで、`FluxTool` 装備中に Unpacked ノード／ポート操作がワールド Grab より優先され、未装備時・空間外では従来どおり動作することが緑
-- [ ] `architecture/current/{07_protocol.md,10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `ComponentKind::FluxTool = 40` が `catalog.rs`・`interaction/flux_tool.rs`・`protocol` 帯域整合テストに登録され、無効／デタッチ時は fail-closed となるテストが緑
+- [x] `ToolEquipState` / `PerHandToolEquipState` が `DevTool` ⇄ `FluxTool` 切替・再装備冪等・解除・ルーム切替時の状態クリア（`packing_root_entity_id` 含む）・非生存エンティティ自動剪定をテストで検証できる
+- [x] Desktop ホットキー（`1`=解除 / `2`=DevTool / `3`=FluxTool）および XR 左右ハンド装備・Context Radial の `FluxTool` 専用アクション一覧と実行ルーティングの単体テストが緑
+- [x] `dual_editor/arbitration.rs` の入力アービトレーションテストで、`FluxTool` 装備中に Unpacked ノード／ポート操作がワールド Grab より優先され、未装備時・空間外では従来どおり動作することが緑
+- [x] `architecture/current/{07_protocol.md,10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

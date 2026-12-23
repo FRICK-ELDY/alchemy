@@ -15,6 +15,7 @@
 //! Non-guarantees: flick-through; submenu hierarchy; tool/item Install injection;
 //! simple_controller Context; Dash (`system_ui`) UIX migration.
 
+mod items;
 mod shared;
 mod shared_publish;
 mod state;
@@ -23,6 +24,11 @@ mod tests;
 mod uix;
 
 #[cfg(test)]
+pub use items::build_items;
+pub use items::{
+    build_items_with_history, cycle_gizmo_mode, gizmo_mode_radial_label, ContextRadialItemsInput,
+};
+#[cfg(test)]
 pub use shared::build_shared_context_radial_prefab;
 pub use shared::{
     has_live_shared_context_radial, resolve_owned_hover_button_cid, ContextRadialSyncTracker,
@@ -30,11 +36,10 @@ pub use shared::{
 };
 pub use shared_publish::{apply_shared_context_radial_command, despawn_owned_context_radials};
 pub use state::{
-    build_items_with_history, context_board_size, cycle_gizmo_mode, gizmo_mode_radial_label,
-    ContextEvent, ContextItemId, ContextRadialItemsInput, ContextRadialState, HandSide,
+    context_board_size, ContextEvent, ContextItemId, ContextRadialState, HandSide,
     CONTEXT_FORWARD_M, LEAVE_MISS_FRAMES, MENU_LEAVE_PAD,
 };
 pub use uix::ContextRadialUix;
 
 #[cfg(test)]
-pub use state::{build_items, pointer_left_menu};
+pub use state::pointer_left_menu;

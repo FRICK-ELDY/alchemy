@@ -41,6 +41,12 @@ pub(super) const DEV_TOOL_ROOT_SELECTED_MSG: &str =
 pub(super) const DEV_TOOL_CREATE_ENTITY_REQUESTED_MSG: &str = "Dev Tool: New Entity requested";
 pub(super) const DEV_TOOL_CREATE_ENTITY_UNAVAILABLE_MSG: &str =
     "Dev Tool: New Entity needs Live session with edit permission";
+pub(super) const FLUX_TOOL_EQUIPPED_MSG: &str =
+    "Flux Tool equipped — LMB select node, Context radial for Node actions, 1 unequip";
+pub(super) const FLUX_TOOL_UNEQUIPPED_MSG: &str = "Flux Tool unequipped (press 3 to equip)";
+pub(super) const FLUX_TOOL_SELECTED_MSG: &str =
+    "Flux Tool target selected — open Context radial for Pack/Unpack or Delete";
+pub(super) const FLUX_TOOL_CLEARED_MSG: &str = "Flux Tool selection cleared";
 pub(super) const DEV_TOOL_TOAST_DURATION: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

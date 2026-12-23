@@ -24,7 +24,10 @@ use crate::context_radial::{
 };
 use crate::scene::SharedState;
 use crate::spatial_lens::{FrameViewPair, InspectorAction, SpatialLensCommand};
-use crate::tools::{resolve_grabbed_common_tool, CommonToolKind, DevToolTipSelectResult};
+use crate::tools::{
+    resolve_flux_pack_target, resolve_formula_root_for_entity, resolve_grabbed_common_tool,
+    CommonToolKind, DevToolTipSelectResult, FluxToolSelectResult,
+};
 use crate::world_hit::BoxHit;
 
 impl XrFrameCore {
@@ -56,16 +59,30 @@ impl XrFrameCore {
             .held_grab
             .filter(|g| g.hand == owner)
             .map(|g| g.entity_id);
+        let owner_tools = self.tools.hand(owner);
+        let can_edit = self.xr_can_create_entity(shared);
+        let flux_can_edit = can_edit && !self.lens.state.read_only;
+        let flux_can_set_packing_root = owner_tools
+            .flux_selected_node()
+            .is_some_and(|eid| scene.is_live(eid));
+        let flux_has_selected_node = owner_tools
+            .flux_selected_node()
+            .is_some_and(|eid| crate::tools::is_live_deletable_flux_node(scene, eid));
+        let flux_has_pack_target = resolve_flux_pack_target(scene, owner_tools).is_some();
         ContextRadialItemsInput {
             grab_save_enabled,
             grab_duplicate_enabled,
             can_undo,
             can_redo,
             scale_mode,
-            create_entity_enabled: self.xr_can_create_entity(shared),
-            equipped_tool: self.tools.hand(owner).equipped_kind(),
+            create_entity_enabled: can_edit,
+            equipped_tool: owner_tools.equipped_kind(),
             grabbed_tool: resolve_grabbed_common_tool(scene, owner_held_eid),
             gizmo_mode: self.lens.state.gizmo_mode,
+            flux_can_edit,
+            flux_has_pack_target,
+            flux_can_set_packing_root,
+            flux_has_selected_node,
         }
     }
 
@@ -155,6 +172,124 @@ impl XrFrameCore {
             self.context_radial
                 .set_status("New Entity queue unavailable");
             log::warn!("spatial_lens_commands lock poisoned — XR CreateEntity dropped");
+        }
+    }
+
+    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (panel UI arrives in s-1059 · s-1058).
+    pub(super) fn handle_xr_flux_open_node_browser(&mut self) {
+        let owner = self.context_owner_hand();
+        if !self
+            .tools
+            .hand(owner)
+            .is_equipped_kind(CommonToolKind::FluxTool)
+        {
+            return;
+        }
+        self.context_radial
+            .set_status("Node Browser (available in s-1059)");
+        log::info!("XR flux_tool open_node_browser hand={owner:?}");
+    }
+
+    /// Flux Tool Context Radial: queue a `Pack / Unpack` toggle command for the owner hand (s-1058).
+    pub(super) fn handle_xr_flux_pack_unpack(&mut self, scene: &SceneStore, shared: &SharedState) {
+        let owner = self.context_owner_hand();
+        if !self
+            .tools
+            .hand(owner)
+            .is_equipped_kind(CommonToolKind::FluxTool)
+        {
+            return;
+        }
+        let read_only = !self.xr_can_create_entity(shared) || self.lens.state.read_only;
+        let Some(root_eid) = resolve_flux_pack_target(scene, self.tools.hand(owner)) else {
+            self.context_radial
+                .set_status("Pack / Unpack needs a FormulaRoot target");
+            return;
+        };
+        let Some(cmd) =
+            crate::dual_editor::build_toggle_pack_unpack_command(scene, root_eid, read_only)
+        else {
+            self.context_radial
+                .set_status("Pack / Unpack needs Live edit permission");
+            return;
+        };
+        if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+            q.push(SpatialLensCommand::DualEditor(cmd));
+            self.context_radial.set_status("Pack / Unpack queued");
+        } else {
+            self.context_radial
+                .set_status("Pack / Unpack queue unavailable");
+            log::warn!("spatial_lens_commands lock poisoned — XR PackUnpack dropped");
+        }
+    }
+
+    /// Flux Tool Context Radial: bind `packing_root_entity_id` for the owner hand (s-1058).
+    pub(super) fn handle_xr_flux_set_packing_root(&mut self, scene: &SceneStore) {
+        let owner = self.context_owner_hand();
+        if !self
+            .tools
+            .hand(owner)
+            .is_equipped_kind(CommonToolKind::FluxTool)
+        {
+            return;
+        }
+        let Some(sel) = self.tools.hand(owner).flux_selected_node() else {
+            self.context_radial
+                .set_status("Select a node or FormulaRoot first");
+            return;
+        };
+        if !scene.is_live(sel) {
+            self.context_radial
+                .set_status("Selected entity is no longer live");
+            return;
+        }
+        let target = resolve_formula_root_for_entity(scene, sel).unwrap_or(sel);
+        if self
+            .tools
+            .hand_mut(owner)
+            .set_flux_packing_root(Some(target))
+        {
+            self.context_radial
+                .set_status(format!("Packing Root set (#{target})"));
+            log::info!("XR flux_tool packing_root set hand={owner:?} entity={target}");
+        }
+    }
+
+    /// Flux Tool Context Radial: queue `DeleteNode` for the owner hand's selected node (s-1058).
+    pub(super) fn handle_xr_flux_delete_node(&mut self, scene: &SceneStore, shared: &SharedState) {
+        let owner = self.context_owner_hand();
+        if !self
+            .tools
+            .hand(owner)
+            .is_equipped_kind(CommonToolKind::FluxTool)
+        {
+            return;
+        }
+        if !self.xr_can_create_entity(shared) || self.lens.state.read_only {
+            self.context_radial
+                .set_status("Delete Node needs Live edit permission");
+            return;
+        }
+        let Some(entity_id) = self.tools.hand(owner).flux_selected_node() else {
+            self.context_radial
+                .set_status("Delete Node needs a selected node");
+            return;
+        };
+        if !crate::tools::is_live_deletable_flux_node(scene, entity_id) {
+            self.context_radial
+                .set_status("Selected node cannot be deleted (locked or not a FormulaNode)");
+            return;
+        }
+        if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+            q.push(SpatialLensCommand::Action(InspectorAction::DeleteNode {
+                entity_id,
+            }));
+            let _ = self.tools.hand_mut(owner).select_flux_node(None);
+            self.context_radial.set_status("Delete Node queued");
+        } else {
+            self.context_radial
+                .set_status("Delete Node queue unavailable");
+            log::warn!("spatial_lens_commands lock poisoned — XR DeleteNode dropped");
         }
     }
 
@@ -275,22 +410,32 @@ impl XrFrameCore {
             if !rising[idx] {
                 continue;
             }
-            if !self
-                .tools
-                .hand(hand)
-                .is_equipped_kind(CommonToolKind::DevTool)
-            {
-                continue;
-            }
             let hit_eid = world_hit_pairs[idx].map(|(_, state)| state.entity_id);
-            match self.tools.hand_mut(hand).select_tip_hit(hit_eid) {
-                DevToolTipSelectResult::Selected(eid) => {
-                    log::info!("XR dev_tool tip selected hand={hand:?} entity={eid}");
+            match self.tools.hand(hand).equipped_kind() {
+                Some(CommonToolKind::DevTool) => {
+                    match self.tools.hand_mut(hand).select_tip_hit(hit_eid) {
+                        DevToolTipSelectResult::Selected(eid) => {
+                            log::info!("XR dev_tool tip selected hand={hand:?} entity={eid}");
+                        }
+                        DevToolTipSelectResult::ClearedToRoot => {
+                            log::info!("XR dev_tool tip cleared to Root hand={hand:?}");
+                        }
+                        DevToolTipSelectResult::IgnoredSelf
+                        | DevToolTipSelectResult::NotEquipped => {}
+                    }
                 }
-                DevToolTipSelectResult::ClearedToRoot => {
-                    log::info!("XR dev_tool tip cleared to Root hand={hand:?}");
+                Some(CommonToolKind::FluxTool) => {
+                    match self.tools.hand_mut(hand).select_flux_node(hit_eid) {
+                        FluxToolSelectResult::Selected(eid) => {
+                            log::info!("XR flux_tool selected hand={hand:?} entity={eid}");
+                        }
+                        FluxToolSelectResult::Cleared => {
+                            log::info!("XR flux_tool selection cleared hand={hand:?}");
+                        }
+                        FluxToolSelectResult::IgnoredSelf | FluxToolSelectResult::NotEquipped => {}
+                    }
                 }
-                DevToolTipSelectResult::IgnoredSelf | DevToolTipSelectResult::NotEquipped => {}
+                None => {}
             }
         }
     }

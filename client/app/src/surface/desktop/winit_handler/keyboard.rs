@@ -264,8 +264,9 @@ impl App {
                     self.toggle_spatial_lens();
                 }
             }
-            // Common Tools hotkeys (s-934): 2 = equip Dev Tool, 1 = unequip (always prioritized
-            // over Spatial Lens; legacy U toggle and 1/2/3 Gizmo shortcuts removed).
+            // Common Tools hotkeys (s-934 / s-1058): 1 = unequip, 2 = equip Dev Tool,
+            // 3 = equip Flux Tool (always prioritized over Spatial Lens; legacy U toggle and
+            // 1/2/3 Gizmo shortcuts removed).
             let any_modifier = has_any_modifier(self.modifiers, &self.keys_down);
             if !garden_exploring {
                 if let Some(action) = resolve_desktop_tool_hotkey(

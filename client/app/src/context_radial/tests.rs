@@ -846,3 +846,74 @@ fn s888_sync_tracker_and_leave_cleanup_leave_no_ghost_radials() {
     assert!(!has_live_shared_context_radial(&store, Some("alice")));
     assert_eq!(store.context_radial_roots_for_owner("bob"), vec![bob_root]);
 }
+
+#[test]
+fn flux_tool_context_radial_exposes_dedicated_actions_and_gates_enabled_states() {
+    // 1. Grabbing a FluxTool while unequipped shows ToolEquip and hides FluxTool actions.
+    let grabbing = build_items_with_history(ContextRadialItemsInput {
+        grabbed_tool: Some(crate::tools::CommonToolKind::FluxTool),
+        ..Default::default()
+    });
+    assert!(grabbing.iter().any(|it| it.id == ContextItemId::ToolEquip));
+    assert!(!grabbing
+        .iter()
+        .any(|it| it.id == ContextItemId::OpenNodeBrowser));
+
+    // 2. Equipping FluxTool exposes Unequip + OpenNodeBrowser / PackUnpack / SetPackingRoot / DeleteNode.
+    let equipped_ready = build_items_with_history(ContextRadialItemsInput {
+        equipped_tool: Some(crate::tools::CommonToolKind::FluxTool),
+        flux_can_edit: true,
+        flux_has_pack_target: true,
+        flux_can_set_packing_root: true,
+        flux_has_selected_node: true,
+        ..Default::default()
+    });
+    let ids: Vec<ContextItemId> = equipped_ready.iter().map(|it| it.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            ContextItemId::ToolUnequip,
+            ContextItemId::OpenNodeBrowser,
+            ContextItemId::PackUnpack,
+            ContextItemId::SetPackingRoot,
+            ContextItemId::DeleteNode,
+            ContextItemId::Undo,
+            ContextItemId::Redo,
+            ContextItemId::Inspector,
+            ContextItemId::Scale,
+        ]
+    );
+    for id in [
+        ContextItemId::OpenNodeBrowser,
+        ContextItemId::PackUnpack,
+        ContextItemId::SetPackingRoot,
+        ContextItemId::DeleteNode,
+    ] {
+        let Some(item) = equipped_ready.iter().find(|it| it.id == id) else {
+            panic!("missing FluxTool item {id:?}");
+        };
+        assert!(item.enabled, "expected {id:?} enabled when ready");
+    }
+
+    // 3. Without edit permission or selection, PackUnpack / SetPackingRoot / DeleteNode are disabled
+    // while OpenNodeBrowser remains enabled.
+    let equipped_blocked = build_items_with_history(ContextRadialItemsInput {
+        equipped_tool: Some(crate::tools::CommonToolKind::FluxTool),
+        flux_can_edit: false,
+        flux_has_pack_target: false,
+        flux_can_set_packing_root: false,
+        flux_has_selected_node: false,
+        ..Default::default()
+    });
+    for (id, expected_enabled) in [
+        (ContextItemId::OpenNodeBrowser, true),
+        (ContextItemId::PackUnpack, false),
+        (ContextItemId::SetPackingRoot, false),
+        (ContextItemId::DeleteNode, false),
+    ] {
+        let Some(item) = equipped_blocked.iter().find(|it| it.id == id) else {
+            panic!("missing FluxTool item {id:?}");
+        };
+        assert_eq!(item.enabled, expected_enabled, "mismatch for {id:?}");
+    }
+}

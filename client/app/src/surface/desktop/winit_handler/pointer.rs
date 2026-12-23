@@ -363,12 +363,18 @@ impl App {
                         crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
                     }
                 }
-                if !world_ui_consumed
-                    && self
+                if !world_ui_consumed {
+                    if self
                         .tools
                         .is_equipped_kind(crate::tools::CommonToolKind::DevTool)
-                {
-                    self.select_dev_tool_tip(world_hit_entity);
+                    {
+                        self.select_dev_tool_tip(world_hit_entity);
+                    } else if self
+                        .tools
+                        .is_equipped_kind(crate::tools::CommonToolKind::FluxTool)
+                    {
+                        self.select_flux_tool_target(world_hit_entity);
+                    }
                 }
             }
         }
@@ -394,7 +400,11 @@ impl App {
         );
         let read_only = self.lens.state.read_only
             || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        let flux_equipped = self
+            .tools
+            .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
         match crate::dual_editor::arbitrate_desktop_lmb(
+            flux_equipped,
             self.lens.hit_t().is_some(),
             self.lens.gizmo.captures_pointer(),
             self.lens.is_holding_ref(),
@@ -419,6 +429,10 @@ impl App {
                 let _ = self
                     .dual_editor
                     .begin_wire_drag(&scene, pose_source, ray, None, read_only);
+                true
+            }
+            crate::dual_editor::DesktopLmbTarget::FluxToolSelectNode => {
+                self.select_flux_tool_target(dual_hit.map(|h| h.owner_entity_id));
                 true
             }
             crate::dual_editor::DesktopLmbTarget::PassThrough => false,

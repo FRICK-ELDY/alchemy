@@ -57,13 +57,32 @@ pub enum DevToolTipSelectResult {
     ClearedToRoot,
 }
 
+/// Outcome of a Flux Tool primary node/target selection attempt (s-1058).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FluxToolSelectResult {
+    /// Ignored because the Flux Tool is not equipped.
+    NotEquipped,
+    /// Ignored because the ray hit the equipped Flux Tool's own collider.
+    IgnoredSelf,
+    /// Selected a spatial node or FormulaRoot entity.
+    Selected(u32),
+    /// Cleared selection (empty space hit).
+    Cleared,
+}
+
 /// Per-tool session state coupled to the currently equipped [`CommonToolKind`].
 ///
 /// Encoding tool-specific fields inside the active enum makes stale cross-tool or unequipped
 /// state unrepresentable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EquippedTool {
-    DevTool { selected_entity_id: Option<u32> },
+    DevTool {
+        selected_entity_id: Option<u32>,
+    },
+    FluxTool {
+        selected_node_id: Option<u32>,
+        packing_root_entity_id: Option<u32>,
+    },
 }
 
 impl EquippedTool {
@@ -72,12 +91,17 @@ impl EquippedTool {
             CommonToolKind::DevTool => Self::DevTool {
                 selected_entity_id: None,
             },
+            CommonToolKind::FluxTool => Self::FluxTool {
+                selected_node_id: None,
+                packing_root_entity_id: None,
+            },
         }
     }
 
     const fn kind(&self) -> CommonToolKind {
         match self {
             Self::DevTool { .. } => CommonToolKind::DevTool,
+            Self::FluxTool { .. } => CommonToolKind::FluxTool,
         }
     }
 }
@@ -121,8 +145,46 @@ impl ToolEquipState {
     pub fn inspector_target(&self) -> Option<u32> {
         match self.equipped {
             Some(EquippedTool::DevTool { selected_entity_id }) => selected_entity_id,
-            None => None,
+            Some(EquippedTool::FluxTool { .. }) | None => None,
         }
+    }
+
+    /// Currently selected spatial node entity ID while [`CommonToolKind::FluxTool`] is equipped (s-1058).
+    #[inline]
+    pub fn flux_selected_node(&self) -> Option<u32> {
+        match self.equipped {
+            Some(EquippedTool::FluxTool {
+                selected_node_id, ..
+            }) => selected_node_id,
+            _ => None,
+        }
+    }
+
+    /// Currently bound Packing Root entity ID while [`CommonToolKind::FluxTool`] is equipped (s-1058).
+    #[inline]
+    pub fn flux_packing_root(&self) -> Option<u32> {
+        match self.equipped {
+            Some(EquippedTool::FluxTool {
+                packing_root_entity_id,
+                ..
+            }) => packing_root_entity_id,
+            _ => None,
+        }
+    }
+
+    /// Set (or clear with `None`) the active Flux Tool Packing Root entity ID (s-1058).
+    ///
+    /// Returns `false` fail-closed if [`CommonToolKind::FluxTool`] is not currently equipped.
+    pub fn set_flux_packing_root(&mut self, entity_id: Option<u32>) -> bool {
+        let Some(EquippedTool::FluxTool {
+            packing_root_entity_id,
+            ..
+        }) = self.equipped.as_mut()
+        else {
+            return false;
+        };
+        *packing_root_entity_id = entity_id.filter(|&eid| eid != 0);
+        true
     }
 
     /// Explicitly equip `kind` using `Instant::now()`.
@@ -270,13 +332,31 @@ impl ToolEquipState {
             }
         }
 
-        if let Some(EquippedTool::DevTool { selected_entity_id }) = self.equipped.as_mut() {
-            if let Some(sel) = *selected_entity_id {
-                // Only prune selection against non-empty SceneStore (offline/empty rooms keep local IDs).
-                if !scene.is_empty() && !scene.is_live(sel) {
-                    *selected_entity_id = None;
+        match self.equipped.as_mut() {
+            Some(EquippedTool::DevTool { selected_entity_id }) => {
+                if let Some(sel) = *selected_entity_id {
+                    // Only prune selection against non-empty SceneStore (offline/empty rooms keep local IDs).
+                    if !scene.is_empty() && !scene.is_live(sel) {
+                        *selected_entity_id = None;
+                    }
                 }
             }
+            Some(EquippedTool::FluxTool {
+                selected_node_id,
+                packing_root_entity_id,
+            }) if !scene.is_empty() => {
+                if let Some(sel) = *selected_node_id {
+                    if !scene.is_live(sel) {
+                        *selected_node_id = None;
+                    }
+                }
+                if let Some(root) = *packing_root_entity_id {
+                    if !scene.is_live(root) {
+                        *packing_root_entity_id = None;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -294,6 +374,27 @@ impl ToolEquipState {
             None => {
                 *selected_entity_id = None;
                 DevToolTipSelectResult::ClearedToRoot
+            }
+        }
+    }
+
+    /// Apply a Flux Tool primary selection result (self-hit excluded fail-closed · s-1058).
+    pub fn select_flux_node(&mut self, hit_entity: Option<u32>) -> FluxToolSelectResult {
+        let Some(EquippedTool::FluxTool {
+            selected_node_id, ..
+        }) = self.equipped.as_mut()
+        else {
+            return FluxToolSelectResult::NotEquipped;
+        };
+        match hit_entity {
+            Some(eid) if Some(eid) == self.tool_entity_id => FluxToolSelectResult::IgnoredSelf,
+            Some(eid) if eid != 0 => {
+                *selected_node_id = Some(eid);
+                FluxToolSelectResult::Selected(eid)
+            }
+            _ => {
+                *selected_node_id = None;
+                FluxToolSelectResult::Cleared
             }
         }
     }
