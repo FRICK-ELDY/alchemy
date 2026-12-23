@@ -41,4 +41,47 @@ defmodule AiServer.CliTest do
       assert {:error, :invalid_args} = CLI.parse_args(args)
     end
   end
+
+  test "parses rust_port backend options and rejects incomplete rust_port configs" do
+    sha = String.duplicate("a", 64)
+
+    assert {:ok, opts} =
+             CLI.parse_args([
+               "--backend",
+               "rust_port",
+               "--inference-bin",
+               "/opt/alchemy/ai-inference",
+               "--model-path",
+               "/opt/alchemy/model.gguf",
+               "--expected-sha256",
+               sha,
+               "--max-input-tokens",
+               "256",
+               "--max-output-tokens",
+               "8"
+             ])
+
+    assert Keyword.get(opts, :backend) == AiServer.Backend.RustPort
+    backend_opts = Keyword.get(opts, :backend_opts)
+    assert Keyword.get(backend_opts, :inference_bin) == "/opt/alchemy/ai-inference"
+    assert Keyword.get(backend_opts, :model_path) == "/opt/alchemy/model.gguf"
+    assert Keyword.get(backend_opts, :expected_sha256) == sha
+    assert Keyword.get(backend_opts, :max_input_tokens) == 256
+    assert Keyword.get(backend_opts, :max_output_tokens) == 8
+
+    # 必須項目欠落や不正 SHA-256 は起動拒否（Mock へフォールバックしない）
+    assert {:error, :invalid_args} = CLI.parse_args(["--backend", "rust_port"])
+
+    assert {:error, :invalid_args} =
+             CLI.parse_args([
+               "--backend",
+               "rust_port",
+               "--inference-bin",
+               "/opt/alchemy/ai-inference",
+               "--model-path",
+               "/opt/alchemy/model.gguf",
+               "--expected-sha256",
+               "not-a-sha256"
+             ])
+  end
 end
