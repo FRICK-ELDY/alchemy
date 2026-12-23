@@ -12,7 +12,10 @@
 
 #![forbid(unsafe_code)]
 
-use alchemy_shared_sim::dual_ast::{FormulaOp, FormulaValueType};
+use alchemy_shared_sim::dual_ast::{
+    op_data_input_count, op_has_data_out, op_has_impulse_in, op_has_impulse_out, FormulaOp,
+    FormulaValueType,
+};
 
 /// Pack `[r, g, b, a]` bytes into little-endian RGBA8 `u32` (matches WGSL `unpack_rgba`).
 #[inline]
@@ -154,79 +157,10 @@ pub struct OpPortLayout {
 /// Determine visible input/output ports for a [`FormulaOp`].
 #[inline]
 pub const fn op_port_layout(op: FormulaOp) -> OpPortLayout {
-    match op {
-        FormulaOp::Const | FormulaOp::ReadComponentField => OpPortLayout {
-            data_inputs: 0,
-            has_impulse_in: false,
-            has_data_out: true,
-            has_impulse_out: false,
-        },
-        FormulaOp::StateVar => OpPortLayout {
-            data_inputs: 0,
-            has_impulse_in: true,
-            has_data_out: true,
-            has_impulse_out: false,
-        },
-        FormulaOp::Neg | FormulaOp::Not | FormulaOp::ExtractChannel => OpPortLayout {
-            data_inputs: 1,
-            has_impulse_in: false,
-            has_data_out: true,
-            has_impulse_out: false,
-        },
-        FormulaOp::Add
-        | FormulaOp::Sub
-        | FormulaOp::Mul
-        | FormulaOp::Div
-        | FormulaOp::Eq
-        | FormulaOp::Ne
-        | FormulaOp::Lt
-        | FormulaOp::Le
-        | FormulaOp::Gt
-        | FormulaOp::Ge
-        | FormulaOp::And
-        | FormulaOp::Or => OpPortLayout {
-            data_inputs: 2,
-            has_impulse_in: false,
-            has_data_out: true,
-            has_impulse_out: false,
-        },
-        FormulaOp::Lerp
-        | FormulaOp::Clamp
-        | FormulaOp::Select
-        | FormulaOp::MakeVec3
-        | FormulaOp::MakeQuat => OpPortLayout {
-            data_inputs: 3,
-            has_impulse_in: false,
-            has_data_out: true,
-            has_impulse_out: false,
-        },
-        FormulaOp::OnButtonPress
-        | FormulaOp::OnTimer
-        | FormulaOp::OnGrabStart
-        | FormulaOp::OnGrabEnd
-        | FormulaOp::OnPulse => OpPortLayout {
-            data_inputs: 0,
-            has_impulse_in: false,
-            has_data_out: false,
-            has_impulse_out: true,
-        },
-        FormulaOp::SetVar | FormulaOp::SetField | FormulaOp::SetNodeActive => OpPortLayout {
-            data_inputs: 1,
-            has_impulse_in: true,
-            has_data_out: false,
-            has_impulse_out: true,
-        },
-        FormulaOp::DriveField => OpPortLayout {
-            data_inputs: 1,
-            has_impulse_in: false,
-            has_data_out: false,
-            has_impulse_out: false,
-        },
-        FormulaOp::DriveTransformDelta => OpPortLayout {
-            data_inputs: 2,
-            has_impulse_in: false,
-            has_data_out: false,
-            has_impulse_out: false,
-        },
+    OpPortLayout {
+        data_inputs: op_data_input_count(op),
+        has_impulse_in: op_has_impulse_in(op),
+        has_data_out: op_has_data_out(op),
+        has_impulse_out: op_has_impulse_out(op),
     }
 }

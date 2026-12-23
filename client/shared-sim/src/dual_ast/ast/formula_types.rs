@@ -258,10 +258,34 @@ pub enum FormulaOp {
     SetNodeActive = 31,
     /// Continuous Dataflow sink emitting volatile transform delta on `target_entity` (Ring 2).
     DriveTransformDelta = 32,
+
+    // --- Extended math (s-1056) ---
+    Sin = 33,
+    Cos = 34,
+    Abs = 35,
+    Min = 36,
+    Max = 37,
+    Pow = 38,
+    Sqrt = 39,
+    Mod = 40,
+    Floor = 41,
+    Ceil = 42,
+    Smoothstep = 43,
+
+    // --- Extended vector (s-1056) ---
+    Dot = 44,
+    Cross = 45,
+    Length = 46,
+    Normalize = 47,
+    Distance = 48,
+
+    // --- Time inputs (s-1056) ---
+    ElapsedTime = 49,
+    DeltaTime = 50,
 }
 
 impl FormulaOp {
-    /// UI / registry labels aligned 1:1 with discriminants `0..=32`.
+    /// UI / registry labels aligned 1:1 with discriminants `0..=50`.
     pub const LABELS: &'static [&'static str] = &[
         "Const",
         "StateVar",
@@ -296,6 +320,24 @@ impl FormulaOp {
         "SetField",
         "SetNodeActive",
         "DriveTransformDelta",
+        "Sin",
+        "Cos",
+        "Abs",
+        "Min",
+        "Max",
+        "Pow",
+        "Sqrt",
+        "Mod",
+        "Floor",
+        "Ceil",
+        "Smoothstep",
+        "Dot",
+        "Cross",
+        "Length",
+        "Normalize",
+        "Distance",
+        "ElapsedTime",
+        "DeltaTime",
     ];
 
     /// Parse from wire `u32` discriminant (unknown fails closed to `None`).
@@ -335,6 +377,24 @@ impl FormulaOp {
             30 => Some(Self::SetField),
             31 => Some(Self::SetNodeActive),
             32 => Some(Self::DriveTransformDelta),
+            33 => Some(Self::Sin),
+            34 => Some(Self::Cos),
+            35 => Some(Self::Abs),
+            36 => Some(Self::Min),
+            37 => Some(Self::Max),
+            38 => Some(Self::Pow),
+            39 => Some(Self::Sqrt),
+            40 => Some(Self::Mod),
+            41 => Some(Self::Floor),
+            42 => Some(Self::Ceil),
+            43 => Some(Self::Smoothstep),
+            44 => Some(Self::Dot),
+            45 => Some(Self::Cross),
+            46 => Some(Self::Length),
+            47 => Some(Self::Normalize),
+            48 => Some(Self::Distance),
+            49 => Some(Self::ElapsedTime),
+            50 => Some(Self::DeltaTime),
             _ => None,
         }
     }

@@ -114,6 +114,9 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
         (108, 1008, FormulaOp::SetVar, FormulaValueType::Bool),
         (109, 1009, FormulaOp::OnGrabStart, FormulaValueType::Bool),
         (110, 1010, FormulaOp::OnGrabEnd, FormulaValueType::Bool),
+        (111, 1011, FormulaOp::ElapsedTime, FormulaValueType::F32),
+        (112, 1012, FormulaOp::DeltaTime, FormulaValueType::F32),
+        (113, 1013, FormulaOp::Sin, FormulaValueType::F32),
     ] {
         assert!(store
             .apply(CrdtOp::SpawnNode {
@@ -278,6 +281,14 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
             })
             .is_success());
     }
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1013,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1011),
+            ts: next_ts(),
+        })
+        .is_success());
 
     let mut kernel = DualAstKernel::new();
     // Warmup tick compiles SoA IR and preallocates scratch buffers.

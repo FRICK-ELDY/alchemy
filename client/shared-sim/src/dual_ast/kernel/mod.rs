@@ -27,6 +27,7 @@ mod engine;
 mod formula_eval;
 mod formula_impulse;
 mod formula_ir;
+mod formula_math;
 mod formula_registry;
 
 pub use effects::{

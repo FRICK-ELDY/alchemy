@@ -28,6 +28,8 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         FormulaOp::Const
         | FormulaOp::StateVar
         | FormulaOp::ReadComponentField
+        | FormulaOp::ElapsedTime
+        | FormulaOp::DeltaTime
         | FormulaOp::OnButtonPress
         | FormulaOp::OnTimer
         | FormulaOp::OnGrabStart
@@ -36,6 +38,14 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         FormulaOp::Neg
         | FormulaOp::Not
         | FormulaOp::ExtractChannel
+        | FormulaOp::Sin
+        | FormulaOp::Cos
+        | FormulaOp::Abs
+        | FormulaOp::Sqrt
+        | FormulaOp::Floor
+        | FormulaOp::Ceil
+        | FormulaOp::Length
+        | FormulaOp::Normalize
         | FormulaOp::SetVar
         | FormulaOp::DriveField
         | FormulaOp::SetField
@@ -44,6 +54,13 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         | FormulaOp::Sub
         | FormulaOp::Mul
         | FormulaOp::Div
+        | FormulaOp::Min
+        | FormulaOp::Max
+        | FormulaOp::Pow
+        | FormulaOp::Mod
+        | FormulaOp::Dot
+        | FormulaOp::Cross
+        | FormulaOp::Distance
         | FormulaOp::Eq
         | FormulaOp::Ne
         | FormulaOp::Lt
@@ -55,6 +72,7 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         | FormulaOp::DriveTransformDelta => 2,
         FormulaOp::Lerp
         | FormulaOp::Clamp
+        | FormulaOp::Smoothstep
         | FormulaOp::Select
         | FormulaOp::MakeVec3
         | FormulaOp::MakeQuat => 3,
@@ -253,7 +271,14 @@ fn validate_data_input_type(
         }
     };
     match dst.op {
-        FormulaOp::Add | FormulaOp::Sub | FormulaOp::Mul | FormulaOp::Div | FormulaOp::Neg => {
+        FormulaOp::Add
+        | FormulaOp::Sub
+        | FormulaOp::Mul
+        | FormulaOp::Div
+        | FormulaOp::Neg
+        | FormulaOp::Abs
+        | FormulaOp::Min
+        | FormulaOp::Max => {
             if !matches!(
                 dst.value_type,
                 FormulaValueType::F32 | FormulaValueType::I32 | FormulaValueType::Vec3
@@ -265,6 +290,30 @@ fn validate_data_input_type(
             }
             check_eq(dst.value_type)
         }
+        FormulaOp::Sin
+        | FormulaOp::Cos
+        | FormulaOp::Pow
+        | FormulaOp::Sqrt
+        | FormulaOp::Floor
+        | FormulaOp::Ceil
+        | FormulaOp::Smoothstep => check_eq(FormulaValueType::F32),
+        FormulaOp::Mod => {
+            if !matches!(
+                dst.value_type,
+                FormulaValueType::F32 | FormulaValueType::I32
+            ) {
+                return Err(FormulaConnectReject::TypeMismatch {
+                    expected: FormulaValueType::F32,
+                    actual,
+                });
+            }
+            check_eq(dst.value_type)
+        }
+        FormulaOp::Dot
+        | FormulaOp::Cross
+        | FormulaOp::Length
+        | FormulaOp::Normalize
+        | FormulaOp::Distance => check_eq(FormulaValueType::Vec3),
         FormulaOp::Lerp => match slot {
             0 | 1 => {
                 if !matches!(

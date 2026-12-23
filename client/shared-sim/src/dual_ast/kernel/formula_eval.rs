@@ -24,6 +24,7 @@ use super::super::ast::{FormulaFieldChannel, FormulaOp, FormulaValue};
 use super::effects::{Ring1DiscreteEffect, VolatileRing2Effect};
 use super::formula_impulse::eval_impulse_lane;
 use super::formula_ir::{CompiledFormulaProgram, NO_NODE, UNRESOLVED_NODE};
+use super::formula_math::eval_math_or_vector_op;
 use super::formula_registry::{eval_drive_field, eval_drive_transform_delta, read_component_field};
 use crate::scene_store::{EntityId, SceneStore};
 
@@ -80,7 +81,7 @@ fn eval_dataflow_lane(prog: &mut CompiledFormulaProgram, ctx: &mut FormulaEvalCo
                 eval_drive_transform_delta(prog, idx, ctx);
             }
             _ => {
-                let evaluated = eval_dataflow_value(prog, idx, ctx.store);
+                let evaluated = eval_dataflow_value(prog, idx, ctx.store, ctx.now_sec, ctx.dt);
                 prog.values[idx] =
                     evaluated.filter(|v| v.is_finite() && v.value_type() == prog.value_types[idx]);
             }
@@ -100,6 +101,8 @@ fn eval_dataflow_value(
     prog: &mut CompiledFormulaProgram,
     idx: usize,
     store: &SceneStore,
+    now_sec: f64,
+    dt: f32,
 ) -> Option<FormulaValue> {
     match prog.ops[idx] {
         FormulaOp::Const => {
@@ -253,6 +256,34 @@ fn eval_dataflow_value(
                 _ => None,
             }
         }
+        FormulaOp::ElapsedTime => {
+            if !now_sec.is_finite() || now_sec < 0.0 {
+                return None;
+            }
+            FormulaValue::try_f32(now_sec as f32)
+        }
+        FormulaOp::DeltaTime => {
+            if !dt.is_finite() || dt < 0.0 {
+                return None;
+            }
+            FormulaValue::try_f32(dt)
+        }
+        FormulaOp::Sin
+        | FormulaOp::Cos
+        | FormulaOp::Abs
+        | FormulaOp::Min
+        | FormulaOp::Max
+        | FormulaOp::Pow
+        | FormulaOp::Sqrt
+        | FormulaOp::Mod
+        | FormulaOp::Floor
+        | FormulaOp::Ceil
+        | FormulaOp::Smoothstep
+        | FormulaOp::Dot
+        | FormulaOp::Cross
+        | FormulaOp::Length
+        | FormulaOp::Normalize
+        | FormulaOp::Distance => eval_math_or_vector_op(prog, idx),
         _ => None,
     }
 }

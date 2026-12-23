@@ -16,6 +16,7 @@ use super::super::error::{FormulaDslError, FormulaDslErrorKind, FormulaDslSpan};
 use super::super::syntax::{
     ParsedBinaryOp, ParsedExpr, ParsedExprKind, ParsedProgram, ParsedUnaryOp,
 };
+use super::builtins::invalid_arity;
 use super::lower::{DraftNode, LowerCtx, SymbolEntry};
 
 impl LowerCtx {
@@ -159,154 +160,6 @@ impl LowerCtx {
             ParsedExprKind::Call { name, args } => self.lower_call(span, name, args, program),
         }
     }
-
-    fn lower_call(
-        &mut self,
-        span: FormulaDslSpan,
-        name: &str,
-        args: &[ParsedExpr],
-        program: &ParsedProgram,
-    ) -> Result<(usize, FormulaValueType), FormulaDslError> {
-        match name {
-            "lerp" => {
-                if args.len() != 3 {
-                    return Err(invalid_arity(span, name, "3", args.len()));
-                }
-                let (a, ta) = self.lower_expr(&args[0], program)?;
-                let (b, tb) = self.lower_expr(&args[1], program)?;
-                let (t, tt) = self.lower_expr(&args[2], program)?;
-                if tt != FormulaValueType::F32 {
-                    return Err(type_mismatch(args[2].span, "F32", tt.as_str()));
-                }
-                if ta != tb || !matches!(ta, FormulaValueType::F32 | FormulaValueType::Vec3) {
-                    return Err(type_mismatch(
-                        span,
-                        "matching F32 or Vec3 operands",
-                        &format!("{}, {}", ta.as_str(), tb.as_str()),
-                    ));
-                }
-                let mut n = DraftNode::blank(FormulaOp::Lerp, ta);
-                n.in_a_node = Some(a);
-                n.in_b_node = Some(b);
-                n.in_c_node = Some(t);
-                Ok((self.push_node(n, span)?, ta))
-            }
-            "clamp" => {
-                if args.len() != 3 {
-                    return Err(invalid_arity(span, name, "3", args.len()));
-                }
-                let (x, tx) = self.lower_expr(&args[0], program)?;
-                let (lo, tlo) = self.lower_expr(&args[1], program)?;
-                let (hi, thi) = self.lower_expr(&args[2], program)?;
-                if tx != tlo
-                    || tx != thi
-                    || !matches!(tx, FormulaValueType::F32 | FormulaValueType::I32)
-                {
-                    return Err(type_mismatch(
-                        span,
-                        "matching F32 or I32 operands",
-                        &format!("{}, {}, {}", tx.as_str(), tlo.as_str(), thi.as_str()),
-                    ));
-                }
-                let mut n = DraftNode::blank(FormulaOp::Clamp, tx);
-                n.in_a_node = Some(x);
-                n.in_b_node = Some(lo);
-                n.in_c_node = Some(hi);
-                Ok((self.push_node(n, span)?, tx))
-            }
-            "select" => {
-                if args.len() != 3 {
-                    return Err(invalid_arity(span, name, "3", args.len()));
-                }
-                let (c, tc) = self.lower_expr(&args[0], program)?;
-                let (a, ta) = self.lower_expr(&args[1], program)?;
-                let (b, tb) = self.lower_expr(&args[2], program)?;
-                if tc != FormulaValueType::Bool {
-                    return Err(type_mismatch(args[0].span, "Bool", tc.as_str()));
-                }
-                if ta != tb {
-                    return Err(type_mismatch(args[2].span, ta.as_str(), tb.as_str()));
-                }
-                let mut n = DraftNode::blank(FormulaOp::Select, ta);
-                n.in_a_node = Some(c);
-                n.in_b_node = Some(a);
-                n.in_c_node = Some(b);
-                Ok((self.push_node(n, span)?, ta))
-            }
-            "vec3" => {
-                if args.len() != 3 {
-                    return Err(invalid_arity(span, name, "3", args.len()));
-                }
-                if let (
-                    ParsedExprKind::FloatLit(x),
-                    ParsedExprKind::FloatLit(y),
-                    ParsedExprKind::FloatLit(z),
-                ) = (&args[0].kind, &args[1].kind, &args[2].kind)
-                {
-                    let mut n = DraftNode::blank(FormulaOp::Const, FormulaValueType::Vec3);
-                    n.const_value = FormulaValue::Vec3([*x, *y, *z]);
-                    return Ok((self.push_node(n, span)?, FormulaValueType::Vec3));
-                }
-                let (x, tx) = self.lower_expr(&args[0], program)?;
-                let (y, ty) = self.lower_expr(&args[1], program)?;
-                let (z, tz) = self.lower_expr(&args[2], program)?;
-                for (a, t) in [(&args[0], tx), (&args[1], ty), (&args[2], tz)] {
-                    if t != FormulaValueType::F32 {
-                        return Err(type_mismatch(a.span, "F32", t.as_str()));
-                    }
-                }
-                let mut n = DraftNode::blank(FormulaOp::MakeVec3, FormulaValueType::Vec3);
-                n.in_a_node = Some(x);
-                n.in_b_node = Some(y);
-                n.in_c_node = Some(z);
-                Ok((self.push_node(n, span)?, FormulaValueType::Vec3))
-            }
-            "quat" => match args.len() {
-                4 => {
-                    let q = eval_const_quat(args, span)?;
-                    let mut n = DraftNode::blank(FormulaOp::Const, FormulaValueType::Quat);
-                    n.const_value = q;
-                    Ok((self.push_node(n, span)?, FormulaValueType::Quat))
-                }
-                2 => {
-                    let (axis, ta) = self.lower_expr(&args[0], program)?;
-                    let (ang, tb) = self.lower_expr(&args[1], program)?;
-                    if ta != FormulaValueType::Vec3 {
-                        return Err(type_mismatch(args[0].span, "Vec3", ta.as_str()));
-                    }
-                    if tb != FormulaValueType::F32 {
-                        return Err(type_mismatch(args[1].span, "F32", tb.as_str()));
-                    }
-                    let mut n = DraftNode::blank(FormulaOp::MakeQuat, FormulaValueType::Quat);
-                    n.in_a_node = Some(axis);
-                    n.in_b_node = Some(ang);
-                    Ok((self.push_node(n, span)?, FormulaValueType::Quat))
-                }
-                3 => {
-                    let (rx, tx) = self.lower_expr(&args[0], program)?;
-                    let (ry, ty) = self.lower_expr(&args[1], program)?;
-                    let (rz, tz) = self.lower_expr(&args[2], program)?;
-                    for (a, t) in [(&args[0], tx), (&args[1], ty), (&args[2], tz)] {
-                        if t != FormulaValueType::F32 {
-                            return Err(type_mismatch(a.span, "F32", t.as_str()));
-                        }
-                    }
-                    let mut n = DraftNode::blank(FormulaOp::MakeQuat, FormulaValueType::Quat);
-                    n.in_a_node = Some(rx);
-                    n.in_b_node = Some(ry);
-                    n.in_c_node = Some(rz);
-                    Ok((self.push_node(n, span)?, FormulaValueType::Quat))
-                }
-                found => Err(invalid_arity(span, name, "2, 3, or 4", found)),
-            },
-            _ => Err(FormulaDslError::new(
-                span,
-                FormulaDslErrorKind::UndefinedSymbol {
-                    name: name.to_owned(),
-                },
-            )),
-        }
-    }
 }
 
 pub(super) fn eval_const_expr(
@@ -359,7 +212,7 @@ fn expect_const_f32(expr: &ParsedExpr) -> Result<f32, FormulaDslError> {
     }
 }
 
-fn eval_const_quat(
+pub(super) fn eval_const_quat(
     args: &[ParsedExpr],
     span: FormulaDslSpan,
 ) -> Result<FormulaValue, FormulaDslError> {
@@ -454,22 +307,6 @@ pub(super) fn type_mismatch(span: FormulaDslSpan, expected: &str, found: &str) -
         FormulaDslErrorKind::TypeMismatch {
             expected: expected.to_owned(),
             found: found.to_owned(),
-        },
-    )
-}
-
-fn invalid_arity(
-    span: FormulaDslSpan,
-    func: &str,
-    expected: &'static str,
-    found: usize,
-) -> FormulaDslError {
-    FormulaDslError::new(
-        span,
-        FormulaDslErrorKind::InvalidArity {
-            func: func.to_owned(),
-            expected,
-            found,
         },
     )
 }

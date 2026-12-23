@@ -1,7 +1,7 @@
 ---
 id: s-1056
 slug: node-catalog-and-formula-math-time-ops
-status: planned
+status: done
 area: [shared-sim, docs]
 surface: [desktop, vr]
 depends_on: [s-910, s-911]
@@ -27,12 +27,12 @@ depends_on: [s-910, s-911]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/node_catalog/` が既存・新規すべての `FormulaOp` を漏れなく登録し、コンパイル時または単体テストで `FormulaOp` 全バリアントとの 1:1 網羅・重複キー禁止・カテゴリ階層走査・部分一致検索を検証できる
-- [ ] 追加した数学・ベクトル・時間 `FormulaOp`（計 18 種）が `FormulaOp::from_u32` / `LABELS` / `formula_eval.rs` に実装され、正常値および敵対的入力（`NaN`/`±Inf`/0 除算/負 `Sqrt`/ゼロ長 `Normalize`）の fail-closed 単体テストが緑
-- [ ] `ElapsedTime` / `DeltaTime` が `FormulaEvalContext` の `now_sec` / `dt` からゼロアロケーション評価され、`MAX_LOGIC_OPS_PER_TICK` 予算内で動作するテストが緑
-- [ ] 追加した全ノードについて Formula DSL のパース・型検証・フォーマットの往復テスト（`parse(format(ast)) == Ok(ast)`）および型不一致エラーテストが緑
-- [ ] `architecture/current/12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/node_catalog/` が既存・新規すべての `FormulaOp` を漏れなく登録し、コンパイル時または単体テストで `FormulaOp` 全バリアントとの 1:1 網羅・重複キー禁止・カテゴリ階層走査・部分一致検索を検証できる
+- [x] 追加した数学・ベクトル・時間 `FormulaOp`（計 18 種）が `FormulaOp::from_u32` / `LABELS` / `formula_eval.rs` に実装され、正常値および敵対的入力（`NaN`/`±Inf`/0 除算/負 `Sqrt`/ゼロ長 `Normalize`）の fail-closed 単体テストが緑
+- [x] `ElapsedTime` / `DeltaTime` が `FormulaEvalContext` の `now_sec` / `dt` からゼロアロケーション評価され、`MAX_LOGIC_OPS_PER_TICK` 予算内で動作するテストが緑
+- [x] 追加した全ノードについて Formula DSL のパース・型検証・フォーマットの往復テスト（`parse(format(ast)) == Ok(ast)`）および型不一致エラーテストが緑
+- [x] `architecture/current/12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
