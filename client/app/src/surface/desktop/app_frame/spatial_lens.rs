@@ -260,7 +260,9 @@ impl App {
         &mut self,
         cmd: crate::dual_editor::DualEditorCommand,
     ) {
-        use crate::dual_editor::{build_node_move_pos_batch_ops, DualEditorCommand};
+        use crate::dual_editor::{
+            build_component_field_pair_batch_ops, build_node_move_pos_batch_ops, DualEditorCommand,
+        };
         match cmd {
             DualEditorCommand::CommitNodeMove {
                 entity_id,
@@ -324,6 +326,35 @@ impl App {
                         value,
                     },
                 );
+            }
+            DualEditorCommand::SetComponentFieldPair {
+                entity_id,
+                component_id,
+                first: (f1, v1),
+                second: (f2, v2),
+            } => {
+                let Some(zenoh) = self.zenoh.as_ref() else {
+                    log::warn!("dual_editor component field pair commit skipped: no zenoh");
+                    return;
+                };
+                let Some(ops) = build_component_field_pair_batch_ops(
+                    entity_id,
+                    component_id,
+                    (f1, &v1),
+                    (f2, &v2),
+                ) else {
+                    log::warn!(
+                        "dual_editor component field pair encode failed (entity={entity_id}, comp={component_id})"
+                    );
+                    return;
+                };
+                if let Err(err) = crate::spatial_lens::inspector_edit::publish_formula_batch(
+                    &self.shared,
+                    zenoh,
+                    ops,
+                ) {
+                    log::warn!("dual_editor component field pair commit failed: {err:#}");
+                }
             }
         }
     }

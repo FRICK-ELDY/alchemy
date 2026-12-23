@@ -1,7 +1,7 @@
 ---
 id: s-1057
 slug: formula-flow-control-and-display-node
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1056, s-913]
@@ -27,12 +27,12 @@ depends_on: [s-1056, s-913]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` および `formula_node.rs` に `FORMULA_NODE_IMPULSE_IN_SLOT = 3214` が登録され、範囲外値（`>= 2`）が fail-closed 拒否されるテストが緑
-- [ ] `If`（True/False 分岐）・`Sequence`（0→1 順序保証）・`Delay`（遅延到達・固定上限超過時の fail-closed 隔離・負値/`NaN` 拒否・Host Handover 往復維持）および `MAX_IMPULSE_STEPS_PER_TICK` 予算超過保護の単体テストが緑
-- [ ] `Display` ノードが `SceneStore` への Ring 1 書き込みを一切起こさず、`client/app/src/dual_editor/` の MSDF ラベルへフォーマット済み現在値を描画（Packed 時は 0 インスタンス・0 ドローコール維持）するテストが緑
-- [ ] `client/shared-sim/src/dual_ast/ast/formula_connect/` が `If` / `Sequence` の 2 本の Impulse 出力スロット結線を型安全・循環検査付きで検証するテストが緑
-- [ ] `architecture/current/{07_protocol.md,10_client_app.md,11_host_server.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` および `formula_node.rs` に `FORMULA_NODE_IMPULSE_IN_SLOT = 3214` が登録され、範囲外値（`>= 2`）が fail-closed 拒否されるテストが緑
+- [x] `If`（True/False 分岐）・`Sequence`（0→1 順序保証）・`Delay`（遅延到達・固定上限超過時の fail-closed 隔離・負値/`NaN` 拒否・Host Handover 往復維持）および `MAX_IMPULSE_STEPS_PER_TICK` 予算超過保護の単体テストが緑
+- [x] `Display` ノードが `SceneStore` への Ring 1 書き込みを一切起こさず、`client/app/src/dual_editor/` の MSDF ラベルへフォーマット済み現在値を描画（Packed 時は 0 インスタンス・0 ドローコール維持）するテストが緑
+- [x] `client/shared-sim/src/dual_ast/ast/formula_connect/` が `If` / `Sequence` の 2 本の Impulse 出力スロット結線を型安全・循環検査付きで検証するテストが緑
+- [x] `architecture/current/{07_protocol.md,10_client_app.md,11_host_server.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

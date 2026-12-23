@@ -79,7 +79,7 @@ fn category_hierarchy_traversal_is_deterministic_and_fail_closed() {
     let root = node_category_children(NodeDomain::Formula, &[]);
     assert_eq!(
         root.subcategories,
-        vec!["Actions", "Flow", "Input", "Logic", "Math"]
+        vec!["Actions", "Debug", "Flow", "Input", "Logic", "Math"]
     );
     assert!(root.entries.is_empty());
 
@@ -101,6 +101,14 @@ fn category_hierarchy_traversal_is_deterministic_and_fail_closed() {
 
     let impulse = node_category_children(NodeDomain::Formula, &["Flow", "Impulse"]);
     assert_eq!(impulse.entries.len(), 5);
+
+    let flow_ctrl = node_category_children(NodeDomain::Formula, &["Flow", "Control"]);
+    let flow_ctrl_names: Vec<&str> = flow_ctrl.entries.iter().map(|e| e.display_name).collect();
+    assert_eq!(flow_ctrl_names, vec!["Delay", "If", "Sequence"]);
+
+    let debug_disp = node_category_children(NodeDomain::Formula, &["Debug", "Display"]);
+    let debug_disp_names: Vec<&str> = debug_disp.entries.iter().map(|e| e.display_name).collect();
+    assert_eq!(debug_disp_names, vec!["Display"]);
 
     // Fail-closed on empty segments or unknown paths.
     assert!(node_category_children(NodeDomain::Formula, &[""]).is_empty());

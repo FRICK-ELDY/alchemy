@@ -117,6 +117,11 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
         (111, 1011, FormulaOp::ElapsedTime, FormulaValueType::F32),
         (112, 1012, FormulaOp::DeltaTime, FormulaValueType::F32),
         (113, 1013, FormulaOp::Sin, FormulaValueType::F32),
+        (114, 1014, FormulaOp::If, FormulaValueType::Bool),
+        (115, 1015, FormulaOp::Sequence, FormulaValueType::Bool),
+        (116, 1016, FormulaOp::Delay, FormulaValueType::F32),
+        (117, 1017, FormulaOp::Display, FormulaValueType::F32),
+        (118, 1018, FormulaOp::Const, FormulaValueType::F32),
     ] {
         assert!(store
             .apply(CrdtOp::SpawnNode {
@@ -286,6 +291,63 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
             component_id: 1013,
             prop_key: edit_field_id::FORMULA_NODE_IN_A,
             value: PropValue::ComponentRef(1011),
+            ts: next_ts(),
+        })
+        .is_success());
+    // s-1057: Wire OnTimer -> Sequence -> (slot 0: If -> Delay(0.05s), slot 1: noop) + Display(Sin).
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1015,
+            prop_key: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value: PropValue::ComponentRef(1005),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1014,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1006),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1014,
+            prop_key: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value: PropValue::ComponentRef(1015),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1018,
+            prop_key: edit_field_id::FORMULA_NODE_CONST_F32X4,
+            value: PropValue::F32x4([0.05, 0.0, 0.0, 0.0]),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1016,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1018),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1016,
+            prop_key: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value: PropValue::ComponentRef(1014),
+            ts: next_ts(),
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 1017,
+            prop_key: edit_field_id::FORMULA_NODE_IN_A,
+            value: PropValue::ComponentRef(1013),
             ts: next_ts(),
         })
         .is_success());

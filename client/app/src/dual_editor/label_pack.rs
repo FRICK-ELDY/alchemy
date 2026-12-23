@@ -9,13 +9,18 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt::Write as _;
+
+use alchemy_shared_sim::dual_ast::{FormulaOp, FormulaValue};
+use alchemy_shared_sim::SceneStore;
 use glam::Vec3;
 
 use crate::spatial_lens::msdf::{layout_ascii_glyphs, LayoutAscii};
 
 use super::colors::{warning_badge_label, warning_color_rgba, LABEL_SUB_RGBA, LABEL_TEXT_RGBA};
-use super::extract::ExtractedNode;
+use super::extract::{ExtractedDualGraph, ExtractedNode};
 use super::instances::{GpuLabelGlyphInstance, MAX_LABEL_GLYPH_INSTANCES};
+use super::interact::{DualEditorFeedback, PreviewWire};
 use super::pose::{port_world_pos, NodeWorldPose, CARD_HEIGHT_M, CARD_WIDTH_M};
 
 const MAX_TITLE_CHARS: usize = 18;
@@ -56,10 +61,12 @@ pub(super) fn pack_node_labels(
         out,
     );
 
-    // Line 2 (body): Op + ValueType summary (or warning tag) without temp String alloc.
+    // Line 2 (body): Display value, warning tag, or Op + ValueType summary without temp alloc.
     scratch.clear();
     if let Some(tag) = warning_badge_label(node.warnings) {
         sanitize_ascii_into(tag, MAX_SUB_CHARS, scratch);
+    } else if node.op == FormulaOp::Display {
+        format_display_value_into(node.display_value, MAX_SUB_CHARS, scratch);
     } else {
         sanitize_ascii_into(node.op.as_str(), MAX_SUB_CHARS, scratch);
         let rem = MAX_SUB_CHARS.saturating_sub(scratch.len());
@@ -129,6 +136,123 @@ fn emit_label_line(
             _pad1: 0,
             _pad2: 0,
         });
+    }
+}
+
+fn format_display_value_into(val: Option<FormulaValue>, max_chars: usize, out: &mut String) {
+    match val {
+        None => out.push_str("--"),
+        Some(FormulaValue::Bool(b)) => out.push_str(if b { "true" } else { "false" }),
+        Some(FormulaValue::I32(i)) => {
+            let _ = write!(out, "{i}");
+        }
+        Some(FormulaValue::F32(f)) => {
+            let _ = write!(out, "{f:.2}");
+        }
+        Some(FormulaValue::Vec3(v)) => {
+            let _ = write!(out, "{:.1},{:.1},{:.1}", v[0], v[1], v[2]);
+        }
+        Some(FormulaValue::Quat(q)) => {
+            let _ = write!(out, "q({:.1},{:.1},{:.1})", q[0], q[1], q[2]);
+        }
+        Some(FormulaValue::EntityRef(e)) => {
+            let _ = write!(out, "E#{e}");
+        }
+        Some(FormulaValue::ComponentRef(c)) => {
+            let _ = write!(out, "C#{c}");
+        }
+    }
+    if out.len() > max_chars {
+        out.truncate(max_chars);
+    }
+}
+
+/// Snapshot signature used by [`super::pack::DualEditorPacker`] to skip repacking on clean frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DirtySignature {
+    pub visible: bool,
+    pub logic_mutation_rev: u64,
+    pub store_len: usize,
+    pub pose_hash: u64,
+    pub node_count: usize,
+    pub wire_count: usize,
+}
+
+/// Compute an FNV-1a 64-bit dirty signature over extracted nodes, `Display` values, and previews.
+pub(super) fn compute_dirty_sig(
+    visible: bool,
+    store: &SceneStore,
+    extracted: &ExtractedDualGraph,
+    preview_wire: Option<PreviewWire>,
+    last_feedback: Option<DualEditorFeedback>,
+) -> DirtySignature {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, v: u64| *h = (*h ^ v).wrapping_mul(0x100000001b3);
+    let mix_f32s = |h: &mut u64, xs: &[f32]| xs.iter().for_each(|c| mix(h, u64::from(c.to_bits())));
+    for node in &extracted.nodes {
+        mix(&mut h, node.component_id);
+        mix(&mut h, u64::from(node.warnings.bits()));
+        mix_f32s(&mut h, &node.pose.pos.to_array());
+        mix_f32s(&mut h, &node.pose.rot.to_array());
+        mix(&mut h, u64::from(node.pose.scale.to_bits()));
+        mix_display_value(&mut h, node.display_value);
+    }
+    mix(&mut h, u64::from(preview_wire.is_some()));
+    if let Some(pw) = preview_wire {
+        mix_f32s(&mut h, &pw.p0.to_array());
+        mix_f32s(&mut h, &pw.p3.to_array());
+        mix(&mut h, pw.lane as u64);
+        mix(&mut h, pw.value_type as u64);
+        mix(&mut h, u64::from(pw.warning));
+    }
+    mix(&mut h, u64::from(last_feedback.is_some()));
+    if let Some(fb) = last_feedback {
+        mix(&mut h, fb.target_component_id.unwrap_or(0));
+        mix_f32s(&mut h, &fb.world_pos.to_array());
+    }
+    DirtySignature {
+        visible,
+        logic_mutation_rev: store.logic_mutation_rev(),
+        store_len: store.len(),
+        pose_hash: h,
+        node_count: extracted.nodes.len(),
+        wire_count: extracted.wires.len(),
+    }
+}
+
+/// Mix a `Display` node's observed value into an FNV-1a dirty signature hash (s-1057).
+fn mix_display_value(h: &mut u64, val: Option<FormulaValue>) {
+    let mix = |h: &mut u64, v: u64| *h = (*h ^ v).wrapping_mul(0x100000001b3);
+    match val {
+        None => mix(h, 0),
+        Some(FormulaValue::Bool(b)) => {
+            mix(h, 1);
+            mix(h, u64::from(b));
+        }
+        Some(FormulaValue::I32(i)) => {
+            mix(h, 2);
+            mix(h, i as u64);
+        }
+        Some(FormulaValue::F32(f)) => {
+            mix(h, 3);
+            mix(h, u64::from(f.to_bits()));
+        }
+        Some(FormulaValue::Vec3(v)) => {
+            mix(h, 4);
+            v.iter().for_each(|c| mix(h, u64::from(c.to_bits())));
+        }
+        Some(FormulaValue::Quat(q)) => {
+            mix(h, 5);
+            q.iter().for_each(|c| mix(h, u64::from(c.to_bits())));
+        }
+        Some(FormulaValue::EntityRef(e)) => {
+            mix(h, 6);
+            mix(h, u64::from(e));
+        }
+        Some(FormulaValue::ComponentRef(c)) => {
+            mix(h, 7);
+            mix(h, c);
+        }
     }
 }
 

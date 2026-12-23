@@ -151,6 +151,7 @@ impl LowerCtx {
                 in_b,
                 in_c,
                 impulse_in,
+                impulse_in_slot: 0,
                 source_entity: d.source_entity,
                 source_field_id: d.source_field_id,
                 target_entity: d.target_entity,

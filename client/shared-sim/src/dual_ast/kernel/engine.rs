@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use super::super::ast::{FormulaGraph, LogicGraph, LogicNodeKind, LogicTargetOp};
 use super::effects::{
     DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState,
-    Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_OPS_PER_TICK,
+    Ring1DiscreteEffect, VolatileRing2Effect, MAX_DELAY_DURATION_SEC, MAX_LOGIC_OPS_PER_TICK,
+    MAX_PENDING_DELAYS_PER_NODE,
 };
 use super::emit::{emit_target_effects, has_target, route_legacy_split_effects};
 use super::formula_eval::{eval_formula_program, FormulaEvalContext};
@@ -101,6 +102,17 @@ impl DualAstKernel {
                 st.timer_accum_sec = 0.0;
             }
             st.last_applied_value = st.last_applied_value.filter(|v| v.is_finite());
+            let raw_len = usize::from(st.pending_delay_len).min(MAX_PENDING_DELAYS_PER_NODE);
+            let mut clean = [0.0f32; MAX_PENDING_DELAYS_PER_NODE];
+            let mut clean_len = 0usize;
+            for &rem in &st.pending_delays[..raw_len] {
+                if rem.is_finite() && (0.0..=MAX_DELAY_DURATION_SEC).contains(&rem) {
+                    clean[clean_len] = rem;
+                    clean_len += 1;
+                }
+            }
+            st.pending_delays = clean;
+            st.pending_delay_len = clean_len as u8;
         }
         self.states = snapshot.states;
         self.pending_formula_states = snapshot.formula_states;

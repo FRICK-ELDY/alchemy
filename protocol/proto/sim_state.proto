@@ -65,6 +65,8 @@ message DualAstNodeState {
   float last_applied_formula_f3 = 29;
   uint32 last_applied_formula_entity_ref = 30;
   uint64 last_applied_formula_component_ref = 31;
+  // s-1057: Pending `Delay` timer countdowns (seconds remaining, bounded by MAX_PENDING_DELAYS_PER_NODE).
+  repeated float pending_delay_sec = 32;
 }
 
 message SimEntity {

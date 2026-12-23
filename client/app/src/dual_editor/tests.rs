@@ -639,3 +639,207 @@ fn msdf_label_glyphs_fit_within_card_metric_dimensions() {
         );
     }
 }
+
+#[test]
+fn s1057_display_node_renders_msdf_value_in_3_draw_calls_with_zero_ring1_and_packed_zero_cost() {
+    let mut store = SceneStore::new();
+    let mut ts = 0u64;
+    add_root(&mut store, &mut ts, 1, 10, true);
+    add_node(
+        &mut store,
+        &mut ts,
+        1,
+        2,
+        20,
+        "speed",
+        FormulaOp::Const,
+        FormulaValueType::F32,
+        [0.0, 1.0, 0.0],
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        20,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([42.25, 0.0, 0.0, 0.0]),
+    );
+    add_node(
+        &mut store,
+        &mut ts,
+        1,
+        3,
+        30,
+        "watch",
+        FormulaOp::Display,
+        FormulaValueType::F32,
+        [0.5, 1.0, 0.0],
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        30,
+        edit_field_id::FORMULA_NODE_IN_A,
+        PropValue::ComponentRef(20),
+    );
+
+    let rev_before = store.logic_mutation_rev();
+    let extracted = extract_unpacked_graph(&store, PoseSource::StoreOnly);
+    assert_eq!(store.logic_mutation_rev(), rev_before);
+    let disp = extracted.nodes.iter().find(|n| n.component_id == 30);
+    assert_eq!(
+        disp.and_then(|n| n.display_value),
+        Some(alchemy_shared_sim::FormulaValue::F32(42.25))
+    );
+
+    let mut packer = DualEditorPacker::new();
+    let rep = packer.sync(&store, PoseSource::StoreOnly);
+    assert!(rep.repacked);
+    assert_eq!(rep.draw_call_count(), 3);
+    assert!(rep.label_instances > 0);
+    assert_eq!(store.logic_mutation_rev(), rev_before);
+
+    // Mutate Const value -> dirty signature detects Display value change and repacks.
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        20,
+        edit_field_id::FORMULA_NODE_CONST_F32X4,
+        PropValue::F32x4([99.5, 0.0, 0.0, 0.0]),
+    );
+    let rep2 = packer.sync(&store, PoseSource::StoreOnly);
+    assert!(rep2.repacked);
+
+    // Pack the FormulaRoot -> 0 instances / 0 draw calls.
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        10,
+        edit_field_id::FORMULA_ROOT_UNPACKED,
+        PropValue::Bool(false),
+    );
+    let rep_packed = packer.sync(&store, PoseSource::StoreOnly);
+    assert_eq!(rep_packed.draw_call_count(), 0);
+    assert_eq!(rep_packed.card_instances, 0);
+    assert_eq!(rep_packed.wire_instances, 0);
+    assert_eq!(rep_packed.label_instances, 0);
+}
+
+#[test]
+fn s1057_if_dual_impulse_outputs_have_distinct_anchors_and_pick_both_slots() {
+    use super::colors::WireLane;
+    use super::pick::{pick_in_extracted, DualEditorHitKind, DualEditorPort};
+    use super::pose::{impulse_output_port_local_slot, port_world_pos};
+    use crate::world_hit::Ray;
+
+    let mut store = SceneStore::new();
+    let mut ts = 0u64;
+    add_root(&mut store, &mut ts, 1, 10, true);
+    add_node(
+        &mut store,
+        &mut ts,
+        1,
+        2,
+        20,
+        "branch",
+        FormulaOp::If,
+        FormulaValueType::Bool,
+        [0.0, 1.0, 0.0],
+    );
+    add_node(
+        &mut store,
+        &mut ts,
+        1,
+        3,
+        30,
+        "true_set",
+        FormulaOp::SetVar,
+        FormulaValueType::I32,
+        [0.6, 1.2, 0.0],
+    );
+    add_node(
+        &mut store,
+        &mut ts,
+        1,
+        4,
+        40,
+        "false_set",
+        FormulaOp::SetVar,
+        FormulaValueType::I32,
+        [0.6, 0.8, 0.0],
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        30,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN,
+        PropValue::ComponentRef(20),
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        30,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+        PropValue::U32(0),
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        40,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN,
+        PropValue::ComponentRef(20),
+    );
+    set_comp_prop(
+        &mut store,
+        &mut ts,
+        40,
+        edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+        PropValue::U32(1),
+    );
+
+    let extracted = extract_unpacked_graph(&store, PoseSource::StoreOnly);
+    let imp_wires: Vec<_> = extracted
+        .wires
+        .iter()
+        .filter(|w| w.lane == WireLane::Impulse)
+        .collect();
+    assert_eq!(imp_wires.len(), 2);
+    assert!(
+        (imp_wires[0].p0.y - imp_wires[1].p0.y).abs() > 0.02,
+        "slot 0 and slot 1 Impulse wires must originate from distinct non-overlapping anchors"
+    );
+
+    // Ray-pick both slot 0 (ImpulseOut) and slot 1 (ImpulseOutAlt) on the If node.
+    let Some(if_node) = extracted.nodes.iter().find(|n| n.component_id == 20) else {
+        panic!("missing If node");
+    };
+    let p0 = port_world_pos(
+        if_node.pose,
+        impulse_output_port_local_slot(0, 2, if_node.pose.scale),
+    );
+    let p1 = port_world_pos(
+        if_node.pose,
+        impulse_output_port_local_slot(1, 2, if_node.pose.scale),
+    );
+    let hit0 = pick_in_extracted(
+        &extracted,
+        Ray {
+            origin: p0 + glam::Vec3::new(0.0, 0.0, 1.0),
+            dir: glam::Vec3::NEG_Z,
+        },
+    );
+    let hit1 = pick_in_extracted(
+        &extracted,
+        Ray {
+            origin: p1 + glam::Vec3::new(0.0, 0.0, 1.0),
+            dir: glam::Vec3::NEG_Z,
+        },
+    );
+    assert_eq!(
+        hit0.map(|h| h.kind),
+        Some(DualEditorHitKind::Port(DualEditorPort::ImpulseOut))
+    );
+    assert_eq!(
+        hit1.map(|h| h.kind),
+        Some(DualEditorHitKind::Port(DualEditorPort::ImpulseOutAlt))
+    );
+}

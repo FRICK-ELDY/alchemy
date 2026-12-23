@@ -190,6 +190,7 @@ pub fn is_formula_field_id(field_id: u32) -> bool {
             | edit_field_id::FORMULA_NODE_FIELD_CHANNEL
             | edit_field_id::FORMULA_NODE_CONST_F32X4
             | edit_field_id::FORMULA_NODE_CONST_U32
+            | edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT
     )
 }
 

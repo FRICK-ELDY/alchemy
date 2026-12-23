@@ -73,8 +73,10 @@ pub fn format_formula_dsl(graph: &FormulaGraph) -> String {
                 | FormulaOp::StateVar
                 | FormulaOp::DriveField
                 | FormulaOp::DriveTransformDelta
+                | FormulaOp::Display
         ) || node.op.is_impulse_trigger()
             || node.op.is_impulse_sink()
+            || node.op.is_impulse_flow_control()
         {
             continue;
         }
@@ -162,9 +164,12 @@ pub fn format_formula_dsl(graph: &FormulaGraph) -> String {
 }
 
 fn is_named_dataflow_node(op: FormulaOp) -> bool {
-    !matches!(op, FormulaOp::DriveField | FormulaOp::DriveTransformDelta)
-        && !op.is_impulse_trigger()
+    !matches!(
+        op,
+        FormulaOp::DriveField | FormulaOp::DriveTransformDelta | FormulaOp::Display
+    ) && !op.is_impulse_trigger()
         && !op.is_impulse_sink()
+        && !op.is_impulse_flow_control()
 }
 
 fn build_normalized_names(graph: &FormulaGraph) -> BTreeMap<ComponentId, String> {

@@ -403,6 +403,8 @@ pub mod edit_field_id {
     pub const FORMULA_NODE_CONST_F32X4: u32 = 3212;
     /// FormulaNode constant unsigned integer / enum / flag payload (`u32` LE).
     pub const FORMULA_NODE_CONST_U32: u32 = 3213;
+    /// FormulaNode upstream Impulse output slot selector (`u32` LE `0..=1`: `0=Primary/True`, `1=Alt/False` · s-1057).
+    pub const FORMULA_NODE_IMPULSE_IN_SLOT: u32 = 3214;
 
     // --- ConeMesh (ComponentKind = 33 → band 3300..=3399; s-926) ---
     /// ConeMesh base radius (`f32` LE meters, finite `> 0`; default `0.5`).

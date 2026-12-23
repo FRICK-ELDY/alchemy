@@ -15,6 +15,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 use alchemy_shared_sim::SceneStore;
 use glam::Vec3;
 
@@ -24,18 +26,18 @@ use super::colors::{
     IMPULSE_ACCENT_RGBA, IMPULSE_COLOR_RGBA, LABEL_TEXT_RGBA,
 };
 use super::extract::{
-    extract_unpacked_graph_with_override, ExtractedDualGraph, ExtractedNode, ExtractedWire,
+    extract_unpacked_graph_with_display_cache, DisplayValueCache, ExtractedNode, ExtractedWire,
 };
 use super::instances::{
     GpuLabelGlyphInstance, GpuNodeCardInstance, GpuWireInstance, CARD_KIND_BODY,
     CARD_KIND_PORT_DOT, CARD_KIND_WARNING_BADGE, MAX_NODE_CARD_INSTANCES, MAX_WIRE_INSTANCES,
     WIRE_FLAG_FEEDBACK, WIRE_FLAG_IMPULSE, WIRE_FLAG_WARNING, WIRE_SEGMENTS,
 };
-use super::interact::{DualEditorFeedback, DualEditorInteraction, PreviewWire};
-use super::label_pack::pack_node_labels;
+use super::interact::DualEditorInteraction;
+use super::label_pack::{compute_dirty_sig, pack_node_labels, DirtySignature};
 use super::pose::{
     data_input_port_local, data_output_port_local, impulse_input_port_local,
-    impulse_output_port_local, port_world_pos, PoseSource, CARD_HEIGHT_M, CARD_WIDTH_M,
+    impulse_output_port_local_slot, port_world_pos, PoseSource, CARD_HEIGHT_M, CARD_WIDTH_M,
     PORT_DOT_RADIUS_M,
 };
 
@@ -66,16 +68,6 @@ impl PackReport {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DirtySignature {
-    visible: bool,
-    logic_mutation_rev: u64,
-    store_len: usize,
-    pose_hash: u64,
-    node_count: usize,
-    wire_count: usize,
-}
-
 /// CPU-side 3-pass instance packer with dirty-skip gating.
 #[derive(Debug)]
 pub struct DualEditorPacker {
@@ -87,6 +79,8 @@ pub struct DualEditorPacker {
     labels: Vec<GpuLabelGlyphInstance>,
     /// Scratch buffer for ASCII label sanitization (avoids per-node String alloc).
     label_scratch: String,
+    /// Cached read-only `Display` values keyed by `(mutation_rev, store_len)` (s-1057).
+    display_cache: DisplayValueCache,
 }
 
 impl Default for DualEditorPacker {
@@ -105,6 +99,7 @@ impl DualEditorPacker {
             wires: Vec::new(),
             labels: Vec::new(),
             label_scratch: String::with_capacity(32),
+            display_cache: (None, BTreeMap::new()),
         }
     }
 
@@ -214,8 +209,12 @@ impl DualEditorPacker {
         }
 
         // Apply volatile node drag override BEFORE wire extraction so connected wires follow live.
-        let (_, mut extracted) =
-            extract_unpacked_graph_with_override(store, pose_source, preview_override);
+        let (_, mut extracted) = extract_unpacked_graph_with_display_cache(
+            store,
+            pose_source,
+            preview_override,
+            Some(&mut self.display_cache),
+        );
         if let Some(target_cid) = last_feedback.and_then(|fb| fb.target_component_id) {
             for node in &mut extracted.nodes {
                 if node.component_id == target_cid {
@@ -347,8 +346,11 @@ impl DualEditorPacker {
             let p = port_world_pos(node.pose, data_output_port_local(s));
             self.push_port_dot(p, right, up, dot_diam, s, type_color, LABEL_TEXT_RGBA);
         }
-        if layout.has_impulse_out {
-            let p = port_world_pos(node.pose, impulse_output_port_local(s));
+        for slot in 0..layout.impulse_outputs {
+            let p = port_world_pos(
+                node.pose,
+                impulse_output_port_local_slot(slot, layout.impulse_outputs, s),
+            );
             self.push_port_dot(
                 p,
                 right,
@@ -449,46 +451,5 @@ impl DualEditorPacker {
             kind_flags: CARD_KIND_PORT_DOT,
             header_rgba: 0,
         });
-    }
-}
-
-fn compute_dirty_sig(
-    visible: bool,
-    store: &SceneStore,
-    extracted: &ExtractedDualGraph,
-    preview_wire: Option<PreviewWire>,
-    last_feedback: Option<DualEditorFeedback>,
-) -> DirtySignature {
-    // FNV-1a 64-bit hash over all extracted node IDs, warnings, and exact f32 pose bits.
-    let mut h: u64 = 0xcbf29ce484222325;
-    let mix = |h: &mut u64, v: u64| *h = (*h ^ v).wrapping_mul(0x100000001b3);
-    let mix_f32s = |h: &mut u64, xs: &[f32]| xs.iter().for_each(|c| mix(h, u64::from(c.to_bits())));
-    for node in &extracted.nodes {
-        mix(&mut h, node.component_id);
-        mix(&mut h, u64::from(node.warnings.bits()));
-        mix_f32s(&mut h, &node.pose.pos.to_array());
-        mix_f32s(&mut h, &node.pose.rot.to_array());
-        mix(&mut h, u64::from(node.pose.scale.to_bits()));
-    }
-    mix(&mut h, u64::from(preview_wire.is_some()));
-    if let Some(pw) = preview_wire {
-        mix_f32s(&mut h, &pw.p0.to_array());
-        mix_f32s(&mut h, &pw.p3.to_array());
-        mix(&mut h, pw.lane as u64);
-        mix(&mut h, pw.value_type as u64);
-        mix(&mut h, u64::from(pw.warning));
-    }
-    mix(&mut h, u64::from(last_feedback.is_some()));
-    if let Some(fb) = last_feedback {
-        mix(&mut h, fb.target_component_id.unwrap_or(0));
-        mix_f32s(&mut h, &fb.world_pos.to_array());
-    }
-    DirtySignature {
-        visible,
-        logic_mutation_rev: store.logic_mutation_rev(),
-        store_len: store.len(),
-        pose_hash: h,
-        node_count: extracted.nodes.len(),
-        wire_count: extracted.wires.len(),
     }
 }

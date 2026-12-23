@@ -460,6 +460,7 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
             timer_accum_sec: 0.35,
             initialized: true,
             last_applied_value: Some(FormulaValue::Vec3([1.0, 2.0, 3.0])),
+            ..Default::default()
         },
     );
     formula_states.insert(
@@ -472,6 +473,7 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
             timer_accum_sec: 0.0,
             initialized: true,
             last_applied_value: Some(FormulaValue::EntityRef(10)),
+            ..Default::default()
         },
     );
     outgoing_ast.import_runtime_state(DualAstRuntimeState {
@@ -510,7 +512,8 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
     assert_eq!(incoming_ast.export_runtime_state(), expected);
 
     // Non-finite FormulaValue in handover bundle must fail closed with InvalidDualAstState.
-    let mut bad_bundle = export_planned_handover_bundle(sim_state, &outgoing_led, &outgoing_ast);
+    let mut bad_bundle =
+        export_planned_handover_bundle(sim_state.clone(), &outgoing_led, &outgoing_ast);
     bad_bundle.dual_ast_state.formula_states.insert(
         703,
         FormulaNodeRuntimeState {
@@ -523,6 +526,52 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
     assert_eq!(
         err,
         Err(HandoverBundleError::InvalidDualAstState { component_id: 703 })
+    );
+
+    // s-1057: Delay pending queue survives planned handover wire roundtrip and rejects bad delays.
+    let mut delay_state = DualAstRuntimeState::default();
+    let mut delays = [0.0f32; alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE];
+    delays[0] = 0.25;
+    delays[1] = 1.5;
+    delay_state.formula_states.insert(
+        704,
+        FormulaNodeRuntimeState {
+            initialized: true,
+            pending_delays: delays,
+            pending_delay_len: 2,
+            ..Default::default()
+        },
+    );
+    let mut delay_ast = DualAstKernel::new();
+    delay_ast.import_runtime_state(delay_state.clone());
+    let delay_wire =
+        export_planned_handover_bundle(sim_state, &outgoing_led, &delay_ast).into_sim_state_wire();
+    assert!(alchemy_protocol::decode_limits::check_sim_state(&delay_wire).is_ok());
+    let Some(delay_decoded) = PlannedHandoverBundle::from_sim_state_wire(delay_wire) else {
+        panic!("delay wire SimState must decode");
+    };
+    assert_eq!(delay_decoded.dual_ast_state, delay_state);
+    assert!(
+        quarantine_planned_handover_bundle(&delay_decoded, Some(outgoing_led.op_chain_hash))
+            .is_ok()
+    );
+
+    // Negative / over-limit pending_delay_sec must be rejected fail-closed.
+    let mut bad_delay = delay_decoded.clone();
+    if let Some(st) = bad_delay.dual_ast_state.formula_states.get_mut(&704) {
+        st.pending_delays[0] = -0.1;
+    }
+    assert_eq!(
+        quarantine_planned_handover_bundle(&bad_delay, Some(outgoing_led.op_chain_hash)),
+        Err(HandoverBundleError::InvalidDualAstState { component_id: 704 })
+    );
+    let mut over_delay = delay_decoded;
+    if let Some(st) = over_delay.dual_ast_state.formula_states.get_mut(&704) {
+        st.pending_delay_len = (alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE + 1) as u8;
+    }
+    assert_eq!(
+        quarantine_planned_handover_bundle(&over_delay, Some(outgoing_led.op_chain_hash)),
+        Err(HandoverBundleError::InvalidDualAstState { component_id: 704 })
     );
 }
 

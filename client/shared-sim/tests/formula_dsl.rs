@@ -160,6 +160,7 @@ fn s911_formatter_normalizes_empty_duplicate_invalid_and_reserved_node_names() {
         in_b: 0,
         in_c: 0,
         impulse_in: 0,
+        impulse_in_slot: 0,
         source_entity: 0,
         source_field_id: 0,
         target_entity: 0,

@@ -72,6 +72,34 @@ pub fn build_node_move_pos_batch_ops(
     ops
 }
 
+/// Build an atomic 1-`EditProposal` 2-op batch (`EditBatch`) updating two fields on the same
+/// component (e.g. `FORMULA_NODE_IMPULSE_IN_SLOT` + `FORMULA_NODE_IMPULSE_IN`; s-1057).
+pub fn build_component_field_pair_batch_ops(
+    entity_id: EntityId,
+    component_id: alchemy_shared_sim::ComponentId,
+    first: (u32, &PropValue),
+    second: (u32, &PropValue),
+) -> Option<Vec<EditOp>> {
+    if entity_id == 0 || component_id == 0 {
+        return None;
+    }
+    let mut ops = Vec::with_capacity(2);
+    for (field_id, val) in [first, second] {
+        let spec = alchemy_shared_sim::lookup_field_spec(field_id)?;
+        let encoded = spec.encode(val)?;
+        ops.push(EditOp {
+            op: Some(Op::SetField(EditSetField {
+                entity_id,
+                field_id,
+                value: encoded,
+                expected_value_hash: Vec::new(),
+                component_id,
+            })),
+        });
+    }
+    Some(ops)
+}
+
 #[inline]
 pub(super) fn is_entity_locked(store: &SceneStore, entity_id: EntityId) -> bool {
     matches!(

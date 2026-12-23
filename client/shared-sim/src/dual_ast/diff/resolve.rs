@@ -336,6 +336,10 @@ pub(super) fn emit_existing_node_field_deltas(
         edit_field_id::FORMULA_NODE_CONST_U32,
         PropValue::U32(const_u32),
     );
+    push_literal_if_changed(
+        edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+        PropValue::U32(u32::from(dnode.impulse_in_slot)),
+    );
 
     let mut push_comp_ref_if_changed = |field_id: u32, raw_cid: ComponentId, is_external: bool| {
         if raw_cid == 0 {

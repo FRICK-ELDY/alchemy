@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use super::super::ast::{
     FormulaFieldChannel, FormulaGraph, FormulaOp, FormulaValue, FormulaValueType,
 };
-use super::effects::{FormulaNodeRuntimeState, MAX_IMPULSE_STEPS_PER_TICK};
+use super::effects::{
+    FormulaNodeRuntimeState, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
+    MAX_PENDING_DELAYS_PER_NODE, MAX_PENDING_DELAYS_TOTAL,
+};
 use crate::scene_store::{ComponentId, EntityId};
 
 /// Sentinel index for unconnected Formula ports (`cid == 0`) in SoA index arrays.
@@ -51,8 +54,11 @@ pub(super) struct CompiledFormulaProgram {
     // --- Execution schedules & CSR Impulse adjacency ---
     pub dataflow_topo_order: Vec<u32>,
     pub impulse_triggers: Vec<u32>,
+    pub delay_nodes: Vec<u32>,
     pub impulse_adj_offsets: Vec<u32>,
     pub impulse_adj_targets: Vec<u32>,
+    /// Parallel SoA array to `impulse_adj_targets`: upstream output slot (`0=Primary/True`, `1=Alt/False` · s-1057).
+    pub impulse_adj_slots: Vec<u8>,
 
     // --- Mutable per-tick SoA runtime state (zero-alloc steady path) ---
     pub values: Vec<Option<FormulaValue>>,
@@ -63,9 +69,14 @@ pub(super) struct CompiledFormulaProgram {
     pub timer_accum_sec: Vec<f32>,
     pub initialized: Vec<bool>,
     pub last_applied_value: Vec<Option<FormulaValue>>,
+    pub pending_delays: Vec<[f32; MAX_PENDING_DELAYS_PER_NODE]>,
+    pub pending_delay_len: Vec<u8>,
+    pub total_pending_delays: usize,
 
     // --- Preallocated Impulse traversal scratch ---
     pub impulse_queue: Vec<u32>,
+    /// Preallocated scratch storing per-delay-node matured counts for 2-pass Delay advance (s-1057).
+    pub delay_matured_scratch: Vec<u8>,
 }
 
 impl CompiledFormulaProgram {
@@ -94,8 +105,10 @@ impl CompiledFormulaProgram {
         self.feedback_state_var_idx.clear();
         self.dataflow_topo_order.clear();
         self.impulse_triggers.clear();
+        self.delay_nodes.clear();
         self.impulse_adj_offsets.clear();
         self.impulse_adj_targets.clear();
+        self.impulse_adj_slots.clear();
         self.values.clear();
         self.state_var_values.clear();
         self.prev_pulse.clear();
@@ -104,7 +117,11 @@ impl CompiledFormulaProgram {
         self.timer_accum_sec.clear();
         self.initialized.clear();
         self.last_applied_value.clear();
+        self.pending_delays.clear();
+        self.pending_delay_len.clear();
+        self.total_pending_delays = 0;
         self.impulse_queue.clear();
+        self.delay_matured_scratch.clear();
     }
 
     /// Compile `graph` into dense SoA arrays, carrying forward runtime state from `prior_states`.
@@ -162,10 +179,12 @@ impl CompiledFormulaProgram {
         self.timer_accum_sec.reserve(n);
         self.initialized.reserve(n);
         self.last_applied_value.reserve(n);
+        self.pending_delays.reserve(n);
+        self.pending_delay_len.reserve(n);
 
         // Build Impulse adjacency: `impulse_in` -> node index (deterministic order by node index).
         let mut adj_counts = vec![0u32; n];
-        let mut impulse_sources = Vec::with_capacity(n);
+        let mut impulse_sources: Vec<(u32, u8)> = Vec::with_capacity(n);
 
         for (idx, node) in graph.nodes.iter().enumerate() {
             self.component_ids.push(node.component_id);
@@ -187,7 +206,7 @@ impl CompiledFormulaProgram {
             self.const_values.push(node.const_value);
 
             let imp_src = resolve_idx(node.impulse_in, root);
-            impulse_sources.push(imp_src);
+            impulse_sources.push((imp_src, node.impulse_in_slot));
             if (imp_src as usize) < n {
                 let s = imp_src as usize;
                 adj_counts[s] = adj_counts[s].saturating_add(1);
@@ -196,6 +215,11 @@ impl CompiledFormulaProgram {
             if node.op.is_impulse_trigger() {
                 if let Ok(u) = u32::try_from(idx) {
                     self.impulse_triggers.push(u);
+                }
+            }
+            if node.op == FormulaOp::Delay {
+                if let Ok(u) = u32::try_from(idx) {
+                    self.delay_nodes.push(u);
                 }
             }
 
@@ -219,6 +243,24 @@ impl CompiledFormulaProgram {
                 self.initialized.push(st.initialized);
                 self.last_applied_value
                     .push(st.last_applied_value.filter(|v| v.is_finite()));
+                let mut delays = [0.0f32; MAX_PENDING_DELAYS_PER_NODE];
+                let mut dlen = 0usize;
+                if node.op == FormulaOp::Delay {
+                    let src_len =
+                        usize::from(st.pending_delay_len).min(MAX_PENDING_DELAYS_PER_NODE);
+                    for &rem in &st.pending_delays[..src_len] {
+                        if rem.is_finite()
+                            && (0.0..=MAX_DELAY_DURATION_SEC).contains(&rem)
+                            && self.total_pending_delays < MAX_PENDING_DELAYS_TOTAL
+                        {
+                            delays[dlen] = rem;
+                            dlen += 1;
+                            self.total_pending_delays += 1;
+                        }
+                    }
+                }
+                self.pending_delays.push(delays);
+                self.pending_delay_len.push(dlen as u8);
             } else {
                 self.values.push(None);
                 self.state_var_values.push(node.const_value);
@@ -228,6 +270,8 @@ impl CompiledFormulaProgram {
                 self.timer_accum_sec.push(0.0);
                 self.initialized.push(false);
                 self.last_applied_value.push(None);
+                self.pending_delays.push([0.0; MAX_PENDING_DELAYS_PER_NODE]);
+                self.pending_delay_len.push(0);
             }
         }
 
@@ -258,8 +302,9 @@ impl CompiledFormulaProgram {
 
         self.impulse_adj_targets
             .resize(total_edges as usize, NO_NODE);
+        self.impulse_adj_slots.resize(total_edges as usize, 0);
         let mut cursor = self.impulse_adj_offsets[..n].to_vec();
-        for (dst_idx, &src_u32) in impulse_sources.iter().enumerate() {
+        for (dst_idx, &(src_u32, slot)) in impulse_sources.iter().enumerate() {
             if (src_u32 as usize) >= n {
                 continue;
             }
@@ -268,13 +313,15 @@ impl CompiledFormulaProgram {
             if pos < self.impulse_adj_targets.len() {
                 if let Ok(dst) = u32::try_from(dst_idx) {
                     self.impulse_adj_targets[pos] = dst;
+                    self.impulse_adj_slots[pos] = slot;
                 }
                 cursor[src] += 1;
             }
         }
 
         // Preallocate impulse propagation scratch once at compile time (zero steady alloc).
-        self.impulse_queue.reserve(MAX_IMPULSE_STEPS_PER_TICK);
+        self.impulse_queue.reserve(MAX_IMPULSE_STEPS_PER_TICK * 2);
+        self.delay_matured_scratch.resize(self.delay_nodes.len(), 0);
     }
 
     /// Snapshot current SoA runtime state for handover export or recompile preservation.
@@ -297,6 +344,8 @@ impl CompiledFormulaProgram {
                     timer_accum_sec: self.timer_accum_sec[i],
                     initialized: self.initialized[i],
                     last_applied_value: self.last_applied_value[i],
+                    pending_delays: self.pending_delays[i],
+                    pending_delay_len: self.pending_delay_len[i],
                 },
             );
         }
@@ -319,6 +368,8 @@ impl CompiledFormulaProgram {
             timer_accum_sec: self.timer_accum_sec[i],
             initialized: self.initialized[i],
             last_applied_value: self.last_applied_value[i],
+            pending_delays: self.pending_delays[i],
+            pending_delay_len: self.pending_delay_len[i],
         })
     }
 }

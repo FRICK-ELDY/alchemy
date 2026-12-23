@@ -22,7 +22,10 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use commands::{build_node_move_pos_batch_ops, build_toggle_pack_unpack_command};
+pub use commands::{
+    build_component_field_pair_batch_ops, build_node_move_pos_batch_ops,
+    build_toggle_pack_unpack_command,
+};
 
 use alchemy_shared_sim::dual_ast::{
     FormulaConnectPlan, FormulaConnectReject, FormulaExternalRefReject, FormulaInputPort,
@@ -54,6 +57,13 @@ pub enum DualEditorCommand {
         component_id: ComponentId,
         field_id: u32,
         value: PropValue,
+    },
+    /// Commit two ordered `EditSetField` ops on the same component (e.g. Impulse slot + source; s-1057).
+    SetComponentFieldPair {
+        entity_id: EntityId,
+        component_id: ComponentId,
+        first: (u32, PropValue),
+        second: (u32, PropValue),
     },
 }
 
