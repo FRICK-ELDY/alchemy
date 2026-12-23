@@ -115,6 +115,40 @@ pub(super) fn resolve_desktop_gizmo_shortcut(
     }
 }
 
+/// Resolve a Desktop `KeyCode` into a device-agnostic [`crate::code_editor::CodeEditorKey`] (s-1061).
+pub(super) fn resolve_code_editor_key(
+    code: KeyCode,
+    shortcut_chord: bool,
+    shift: bool,
+) -> Option<crate::code_editor::CodeEditorKey> {
+    use crate::code_editor::CodeEditorKey;
+    if shortcut_chord {
+        return match code {
+            KeyCode::KeyA => Some(CodeEditorKey::SelectAll),
+            KeyCode::KeyZ if shift => Some(CodeEditorKey::Redo),
+            KeyCode::KeyZ => Some(CodeEditorKey::Undo),
+            KeyCode::KeyY => Some(CodeEditorKey::Redo),
+            _ => None,
+        };
+    }
+    match code {
+        KeyCode::ArrowLeft => Some(CodeEditorKey::Left),
+        KeyCode::ArrowRight => Some(CodeEditorKey::Right),
+        KeyCode::ArrowUp => Some(CodeEditorKey::Up),
+        KeyCode::ArrowDown => Some(CodeEditorKey::Down),
+        KeyCode::Home => Some(CodeEditorKey::Home),
+        KeyCode::End => Some(CodeEditorKey::End),
+        KeyCode::PageUp => Some(CodeEditorKey::PageUp),
+        KeyCode::PageDown => Some(CodeEditorKey::PageDown),
+        KeyCode::Backspace => Some(CodeEditorKey::Backspace),
+        KeyCode::Delete => Some(CodeEditorKey::Delete),
+        KeyCode::Enter | KeyCode::NumpadEnter => Some(CodeEditorKey::Enter),
+        KeyCode::Tab => Some(CodeEditorKey::Tab),
+        KeyCode::Escape => Some(CodeEditorKey::Escape),
+        _ => None,
+    }
+}
+
 /// Apply a resolved Desktop 3D Gizmo shortcut to [`crate::spatial_lens::SpatialLensState`].
 pub(super) fn apply_desktop_gizmo_shortcut(
     lens_state: &mut crate::spatial_lens::SpatialLensState,
@@ -128,5 +162,85 @@ pub(super) fn apply_desktop_gizmo_shortcut(
             let mode = lens_state.gizmo_mode;
             lens_state.gizmo_snap.cycle_for_mode(mode);
         }
+    }
+}
+
+/// Dispatch one Desktop key press into the focused Formula code editor (s-1061).
+pub(super) fn dispatch_desktop_code_editor_key(
+    lens: &mut crate::spatial_lens::SpatialLensController,
+    code: KeyCode,
+    shortcut_chord: bool,
+    shift: bool,
+    repeat: bool,
+    text: Option<&str>,
+) {
+    if shortcut_chord && !repeat && code == KeyCode::KeyV {
+        if let Some(clip) = crate::clipboard::read_text() {
+            lens.on_code_editor_paste(&clip);
+        }
+    } else if let Some(ed_key) = resolve_code_editor_key(code, shortcut_chord, shift) {
+        lens.on_code_editor_key(
+            ed_key,
+            crate::code_editor::CodeEditorModifiers {
+                shift,
+                ctrl: shortcut_chord,
+            },
+        );
+    } else if !shortcut_chord {
+        if let Some(t) = text {
+            lens.on_text_input(t);
+        }
+    }
+}
+
+#[cfg(test)]
+mod code_editor_tests {
+    use super::*;
+    use crate::code_editor::CodeEditorKey;
+    use crate::surface::desktop::grab_laser::desktop_lens_scroll_steps_xy;
+    use winit::event::MouseScrollDelta;
+
+    #[test]
+    fn desktop_code_editor_key_and_scroll_routing() {
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::ArrowLeft, false, false),
+            Some(CodeEditorKey::Left)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::Enter, false, false),
+            Some(CodeEditorKey::Enter)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::Tab, false, false),
+            Some(CodeEditorKey::Tab)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::KeyZ, true, false),
+            Some(CodeEditorKey::Undo)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::KeyZ, true, true),
+            Some(CodeEditorKey::Redo)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::KeyY, true, false),
+            Some(CodeEditorKey::Redo)
+        );
+        assert_eq!(
+            resolve_code_editor_key(KeyCode::KeyA, true, false),
+            Some(CodeEditorKey::SelectAll)
+        );
+        assert_eq!(
+            desktop_lens_scroll_steps_xy(MouseScrollDelta::LineDelta(0.0, -1.0), false),
+            (1, 0)
+        );
+        assert_eq!(
+            desktop_lens_scroll_steps_xy(MouseScrollDelta::LineDelta(0.0, -1.0), true),
+            (0, 4)
+        );
+        assert_eq!(
+            desktop_lens_scroll_steps_xy(MouseScrollDelta::LineDelta(1.0, 0.0), false),
+            (0, -4)
+        );
     }
 }

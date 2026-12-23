@@ -24,6 +24,7 @@ mod asset_decode_budget;
 mod boot_timing;
 mod bus;
 mod clipboard;
+mod code_editor;
 mod context_radial;
 mod dual_editor;
 mod friend_refresh;

@@ -78,7 +78,9 @@ impl SpatialLensController {
             self.held_ref = None;
             self.headers.clear();
             self.prims.clear();
+            self.panel_owners.clear();
             self.state.hovered_binding = 0;
+            self.state.last_hover_detached_code = false;
             self.hit_t = None;
             self.last_tick = None;
             self.fresh_pack = false;
@@ -123,7 +125,9 @@ impl SpatialLensController {
 
         // Pack unless `open_in_front` already packed this frame. Hover fill uses prior
         // `hovered_binding` (1-frame lag by design — avoids a second hierarchy walk).
-        let skip_pack = self.fresh_pack && self.extra_slots.is_empty();
+        let skip_pack = self.fresh_pack
+            && self.extra_slots.is_empty()
+            && !self.state.formula_text.is_detached_visible();
         self.fresh_pack = false;
         if !skip_pack {
             self.state.refresh_lod(input.eye_pos);
@@ -150,28 +154,32 @@ impl SpatialLensController {
             };
             pick_panel(pick_ray, &self.headers, &self.prims)
         });
-        // Multi-panel focus routing (s-887): when the ray hits an extra shared Slot and no
-        // scrub is actively held on the current panel, promote the hit Slot to `self.state`
-        // without disturbing the previously active panel's selection or local filters.
+        // Multi-panel focus routing (s-887 / s-1061): distinguish Detached Code Editor panels
+        // from extra shared SceneInspector slots via `panel_owners`.
         let scrub_active = self.state.scrub.is_some() || self.state.scalar_scrub.is_some();
+        let hit_owner = hit
+            .as_ref()
+            .and_then(|h| self.panel_owners.get(h.panel_index as usize).copied());
         if !scrub_active {
-            if let Some(ref h) = hit {
-                if h.panel_index > 0 {
-                    let extra_idx = (h.panel_index - 1) as usize;
-                    if extra_idx < self.extra_slots.len() {
-                        self.state.hovered_binding = 0;
-                        self.state.last_hover_uv = None;
-                        std::mem::swap(&mut self.state, &mut self.extra_slots[extra_idx]);
-                        // Keep controller-wide spawn pending tracking on `self.state`.
-                        std::mem::swap(
-                            &mut self.state.shared_spawn_pending,
-                            &mut self.extra_slots[extra_idx].shared_spawn_pending,
-                        );
-                        self.refresh_soft_lease_chrome(shared);
-                    }
+            if let Some(super::session::PanelOwner::ExtraInspector(extra_idx)) = hit_owner {
+                if extra_idx < self.extra_slots.len() {
+                    self.state.hovered_binding = 0;
+                    self.state.last_hover_uv = None;
+                    self.state.last_hover_detached_code = false;
+                    std::mem::swap(&mut self.state, &mut self.extra_slots[extra_idx]);
+                    // Keep controller-wide spawn pending tracking on `self.state`.
+                    std::mem::swap(
+                        &mut self.state.shared_spawn_pending,
+                        &mut self.extra_slots[extra_idx].shared_spawn_pending,
+                    );
+                    self.refresh_soft_lease_chrome(shared);
                 }
             }
         }
+        self.state.last_hover_detached_code = matches!(
+            hit_owner,
+            Some(super::session::PanelOwner::DetachedCodeEditor)
+        );
         self.hit_t = hit.as_ref().map(|h| h.t);
         let hit_for_active = hit.filter(|h| !scrub_active || h.panel_index == 0);
         let (raw_uv, hovered, rect) = match hit_for_active {
@@ -222,7 +230,9 @@ impl SpatialLensController {
                 }
                 self.headers.clear();
                 self.prims.clear();
+                self.panel_owners.clear();
                 self.state.hovered_binding = 0;
+                self.state.last_hover_detached_code = false;
                 self.hit_t = None;
                 self.fresh_pack = false;
             }
@@ -242,11 +252,12 @@ impl SpatialLensController {
         let rising = primary_down && !self.primary_was_down;
         self.primary_was_down = primary_down;
 
-        // Click outside the Lens: leave Name typing and close the Attach popup (I-1 / S13).
+        // Click outside the Lens: leave Name / Formula code typing and close the Attach popup (I-1 / S13 / s-1061).
         if rising && panel_hit.is_none() {
             if let Some(act) = self.state.finish_name_edit() {
                 commands.push(SpatialLensCommand::Action(act));
             }
+            self.state.formula_text.end_edit();
             self.state.close_attach_browser();
         }
 

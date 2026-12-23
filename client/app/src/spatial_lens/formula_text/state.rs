@@ -1,10 +1,12 @@
-//! Local Formula DSL text buffer, remote-change protection, and two-phase Apply state machine (s-912).
+//! Local Formula DSL text buffer, remote-change protection, and two-phase Apply state machine (s-912 / s-1061).
 //!
 //! Guarantees:
+//! - Single SSoT for buffer text, caret, selection, Undo/Redo, syntax highlight cache, and
+//!   structured diagnostics via [`crate::code_editor::CodeEditorState`].
 //! - Never overwrites dirty local buffer bytes when another user updates the same `FormulaRoot`.
 //! - Rejects edits and Apply fail-closed when `read_only` is true or `EDIT_SCENE` is absent.
 //! - Emits zero Ops on syntax/type error or batch-limit overflow, storing structured line/column
-//!   diagnostics for UI rendering.
+//!   diagnostics for clickable jump and UI rendering.
 //! - Resolves Phase B ops from Phase A `EditCommit` `entity_remap` / `component_remap`, aborting
 //!   without changes on Phase A reject and surfacing a diagnostic on Phase B reject.
 //!
@@ -13,109 +15,109 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-
 use alchemy_protocol::{edit_reject, EditCommit};
 use alchemy_shared_sim::{
     format_formula_root_dsl, plan_formula_text_diff, ComponentKind, FormulaDiffError,
-    FormulaDiffPlan, SceneStore, MAX_DSL_TEXT_BYTES,
+    FormulaDiffPlan, SceneStore,
 };
 
 use super::commit::{
     extract_spawn_remaps, reject_reason_label, FormulaApplyDispatch, FormulaApplyPhase,
 };
+#[cfg(test)]
+use crate::code_editor::CodeDiagnostic;
+use crate::code_editor::{CodeEditorKey, CodeEditorModifiers, CodeEditorState, CodeLanguage};
 
-/// Maximum formatted code / diagnostic lines cached for zero-allocation UI rendering.
-const MAX_VISIBLE_CODE_LINES: usize = 8;
-const MAX_VISIBLE_DIAG_LINES: usize = 3;
-
-/// One structured diagnostic line shown in the Formula text surface (s-912).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FormulaTextDiagnostic {
-    /// 1-based line number (`0` when not bound to a specific source line).
-    pub line: usize,
-    /// 1-based column number (`0` when not bound to a specific source column).
-    pub column: usize,
-    /// Concise human-readable error message.
-    pub message: String,
+/// Presentation mode for the Formula code editor (s-1061).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeEditorDisplayMode {
+    /// Embedded inside the Inspector right pane.
+    #[default]
+    Embedded,
+    /// Side-by-side detached spatial panel next to the Inspector / 3D node graph.
+    Detached,
 }
 
-impl FormulaTextDiagnostic {
-    pub fn format_display(&self) -> String {
-        if self.line > 0 {
-            format!("L{}:C{} {}", self.line, self.column, self.message)
-        } else {
-            self.message.clone()
-        }
-    }
-}
-
-/// Per-panel local Formula DSL text surface state (s-912).
-#[derive(Clone, Debug, Default)]
+/// Per-panel local Formula DSL text surface state (s-912 / s-1061).
+#[derive(Clone, Debug)]
 pub struct FormulaTextSurfaceState {
     /// Bound `FormulaRoot` entity ID (`None` when selected entity has no `FormulaRoot`).
     pub root_entity_id: Option<u32>,
     /// Last canonical DSL snapshot formatted from `SceneStore`.
     pub source_snapshot: String,
-    /// Local editable text buffer (never directly mutates published `SceneStore`).
-    pub buffer: String,
-    /// True when `buffer` differs from `source_snapshot`.
+    /// Shared Pure-Rust code editor state (SSoT for local buffer, caret, selection, highlight, diagnostics).
+    pub editor: CodeEditorState,
+    /// Embedded inside Inspector vs side-by-side Detached panel (s-1061).
+    pub display_mode: CodeEditorDisplayMode,
+    /// True when local buffer differs from `source_snapshot`.
     pub dirty: bool,
     /// True when `SceneStore` changed while `dirty == true` (local buffer preserved safely).
     pub remote_changed_while_dirty: bool,
-    /// True when keyboard input is focused on the Formula text buffer.
-    pub editing: bool,
-    /// Structured parse / type / apply diagnostics.
-    pub diagnostics: Vec<FormulaTextDiagnostic>,
     /// Two-phase Apply RTT state machine.
     pub apply_phase: FormulaApplyPhase,
     /// `SceneStore::mutation_rev()` at last sync for zero-allocation steady frames.
     last_synced_mutation_rev: Option<u64>,
-    /// Pre-formatted visible code lines (`Arc<str>`) updated only on buffer mutations.
-    cached_code_lines: Vec<Arc<str>>,
-    /// Pre-formatted diagnostic lines (`Arc<str>`) updated only on diagnostic mutations.
-    cached_diag_lines: Vec<Arc<str>>,
+}
+
+impl Default for FormulaTextSurfaceState {
+    fn default() -> Self {
+        Self {
+            root_entity_id: None,
+            source_snapshot: String::new(),
+            editor: CodeEditorState::new(CodeLanguage::Formula),
+            display_mode: CodeEditorDisplayMode::Embedded,
+            dirty: false,
+            remote_changed_while_dirty: false,
+            apply_phase: FormulaApplyPhase::Idle,
+            last_synced_mutation_rev: None,
+        }
+    }
 }
 
 impl FormulaTextSurfaceState {
-    /// Pre-formatted visible code lines for zero-allocation per-frame UI emission.
+    /// Borrow the current local editable Formula DSL text.
+    #[cfg(test)]
     #[inline]
-    pub(super) fn visible_code_lines(&self) -> &[Arc<str>] {
-        &self.cached_code_lines
+    pub fn buffer(&self) -> &str {
+        self.editor.text()
     }
 
-    /// Pre-formatted diagnostic lines for zero-allocation per-frame UI emission.
+    /// True when keyboard input is focused on the Formula code editor.
     #[inline]
-    pub(super) fn visible_diag_lines(&self) -> &[Arc<str>] {
-        &self.cached_diag_lines
+    pub fn is_editing(&self) -> bool {
+        self.editor.editing && self.root_entity_id.is_some()
     }
 
-    fn refresh_code_cache(&mut self) {
-        self.cached_code_lines.clear();
-        if self.buffer.is_empty() {
-            return;
-        }
-        for (idx, line) in self.buffer.lines().take(MAX_VISIBLE_CODE_LINES).enumerate() {
-            self.cached_code_lines
-                .push(Arc::<str>::from(format!("{:>2} | {line}", idx + 1)));
-        }
+    /// Structured diagnostics currently attached to the editor.
+    #[cfg(test)]
+    #[inline]
+    pub fn diagnostics(&self) -> &[CodeDiagnostic] {
+        &self.editor.diagnostics
     }
 
-    fn clear_diagnostics(&mut self) {
-        self.diagnostics.clear();
-        self.cached_diag_lines.clear();
+    /// True when the side-by-side Detached code editor panel should be rendered.
+    #[inline]
+    pub fn is_detached_visible(&self) -> bool {
+        self.display_mode == CodeEditorDisplayMode::Detached && self.root_entity_id.is_some()
+    }
+
+    /// Toggle between Inspector-embedded and side-by-side Detached panel modes (s-1061).
+    pub fn toggle_display_mode(&mut self) {
+        self.display_mode = match self.display_mode {
+            CodeEditorDisplayMode::Embedded => CodeEditorDisplayMode::Detached,
+            CodeEditorDisplayMode::Detached => CodeEditorDisplayMode::Embedded,
+        };
     }
 
     /// Clear all bound state (e.g. selection cleared or panel closed).
     pub fn clear(&mut self) {
         self.root_entity_id = None;
         self.source_snapshot.clear();
-        self.buffer.clear();
+        self.editor.reset_from_snapshot("");
+        self.editor.end_edit();
+        self.editor.clear_diagnostics();
         self.dirty = false;
         self.remote_changed_while_dirty = false;
-        self.editing = false;
-        self.clear_diagnostics();
-        self.cached_code_lines.clear();
         self.last_synced_mutation_rev = None;
         self.apply_phase = FormulaApplyPhase::Idle;
     }
@@ -133,9 +135,9 @@ impl FormulaTextSurfaceState {
     ///
     /// - When a different `FormulaRoot` is selected, loads its canonical formatted DSL.
     /// - When the same `FormulaRoot` changes remotely:
-    ///   - If `!self.dirty`, updates both `source_snapshot` and `buffer` immediately.
+    ///   - If `!self.dirty`, updates both `source_snapshot` and local buffer immediately.
     ///   - If `self.dirty`, updates `source_snapshot` and raises `remote_changed_while_dirty`
-    ///     while preserving the user's unapplied local `buffer` intact.
+    ///     while preserving the user's unapplied local buffer intact.
     pub fn sync_from_scene(&mut self, store: &SceneStore, selected_entity_id: Option<u32>) {
         let valid_root = selected_entity_id.filter(|&eid| {
             store.is_live(eid)
@@ -160,12 +162,11 @@ impl FormulaTextSurfaceState {
         if self.root_entity_id != Some(root_eid) {
             self.root_entity_id = Some(root_eid);
             self.source_snapshot = latest.clone();
-            self.buffer = latest;
+            self.editor.reset_from_snapshot(&latest);
+            self.editor.end_edit();
+            self.editor.clear_diagnostics();
             self.dirty = false;
             self.remote_changed_while_dirty = false;
-            self.editing = false;
-            self.clear_diagnostics();
-            self.refresh_code_cache();
             self.apply_phase = FormulaApplyPhase::Idle;
             return;
         }
@@ -175,116 +176,119 @@ impl FormulaTextSurfaceState {
             if self.dirty {
                 self.remote_changed_while_dirty = true;
             } else {
-                self.buffer = self.source_snapshot.clone();
+                self.editor.reset_from_snapshot(&self.source_snapshot);
                 self.remote_changed_while_dirty = false;
-                self.refresh_code_cache();
             }
         }
     }
 
-    /// Focus keyboard editing on the Formula text buffer (fail-closed when `read_only`).
+    /// Focus keyboard editing on the Formula code editor (fail-closed when `read_only`).
     pub fn begin_edit(&mut self, read_only: bool) {
         if read_only || self.root_entity_id.is_none() {
-            self.editing = false;
+            self.editor.end_edit();
             return;
         }
-        self.editing = true;
+        self.editor.begin_edit(false);
     }
 
-    /// Release keyboard focus from the Formula text buffer (keeps unapplied buffer intact).
+    /// Click inside the code editor box at canvas UV `(px, py)` to place caret and focus editing.
+    pub fn click_editor_at_uv(&mut self, uv_px: [f32; 2], read_only: bool) {
+        if read_only || self.root_entity_id.is_none() {
+            self.editor.end_edit();
+            return;
+        }
+        self.editor.click_at_uv(uv_px, false);
+    }
+
+    /// Release keyboard focus from the Formula code editor (keeps unapplied buffer intact).
     #[inline]
     pub fn end_edit(&mut self) {
-        self.editing = false;
+        self.editor.end_edit();
     }
 
-    /// Replace the entire local buffer (e.g. programmatic edit or paste; fail-closed on `read_only`).
+    /// Replace the entire local buffer (fail-closed on `read_only`, control chars, or `MAX_DSL_TEXT_BYTES`).
     #[cfg(test)]
     pub fn set_buffer(&mut self, text: &str, read_only: bool) -> bool {
-        if read_only || self.root_entity_id.is_none() || text.len() > MAX_DSL_TEXT_BYTES {
+        if read_only || self.root_entity_id.is_none() {
             return false;
         }
-        if text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        {
+        if !self.editor.buffer.set_text(text) {
             return false;
         }
-        self.buffer = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.dirty = self.buffer != self.source_snapshot;
-        if !self.dirty {
-            self.remote_changed_while_dirty = false;
-        }
-        self.clear_diagnostics();
-        self.refresh_code_cache();
-        if matches!(self.apply_phase, FormulaApplyPhase::Failed { .. }) {
-            self.apply_phase = FormulaApplyPhase::Idle;
-        }
+        self.after_buffer_mutated();
         true
     }
 
-    /// Append typed UTF-8 characters (allowing `\n` / `\t`, rejecting other control chars).
+    /// Append/insert typed UTF-8 characters at the caret (fail-closed when `read_only`).
     pub fn on_text_input(&mut self, text: &str, read_only: bool) {
-        if read_only || !self.editing || self.root_entity_id.is_none() {
+        if read_only || self.root_entity_id.is_none() {
             return;
         }
-        let mut changed = false;
-        let mut chars = text.chars().peekable();
-        while let Some(ch) = chars.next() {
-            let norm = if ch == '\r' {
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-                '\n'
-            } else {
-                ch
-            };
-            if norm.is_control() && !matches!(norm, '\n' | '\t') {
-                continue;
-            }
-            if self.buffer.len() + norm.len_utf8() > MAX_DSL_TEXT_BYTES {
-                break;
-            }
-            self.buffer.push(norm);
-            changed = true;
-        }
-        if changed {
-            self.dirty = self.buffer != self.source_snapshot;
-            if !self.dirty {
-                self.remote_changed_while_dirty = false;
-            }
-            self.clear_diagnostics();
-            self.refresh_code_cache();
-            if matches!(self.apply_phase, FormulaApplyPhase::Failed { .. }) {
-                self.apply_phase = FormulaApplyPhase::Idle;
-            }
+        if self.editor.on_text_input(text, false) {
+            self.after_buffer_mutated();
         }
     }
 
-    /// Delete one character from the end of the focused Formula text buffer.
+    /// Paste UTF-8 text from clipboard at the caret (fail-closed when `read_only` or byte cap exceeded).
+    pub fn on_paste(&mut self, text: &str, read_only: bool) -> bool {
+        if read_only || self.root_entity_id.is_none() {
+            return false;
+        }
+        let changed = self.editor.on_paste(text, false);
+        if changed {
+            self.after_buffer_mutated();
+        }
+        changed
+    }
+
+    /// Route a navigation, selection, Undo/Redo, or editing key into the code editor.
+    pub fn on_key(
+        &mut self,
+        key: CodeEditorKey,
+        mods: CodeEditorModifiers,
+        read_only: bool,
+    ) -> bool {
+        if self.root_entity_id.is_none() {
+            return false;
+        }
+        let changed = self.editor.on_key(key, mods, read_only);
+        if changed {
+            self.after_buffer_mutated();
+        }
+        changed
+    }
+
+    /// Delete selection or one character before the caret.
     pub fn on_backspace(&mut self, read_only: bool) {
-        if read_only || !self.editing || self.root_entity_id.is_none() {
+        let _ = self.on_key(
+            CodeEditorKey::Backspace,
+            CodeEditorModifiers::default(),
+            read_only,
+        );
+    }
+
+    /// Scroll the code editor viewport vertically and/or horizontally.
+    pub fn on_scroll(&mut self, delta_lines: isize, delta_cols: isize) {
+        if self.root_entity_id.is_none() {
             return;
         }
-        if self.buffer.pop().is_some() {
-            self.dirty = self.buffer != self.source_snapshot;
-            if !self.dirty {
-                self.remote_changed_while_dirty = false;
-            }
-            self.clear_diagnostics();
-            self.refresh_code_cache();
-            if matches!(self.apply_phase, FormulaApplyPhase::Failed { .. }) {
-                self.apply_phase = FormulaApplyPhase::Idle;
-            }
+        self.editor.on_scroll(delta_lines, delta_cols);
+    }
+
+    /// Click a structured diagnostic row to jump caret and scroll to its `(line, column)`.
+    pub fn jump_to_diagnostic(&mut self, index: usize, read_only: bool) -> bool {
+        if self.root_entity_id.is_none() {
+            return false;
         }
+        self.editor.jump_to_diagnostic(index, read_only)
     }
 
     /// Revert local buffer to the latest canonical `source_snapshot` from `SceneStore`.
     pub fn revert(&mut self) {
-        self.buffer = self.source_snapshot.clone();
+        self.editor.reset_from_snapshot(&self.source_snapshot);
         self.dirty = false;
         self.remote_changed_while_dirty = false;
-        self.clear_diagnostics();
-        self.refresh_code_cache();
+        self.editor.clear_diagnostics();
         if !self.is_applying() {
             self.apply_phase = FormulaApplyPhase::Idle;
         }
@@ -300,31 +304,34 @@ impl FormulaTextSurfaceState {
         read_only: bool,
         can_edit_scene: bool,
     ) -> Option<FormulaApplyDispatch> {
-        self.clear_diagnostics();
+        self.editor.clear_diagnostics();
         if read_only {
-            self.push_diagnostic(0, 0, "Panel is read-only (view-only mode)");
+            self.editor
+                .push_diagnostic(0, 0, "Panel is read-only (view-only mode)");
             return None;
         }
         if !can_edit_scene {
-            self.push_diagnostic(0, 0, "EDIT_SCENE capability required to apply Formula");
+            self.editor
+                .push_diagnostic(0, 0, "EDIT_SCENE capability required to apply Formula");
             return None;
         }
         if self.is_applying() {
             return None;
         }
         let Some(root_eid) = self.root_entity_id else {
-            self.push_diagnostic(0, 0, "No FormulaRoot selected");
+            self.editor.push_diagnostic(0, 0, "No FormulaRoot selected");
             return None;
         };
 
-        let plan = match plan_formula_text_diff(store, root_eid, &self.buffer) {
+        let plan = match plan_formula_text_diff(store, root_eid, self.editor.text()) {
             Ok(p) => p,
             Err(FormulaDiffError::Parse(err)) => {
-                self.push_diagnostic(err.span.line, err.span.col, err.to_string());
+                self.editor
+                    .push_diagnostic(err.span.line, err.span.col, err.to_string());
                 return None;
             }
             Err(err) => {
-                self.push_diagnostic(0, 0, err.to_string());
+                self.editor.push_diagnostic(0, 0, err.to_string());
                 return None;
             }
         };
@@ -346,7 +353,7 @@ impl FormulaTextSurfaceState {
         match plan.resolve_phase_b_ops(&[], &[]) {
             Ok(ops) => Some(FormulaApplyDispatch::PhaseBBatch { ops }),
             Err(err) => {
-                self.push_diagnostic(0, 0, err.to_string());
+                self.editor.push_diagnostic(0, 0, err.to_string());
                 None
             }
         }
@@ -365,8 +372,8 @@ impl FormulaTextSurfaceState {
     /// Record a local transport publish failure before an `EditCommit` arrives.
     pub fn mark_publish_failed(&mut self, detail: impl Into<String>, phase_b_partial: bool) {
         let msg = detail.into();
-        self.clear_diagnostics();
-        self.push_diagnostic(0, 0, msg.clone());
+        self.editor.clear_diagnostics();
+        self.editor.push_diagnostic(0, 0, msg.clone());
         self.apply_phase = FormulaApplyPhase::Failed {
             message: msg,
             phase_b_partial,
@@ -374,12 +381,6 @@ impl FormulaTextSurfaceState {
     }
 
     /// Advance the two-phase Apply state machine upon receiving a host `EditCommit` (s-912).
-    ///
-    /// - If Phase A is rejected -> aborts cleanly (`phase_b_partial = false`), returns `None`.
-    /// - If Phase A succeeds -> extracts `entity_remap` / `component_remap` and returns
-    ///   `Some(FormulaApplyDispatch::PhaseBBatch { ops })` when Phase B is needed, or finishes.
-    /// - If Phase B is rejected -> records `Failed { phase_b_partial: true }` diagnostic for
-    ///   Undo / re-Apply recovery, returns `None`.
     pub fn on_edit_commit(&mut self, commit: &EditCommit) -> Option<FormulaApplyDispatch> {
         let cur = std::mem::take(&mut self.apply_phase);
         match cur {
@@ -389,8 +390,8 @@ impl FormulaTextSurfaceState {
                         "Phase A rejected ({}) — no scene changes applied",
                         reject_reason_label(commit.reject_reason)
                     );
-                    self.clear_diagnostics();
-                    self.push_diagnostic(0, 0, msg.clone());
+                    self.editor.clear_diagnostics();
+                    self.editor.push_diagnostic(0, 0, msg.clone());
                     self.apply_phase = FormulaApplyPhase::Failed {
                         message: msg,
                         phase_b_partial: false,
@@ -400,14 +401,14 @@ impl FormulaTextSurfaceState {
                 if plan.phase_b_op_count() == 0 {
                     self.dirty = false;
                     self.remote_changed_while_dirty = false;
-                    self.clear_diagnostics();
+                    self.editor.clear_diagnostics();
                     self.apply_phase = FormulaApplyPhase::Idle;
                     return None;
                 }
                 let Some((entity_remap, component_remap)) = extract_spawn_remaps(commit) else {
                     let msg = "Phase A commit missing remap tables".to_owned();
-                    self.clear_diagnostics();
-                    self.push_diagnostic(0, 0, msg.clone());
+                    self.editor.clear_diagnostics();
+                    self.editor.push_diagnostic(0, 0, msg.clone());
                     self.apply_phase = FormulaApplyPhase::Failed {
                         message: msg,
                         phase_b_partial: true,
@@ -421,8 +422,8 @@ impl FormulaTextSurfaceState {
                     }
                     Err(err) => {
                         let msg = format!("Phase B resolve failed: {err} (use Undo or re-Apply)");
-                        self.clear_diagnostics();
-                        self.push_diagnostic(0, 0, msg.clone());
+                        self.editor.clear_diagnostics();
+                        self.editor.push_diagnostic(0, 0, msg.clone());
                         self.apply_phase = FormulaApplyPhase::Failed {
                             message: msg,
                             phase_b_partial: true,
@@ -437,8 +438,8 @@ impl FormulaTextSurfaceState {
                         "Phase B rejected ({}) — use Undo or re-Apply to recover",
                         reject_reason_label(commit.reject_reason)
                     );
-                    self.clear_diagnostics();
-                    self.push_diagnostic(0, 0, msg.clone());
+                    self.editor.clear_diagnostics();
+                    self.editor.push_diagnostic(0, 0, msg.clone());
                     self.apply_phase = FormulaApplyPhase::Failed {
                         message: msg,
                         phase_b_partial: true,
@@ -447,7 +448,7 @@ impl FormulaTextSurfaceState {
                 }
                 self.dirty = false;
                 self.remote_changed_while_dirty = false;
-                self.clear_diagnostics();
+                self.editor.clear_diagnostics();
                 self.apply_phase = FormulaApplyPhase::Idle;
                 None
             }
@@ -458,16 +459,14 @@ impl FormulaTextSurfaceState {
         }
     }
 
-    fn push_diagnostic(&mut self, line: usize, column: usize, message: impl Into<String>) {
-        let diag = FormulaTextDiagnostic {
-            line,
-            column,
-            message: message.into(),
-        };
-        if self.cached_diag_lines.len() < MAX_VISIBLE_DIAG_LINES {
-            self.cached_diag_lines
-                .push(Arc::<str>::from(diag.format_display()));
+    fn after_buffer_mutated(&mut self) {
+        self.dirty = self.editor.text() != self.source_snapshot;
+        if !self.dirty {
+            self.remote_changed_while_dirty = false;
         }
-        self.diagnostics.push(diag);
+        self.editor.clear_diagnostics();
+        if matches!(self.apply_phase, FormulaApplyPhase::Failed { .. }) {
+            self.apply_phase = FormulaApplyPhase::Idle;
+        }
     }
 }

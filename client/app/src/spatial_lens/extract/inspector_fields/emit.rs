@@ -52,7 +52,7 @@ pub(in super::super) fn push_inspector_fields(
     draft: Option<&InspectorDraft>,
     collapsed_components: &HashSet<u64>,
     held_ref: Option<HeldRefGrab>,
-    formula_text: &crate::spatial_lens::formula_text::FormulaTextSurfaceState,
+    formula_text: &mut crate::spatial_lens::formula_text::FormulaTextSurfaceState,
     read_only: bool,
 ) -> f32 {
     if !frame.scene.is_live(entity_id) {

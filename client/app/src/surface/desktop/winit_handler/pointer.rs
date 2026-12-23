@@ -13,7 +13,7 @@ use winit::keyboard::KeyCode;
 use crate::system_ui::UiAction;
 
 use crate::surface::desktop::grab_laser::{
-    adjust_desktop_grab_local_distance, desktop_lens_scroll_steps, desktop_wheel_mode,
+    adjust_desktop_grab_local_distance, desktop_lens_scroll_steps_xy, desktop_wheel_mode,
     DesktopWheelMode,
 };
 use crate::surface::desktop::App;
@@ -111,9 +111,9 @@ impl App {
                 // Wins over Spatial Lens scroll while look-captured.
                 self.apply_user_scale_scroll(scroll_steps);
             } else if self.lens.is_visible() && self.lens.hit_t().is_some() {
-                let steps = desktop_lens_scroll_steps(delta);
-                if steps != 0 {
-                    self.lens.scroll_at_hover(steps);
+                let (v_steps, h_steps) = desktop_lens_scroll_steps_xy(delta, shift);
+                if v_steps != 0 || h_steps != 0 {
+                    self.lens.scroll_at_hover_xy(v_steps, h_steps);
                 }
             } else if let Some(hit) = self.world_ui_hit {
                 if let Some(scroll_cid) = hit.scroll_parent {
@@ -135,10 +135,13 @@ impl App {
                 }
             }
         } else if self.lens.is_visible() {
-            let steps = desktop_lens_scroll_steps(delta);
-            if steps != 0 {
-                // Route to left (Hierarchy) or right (Inspector) pane based on hover UV (I-1).
-                self.lens.scroll_at_hover(steps);
+            let shift = self.keys_down.contains(&KeyCode::ShiftLeft)
+                || self.keys_down.contains(&KeyCode::ShiftRight)
+                || self.modifiers.shift_key();
+            let (v_steps, h_steps) = desktop_lens_scroll_steps_xy(delta, shift);
+            if v_steps != 0 || h_steps != 0 {
+                // Route to Code Editor, Hierarchy, or Inspector pane based on hover UV (I-1 / s-1061).
+                self.lens.scroll_at_hover_xy(v_steps, h_steps);
             }
         }
     }

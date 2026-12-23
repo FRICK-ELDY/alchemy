@@ -35,27 +35,33 @@ pub(in crate::surface::desktop) fn desktop_wheel_mode(
     }
 }
 
-/// Convert a winit wheel delta into Spatial Lens scroll steps (I-1).
-pub(in crate::surface::desktop) fn desktop_lens_scroll_steps(delta: MouseScrollDelta) -> isize {
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => {
-            if y > 0.0 {
-                -1
-            } else if y < 0.0 {
-                1
-            } else {
-                0
-            }
-        }
-        MouseScrollDelta::PixelDelta(p) => {
-            if p.y > 0.0 {
-                -1
-            } else if p.y < 0.0 {
-                1
-            } else {
-                0
-            }
-        }
+/// Convert a winit wheel delta into Spatial Lens 2D scroll steps `(vertical, horizontal)` (I-1 / s-1061).
+pub(in crate::surface::desktop) fn desktop_lens_scroll_steps_xy(
+    delta: MouseScrollDelta,
+    shift: bool,
+) -> (isize, isize) {
+    let (raw_x, raw_y) = match delta {
+        MouseScrollDelta::LineDelta(x, y) => (x, y),
+        MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+    };
+    let v = if raw_y > 0.0 {
+        -1
+    } else if raw_y < 0.0 {
+        1
+    } else {
+        0
+    };
+    let h = if raw_x > 0.0 {
+        -4
+    } else if raw_x < 0.0 {
+        4
+    } else {
+        0
+    };
+    if shift && h == 0 && v != 0 {
+        (0, v * 4)
+    } else {
+        (v, h)
     }
 }
 

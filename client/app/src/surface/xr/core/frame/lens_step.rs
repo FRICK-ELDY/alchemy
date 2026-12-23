@@ -207,29 +207,88 @@ impl XrFrameCore {
         }
     }
 
-    /// Route an XR Virtual Keyboard event into Name or Hierarchy-filter editing (S10 / S13 / P2-2).
+    /// Route an XR Virtual Keyboard event into Name, Hierarchy-filter, or Formula code editor (S10 / S13 / P2-2 / s-1061).
     pub(in crate::surface::xr::core) fn apply_lens_keyboard_event(
         &mut self,
         ev: KeyboardEvent,
     ) -> Option<crate::spatial_lens::InspectorAction> {
-        match ev {
-            KeyboardEvent::Text(text) => {
-                self.lens.on_text_input(&text);
-                None
-            }
-            KeyboardEvent::Backspace => {
-                self.lens.on_backspace();
-                None
-            }
-            KeyboardEvent::Enter | KeyboardEvent::Hide => {
-                if self.lens.is_editing_hierarchy_filter() {
-                    self.lens.finish_hierarchy_filter_edit();
-                    None
-                } else {
-                    self.lens.finish_name_edit()
-                }
-            }
-            KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => None,
+        apply_lens_keyboard_event_to_controller(&mut self.lens, ev)
+    }
+}
+
+fn apply_lens_keyboard_event_to_controller(
+    lens: &mut crate::spatial_lens::SpatialLensController,
+    ev: KeyboardEvent,
+) -> Option<crate::spatial_lens::InspectorAction> {
+    match ev {
+        KeyboardEvent::Text(text) => {
+            lens.on_text_input(&text);
+            None
         }
+        KeyboardEvent::Backspace => {
+            lens.on_backspace();
+            None
+        }
+        KeyboardEvent::Enter => {
+            if lens.is_editing_formula_text() {
+                lens.on_code_editor_key(
+                    crate::code_editor::CodeEditorKey::Enter,
+                    crate::code_editor::CodeEditorModifiers::default(),
+                );
+                None
+            } else if lens.is_editing_hierarchy_filter() {
+                lens.finish_hierarchy_filter_edit();
+                None
+            } else {
+                lens.finish_name_edit()
+            }
+        }
+        KeyboardEvent::Hide => {
+            if lens.is_editing_formula_text() {
+                lens.end_formula_text_edit();
+                None
+            } else if lens.is_editing_hierarchy_filter() {
+                lens.finish_hierarchy_filter_edit();
+                None
+            } else {
+                lens.finish_name_edit()
+            }
+        }
+        KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial_lens::SpatialLensController;
+
+    #[test]
+    fn xr_virtual_keyboard_routes_enter_newline_and_hide_for_formula_code_editor() {
+        let mut lens = SpatialLensController::new();
+        lens.state.visible = true;
+        lens.state.formula_text.root_entity_id = Some(10);
+        lens.state.formula_text.begin_edit(false);
+        assert!(lens.is_editing_formula_text());
+
+        assert!(apply_lens_keyboard_event_to_controller(
+            &mut lens,
+            KeyboardEvent::Text("var a: f32 = 1.0;".to_owned())
+        )
+        .is_none());
+        assert!(apply_lens_keyboard_event_to_controller(&mut lens, KeyboardEvent::Enter).is_none());
+        assert!(apply_lens_keyboard_event_to_controller(
+            &mut lens,
+            KeyboardEvent::Text("let b: f32 = a;".to_owned())
+        )
+        .is_none());
+        assert_eq!(
+            lens.state.formula_text.buffer(),
+            "var a: f32 = 1.0;\nlet b: f32 = a;"
+        );
+        assert!(lens.is_editing_formula_text());
+
+        assert!(apply_lens_keyboard_event_to_controller(&mut lens, KeyboardEvent::Hide).is_none());
+        assert!(!lens.is_editing_formula_text());
     }
 }

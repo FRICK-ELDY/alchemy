@@ -98,6 +98,7 @@ impl SpatialLensController {
     ) {
         self.headers.clear();
         self.prims.clear();
+        self.panel_owners.clear();
         if !self.state.visible {
             return;
         }
@@ -116,7 +117,27 @@ impl SpatialLensController {
             tier2.as_mut().map(|(atlas, slot)| (&mut **atlas, *slot)),
             held_ref,
         );
-        for extra in &mut self.extra_slots {
+        self.panel_owners
+            .push(super::session::PanelOwner::PrimaryInspector);
+        if self.state.formula_text.is_detached_visible() {
+            crate::spatial_lens::formula_text::pack_detached_code_editor_panel(
+                &mut self.state,
+                &mut self.scratch_headers,
+                &mut self.scratch_prims,
+                tier2.as_mut().map(|(atlas, slot)| (&mut **atlas, *slot)),
+            );
+            if !self.scratch_headers.is_empty() {
+                append_rebased_panels(
+                    &self.scratch_headers,
+                    &self.scratch_prims,
+                    &mut self.headers,
+                    &mut self.prims,
+                );
+                self.panel_owners
+                    .push(super::session::PanelOwner::DetachedCodeEditor);
+            }
+        }
+        for (extra_idx, extra) in self.extra_slots.iter_mut().enumerate() {
             if !extra.visible {
                 continue;
             }
@@ -136,6 +157,8 @@ impl SpatialLensController {
                 &mut self.headers,
                 &mut self.prims,
             );
+            self.panel_owners
+                .push(super::session::PanelOwner::ExtraInspector(extra_idx));
         }
     }
 
@@ -162,5 +185,43 @@ impl SpatialLensController {
         dst_prims: &mut Vec<GpuUiPrim>,
     ) {
         append_rebased_panels(&self.headers, &self.prims, dst_headers, dst_prims);
+    }
+
+    /// Scroll with explicit 2D vertical/horizontal steps (s-1061).
+    pub fn scroll_at_hover_xy(&mut self, vertical_steps: isize, horizontal_steps: isize) {
+        self.state
+            .scroll_at_hover_xy(vertical_steps, horizontal_steps);
+        self.fresh_pack = false;
+    }
+
+    /// Forward navigation / selection / Undo / Redo / edit key into the focused Formula code editor (s-1061).
+    pub fn on_code_editor_key(
+        &mut self,
+        key: crate::code_editor::CodeEditorKey,
+        mods: crate::code_editor::CodeEditorModifiers,
+    ) {
+        if !self.state.is_editing_formula_text() {
+            return;
+        }
+        let _ = self
+            .state
+            .formula_text
+            .on_key(key, mods, self.state.read_only);
+        self.fresh_pack = false;
+    }
+
+    /// Forward clipboard paste into the focused Formula code editor (s-1061).
+    pub fn on_code_editor_paste(&mut self, text: &str) {
+        if !self.state.is_editing_formula_text() {
+            return;
+        }
+        let _ = self.state.formula_text.on_paste(text, self.state.read_only);
+        self.fresh_pack = false;
+    }
+
+    /// Release focus from the Formula code editor without discarding unapplied edits (s-1061).
+    pub fn end_formula_text_edit(&mut self) {
+        self.state.formula_text.end_edit();
+        self.fresh_pack = false;
     }
 }

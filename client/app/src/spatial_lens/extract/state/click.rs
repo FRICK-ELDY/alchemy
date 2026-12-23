@@ -85,7 +85,14 @@ impl SpatialLensState {
         if binding != INSPECT_ACTION_HIERARCHY_FILTER {
             self.finish_hierarchy_filter_edit();
         }
-        if binding != INSPECT_ACTION_FORMULA_TEXT_FOCUS {
+        let keeps_formula_focus = binding == INSPECT_ACTION_FORMULA_TEXT_FOCUS
+            || binding == super::super::bindings::INSPECT_ACTION_FORMULA_TOGGLE_DETACH
+            || binding == super::super::bindings::INSPECT_ACTION_FORMULA_SCROLL_UP
+            || binding == super::super::bindings::INSPECT_ACTION_FORMULA_SCROLL_DOWN
+            || binding == super::super::bindings::INSPECT_ACTION_FORMULA_SCROLL_LEFT
+            || binding == super::super::bindings::INSPECT_ACTION_FORMULA_SCROLL_RIGHT
+            || super::super::super::binding::decode_formula_diag_index(binding).is_some();
+        if !keeps_formula_focus {
             self.formula_text.end_edit();
         }
         if !is_attach_browser_binding(binding) {

@@ -155,18 +155,35 @@ impl SpatialLensState {
         }
     }
 
-    /// Route mouse wheel scroll to either left (Hierarchy) or right (Inspector) pane (I-1).
-    pub fn scroll_at_hover(&mut self, steps: isize) {
-        if steps == 0 {
+    /// Route 2D scroll `(vertical_steps, horizontal_steps)` to Code Editor (when hovered) or
+    /// Hierarchy / Inspector panes (I-1 / s-1061).
+    pub fn scroll_at_hover_xy(&mut self, vertical_steps: isize, horizontal_steps: isize) {
+        if vertical_steps == 0 && horizontal_steps == 0 {
+            return;
+        }
+        let hovering_embedded_code = self.formula_text.root_entity_id.is_some()
+            && !self.formula_text.is_detached_visible()
+            && self
+                .last_hover_uv
+                .is_some_and(|uv| self.formula_text.editor.contains_uv(uv));
+        if (self.last_hover_detached_code && self.formula_text.is_detached_visible())
+            || hovering_embedded_code
+        {
+            self.formula_text
+                .on_scroll(vertical_steps, horizontal_steps);
+            return;
+        }
+        if vertical_steps == 0 {
             return;
         }
         let right_pane_x = content_pad() + left_pane_width(self.width_px) + PANE_GAP;
         let in_right = self.last_hover_uv.is_some_and(|uv| uv[0] >= right_pane_x);
         if in_right {
             // Upper bound is applied in `build_lens_view` once the real content height is known.
-            self.inspector_scroll = (self.inspector_scroll + (steps as f32) * 28.0).max(0.0);
+            self.inspector_scroll =
+                (self.inspector_scroll + (vertical_steps as f32) * 28.0).max(0.0);
         } else {
-            let next = self.hierarchy_scroll as isize + steps;
+            let next = self.hierarchy_scroll as isize + vertical_steps;
             self.hierarchy_scroll = next.max(0) as usize;
         }
     }
@@ -233,10 +250,11 @@ impl SpatialLensState {
         }
     }
 
-    /// Drop transient Name / Hierarchy-filter typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
+    /// Drop transient Name / Hierarchy-filter / Formula-code typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.finish_hierarchy_filter_edit();
+        self.formula_text.end_edit();
         self.close_attach_browser();
         self.reparent_pending_child = None;
         self.scalar_scrub = None;
