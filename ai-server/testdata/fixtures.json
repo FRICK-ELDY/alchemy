@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "description": "Shared mock fixtures for s-999 and downstream slices (s-998, s-1000). Contains synthetic non-production values only.",
+  "cases": {
+    "normal_explain": {
+      "request": {
+        "version": 1,
+        "request_id": "fixture-explain-001",
+        "kind": "explain",
+        "payload": {
+          "question_id": "why_box_not_falling",
+          "subject": {
+            "shape": "box",
+            "collider": "present",
+            "rigid_body": "none"
+          }
+        }
+      },
+      "expected_response": {
+        "version": 1,
+        "request_id": "fixture-explain-001",
+        "kind": "explain_result",
+        "status": "ok",
+        "result": {
+          "candidate_id": "missing_rigid_body",
+          "mock": true,
+          "slow": false,
+          "summary": "No active RigidBody was observed on the box or its parent.",
+          "checks": [
+            "Inspect whether a RigidBody component is attached to this box.",
+            "Collider is present; check if it rests on another surface."
+          ]
+        }
+      }
+    },
+    "slow_explain": {
+      "request": {
+        "version": 1,
+        "request_id": "fixture-slow-001",
+        "kind": "explain",
+        "payload": {
+          "question_id": "slow_mock_explain",
+          "subject": {
+            "shape": "box",
+            "collider": "unknown",
+            "rigid_body": "unknown"
+          }
+        }
+      },
+      "expected_response": {
+        "version": 1,
+        "request_id": "fixture-slow-001",
+        "kind": "explain_result",
+        "status": "ok",
+        "result": {
+          "candidate_id": "rigid_body_unknown",
+          "mock": true,
+          "slow": true,
+          "summary": "RigidBody state could not be confirmed from the provided observation.",
+          "checks": [
+            "Confirm whether RigidBody is enabled on the box or an ancestor slot.",
+            "Collider state is unknown; inspect Collider settings locally."
+          ]
+        }
+      }
+    },
+    "cancel_in_flight": {
+      "explain_request": {
+        "version": 1,
+        "request_id": "fixture-cancel-target-001",
+        "kind": "explain",
+        "payload": {
+          "question_id": "slow_mock_explain",
+          "subject": {
+            "shape": "box",
+            "collider": "present",
+            "rigid_body": "none"
+          }
+        }
+      },
+      "cancel_request": {
+        "version": 1,
+        "request_id": "fixture-cancel-cmd-001",
+        "kind": "cancel",
+        "payload": {
+          "target_request_id": "fixture-cancel-target-001"
+        }
+      },
+      "expected_explain_error": {
+        "version": 1,
+        "request_id": "fixture-cancel-target-001",
+        "kind": "error",
+        "status": "error",
+        "error": {
+          "code": "cancelled",
+          "message": "explain request was cancelled"
+        }
+      },
+      "expected_cancel_response": {
+        "version": 1,
+        "request_id": "fixture-cancel-cmd-001",
+        "kind": "cancel_result",
+        "status": "ok",
+        "result": {
+          "target_request_id": "fixture-cancel-target-001",
+          "cancelled": true
+        }
+      }
+    },
+    "reject_cases": [
+      {
+        "name": "unsupported_version",
+        "request": {
+          "version": 99,
+          "request_id": "fixture-reject-ver-001",
+          "kind": "explain",
+          "payload": {
+            "question_id": "why_box_not_falling",
+            "subject": {
+              "shape": "box",
+              "collider": "present",
+              "rigid_body": "none"
+            }
+          }
+        },
+        "expected_error_code": "unsupported_version"
+      },
+      {
+        "name": "unsupported_kind",
+        "request": {
+          "version": 1,
+          "request_id": "fixture-reject-kind-001",
+          "kind": "edit_world",
+          "payload": {}
+        },
+        "expected_error_code": "unsupported_kind"
+      },
+      {
+        "name": "unknown_top_level_field",
+        "request": {
+          "version": 1,
+          "request_id": "fixture-reject-field-001",
+          "kind": "explain",
+          "extra": "forbidden",
+          "payload": {
+            "question_id": "why_box_not_falling",
+            "subject": {
+              "shape": "box",
+              "collider": "present",
+              "rigid_body": "none"
+            }
+          }
+        },
+        "expected_error_code": "unknown_field"
+      },
+      {
+        "name": "unknown_subject_field",
+        "request": {
+          "version": 1,
+          "request_id": "fixture-reject-subj-001",
+          "kind": "explain",
+          "payload": {
+            "question_id": "why_box_not_falling",
+            "subject": {
+              "shape": "box",
+              "collider": "present",
+              "rigid_body": "none",
+              "world_id": "forbidden-id"
+            }
+          }
+        },
+        "expected_error_code": "unknown_field"
+      }
+    ]
+  }
+}
