@@ -83,10 +83,10 @@ pub use dual_ast::{
     FormulaNodeRuntimeState, FormulaOp, FormulaOutputPort, FormulaValue, FormulaValueType,
     LogicCompareOp, LogicEffect, LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp,
     NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, FORMULA_ROOT_SCHEMA_VERSION_V1,
-    MAX_DELAY_DURATION_SEC, MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH,
-    MAX_IMPULSE_STEPS_PER_TICK, MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK,
-    MAX_LOGIC_OPS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE, MAX_PENDING_DELAYS_TOTAL,
-    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    MAX_DELAY_DURATION_SEC, MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_BLOCK_DEPTH,
+    MAX_FORMULA_DSL_EXPR_DEPTH, MAX_IMPULSE_STEPS_PER_TICK, MAX_LOGIC_EFFECTS_PER_TICK,
+    MAX_LOGIC_NODES_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE,
+    MAX_PENDING_DELAYS_TOTAL, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 pub use ids::{
     entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, make_peer_component_id,
@@ -95,10 +95,12 @@ pub use ids::{
     TRASH_ENTITY_ID, TRASH_UUID,
 };
 pub use node_catalog::{
-    catalog_entries, formula_catalog_entry, lookup_node_entry, node_category_children,
-    node_category_children_from, search_node_catalog, search_node_catalog_from, NodeCatalogEntry,
-    NodeCategoryChildren, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
-    FORMULA_NODE_CATALOG,
+    catalog_entries, complete_dsl_symbols, complete_dsl_symbols_from, dsl_templates,
+    format_node_insert_text, format_node_signature, formula_catalog_entry, lookup_dsl_template,
+    lookup_node_entry, node_category_children, node_category_children_from, search_node_catalog,
+    search_node_catalog_from, DslTemplate, NodeCatalogEntry, NodeCategoryChildren,
+    NodeCompletionCandidate, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
+    FORMULA_DSL_TEMPLATES, FORMULA_NODE_CATALOG,
 };
 pub use scene_store::{
     actor_id_from_sub, apply_duplicate_plan, apply_duplicate_plan_sparse,

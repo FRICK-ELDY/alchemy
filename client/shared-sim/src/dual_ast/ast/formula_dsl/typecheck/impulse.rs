@@ -12,11 +12,12 @@
 
 use alchemy_protocol::edit_field_id;
 
+use super::super::super::super::kernel::MAX_DELAY_DURATION_SEC;
 use super::super::super::formula_types::{FormulaOp, FormulaValue, FormulaValueType};
 use super::super::error::{FormulaDslError, FormulaDslErrorKind, FormulaDslSpan};
 use super::super::fields::{is_forbidden_write_field, resolve_field_id, validate_write_type};
 use super::super::syntax::{
-    ParsedExprKind, ParsedImpulseStmt, ParsedProgram, ParsedPulseArg, ParsedTrigger,
+    ParsedExprKind, ParsedImpulseStmt, ParsedProgram, ParsedPulseArg, ParsedTrigger, ParsedUnaryOp,
 };
 use super::expr::type_mismatch;
 use super::lower::{DraftNode, LowerCtx, SymbolEntry};
@@ -104,9 +105,137 @@ impl LowerCtx {
         }
     }
 
-    pub(super) fn lower_impulse_stmt(
+    pub(super) fn lower_impulse_chain(
+        &mut self,
+        parent_impulse: usize,
+        parent_slot: u8,
+        stmts: &[ParsedImpulseStmt],
+        program: &ParsedProgram,
+    ) -> Result<(), FormulaDslError> {
+        let Some((first, rest)) = stmts.split_first() else {
+            return Ok(());
+        };
+        match first {
+            ParsedImpulseStmt::AssignVar { .. }
+            | ParsedImpulseStmt::SetField { .. }
+            | ParsedImpulseStmt::SetNodeActive { .. } => {
+                let sink_idx = self.lower_sink_stmt(parent_impulse, parent_slot, first, program)?;
+                self.lower_impulse_chain(sink_idx, 0, rest, program)
+            }
+            ParsedImpulseStmt::Block { span, stmts: inner } => {
+                if rest.is_empty() {
+                    self.lower_impulse_chain(parent_impulse, parent_slot, inner, program)
+                } else {
+                    let mut seq = DraftNode::blank(FormulaOp::Sequence, FormulaValueType::Bool);
+                    seq.impulse_in_node = Some(parent_impulse);
+                    seq.impulse_in_slot = parent_slot;
+                    let seq_idx = self.push_node(seq, *span)?;
+                    self.lower_impulse_chain(seq_idx, 0, inner, program)?;
+                    self.lower_impulse_chain(seq_idx, 1, rest, program)
+                }
+            }
+            ParsedImpulseStmt::If { span, .. }
+            | ParsedImpulseStmt::Delay { span, .. }
+            | ParsedImpulseStmt::Sequence { span, .. } => {
+                if rest.is_empty() {
+                    self.lower_flow_stmt(parent_impulse, parent_slot, first, program)
+                } else {
+                    let mut seq = DraftNode::blank(FormulaOp::Sequence, FormulaValueType::Bool);
+                    seq.impulse_in_node = Some(parent_impulse);
+                    seq.impulse_in_slot = parent_slot;
+                    let seq_idx = self.push_node(seq, *span)?;
+                    self.lower_flow_stmt(seq_idx, 0, first, program)?;
+                    self.lower_impulse_chain(seq_idx, 1, rest, program)
+                }
+            }
+        }
+    }
+
+    fn lower_flow_stmt(
+        &mut self,
+        parent_impulse: usize,
+        parent_slot: u8,
+        stmt: &ParsedImpulseStmt,
+        program: &ParsedProgram,
+    ) -> Result<(), FormulaDslError> {
+        match stmt {
+            ParsedImpulseStmt::If {
+                span,
+                cond,
+                then_stmts,
+                else_stmts,
+            } => {
+                let (cond_idx, cond_ty) = self.lower_expr(cond, program)?;
+                if cond_ty != FormulaValueType::Bool {
+                    return Err(type_mismatch(cond.span, "Bool", cond_ty.as_str()));
+                }
+                let mut node = DraftNode::blank(FormulaOp::If, FormulaValueType::Bool);
+                node.impulse_in_node = Some(parent_impulse);
+                node.impulse_in_slot = parent_slot;
+                node.in_a_node = Some(cond_idx);
+                let if_idx = self.push_node(node, *span)?;
+                self.lower_impulse_chain(if_idx, 0, then_stmts, program)?;
+                self.lower_impulse_chain(if_idx, 1, else_stmts, program)
+            }
+            ParsedImpulseStmt::Delay {
+                span,
+                duration,
+                stmts,
+            } => {
+                let mut node = DraftNode::blank(FormulaOp::Delay, FormulaValueType::F32);
+                node.impulse_in_node = Some(parent_impulse);
+                node.impulse_in_slot = parent_slot;
+                match &duration.kind {
+                    ParsedExprKind::FloatLit(sec) => {
+                        validate_delay_const(duration.span, *sec)?;
+                        node.const_value = FormulaValue::F32(*sec);
+                    }
+                    ParsedExprKind::Unary {
+                        op: ParsedUnaryOp::Neg,
+                        operand,
+                    } => match operand.kind {
+                        ParsedExprKind::FloatLit(sec) => {
+                            validate_delay_const(duration.span, -sec)?;
+                            node.const_value = FormulaValue::F32(-sec);
+                        }
+                        _ => {
+                            let (dur_idx, dur_ty) = self.lower_expr(duration, program)?;
+                            if dur_ty != FormulaValueType::F32 {
+                                return Err(type_mismatch(duration.span, "F32", dur_ty.as_str()));
+                            }
+                            node.in_a_node = Some(dur_idx);
+                        }
+                    },
+                    _ => {
+                        let (dur_idx, dur_ty) = self.lower_expr(duration, program)?;
+                        if dur_ty != FormulaValueType::F32 {
+                            return Err(type_mismatch(duration.span, "F32", dur_ty.as_str()));
+                        }
+                        node.in_a_node = Some(dur_idx);
+                    }
+                }
+                let delay_idx = self.push_node(node, *span)?;
+                self.lower_impulse_chain(delay_idx, 0, stmts, program)
+            }
+            ParsedImpulseStmt::Sequence { span, stmts } => {
+                let mut node = DraftNode::blank(FormulaOp::Sequence, FormulaValueType::Bool);
+                node.impulse_in_node = Some(parent_impulse);
+                node.impulse_in_slot = parent_slot;
+                let seq_idx = self.push_node(node, *span)?;
+                if let Some((first, rest)) = stmts.split_first() {
+                    self.lower_impulse_chain(seq_idx, 0, std::slice::from_ref(first), program)?;
+                    self.lower_impulse_chain(seq_idx, 1, rest, program)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn lower_sink_stmt(
         &mut self,
         prev_impulse: usize,
+        prev_slot: u8,
         stmt: &ParsedImpulseStmt,
         program: &ParsedProgram,
     ) -> Result<usize, FormulaDslError> {
@@ -144,6 +273,7 @@ impl LowerCtx {
                 }
                 let mut node = DraftNode::blank(FormulaOp::SetVar, var_ty);
                 node.impulse_in_node = Some(prev_impulse);
+                node.impulse_in_slot = prev_slot;
                 node.in_a_node = Some(val_idx);
                 node.target_var_node = Some(var_node);
                 self.push_node(node, *span)
@@ -167,6 +297,7 @@ impl LowerCtx {
                 validate_write_type(*span, field_id, *channel, val_ty)?;
                 let mut node = DraftNode::blank(FormulaOp::SetField, val_ty);
                 node.impulse_in_node = Some(prev_impulse);
+                node.impulse_in_slot = prev_slot;
                 node.in_a_node = Some(val_idx);
                 node.target_ext_comp = target_cid;
                 node.target_field_id = field_id;
@@ -181,10 +312,24 @@ impl LowerCtx {
                 }
                 let mut node = DraftNode::blank(FormulaOp::SetNodeActive, FormulaValueType::Bool);
                 node.impulse_in_node = Some(prev_impulse);
+                node.impulse_in_slot = prev_slot;
                 node.in_a_node = Some(val_idx);
                 node.target_entity = target_eid;
                 self.push_node(node, *span)
             }
+            _ => unreachable!("lower_sink_stmt only handles sink statements"),
         }
     }
+}
+
+fn validate_delay_const(span: FormulaDslSpan, sec: f32) -> Result<(), FormulaDslError> {
+    if !sec.is_finite() || sec < 0.0 || sec > MAX_DELAY_DURATION_SEC {
+        return Err(FormulaDslError::new(
+            span,
+            FormulaDslErrorKind::InvalidLiteral {
+                detail: "delay duration must be in 0.0..=3600.0 seconds",
+            },
+        ));
+    }
+    Ok(())
 }

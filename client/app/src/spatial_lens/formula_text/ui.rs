@@ -9,7 +9,7 @@
 //! - Respects `read_only` fail-closed on mutating buttons while allowing scrolling and viewing.
 //!
 //! Non-guarantees:
-//! - Auto-completion popup or template insertion (`s-1062`).
+//! - Shader DSL completion catalog entries (populated in `s-1063`).
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +19,8 @@ use super::commit::FormulaApplyPhase;
 use super::state::{CodeEditorDisplayMode, FormulaTextSurfaceState};
 use crate::code_editor::{push_code_editor_view, CodeEditorBindings, CodeEditorLayoutParams};
 use crate::spatial_lens::binding::{
-    action_binding, formula_diag_binding, ACTION_FORMULA_APPLY, ACTION_FORMULA_REVERT,
+    action_binding, formula_completion_binding, formula_diag_binding, formula_template_binding,
+    ACTION_FORMULA_APPLY, ACTION_FORMULA_COMPLETION_TRIGGER, ACTION_FORMULA_REVERT,
     ACTION_FORMULA_SCROLL_DOWN, ACTION_FORMULA_SCROLL_LEFT, ACTION_FORMULA_SCROLL_RIGHT,
     ACTION_FORMULA_SCROLL_UP, ACTION_FORMULA_TEXT_FOCUS, ACTION_FORMULA_TOGGLE_DETACH,
     ACTION_FORMULA_TOGGLE_UNPACK,
@@ -44,9 +45,12 @@ const INSPECT_ACTION_FORMULA_SCROLL_UP: u32 = action_binding(ACTION_FORMULA_SCRO
 const INSPECT_ACTION_FORMULA_SCROLL_DOWN: u32 = action_binding(ACTION_FORMULA_SCROLL_DOWN);
 const INSPECT_ACTION_FORMULA_SCROLL_LEFT: u32 = action_binding(ACTION_FORMULA_SCROLL_LEFT);
 const INSPECT_ACTION_FORMULA_SCROLL_RIGHT: u32 = action_binding(ACTION_FORMULA_SCROLL_RIGHT);
+const INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER: u32 =
+    action_binding(ACTION_FORMULA_COMPLETION_TRIGGER);
 
 const EMBEDDED_VISIBLE_LINES: usize = 10;
-const DETACHED_VISIBLE_LINES: usize = 22;
+const DETACHED_VISIBLE_LINES: usize = 18;
+const DETACHED_VISIBLE_LINES_WITH_POPUP: usize = 14;
 const BTN_ROW_H: f32 = 24.0;
 
 /// Detached side-by-side code editor spatial panel dimensions.
@@ -74,6 +78,9 @@ fn formula_editor_bindings() -> CodeEditorBindings {
         scroll_left_binding: INSPECT_ACTION_FORMULA_SCROLL_LEFT,
         scroll_right_binding: INSPECT_ACTION_FORMULA_SCROLL_RIGHT,
         diag_binding: formula_diag_binding,
+        trigger_completion_binding: INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER,
+        completion_binding: formula_completion_binding,
+        template_binding: formula_template_binding,
     }
 }
 
@@ -419,6 +426,11 @@ pub(crate) fn pack_detached_code_editor_panel(
 
         let body_y = title_y + title_h + 6.0;
         let content_w = w - 2.0 * pad;
+        let visible_lines = if state.formula_text.editor.completion.open {
+            DETACHED_VISIBLE_LINES_WITH_POPUP
+        } else {
+            DETACHED_VISIBLE_LINES
+        };
         let next_y = push_code_editor_view(
             &mut view,
             &mut state.formula_text.editor,
@@ -426,7 +438,7 @@ pub(crate) fn pack_detached_code_editor_panel(
                 x: pad,
                 y: body_y,
                 width: content_w,
-                visible_lines: DETACHED_VISIBLE_LINES,
+                visible_lines,
                 clip_top: body_y,
                 clip_bottom: h - pad - BTN_ROW_H - 8.0,
                 hovered_binding: hovered,

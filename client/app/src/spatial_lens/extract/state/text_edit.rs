@@ -244,13 +244,16 @@ impl SpatialLensState {
         binding: u32,
         frame: &super::super::super::frame_view::FrameViewPair,
     ) -> Option<(bool, Option<InspectorAction>)> {
-        use super::super::super::binding::decode_formula_diag_index;
+        use super::super::super::binding::{
+            decode_formula_completion_index, decode_formula_diag_index,
+            decode_formula_template_index,
+        };
         use super::super::bindings::{
-            INSPECT_ACTION_FORMULA_APPLY, INSPECT_ACTION_FORMULA_REVERT,
-            INSPECT_ACTION_FORMULA_SCROLL_DOWN, INSPECT_ACTION_FORMULA_SCROLL_LEFT,
-            INSPECT_ACTION_FORMULA_SCROLL_RIGHT, INSPECT_ACTION_FORMULA_SCROLL_UP,
-            INSPECT_ACTION_FORMULA_TEXT_FOCUS, INSPECT_ACTION_FORMULA_TOGGLE_DETACH,
-            INSPECT_ACTION_FORMULA_TOGGLE_UNPACK,
+            INSPECT_ACTION_FORMULA_APPLY, INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER,
+            INSPECT_ACTION_FORMULA_REVERT, INSPECT_ACTION_FORMULA_SCROLL_DOWN,
+            INSPECT_ACTION_FORMULA_SCROLL_LEFT, INSPECT_ACTION_FORMULA_SCROLL_RIGHT,
+            INSPECT_ACTION_FORMULA_SCROLL_UP, INSPECT_ACTION_FORMULA_TEXT_FOCUS,
+            INSPECT_ACTION_FORMULA_TOGGLE_DETACH, INSPECT_ACTION_FORMULA_TOGGLE_UNPACK,
         };
         if let Some(diag_idx) = decode_formula_diag_index(binding) {
             let _ = self
@@ -258,7 +261,23 @@ impl SpatialLensState {
                 .jump_to_diagnostic(diag_idx, self.read_only);
             return Some((true, None));
         }
+        if let Some(cand_idx) = decode_formula_completion_index(binding) {
+            let _ = self
+                .formula_text
+                .confirm_completion_at(cand_idx, self.read_only);
+            return Some((true, None));
+        }
+        if let Some(tpl_idx) = decode_formula_template_index(binding) {
+            let _ = self
+                .formula_text
+                .insert_template_by_index(tpl_idx, self.read_only);
+            return Some((true, None));
+        }
         match binding {
+            INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER => {
+                let _ = self.formula_text.trigger_completion(self.read_only);
+                Some((true, None))
+            }
             INSPECT_ACTION_FORMULA_TEXT_FOCUS => {
                 if let Some(uv) = self.last_hover_uv {
                     self.formula_text.click_editor_at_uv(uv, self.read_only);
@@ -323,6 +342,32 @@ impl SpatialLensState {
             }
             _ => None,
         }
+    }
+
+    /// Returns `true` when clicking `binding` should preserve active Formula text editor focus.
+    pub(super) fn keeps_formula_focus_binding(binding: u32) -> bool {
+        use super::super::super::binding::{
+            decode_formula_completion_index, decode_formula_diag_index,
+            decode_formula_template_index,
+        };
+        use super::super::bindings::{
+            INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER, INSPECT_ACTION_FORMULA_SCROLL_DOWN,
+            INSPECT_ACTION_FORMULA_SCROLL_LEFT, INSPECT_ACTION_FORMULA_SCROLL_RIGHT,
+            INSPECT_ACTION_FORMULA_SCROLL_UP, INSPECT_ACTION_FORMULA_TEXT_FOCUS,
+            INSPECT_ACTION_FORMULA_TOGGLE_DETACH,
+        };
+        matches!(
+            binding,
+            INSPECT_ACTION_FORMULA_TEXT_FOCUS
+                | INSPECT_ACTION_FORMULA_TOGGLE_DETACH
+                | INSPECT_ACTION_FORMULA_SCROLL_UP
+                | INSPECT_ACTION_FORMULA_SCROLL_DOWN
+                | INSPECT_ACTION_FORMULA_SCROLL_LEFT
+                | INSPECT_ACTION_FORMULA_SCROLL_RIGHT
+                | INSPECT_ACTION_FORMULA_COMPLETION_TRIGGER
+        ) || decode_formula_diag_index(binding).is_some()
+            || decode_formula_completion_index(binding).is_some()
+            || decode_formula_template_index(binding).is_some()
     }
 
     /// Delete one character from the active inline text draft (Node Name or Component `Utf8Text`).

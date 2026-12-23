@@ -44,6 +44,12 @@ pub struct CodeEditorBindings {
     pub scroll_right_binding: u32,
     /// Optional function producing the binding ID for clickable diagnostic row `index`.
     pub diag_binding: fn(usize) -> u32,
+    /// Optional binding ID for triggering `NodeCatalog` completion popup (s-1062).
+    pub trigger_completion_binding: u32,
+    /// Optional function producing the binding ID for clickable completion row `index` (s-1062).
+    pub completion_binding: fn(usize) -> u32,
+    /// Optional function producing the binding ID for starter template button `index` (s-1062).
+    pub template_binding: fn(usize) -> u32,
 }
 
 /// Geometry and styling parameters for [`push_code_editor_view`].
@@ -287,6 +293,10 @@ pub fn push_code_editor_view(
         }
         y += SCROLL_BAR_H + 3.0;
     }
+
+    // Inline completion popup + template insertion bar (s-1062)
+    y = super::popup_layout::push_completion_popup(view, editor, params, bindings, y);
+    y = super::popup_layout::push_template_bar(view, editor, params, bindings, y);
 
     // Clickable structured diagnostics list (click jumps caret + scroll to L{line}:C{col})
     for (idx, text) in editor.cached_diag_labels().iter().enumerate() {

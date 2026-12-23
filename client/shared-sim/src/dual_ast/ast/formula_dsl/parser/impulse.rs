@@ -12,7 +12,9 @@
 use alchemy_protocol::edit_field_id;
 
 use super::super::super::formula_types::FormulaFieldChannel;
-use super::super::error::{FormulaDslError, FormulaDslErrorKind};
+use super::super::error::{
+    FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, MAX_FORMULA_DSL_BLOCK_DEPTH,
+};
 use super::super::lexer::TokenKind;
 use super::super::syntax::{
     ParsedCompRef, ParsedEntityRef, ParsedFieldSpec, ParsedImpulseStmt, ParsedItem, ParsedPulseArg,
@@ -72,12 +74,7 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(&TokenKind::RParen, "')'")?;
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut stmts = Vec::new();
-        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
-            stmts.push(self.parse_impulse_stmt()?);
-        }
-        self.expect(&TokenKind::RBrace, "'}'")?;
+        let stmts = self.parse_braced_impulse_stmts()?;
         Ok(ParsedItem::OnBlock {
             span,
             trigger,
@@ -85,7 +82,99 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn enter_block_depth(&mut self, span: FormulaDslSpan) -> Result<(), FormulaDslError> {
+        self.block_depth += 1;
+        if self.block_depth > MAX_FORMULA_DSL_BLOCK_DEPTH {
+            self.block_depth -= 1;
+            return Err(FormulaDslError::new(
+                span,
+                FormulaDslErrorKind::BlockDepthExceeded {
+                    max: MAX_FORMULA_DSL_BLOCK_DEPTH,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_braced_impulse_stmts(&mut self) -> Result<Vec<ParsedImpulseStmt>, FormulaDslError> {
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut stmts = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            stmts.push(self.parse_impulse_stmt()?);
+        }
+        self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(stmts)
+    }
+
+    fn parse_if_stmt(&mut self) -> Result<ParsedImpulseStmt, FormulaDslError> {
+        let span = self.expect(&TokenKind::If, "'if'")?;
+        self.enter_block_depth(span)?;
+        let res = (|| {
+            self.expect(&TokenKind::LParen, "'('")?;
+            let cond = self.parse_expr()?;
+            self.expect(&TokenKind::RParen, "')'")?;
+            let then_stmts = self.parse_braced_impulse_stmts()?;
+            let else_stmts = if matches!(self.peek_kind(), TokenKind::Else) {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::If) {
+                    vec![self.parse_if_stmt()?]
+                } else {
+                    self.parse_braced_impulse_stmts()?
+                }
+            } else {
+                Vec::new()
+            };
+            Ok(ParsedImpulseStmt::If {
+                span,
+                cond,
+                then_stmts,
+                else_stmts,
+            })
+        })();
+        self.block_depth -= 1;
+        res
+    }
+
     fn parse_impulse_stmt(&mut self) -> Result<ParsedImpulseStmt, FormulaDslError> {
+        match self.peek_kind() {
+            TokenKind::If => return self.parse_if_stmt(),
+            TokenKind::Delay => {
+                let span = self.advance().span;
+                self.enter_block_depth(span)?;
+                let res = (|| {
+                    self.expect(&TokenKind::LParen, "'('")?;
+                    let duration = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    let stmts = self.parse_braced_impulse_stmts()?;
+                    Ok(ParsedImpulseStmt::Delay {
+                        span,
+                        duration,
+                        stmts,
+                    })
+                })();
+                self.block_depth -= 1;
+                return res;
+            }
+            TokenKind::Sequence => {
+                let span = self.advance().span;
+                self.enter_block_depth(span)?;
+                let res = self
+                    .parse_braced_impulse_stmts()
+                    .map(|stmts| ParsedImpulseStmt::Sequence { span, stmts });
+                self.block_depth -= 1;
+                return res;
+            }
+            TokenKind::LBrace => {
+                let span = self.peek().span;
+                self.enter_block_depth(span)?;
+                let res = self
+                    .parse_braced_impulse_stmts()
+                    .map(|stmts| ParsedImpulseStmt::Block { span, stmts });
+                self.block_depth -= 1;
+                return res;
+            }
+            _ => {}
+        }
         if matches!(self.peek_kind(), TokenKind::Set) {
             let span = self.advance().span;
             let (head, head_span) = self.expect_ident("target reference")?;

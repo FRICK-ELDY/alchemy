@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::super::formula_graph::{FormulaGraph, FormulaGraphNode};
@@ -122,43 +122,15 @@ pub fn format_formula_dsl(graph: &FormulaGraph) -> String {
         }
     }
 
-    // Section 5: `on` (Impulse triggers + chained sinks) in ascending trigger component_id order.
-    let mut children_by_impulse: BTreeMap<ComponentId, Vec<usize>> = BTreeMap::new();
-    for (idx, node) in graph.nodes.iter().enumerate() {
-        if node.op.is_impulse_sink() && node.impulse_in != 0 {
-            children_by_impulse
-                .entry(node.impulse_in)
-                .or_default()
-                .push(idx);
-        }
-    }
+    // Section 4.5: `display` (Display) in ascending component_id order.
     for node in &graph.nodes {
-        if !node.op.is_impulse_trigger() {
-            continue;
+        if node.op == FormulaOp::Display && node.in_a != 0 {
+            let _ = writeln!(out, "display({});", name_of(&names, node.in_a));
         }
-        let header = format_trigger_header(node, &names);
-        let _ = writeln!(out, "on {header} {{");
-
-        // Bounded deterministic traversal from this trigger along `impulse_in` edges.
-        let mut queue: VecDeque<ComponentId> = VecDeque::new();
-        let mut visited: BTreeSet<ComponentId> = BTreeSet::new();
-        queue.push_back(node.component_id);
-        visited.insert(node.component_id);
-        while let Some(parent_cid) = queue.pop_front() {
-            let Some(child_indices) = children_by_impulse.get(&parent_cid) else {
-                continue;
-            };
-            for &child_idx in child_indices {
-                let sink = &graph.nodes[child_idx];
-                if !visited.insert(sink.component_id) {
-                    continue;
-                }
-                write_impulse_stmt(&mut out, sink, &names);
-                queue.push_back(sink.component_id);
-            }
-        }
-        let _ = writeln!(out, "}}");
     }
+
+    // Section 5: `on` (Impulse triggers + Flow control / chained sinks) in ascending trigger order.
+    super::formatter_impulse::write_impulse_sections(&mut out, graph, &names);
 
     out
 }
@@ -234,7 +206,7 @@ fn is_valid_dsl_ident(s: &str) -> bool {
     !is_reserved_identifier(s)
 }
 
-fn name_of(names: &BTreeMap<ComponentId, String>, cid: ComponentId) -> String {
+pub(super) fn name_of(names: &BTreeMap<ComponentId, String>, cid: ComponentId) -> String {
     names
         .get(&cid)
         .cloned()
@@ -253,7 +225,7 @@ fn format_type(ty: FormulaValueType) -> &'static str {
     }
 }
 
-fn format_f32(v: f32) -> String {
+pub(super) fn format_f32(v: f32) -> String {
     let norm = if v == 0.0 { 0.0 } else { v };
     let s = norm.to_string();
     if s.contains('.') || s.contains('e') || s.contains('E') {
@@ -286,7 +258,7 @@ fn format_value(val: FormulaValue) -> String {
     }
 }
 
-fn format_field_ref(field_id: u32, channel: FormulaFieldChannel) -> String {
+pub(super) fn format_field_ref(field_id: u32, channel: FormulaFieldChannel) -> String {
     let base = match field_name_from_id(field_id) {
         Some(name) => name.to_owned(),
         None => format!("field({field_id})"),
@@ -351,61 +323,5 @@ fn format_dataflow_expr(node: &FormulaGraphNode, names: &BTreeMap<ComponentId, S
         FormulaOp::ElapsedTime => "elapsed_time()".to_owned(),
         FormulaOp::DeltaTime => "delta_time()".to_owned(),
         _ => format_value(node.const_value),
-    }
-}
-
-fn format_trigger_header(node: &FormulaGraphNode, names: &BTreeMap<ComponentId, String>) -> String {
-    match node.op {
-        FormulaOp::OnButtonPress => format!("button(comp({}))", node.in_a),
-        FormulaOp::OnTimer => {
-            if node.in_a != 0 {
-                format!("timer({})", name_of(names, node.in_a))
-            } else {
-                let sec = match node.const_value {
-                    FormulaValue::F32(f) => f,
-                    _ => 1.0,
-                };
-                format!("timer({})", format_f32(sec))
-            }
-        }
-        FormulaOp::OnGrabStart => format!("grab_start(entity({}))", node.source_entity),
-        FormulaOp::OnGrabEnd => format!("grab_end(entity({}))", node.source_entity),
-        FormulaOp::OnPulse => match node.const_value {
-            FormulaValue::I32(v) if v != 0 => format!("pulse({})", v as u32),
-            _ => "pulse()".to_owned(),
-        },
-        _ => "pulse()".to_owned(),
-    }
-}
-
-fn write_impulse_stmt(
-    out: &mut String,
-    sink: &FormulaGraphNode,
-    names: &BTreeMap<ComponentId, String>,
-) {
-    match sink.op {
-        FormulaOp::SetVar => {
-            let var_name = name_of(names, sink.target_component);
-            let val_name = name_of(names, sink.in_a);
-            let _ = writeln!(out, "    {var_name} = {val_name};");
-        }
-        FormulaOp::SetField => {
-            let field_str = format_field_ref(sink.target_field_id, sink.field_channel);
-            let val_name = name_of(names, sink.in_a);
-            let _ = writeln!(
-                out,
-                "    set comp({}).{field_str} = {val_name};",
-                sink.target_component
-            );
-        }
-        FormulaOp::SetNodeActive => {
-            let val_name = name_of(names, sink.in_a);
-            let _ = writeln!(
-                out,
-                "    set entity({}).NODE_ACTIVE = {val_name};",
-                sink.target_entity
-            );
-        }
-        _ => {}
     }
 }
