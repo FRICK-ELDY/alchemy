@@ -1,0 +1,203 @@
+//! `LilToonMaterial` Attach / SetField / `RoomSnapshot` roundtrip and fail-closed
+//! quarantine tests (s-1043).
+
+use super::*;
+use crate::live_edit::new_shared_live_edit;
+use alchemy_protocol::edit_op::Op;
+use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes, sign_edit_proposal};
+use alchemy_protocol::{
+    edit_field_id, edit_reject, encode_color_rgba, encode_f32, EditAttachComponent, EditOp,
+    EditProposal, EditSetField,
+};
+use alchemy_shared_sim::{
+    lil_toon_material_view, ComponentKind, RoomSnapshot, LILTOON_DEFAULT_SHADOW_COLOR,
+};
+
+fn make_proposal(op_id: u64, op: Op) -> EditProposal {
+    let key = generate_signing_key();
+    let mut p = EditProposal {
+        session_pub: public_key_bytes(&key),
+        control_seq: op_id,
+        base_scene_rev: 0,
+        op_id,
+        ops: vec![EditOp { op: Some(op) }],
+        sig: vec![],
+        room_id: "local".into(),
+    };
+    sign_edit_proposal(&key, &mut p);
+    p
+}
+
+#[test]
+fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("ledger lock poisoned");
+        };
+        assert!(led.note_spawn_with_parent(1, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+    }
+    let actor = actor_id_from_sub("alice");
+
+    // 1) Attach LilToonMaterial (discriminant 39) to entity 1.
+    let attach = EditAttachComponent {
+        entity_id: 1,
+        component_id: 3901,
+        component_kind: ComponentKind::LilToonMaterial.as_u16() as u32,
+    };
+    let p1 = make_proposal(1, Op::AttachComponent(attach));
+    let Ok((Some(c1), None)) = apply_attach_component(&p1, attach, &live, actor) else {
+        panic!("expected immediate commit for LilToonMaterial AttachComponent");
+    };
+    assert!(c1.accepted, "LilToonMaterial AttachComponent must succeed");
+
+    // 2) Reject out-of-range / non-finite fields with PAYLOAD.
+    for (op_id, field_id, value) in [
+        (
+            2u64,
+            edit_field_id::LILTOON_SHADOW_BLUR,
+            encode_f32(0.0).to_vec(),
+        ),
+        (
+            3,
+            edit_field_id::LILTOON_SHADOW_2ND_STRENGTH,
+            encode_f32(1.5).to_vec(),
+        ),
+        (
+            4,
+            edit_field_id::LILTOON_AS_UNLIT,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (
+            5,
+            edit_field_id::LILTOON_LIGHT_MAX_LIMIT,
+            encode_f32(10.5).to_vec(),
+        ),
+        (
+            6,
+            edit_field_id::LILTOON_BASE_COLOR,
+            encode_color_rgba([-0.1, 1.0, 1.0, 1.0]).to_vec(),
+        ),
+    ] {
+        let sf = EditSetField {
+            entity_id: 1,
+            component_id: 3901,
+            field_id,
+            value,
+            expected_value_hash: vec![],
+        };
+        let p = make_proposal(op_id, Op::SetField(sf.clone()));
+        let Ok((Some(c), None)) = apply_set_field(&p, sf, &live, actor) else {
+            panic!("expected commit reply for invalid LilToonMaterial field");
+        };
+        assert!(!c.accepted);
+        assert_eq!(c.reject_reason, edit_reject::PAYLOAD);
+    }
+
+    // 3) Reject wrong-kind field (MATERIAL_METALLIC on LilToonMaterial) with OP_UNSUPPORTED.
+    let sf_wrong = EditSetField {
+        entity_id: 1,
+        component_id: 3901,
+        field_id: edit_field_id::MATERIAL_METALLIC,
+        value: encode_f32(0.5).to_vec(),
+        expected_value_hash: vec![],
+    };
+    let p_wrong = make_proposal(7, Op::SetField(sf_wrong.clone()));
+    let Ok((Some(c_wrong), None)) = apply_set_field(&p_wrong, sf_wrong, &live, actor) else {
+        panic!("expected commit reply for wrong-kind field");
+    };
+    assert!(!c_wrong.accepted);
+    assert_eq!(c_wrong.reject_reason, edit_reject::OP_UNSUPPORTED);
+
+    // 4) Accept valid 1st/2nd shadow, AsUnlit, lighting controls, and Emissive.
+    for (op_id, field_id, value) in [
+        (
+            8u64,
+            edit_field_id::LILTOON_SHADOW_2ND_STRENGTH,
+            encode_f32(0.75).to_vec(),
+        ),
+        (
+            9,
+            edit_field_id::LILTOON_AS_UNLIT,
+            encode_f32(0.25).to_vec(),
+        ),
+        (
+            10,
+            edit_field_id::LILTOON_EMISSIVE_RGBA,
+            encode_color_rgba([0.4, 0.2, 0.8, 2.0]).to_vec(),
+        ),
+    ] {
+        let sf = EditSetField {
+            entity_id: 1,
+            component_id: 3901,
+            field_id,
+            value,
+            expected_value_hash: vec![],
+        };
+        let p = make_proposal(op_id, Op::SetField(sf.clone()));
+        let Ok((Some(c), None)) = apply_set_field(&p, sf, &live, actor) else {
+            panic!("expected commit reply for valid LilToonMaterial field");
+        };
+        assert!(c.accepted);
+    }
+
+    // 5) RoomSnapshot wire roundtrip preserves LilToonMaterial and its fields.
+    let proto = {
+        let Ok(led) = live.lock() else {
+            panic!("ledger lock poisoned");
+        };
+        RoomSnapshot::from_scene_store(led.store(), led.tip, 1, [0u8; 32]).to_proto()
+    };
+    let restored = RoomSnapshot::from_proto(&proto).to_scene_store();
+    let Some(view) = lil_toon_material_view(&restored, 3901) else {
+        panic!("expected restored LilToonMaterialView");
+    };
+    assert_eq!(view.shadow_color, LILTOON_DEFAULT_SHADOW_COLOR);
+    assert!((view.shadow_2nd_strength - 0.75).abs() < 1e-6);
+    assert!((view.as_unlit - 0.25).abs() < 1e-6);
+    assert_eq!(view.emissive_rgba, [0.4, 0.2, 0.8, 2.0]);
+}
+
+#[test]
+fn lil_toon_ops_require_edit_scene_capability() {
+    use alchemy_protocol::sim_capability::{EDIT_SCENE, OPERATE_INSPECTOR};
+
+    let live = new_shared_live_edit();
+    let Ok(mut led) = live.lock() else {
+        panic!("ledger lock poisoned");
+    };
+    assert!(led.note_spawn_with_parent(1, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+    assert!(led
+        .apply_attach_component(1, 3901, ComponentKind::LilToonMaterial)
+        .is_success());
+
+    let ops = [
+        OpKind::AttachComponent(EditAttachComponent {
+            entity_id: 1,
+            component_id: 3902,
+            component_kind: ComponentKind::LilToonMaterial.as_u16() as u32,
+        }),
+        OpKind::SetField(EditSetField {
+            entity_id: 1,
+            component_id: 3901,
+            field_id: edit_field_id::LILTOON_AS_UNLIT,
+            value: encode_f32(0.5).to_vec(),
+            expected_value_hash: vec![],
+        }),
+    ];
+
+    for (idx, op) in ops.iter().enumerate() {
+        assert!(
+            !acl::edit_caps_allow_op_locked(0, op, &led),
+            "empty capability must be denied for op #{idx}"
+        );
+        assert!(
+            !acl::edit_caps_allow_op_locked(OPERATE_INSPECTOR, op, &led),
+            "OPERATE_INSPECTOR alone must be denied for op #{idx}"
+        );
+        assert!(
+            acl::edit_caps_allow_op_locked(EDIT_SCENE, op, &led),
+            "EDIT_SCENE must be allowed for op #{idx}"
+        );
+    }
+}

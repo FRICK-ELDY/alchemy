@@ -325,6 +325,10 @@ pub fn material_asset_view(
             };
             view.is_valid().then_some(view)
         }
+        ComponentKind::LilToonMaterial => {
+            super::lil_toon_view::lil_toon_material_view(store, component_id)
+                .map(MaterialAssetView::LilToon)
+        }
         _ => None,
     }
 }

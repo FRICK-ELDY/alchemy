@@ -25,7 +25,7 @@ fn texture_2d_field_ids_band_and_fail_closed() {
     }
 
     // Unassigned offsets in band 3800..=3899 and adjacent unallocated bands fail closed.
-    for unknown in [3799u32, 3804, 3850, 3899, 3900] {
+    for unknown in [3799u32, 3804, 3850, 3899] {
         assert!(
             !is_texture_2d_field_id(unknown),
             "unknown id {unknown} must not match is_texture_2d_field_id"
@@ -35,6 +35,7 @@ fn texture_2d_field_ids_band_and_fail_closed() {
             "unknown id {unknown} must fail closed in known_field_id"
         );
     }
+    assert!(!is_texture_2d_field_id(edit_field_id::LILTOON_BASE_COLOR));
 }
 
 #[test]

@@ -234,10 +234,34 @@ pub fn is_texture_2d_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a `LilToonMaterial` component property (band `3900..=3999` · s-1043).
+#[inline]
+pub fn is_lil_toon_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::LILTOON_BASE_COLOR
+            | edit_field_id::LILTOON_SHADER_REF
+            | edit_field_id::LILTOON_SHADOW_COLOR
+            | edit_field_id::LILTOON_SHADOW_STRENGTH
+            | edit_field_id::LILTOON_SHADOW_BORDER
+            | edit_field_id::LILTOON_SHADOW_BLUR
+            | edit_field_id::LILTOON_SHADOW_2ND_COLOR
+            | edit_field_id::LILTOON_SHADOW_2ND_STRENGTH
+            | edit_field_id::LILTOON_SHADOW_2ND_BORDER
+            | edit_field_id::LILTOON_SHADOW_2ND_BLUR
+            | edit_field_id::LILTOON_AS_UNLIT
+            | edit_field_id::LILTOON_AMBIENT_STRENGTH
+            | edit_field_id::LILTOON_LIGHT_MIN_LIMIT
+            | edit_field_id::LILTOON_LIGHT_MAX_LIMIT
+            | edit_field_id::LILTOON_SHADOW_MAIN_STRENGTH
+            | edit_field_id::LILTOON_EMISSIVE_RGBA
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
 /// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula
-/// + s-926 procedural cone + s-1042 Texture2D).
+/// + s-926 procedural cone + s-1041 ShaderRoot + s-1042 Texture2D + s-1043 LilToonMaterial).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -265,4 +289,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_procedural_cone_field_id(field_id)
         || is_shader_root_field_id(field_id)
         || is_texture_2d_field_id(field_id)
+        || is_lil_toon_field_id(field_id)
 }

@@ -11,9 +11,9 @@
 //! - Dynamic/runtime registration of untrusted third-party component kinds.
 
 use super::assets::{
-    BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC,
-    QUAD_MESH_COMPONENT_SPEC, SHADER_ROOT_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC,
-    STATIC_MESH_COMPONENT_SPEC, TEXTURE_2D_COMPONENT_SPEC,
+    BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, LILTOON_MATERIAL_COMPONENT_SPEC,
+    MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC, SHADER_ROOT_COMPONENT_SPEC,
+    SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC, TEXTURE_2D_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::{
@@ -207,6 +207,8 @@ define_component_registry! {
     ShaderRoot = 36 => SHADER_ROOT_COMPONENT_SPEC,
     /// Content-addressed 2D texture asset component via `alch://` URI (s-1042; band `3800..=3899`).
     Texture2D = 38 => TEXTURE_2D_COMPONENT_SPEC,
+    /// Standard Toon (lilToon core) material component (s-1043; band `3900..=3999`).
+    LilToonMaterial = 39 => LILTOON_MATERIAL_COMPONENT_SPEC,
     /// Common Tool (`FluxTool`) marker component (s-1058; band `4000..=4099` reserved).
     FluxTool = 40 => FLUX_TOOL_COMPONENT_SPEC,
     /// Shared room SceneStore spatial node browser panel component (s-1059; band `4100..=4199`).

@@ -23,7 +23,7 @@ struct Uniforms {
 
 struct MaterialToonUniform {
     base_color_factor: vec4<f32>,
-    // xyz = 1st shade tint (Linear RGB), w = shade strength [0, 1].
+    // xyz = 1st shade tint (Linear RGB), w = 1st shade strength [0, 1].
     shade_color: vec4<f32>,
     // xyz = rim color (Linear RGB), w = rim power [0.5, 32].
     rim_color: vec4<f32>,
@@ -31,10 +31,16 @@ struct MaterialToonUniform {
     emissive_factor: vec4<f32>,
     // xyz = outline color (Linear RGB), w = outline extrusion width in meters.
     outline_color: vec4<f32>,
-    // x = shade_border [-1, 1], y = shade_blur [0.001, 1], z = rim_intensity, w = matcap_intensity.
+    // x = 1st shade_border [-1, 1], y = 1st shade_blur [0.001, 1], z = rim_intensity, w = matcap_intensity.
     toon_params: vec4<f32>,
     // xyz = MatCap tint (Linear RGB), w = unused.
     matcap_color: vec4<f32>,
+    // xyz = 2nd shade tint (Linear RGB), w = 2nd shade strength [0, 1] (s-1043).
+    shade_2nd_color: vec4<f32>,
+    // x = 2nd shade_border [-1, 1], y = 2nd shade_blur [0.001, 1], z = as_unlit [0, 1], w = ambient_strength [0, 1].
+    shade_2nd_params: vec4<f32>,
+    // x = light_min_limit [0, 1], y = light_max_limit [min, 10], z = shadow_main_strength [0, 1], w = unused.
+    lighting_params: vec4<f32>,
 }
 
 struct WorldLightsUniform {
@@ -286,6 +292,15 @@ struct SurfaceToon {
     shade_strength: f32,
     shade_border: f32,
     shade_blur: f32,
+    shade_2nd_tint: vec3<f32>,
+    shade_2nd_strength: f32,
+    shade_2nd_border: f32,
+    shade_2nd_blur: f32,
+    as_unlit: f32,
+    ambient_strength: f32,
+    light_min_limit: f32,
+    light_max_limit: f32,
+    shadow_main_strength: f32,
     rim_color: vec3<f32>,
     rim_power: f32,
     rim_intensity: f32,
@@ -294,21 +309,34 @@ struct SurfaceToon {
     emissive: vec3<f32>,
 }
 
-// Standard Toon (lilToon core) lighting against FrameLights (R1-3).
+// Standard Toon (lilToon core) lighting against FrameLights (R1-3 / s-1043).
 fn eval_toon_lighting(
     surface: SurfaceToon,
     n: vec3<f32>,
     v: vec3<f32>,
     world_pos: vec3<f32>,
 ) -> vec3<f32> {
-    let shaded_base = mix(surface.base_color, surface.base_color * surface.shade_tint, surface.shade_strength);
+    let shadow_1st = mix(surface.base_color, surface.base_color * surface.shade_tint, surface.shade_strength);
+    let shadow_2nd = mix(shadow_1st, surface.base_color * surface.shade_2nd_tint, surface.shade_2nd_strength);
 
-    // Primary Directional light with 1st-shade ramp.
+    // Primary Directional light with 2-tier shadow ramp (1st + 2nd shadow).
     let dir_l = safe_normalize(world_lights.dir_direction.xyz);
-    let dir_ramp = toon_ramp(dot(n, dir_l), surface.shade_border, surface.shade_blur);
-    let dir_albedo = mix(shaded_base, surface.base_color, dir_ramp);
-    let dir_radiance = world_lights.dir_color_intensity.rgb * world_lights.dir_color_intensity.w;
-    var color = dir_albedo * dir_radiance + surface.base_color * eval_ambient_linear(n);
+    let ndotl = dot(n, dir_l);
+    let ramp_1st = toon_ramp(ndotl, surface.shade_border, surface.shade_blur);
+    let ramp_2nd = toon_ramp(ndotl, surface.shade_2nd_border, surface.shade_2nd_blur);
+    let shaded_albedo = mix(shadow_2nd, shadow_1st, ramp_2nd);
+    let dir_albedo = mix(shaded_albedo, surface.base_color, ramp_1st);
+
+    let dir_rad_raw = max(world_lights.dir_color_intensity.rgb * world_lights.dir_color_intensity.w, vec3<f32>(0.0));
+    let dir_luma = dot(dir_rad_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dir_rad_shadow = mix(vec3<f32>(dir_luma), dir_rad_raw, surface.shadow_main_strength);
+    let dir_rad = mix(dir_rad_shadow, dir_rad_raw, ramp_1st);
+    let ambient_rad = max(eval_ambient_linear(n), vec3<f32>(0.0)) * surface.ambient_strength;
+
+    let light_lo = surface.light_min_limit;
+    let light_hi = max(surface.light_max_limit, light_lo);
+    let total_light = clamp(dir_rad + ambient_rad, vec3<f32>(light_lo), vec3<f32>(light_hi));
+    var lit_color = dir_albedo * total_light;
 
     // Local Punctual lights (Point / Spot) using the same FrameLights contract.
     let light_count = min(world_lights.params.y, arrayLength(&punctual_lights));
@@ -333,9 +361,15 @@ fn eval_toon_lighting(
             atten = atten * cone * cone;
         }
         let p_ramp = toon_ramp(dot(n, l), surface.shade_border, surface.shade_blur);
-        let p_radiance = light.color_intensity.rgb * (light.color_intensity.w * atten * p_ramp);
-        color = color + surface.base_color * p_radiance;
+        let p_radiance = min(
+            max(light.color_intensity.rgb * (light.color_intensity.w * atten * p_ramp), vec3<f32>(0.0)),
+            vec3<f32>(light_hi),
+        );
+        lit_color = lit_color + surface.base_color * p_radiance;
     }
+
+    // AsUnlit blend (0 = full lit, 1 = unlit base_color).
+    var color = mix(lit_color, surface.base_color, surface.as_unlit);
 
     // Fresnel Rim light.
     let ndotv = clamp(dot(n, v), 0.0, 1.0);
@@ -372,6 +406,15 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     surface.shade_strength = clamp(material_toon.shade_color.w, 0.0, 1.0);
     surface.shade_border = clamp(material_toon.toon_params.x, -1.0, 1.0);
     surface.shade_blur = clamp(material_toon.toon_params.y, 0.001, 1.0);
+    surface.shade_2nd_tint = clamp(material_toon.shade_2nd_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    surface.shade_2nd_strength = clamp(material_toon.shade_2nd_color.w, 0.0, 1.0);
+    surface.shade_2nd_border = clamp(material_toon.shade_2nd_params.x, -1.0, 1.0);
+    surface.shade_2nd_blur = clamp(material_toon.shade_2nd_params.y, 0.001, 1.0);
+    surface.as_unlit = clamp(material_toon.shade_2nd_params.z, 0.0, 1.0);
+    surface.ambient_strength = clamp(material_toon.shade_2nd_params.w, 0.0, 1.0);
+    surface.light_min_limit = clamp(material_toon.lighting_params.x, 0.0, 1.0);
+    surface.light_max_limit = clamp(material_toon.lighting_params.y, surface.light_min_limit, 10.0);
+    surface.shadow_main_strength = clamp(material_toon.lighting_params.z, 0.0, 1.0);
     surface.rim_color = max(material_toon.rim_color.rgb, vec3<f32>(0.0));
     surface.rim_power = clamp(material_toon.rim_color.w, 0.5, 32.0);
     surface.rim_intensity = clamp(material_toon.toon_params.z, 0.0, 4.0);
