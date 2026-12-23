@@ -2,7 +2,7 @@
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`, `wasm32-unknown-unknown` compatible.
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (112 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (160 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`.
 //! - `sanitized()` clamps non-finite / out-of-range inputs so GPU shading never produces NaN.
 
@@ -21,6 +21,9 @@ pub const MIN_SHADE_BLUR: f32 = 0.001;
 
 /// Maximum world-space outline extrusion width in meters.
 pub const MAX_OUTLINE_WIDTH: f32 = 0.25;
+
+/// Maximum Toon light color clamp ceiling (`LILTOON_LIGHT_MAX_LIMIT` · s-1043).
+pub const MAX_LIGHT_LIMIT: f32 = 10.0;
 
 /// Standard PBS (Cook-Torrance GGX + Lambert) material parameters (`@group(1) @binding(2)`).
 #[repr(C)]
@@ -108,7 +111,7 @@ impl MaterialPbsUniform {
 pub struct MaterialToonUniform {
     /// Linear RGB base color multiplier + alpha.
     pub base_color_factor: [f32; 4],
-    /// `xyz` = 1st shade tint (Linear RGB), `w` = shade strength (`0..=1`).
+    /// `xyz` = 1st shade tint (Linear RGB), `w` = 1st shade strength (`0..=1`).
     pub shade_color: [f32; 4],
     /// `xyz` = Fresnel rim color (Linear RGB), `w` = rim power (`0.5..=32.0`).
     pub rim_color: [f32; 4],
@@ -116,11 +119,19 @@ pub struct MaterialToonUniform {
     pub emissive_factor: [f32; 4],
     /// `xyz` = outline color (Linear RGB), `w` = outline extrusion width in meters (`0..=MAX_OUTLINE_WIDTH`).
     pub outline_color: [f32; 4],
-    /// `x` = shade border (`-1..=1`), `y` = shade blur (`MIN_SHADE_BLUR..=1`),
+    /// `x` = 1st shade border (`-1..=1`), `y` = 1st shade blur (`MIN_SHADE_BLUR..=1`),
     /// `z` = rim intensity (`0..=4`), `w` = MatCap intensity (`0..=2`).
     pub toon_params: [f32; 4],
     /// `xyz` = MatCap tint (Linear RGB), `w` = unused (`0.0`).
     pub matcap_color: [f32; 4],
+    /// `xyz` = 2nd shade tint (Linear RGB), `w` = 2nd shade strength (`0..=1` · s-1043).
+    pub shade_2nd_color: [f32; 4],
+    /// `x` = 2nd shade border (`-1..=1`), `y` = 2nd shade blur (`MIN_SHADE_BLUR..=1`),
+    /// `z` = `as_unlit` (`0..=1`), `w` = `ambient_strength` (`0..=1` · s-1043).
+    pub shade_2nd_params: [f32; 4],
+    /// `x` = `light_min_limit` (`0..=1`), `y` = `light_max_limit` (`light_min_limit..=MAX_LIGHT_LIMIT`),
+    /// `z` = `shadow_main_strength` (`0..=1`), `w` = unused (`0.0` · s-1043).
+    pub lighting_params: [f32; 4],
 }
 
 impl Default for MaterialToonUniform {
@@ -133,6 +144,9 @@ impl Default for MaterialToonUniform {
             outline_color: [0.08, 0.06, 0.09, 0.005],
             toon_params: [0.0, 0.08, 0.35, 0.0],
             matcap_color: [1.0, 1.0, 1.0, 0.0],
+            shade_2nd_color: [0.42, 0.38, 0.52, 0.0],
+            shade_2nd_params: [-0.25, 0.1, 0.0, 1.0],
+            lighting_params: [0.05, 1.0, 1.0, 0.0],
         }
     }
 }
@@ -230,6 +244,58 @@ impl MaterialToonUniform {
             };
         }
         self.matcap_color[3] = 0.0;
+
+        for c in &mut self.shade_2nd_color[..3] {
+            *c = if c.is_finite() {
+                c.clamp(0.0, 1.0)
+            } else {
+                0.42
+            };
+        }
+        self.shade_2nd_color[3] = if self.shade_2nd_color[3].is_finite() {
+            self.shade_2nd_color[3].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        self.shade_2nd_params[0] = if self.shade_2nd_params[0].is_finite() {
+            self.shade_2nd_params[0].clamp(-1.0, 1.0)
+        } else {
+            -0.25
+        };
+        self.shade_2nd_params[1] = if self.shade_2nd_params[1].is_finite() {
+            self.shade_2nd_params[1].clamp(MIN_SHADE_BLUR, 1.0)
+        } else {
+            0.1
+        };
+        self.shade_2nd_params[2] = if self.shade_2nd_params[2].is_finite() {
+            self.shade_2nd_params[2].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.shade_2nd_params[3] = if self.shade_2nd_params[3].is_finite() {
+            self.shade_2nd_params[3].clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        let min_limit = if self.lighting_params[0].is_finite() {
+            self.lighting_params[0].clamp(0.0, 1.0)
+        } else {
+            0.05
+        };
+        let max_limit = if self.lighting_params[1].is_finite() {
+            self.lighting_params[1].clamp(0.0, MAX_LIGHT_LIMIT)
+        } else {
+            1.0
+        }
+        .max(min_limit);
+        let shadow_main = if self.lighting_params[2].is_finite() {
+            self.lighting_params[2].clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.lighting_params = [min_limit, max_limit, shadow_main, 0.0];
 
         self
     }

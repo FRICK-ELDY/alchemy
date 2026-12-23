@@ -23,6 +23,7 @@ mod asset_views;
 mod body_scope;
 mod canvas_drive;
 mod draw;
+mod lil_toon_view;
 mod resolve;
 mod shader_views;
 mod texture_views;
@@ -55,6 +56,7 @@ pub use draw::{
     entity_mesh_renderer_draw_half_extent, entity_projected_draw_half_extent,
     entity_projected_draw_mesh, entity_renderer_view, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
 };
+pub use lil_toon_view::lil_toon_material_view;
 pub use resolve::{
     entity_first_enabled_component_by_role, entity_has_component_authoring_role,
     entity_has_enabled_kind, entity_has_enabled_role, resolve_component_ref,

@@ -43,6 +43,8 @@ mod formula_collab_tests;
 mod formula_diff_tests;
 #[cfg(test)]
 mod formula_tests;
+#[cfg(test)]
+mod lil_toon_tests;
 mod listener;
 #[cfg(test)]
 mod node_browser_spawn_tests;

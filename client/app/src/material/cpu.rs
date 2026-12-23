@@ -1,20 +1,26 @@
 //! CPU-side per-entity material table, cross-entity `MeshRenderer.Material` resolution,
-//! and `Material.ShaderRef` -> `ShaderRoot` pipeline routing (S18 / S24 / s-1040 / s-1041).
+//! `Material.ShaderRef` / `LilToonMaterial.ShaderRef` -> `ShaderRoot` pipeline routing
+//! (S18 / S24 / s-1040 / s-1041 / s-1043).
 //!
 //! # Guarantees
 //! - Slot 0 of both `pbs_slots` and `toon_slots` is always the sanitized default material.
 //! - For live entities with an enabled `MeshRenderer`, the first (minimum `ComponentId`)
 //!   enabled `MeshRenderer`'s `MESH_RENDERER_MATERIAL` cross-entity `ComponentRef` is resolved
-//!   fail-closed under `ComponentRole::Material` (matching `entity_renderer_view`).
+//!   fail-closed under `ComponentRole::Material` (matching `entity_renderer_view`), supporting
+//!   both `ComponentKind::Material` and `ComponentKind::LilToonMaterial`.
 //! - For live entities without an enabled `MeshRenderer` (legacy direct-attach compatibility),
-//!   the enabled `Material` with the largest `ComponentId` on the entity wins deterministically.
-//! - `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) is resolved with highest priority for
-//!   pipeline routing (`ShaderMode::Pbs` -> PBS, `ShaderMode::LilToon` -> Toon,
+//!   the enabled `Material` or `LilToonMaterial` with the largest `ComponentId` on the entity
+//!   wins deterministically.
+//! - For `Material`, `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) is resolved with highest
+//!   priority for pipeline routing (`ShaderMode::Pbs` -> PBS, `ShaderMode::LilToon` -> Toon,
 //!   `ShaderMode::DualAst` -> safe PBS fallback until s-1049 async PSO). Unset (`0`), disabled,
 //!   detached, non-live, wrong-role, or invalid `ShaderRoot` references fail closed to legacy
 //!   `MATERIAL_SHADER`.
+//! - For `LilToonMaterial`, the Toon pipeline is the default; an explicit valid
+//!   `LILTOON_SHADER_REF` pointing to a live `ShaderRoot` overrides routing (`ShaderMode::Pbs` /
+//!   `DualAst` -> safe PBS fallback), while unset / invalid references fail closed to Toon.
 //! - Committed values, `PendingEditOverlay`, `InspectorDraft`, and Ring 2 volatile emissive
-//!   overrides are resolved against the `Material` owner `(mat_owner, mat_cid)` and, when
+//!   overrides are resolved against the material owner `(mat_owner, mat_cid)` and, when
 //!   applicable, the referenced `ShaderRoot` owner `(shader_owner, shader_cid)`.
 //! - [`MaterialTableCpu::sync_from_scene_with_overrides`] returns `false` and performs zero work
 //!   when the scene generation, pending overlay revision, active draft, and volatile revision
@@ -267,16 +273,24 @@ impl MaterialTableCpu {
         }
 
         // Pass 2 (legacy compat): for live entities without an enabled `MeshRenderer`,
-        // pick the last (largest ComponentId) enabled direct-attached `Material`.
-        for comp in scene.components_of_kind(ComponentKind::Material) {
-            if !comp.enabled
-                || !scene.is_live(comp.owner)
-                || self.scratch_renderer_seen.contains(&comp.owner)
-            {
-                continue;
+        // pick the largest-ComponentId enabled direct-attached material (`Material` or `LilToonMaterial`).
+        for kind in [ComponentKind::Material, ComponentKind::LilToonMaterial] {
+            for comp in scene.components_of_kind(kind) {
+                if !comp.enabled
+                    || !scene.is_live(comp.owner)
+                    || self.scratch_renderer_seen.contains(&comp.owner)
+                {
+                    continue;
+                }
+                let replace = self
+                    .scratch_winning
+                    .get(&comp.owner)
+                    .is_none_or(|&(_, prev_cid)| comp.id > prev_cid);
+                if replace {
+                    self.scratch_winning
+                        .insert(comp.owner, (comp.owner, comp.id));
+                }
             }
-            self.scratch_winning
-                .insert(comp.owner, (comp.owner, comp.id));
         }
 
         // Sort owners ascending so slot assignment is deterministic across runs/peers.
@@ -302,6 +316,44 @@ impl MaterialTableCpu {
         for i in 0..self.scratch_owners.len() {
             let entity_id = self.scratch_owners[i];
             let (mat_owner, mat_cid) = self.scratch_winning[&entity_id];
+            if scene
+                .component(mat_cid)
+                .is_some_and(|rec| rec.kind == ComponentKind::LilToonMaterial)
+            {
+                match super::lil_toon::resolve_lil_toon_slot(
+                    scene,
+                    pending_ref,
+                    draft,
+                    emissive_overrides,
+                    entity_id,
+                    mat_owner,
+                    mat_cid,
+                ) {
+                    super::lil_toon::ResolvedLilToonSlot::Toon(toon) => {
+                        if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
+                            let slot = self.toon_slots.len() as u32;
+                            self.toon_slots.push(toon);
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Toon(slot));
+                        } else {
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Toon(0));
+                        }
+                    }
+                    super::lil_toon::ResolvedLilToonSlot::Pbs(pbs) => {
+                        if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
+                            let slot = self.pbs_slots.len() as u32;
+                            self.pbs_slots.push(pbs);
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Pbs(slot));
+                        } else {
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Pbs(0));
+                        }
+                    }
+                }
+                continue;
+            }
             // s-1041: resolve `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) first;
             // unset (`0`) or invalid/disabled/detached/wrong-role refs fail closed to
             // legacy `MATERIAL_SHADER`.

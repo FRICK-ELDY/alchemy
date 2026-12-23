@@ -119,13 +119,14 @@ pub use edit_field::{
     encode_f32, encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64,
     encode_ui_text, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_component_ref,
     hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_formula_field_id,
-    is_logic_field_id, is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
-    is_procedural_cone_field_id, is_procedural_quad_field_id, is_procedural_sphere_field_id,
-    is_rigid_body_field_id, is_rot_field_id, is_scale_field_id, is_shader_root_field_id,
-    is_static_mesh_field_id, is_texture_2d_field_id, is_transform_field_id, is_ui_field_id,
-    is_valid_node_name, is_valid_ui_text, known_field_id, pos_field_axis, scale_field_axis,
-    MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
-    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    is_lil_toon_field_id, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
+    is_procedural_box_field_id, is_procedural_cone_field_id, is_procedural_quad_field_id,
+    is_procedural_sphere_field_id, is_rigid_body_field_id, is_rot_field_id, is_scale_field_id,
+    is_shader_root_field_id, is_static_mesh_field_id, is_texture_2d_field_id,
+    is_transform_field_id, is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id,
+    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
+    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
+    MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 pub use edit_field_ids::{

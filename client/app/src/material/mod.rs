@@ -1,7 +1,7 @@
 //! Material GPU uniform contracts (R1-2 PBS; R1-3 Toon; s-1040 cross-entity ref sync).
 //!
 //! # Guarantees
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (112 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (160 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`
 //!   layouts verbatim.
 //! - `sanitized()` clamps non-finite / out-of-range inputs so GGX roughness (`>= MIN_ROUGHNESS`),
@@ -24,12 +24,13 @@
 
 mod cpu;
 mod gpu;
+mod lil_toon;
 mod texture_cache;
 
 #[allow(unused_imports)]
 pub use alchemy_client_core::material::{
-    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_OUTLINE_WIDTH, MIN_ROUGHNESS,
-    MIN_SHADE_BLUR,
+    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_LIGHT_LIMIT, MAX_OUTLINE_WIDTH,
+    MIN_ROUGHNESS, MIN_SHADE_BLUR,
 };
 pub use cpu::{EntityMaterialSlot, MaterialTableCpu, MAX_MATERIAL_SLOTS};
 #[allow(unused_imports)]
@@ -44,6 +45,8 @@ pub use texture_cache::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lil_toon;
 #[cfg(test)]
 mod tests_ref_sync;
 #[cfg(test)]

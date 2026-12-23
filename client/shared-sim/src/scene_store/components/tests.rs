@@ -47,6 +47,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::DevTool,
         ComponentKind::ShaderRoot,
         ComponentKind::Texture2D,
+        ComponentKind::LilToonMaterial,
         ComponentKind::FluxTool,
         ComponentKind::NodeBrowser,
     ];
@@ -105,7 +106,10 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
     assert_eq!(ComponentKind::from_u16(36), Some(ComponentKind::ShaderRoot));
     assert_eq!(ComponentKind::from_u16(37), None);
     assert_eq!(ComponentKind::from_u16(38), Some(ComponentKind::Texture2D));
-    assert_eq!(ComponentKind::from_u16(39), None);
+    assert_eq!(
+        ComponentKind::from_u16(39),
+        Some(ComponentKind::LilToonMaterial)
+    );
     assert_eq!(ComponentKind::from_u16(40), Some(ComponentKind::FluxTool));
     assert_eq!(
         ComponentKind::from_u16(41),
@@ -153,6 +157,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::DevTool,
         ComponentKind::ShaderRoot,
         ComponentKind::Texture2D,
+        ComponentKind::LilToonMaterial,
         ComponentKind::FluxTool,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
@@ -242,6 +247,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::ConeMesh, "ConeMesh"),
             (ComponentKind::ShaderRoot, "ShaderRoot"),
             (ComponentKind::Texture2D, "Texture2D"),
+            (ComponentKind::LilToonMaterial, "lilToon"),
         ]
     );
     assert_eq!(
@@ -592,6 +598,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::DevTool, ComponentRole::Marker),
         (ComponentKind::ShaderRoot, ComponentRole::Shader),
         (ComponentKind::Texture2D, ComponentRole::Texture),
+        (ComponentKind::LilToonMaterial, ComponentRole::Material),
         (ComponentKind::FluxTool, ComponentRole::Marker),
         (ComponentKind::NodeBrowser, ComponentRole::Ui),
     ];

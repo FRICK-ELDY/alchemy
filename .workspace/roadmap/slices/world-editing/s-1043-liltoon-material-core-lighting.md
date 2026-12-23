@@ -1,7 +1,7 @@
 ---
 id: s-1043
 slug: liltoon-material-core-lighting
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1041]
@@ -27,12 +27,12 @@ depends_on: [s-1041]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `LILTOON_*` 基本フィールド（帯域 `3900..=3920`）が登録され、検証テストが緑
-- [ ] `client/shared-sim/src/scene_store/components/assets/materials/lil_toon.rs` に `LILTOON_MATERIAL_COMPONENT_SPEC` と `MaterialAssetView::LilToon` が実装され、wire encode/decode・境界値バリデーション・`MeshRenderer.Material` 解決テストが緑
-- [ ] `client/client-core/src/material.rs` の `MaterialToonUniform` レイアウト（`size_of % 16 == 0`・全 `offset_of!` が `shader_toon.wgsl` と完全一致）および `sanitized()` 境界値テストが緑
-- [ ] `client/app/src/material/` で `LilToonMaterial` の 1影／2影・`AsUnlit`・Emission の committed / pending / draft スクラブ反映テストが緑
-- [ ] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `LILTOON_*` 基本フィールド（帯域 `3900..=3920`）が登録され、検証テストが緑
+- [x] `client/shared-sim/src/scene_store/components/assets/materials/lil_toon.rs` に `LILTOON_MATERIAL_COMPONENT_SPEC` と `MaterialAssetView::LilToon` が実装され、wire encode/decode・境界値バリデーション・`MeshRenderer.Material` 解決テストが緑
+- [x] `client/client-core/src/material.rs` の `MaterialToonUniform` レイアウト（`size_of % 16 == 0`・全 `offset_of!` が `shader_toon.wgsl` と完全一致）および `sanitized()` 境界値テストが緑
+- [x] `client/app/src/material/` で `LilToonMaterial` の 1影／2影・`AsUnlit`・Emission の committed / pending / draft スクラブ反映テストが緑
+- [x] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

@@ -14,8 +14,8 @@
 //! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
 
 use super::assets::{
-    cone_preset_index_for_sides, sphere_preset_index_for_segments, ShaderMode, TextureColorSpace,
-    TextureFilterMode, TextureWrapMode,
+    cone_preset_index_for_sides, sphere_preset_index_for_segments, LilToonMaterialView, ShaderMode,
+    TextureColorSpace, TextureFilterMode, TextureWrapMode,
 };
 use super::physics::RigidBodyMotionType;
 use crate::scene_store::ComponentId;
@@ -375,7 +375,7 @@ impl From<ColliderAssetView> for ColliderShape {
     }
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Material`] component (s-770).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Material`] component (s-770 / s-1043).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MaterialAssetView {
     /// PBS / Toon metallic material (`ComponentKind::Material` / `"PBS Metallic"`).
@@ -385,6 +385,8 @@ pub enum MaterialAssetView {
         roughness: f32,
         emissive_rgba: [f32; 4],
     },
+    /// Standard Toon (lilToon core) material (`ComponentKind::LilToonMaterial` / `"lilToon"` · s-1043).
+    LilToon(LilToonMaterialView),
 }
 
 impl MaterialAssetView {
@@ -405,6 +407,7 @@ impl MaterialAssetView {
                     && (0.04..=1.0).contains(&roughness)
                     && emissive_rgba.iter().all(|&x| x.is_finite() && x >= 0.0)
             }
+            Self::LilToon(v) => v.is_valid(),
         }
     }
 }
