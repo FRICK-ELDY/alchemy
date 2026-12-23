@@ -164,6 +164,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         [0.9, 0.0],
         false,
         Some(HandSide::Left),
+        None,
+        None,
         &hits,
         false,
         false,
@@ -171,6 +173,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     assert_eq!(core.hand_tools(HandSide::Left).inspector_target(), Some(10));
     assert_eq!(core.hand_tools(HandSide::Right).inspector_target(), None);
@@ -180,6 +184,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         [0.9, 0.9],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &hits,
         false,
         false,
@@ -187,6 +193,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     assert_eq!(core.hand_tools(HandSide::Left).inspector_target(), Some(10));
     assert_eq!(
@@ -199,6 +207,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         [0.0, 0.0],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &hits,
         false,
         false,
@@ -206,12 +216,16 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     let self_hits = [None, Some(make_hit_pair(HandSide::Right, 80))];
     core.step_xr_tool_tip_select(
         [0.0, 0.9],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &self_hits,
         false,
         false,
@@ -219,6 +233,8 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     assert_eq!(
         core.hand_tools(HandSide::Right).inspector_target(),
@@ -319,6 +335,8 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         [0.0, 0.9],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &hits,
         false,
         false,
@@ -326,6 +344,8 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     assert_eq!(
         core.hand_tools(HandSide::Right).inspector_target(),
@@ -351,6 +371,8 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         [0.0, 0.0],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &[None, None],
         false,
         false,
@@ -358,11 +380,15 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     core.step_xr_tool_tip_select(
         [0.0, 0.9],
         false,
         Some(HandSide::Right),
+        None,
+        None,
         &[None, None],
         false,
         false,
@@ -370,6 +396,8 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         false,
         None,
         false,
+        Mat4::IDENTITY,
+        &shared,
     );
     assert_eq!(core.hand_tools(HandSide::Right).inspector_target(), None);
 

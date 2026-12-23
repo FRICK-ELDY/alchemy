@@ -400,6 +400,8 @@ impl XrFrameCore {
             input.trigger,
             select_bool,
             laser_hand,
+            smooth_left,
+            smooth_right,
             &world_hit_pairs,
             context_closed_this_frame,
             grab_out.grab_released_this_frame,
@@ -407,6 +409,8 @@ impl XrFrameCore {
             dual_editor_trigger_consumed,
             ui_out.xr_world_ui_hit,
             lens_out.lens_active,
+            floor_model,
+            shared,
         );
 
         let laser_beams = self.build_laser_beams(

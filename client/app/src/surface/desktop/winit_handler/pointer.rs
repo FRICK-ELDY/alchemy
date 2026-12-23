@@ -277,6 +277,15 @@ impl App {
         {
             // Consumed by Unpacked FormulaNode HeldRefGrab bind or output-port wire drag (s-914).
         } else if pressed
+            && self.owns_input()
+            && self.look_captured
+            && self.held_grab.is_none()
+            && !self.ui.state.open
+            && !self.context_radial.open
+            && self.try_handle_desktop_node_browser_lmb()
+        {
+            // Consumed by shared spatial NodeBrowser panel click (s-1059).
+        } else if pressed
             && crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
                 owns_input: self.owns_input(),
                 dash_open: self.ui.state.open,
@@ -372,6 +381,7 @@ impl App {
                     } else if self
                         .tools
                         .is_equipped_kind(crate::tools::CommonToolKind::FluxTool)
+                        && !self.try_spawn_flux_node_at_ray(ray, world_hit_t)
                     {
                         self.select_flux_tool_target(world_hit_entity);
                     }

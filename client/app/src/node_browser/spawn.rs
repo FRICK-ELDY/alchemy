@@ -180,7 +180,8 @@ pub fn build_shared_node_browser_prefab(
     })
 }
 
-/// Sign and publish an [`EditSpawnPrefab`] for a shared `NodeBrowser` Slot on `…/edit`.
+/// Sign and publish an [`EditSpawnPrefab`] on `…/edit` (shared `NodeBrowser` panel or `FluxTool`
+/// spatial `FormulaNode` spawn).
 pub fn publish_spawn_shared_node_browser(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -243,9 +244,7 @@ pub fn spawn_shared_node_browser(
     publish_spawn_shared_node_browser(shared, zenoh, prefab)
 }
 
-/// Find the lowest live entity ID carrying an attached & enabled `ComponentKind::NodeBrowser`.
-// 公開API (s-1059): Desktop/XR 共有パネル同期の次段結線向けに公開
-#[allow(dead_code)]
+/// Find the lowest live, active entity ID carrying an attached & enabled `ComponentKind::NodeBrowser`.
 #[must_use]
 pub fn find_live_node_browser_slot(scene: &SceneStore) -> Option<u32> {
     let mut best: Option<u32> = None;
@@ -254,6 +253,12 @@ pub fn find_live_node_browser_slot(scene: &SceneStore) -> Option<u32> {
             continue;
         };
         if !comp.attached || !comp.enabled || !scene.is_live(comp.owner) {
+            continue;
+        }
+        if matches!(
+            scene.property(comp.owner, fid::NODE_ACTIVE),
+            Some(PropValue::Bool(false))
+        ) {
             continue;
         }
         best = Some(match best {

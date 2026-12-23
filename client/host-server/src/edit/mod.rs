@@ -44,6 +44,8 @@ mod formula_diff_tests;
 #[cfg(test)]
 mod formula_tests;
 mod listener;
+#[cfg(test)]
+mod node_browser_spawn_tests;
 mod ops;
 mod prefab;
 mod save;

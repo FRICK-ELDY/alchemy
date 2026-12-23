@@ -64,7 +64,13 @@ fn xr_flux_tool_per_hand_equip_and_context_radial_actions_route_commands() {
 
     // Switch back to Right hand and exercise all 4 FluxTool Context Radial actions.
     core.context_radial.owner = Some(HandSide::Right);
-    core.handle_xr_flux_open_node_browser();
+    core.handle_xr_flux_open_node_browser(
+        glam::Vec3::new(0.0, 1.6, 0.0),
+        glam::Quat::IDENTITY,
+        None,
+        glam::Mat4::IDENTITY,
+        &shared,
+    );
     assert!(core.context_radial.status.contains("Node Browser"));
 
     core.handle_xr_flux_set_packing_root(&scene);
@@ -80,9 +86,17 @@ fn xr_flux_tool_per_hand_equip_and_context_radial_actions_route_commands() {
     let Ok(cmds) = shared.spatial_lens_commands.lock() else {
         panic!("spatial_lens_commands lock poisoned");
     };
-    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds.len(), 3);
     assert!(matches!(
         cmds[0],
+        crate::spatial_lens::SpatialLensCommand::SpawnSharedNodeBrowser {
+            domain: alchemy_shared_sim::NodeDomain::Formula,
+            category_hash: 0,
+            ..
+        }
+    ));
+    assert!(matches!(
+        cmds[1],
         crate::spatial_lens::SpatialLensCommand::DualEditor(
             crate::dual_editor::DualEditorCommand::SetComponentField {
                 entity_id: 100,
@@ -93,9 +107,30 @@ fn xr_flux_tool_per_hand_equip_and_context_radial_actions_route_commands() {
         )
     ));
     assert!(matches!(
-        cmds[1],
+        cmds[2],
         crate::spatial_lens::SpatialLensCommand::Action(
             crate::spatial_lens::InspectorAction::DeleteNode { entity_id: 101 }
         )
+    ));
+    drop(cmds);
+
+    // XR FluxTool Primary spatial spawn queues SpawnFormulaNodePrefab even when aiming at a
+    // room collider (places node 0.25m in front of hit_t, clamped to 0.4..=3.0m).
+    assert!(core.node_browser.state.select_node("formula.math.add"));
+    assert!(core.try_spawn_xr_flux_node_at_hand(
+        HandSide::Right,
+        Some((glam::Vec3::new(0.0, 1.5, 0.0), glam::Quat::IDENTITY)),
+        Some(2.0),
+        glam::Mat4::IDENTITY,
+        &shared,
+    ));
+    let Ok(cmds_after) = shared.spatial_lens_commands.lock() else {
+        panic!("spatial_lens_commands lock poisoned");
+    };
+    assert_eq!(cmds_after.len(), 4);
+    assert!(matches!(
+        &cmds_after[3],
+        crate::spatial_lens::SpatialLensCommand::SpawnFormulaNodePrefab(p)
+            if p.parent_entity_id == 100 && p.nodes.len() == 1
     ));
 }

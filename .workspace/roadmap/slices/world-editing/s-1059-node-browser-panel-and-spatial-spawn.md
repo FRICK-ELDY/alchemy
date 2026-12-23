@@ -1,7 +1,7 @@
 ---
 id: s-1059
 slug: node-browser-panel-and-spatial-spawn
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1056, s-1058, s-887]
@@ -27,12 +27,12 @@ depends_on: [s-1056, s-1058, s-887]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` および `ui/node_browser.rs` に `ComponentKind::NodeBrowser = 41` とフィールド `4100..=4101` が登録され、不正ドメイン値 fail-closed テストが緑
-- [ ] `client/app/src/node_browser/` のカテゴリ階層遷移（ルート → `Math` → `Trig` → 戻る）・インクリメンタル検索・ドメイン切替・選択状態保持の単体テストが緑
-- [ ] 選択中ノードから生成される `EditSpawnPrefab`（既存 `FormulaRoot` 配下への 1 ノード追加、および `Packing Root` 未指定時の `FormulaRoot` 自動作成＋初回ノード原子生成）が `host-server` で受理され、`SceneStore` 反映後に `dual_editor` で即座に表示・結線可能になる統合テストが緑
-- [ ] `read_only`・`EDIT_SCENE` 権限なし・`SCENE_FLAG_LOCKED` 時の fail-closed 拒否テストおよび共有パネルの `OPERATE_INSPECTOR` 権限テストが緑
-- [ ] `architecture/current/{07_protocol.md,10_client_app.md,11_host_server.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` および `ui/node_browser.rs` に `ComponentKind::NodeBrowser = 41` とフィールド `4100..=4101` が登録され、不正ドメイン値 fail-closed テストが緑
+- [x] `client/app/src/node_browser/` のカテゴリ階層遷移（ルート → `Math` → `Trig` → 戻る）・インクリメンタル検索・ドメイン切替・選択状態保持の単体テストが緑
+- [x] 選択中ノードから生成される `EditSpawnPrefab`（既存 `FormulaRoot` 配下への 1 ノード追加、および `Packing Root` 未指定時の `FormulaRoot` 自動作成＋初回ノード原子生成）が `host-server` で受理され、`SceneStore` 反映後に `dual_editor` で即座に表示・結線可能になる統合テストが緑
+- [x] `read_only`・`EDIT_SCENE` 権限なし・`SCENE_FLAG_LOCKED` 時の fail-closed 拒否テストおよび共有パネルの `OPERATE_INSPECTOR` 権限テストが緑
+- [x] `architecture/current/{07_protocol.md,10_client_app.md,11_host_server.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

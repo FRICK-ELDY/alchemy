@@ -155,6 +155,7 @@ impl DesktopGpu {
         world_ui_hover: crate::world_ui::WorldUiHoverState,
         world_ui_volatile: &crate::world_ui::WorldUiVolatileState,
         dual_editor_inter: &crate::dual_editor::DualEditorInteraction,
+        node_browser: &mut crate::node_browser::NodeBrowserController,
         context_uix: Option<(
             &mut context_radial::ContextRadialUix,
             &context_radial::ContextRadialState,
@@ -346,6 +347,12 @@ impl DesktopGpu {
             );
             world_ui.append_to_upload(upload_headers, upload_prims);
         }
+        let _ = node_browser.pack_panel(
+            dash_pack,
+            upload_headers,
+            upload_prims,
+            &mut boards_tier2_begun,
+        );
 
         let enc_desc = wgpu::CommandEncoderDescriptor {
             label: Some("desktop-encoder"),
