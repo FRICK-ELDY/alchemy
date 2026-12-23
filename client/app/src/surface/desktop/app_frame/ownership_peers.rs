@@ -152,6 +152,7 @@ impl App {
         self.hud_toast.clear();
         self.grab_down = false;
         self.keys_down.clear();
+        self.garden_locomotion.pause_clock();
         // Held PTT must not survive Desktop↔XR ownership flips (x0152 Phase 2).
         self.shared.voice.control.release_ptt();
         self.ui.clear_pointer();

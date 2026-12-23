@@ -161,6 +161,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.set_look_capture(false);
                 self.garden.clear_transient();
+                self.garden_locomotion.pause_clock();
                 self.keys_down.clear();
                 self.modifiers = ModifiersState::default();
                 // Hold-to-talk must not keep transmitting after focus loss (x0152 Phase 2).
@@ -390,6 +391,7 @@ impl App {
         if self.viewport.is_suspended() {
             self.grab_down = false;
             self.keys_down.clear();
+            self.garden_locomotion.pause_clock();
             self.modifiers = ModifiersState::default();
             self.shared.voice.control.release_ptt();
             self.set_look_capture(false);

@@ -69,6 +69,8 @@ impl App {
             if let Some((px, py)) = self.dash_pointer_from_cursor() {
                 self.ui.on_scroll(px, py, dy);
             }
+        } else if self.garden_exploration_active() {
+            // Local garden exploration does not route wheel gestures into shared-world Grab/Scale/Lens/UIX.
         } else if !self.context_radial.open && self.look_captured && self.owns_input() {
             let scroll_steps = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,
@@ -214,6 +216,9 @@ impl App {
             return;
         } else if pressed && !self.look_captured && self.owns_input() {
             self.set_look_capture(true);
+        } else if self.garden_exploration_active() {
+            // Local garden exploration: never forward LMB into shared-world tools, Lens, Dual Editor, or World UI.
+            return;
         } else if pressed
             && self.look_captured
             && self.lens.is_visible()
@@ -421,7 +426,11 @@ impl App {
         if !self.ui.state.open {
             self.hud_help.note_activity(std::time::Instant::now());
         }
-        if state == ElementState::Pressed && self.owns_input() && !self.ui.state.open {
+        if state == ElementState::Pressed
+            && self.owns_input()
+            && !self.ui.state.open
+            && !self.garden_exploration_active()
+        {
             self.toggle_context_radial();
         }
     }
@@ -442,6 +451,10 @@ impl App {
         }
         if !self.ui.state.open {
             self.hud_help.note_activity(std::time::Instant::now());
+        }
+        if self.garden_exploration_active() {
+            self.grab_down = false;
+            return;
         }
         if self.owns_input() {
             self.grab_down = state == ElementState::Pressed;

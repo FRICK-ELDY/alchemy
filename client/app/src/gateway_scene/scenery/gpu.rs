@@ -6,7 +6,9 @@
 //!   scenery uniforms (`MAX_DISTANT_OBJECTS`), and instanced particles (`MAX_PARTICLES`) — zero
 //!   per-frame buffer reallocations.
 //! - Applies chunked uploads strictly from [`GardenSceneryFrame`] without exceeding
-//!   `MAX_SCENERY_UPLOAD_BYTES_PER_FRAME` on the scenery staging path.
+//!   `MAX_SCENERY_UPLOAD_BYTES_PER_FRAME` on the scenery staging path (first-person camera motion
+//!   in s-1027 re-projects up to `MAX_DISTANT_OBJECTS` already-staged uniforms immediately so
+//!   silhouettes stay locked to the active view).
 //! - Draws all active dawn particles in a single instanced draw call (0 draw calls when minimal
 //!   static mode or particles are unavailable).
 //!
@@ -20,6 +22,7 @@ use glam::Mat4;
 
 use super::super::gpu::{GardenDrawUniform, GardenMeshBuffers};
 use super::super::handoff::GardenGeneration;
+use super::super::locomotion::GardenCameraCacheKey;
 use super::super::scene::{GardenObject, GardenShape};
 use super::super::shaders::{FS_PARTICLE, VS_PARTICLE};
 use super::assets::{ParticleInstanceGpu, SkyGradientParams};
@@ -37,9 +40,9 @@ use super::staging::{
 /// Only schedules a refresh when a previous `view_proj` key existed and previously uploaded
 /// distant slots (`prev_distant_count > 0`) may hold stale matrices; the initial `None -> Some`
 /// transition writes fresh matrices directly and does not trigger a redundant next-frame upload.
-pub(super) fn next_distant_refresh_cursor(
-    last_vp_key: Option<(u32, u32, u32)>,
-    vp_key: (u32, u32, u32),
+pub(super) fn next_distant_refresh_cursor<K: Copy + PartialEq>(
+    last_vp_key: Option<K>,
+    vp_key: K,
     prev_distant_count: usize,
     current_cursor: Option<usize>,
 ) -> Option<usize> {
@@ -76,7 +79,7 @@ pub(crate) struct GardenSceneryGpu {
     distant_bg: wgpu::BindGroup,
     pub(super) distant_objects: [Option<GardenObject>; MAX_DISTANT_OBJECTS],
     pub(super) distant_count: usize,
-    pub(super) last_distant_vp_key: Option<(u32, u32, u32)>,
+    pub(super) last_distant_vp_key: Option<(u32, GardenCameraCacheKey)>,
     pub(super) distant_refresh_cursor: Option<usize>,
 
     particle_pipeline: wgpu::RenderPipeline,
@@ -299,7 +302,7 @@ impl GardenSceneryGpu {
         queue: &wgpu::Queue,
         view_proj: Mat4,
         aspect: f32,
-        focus_ndc_offset: [f32; 2],
+        camera_key: GardenCameraCacheKey,
         scenery: &GardenSceneryFrame<'_>,
     ) {
         if scenery.reset_gpu_scenery
@@ -331,11 +334,7 @@ impl GardenSceneryGpu {
             return;
         }
 
-        let vp_key = (
-            aspect.to_bits(),
-            focus_ndc_offset[0].to_bits(),
-            focus_ndc_offset[1].to_bits(),
-        );
+        let vp_key = (aspect.to_bits(), camera_key);
         let stride = self.distant_uniform_stride as usize;
 
         let prev_distant_count = self.distant_count;
@@ -404,21 +403,32 @@ impl GardenSceneryGpu {
             MAX_SCENERY_UPLOAD_BYTES_PER_FRAME
         );
 
-        self.distant_refresh_cursor = next_distant_refresh_cursor(
-            self.last_distant_vp_key,
-            vp_key,
-            prev_distant_count,
-            self.distant_refresh_cursor,
-        );
+        let vp_changed = self.last_distant_vp_key != Some(vp_key);
+        let full_first_person_refresh =
+            camera_key.is_first_person() && vp_changed && self.distant_count > 0;
+        self.distant_refresh_cursor = if full_first_person_refresh {
+            Some(0)
+        } else {
+            next_distant_refresh_cursor(
+                self.last_distant_vp_key,
+                vp_key,
+                prev_distant_count,
+                self.distant_refresh_cursor,
+            )
+        };
         self.last_distant_vp_key = Some(vp_key);
 
-        // Chunked re-projection on viewport/focus change: accounts for ALL bytes already written
-        // this frame (sky + new distant + particles + particle uniform) so total upload never
-        // exceeds `MAX_SCENERY_UPLOAD_BYTES_PER_FRAME`, and skips already-written slots.
+        // Re-project staged distant silhouettes on camera/viewport change (all slots immediately
+        // during first-person walking/look so none lag behind; chunked within upload budget in
+        // fixed Welcome overview). Skips slots already written above this frame.
         if let Some(mut cursor) = self.distant_refresh_cursor {
-            let remaining_bytes =
-                MAX_SCENERY_UPLOAD_BYTES_PER_FRAME.saturating_sub(bytes_written_this_frame);
-            let mut remaining_slots = remaining_bytes / DISTANT_OBJECT_GPU_STRIDE_BYTES;
+            let mut remaining_slots = if full_first_person_refresh {
+                self.distant_count
+            } else {
+                let remaining_bytes =
+                    MAX_SCENERY_UPLOAD_BYTES_PER_FRAME.saturating_sub(bytes_written_this_frame);
+                remaining_bytes / DISTANT_OBJECT_GPU_STRIDE_BYTES
+            };
             while cursor < self.distant_count && remaining_slots > 0 {
                 let already_written = cursor >= upload_start && cursor < upload_end;
                 if !already_written {

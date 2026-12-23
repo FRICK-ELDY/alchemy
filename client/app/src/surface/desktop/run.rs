@@ -275,6 +275,7 @@ pub fn run(
         catalog_thumbnails: crate::system_ui::catalog_thumbnails::CatalogThumbnailCache::new(),
         last_thumb_scope: None,
         garden: crate::gateway_scene::GardenInteractionState::default(),
+        garden_locomotion: crate::gateway_scene::GardenLocomotionState::new(),
         garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
         garden_scenery: crate::gateway_scene::GardenSceneryController::new(),
         ime_suppress_key_text: None,

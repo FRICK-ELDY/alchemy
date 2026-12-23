@@ -183,7 +183,9 @@ impl XrFrameCore {
             phase: self.garden_handoff.phase(),
             generation: self.garden_handoff.generation(),
             visibility,
-            focus_ndc_offset: [0.0, 0.0],
+            camera: crate::gateway_scene::GardenCameraSpec::Overview {
+                focus_ndc_offset: [0.0, 0.0],
+            },
             visual: self.garden.visual_state(),
         };
         (out, frame_input, garden_renders)

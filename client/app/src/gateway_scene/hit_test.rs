@@ -16,7 +16,8 @@
 use glam::{Vec3, Vec4};
 
 use super::scene::{
-    crystal_object_for_state, garden_view_proj, pedestal_object, CRYSTAL_DRAG_Y, PEDESTAL_POS,
+    crystal_object_for_state, garden_view_proj_for_camera, pedestal_object, CRYSTAL_DRAG_Y,
+    PEDESTAL_POS,
 };
 use super::state::{GardenInteractiveRegion, GardenVisualState};
 
@@ -52,7 +53,7 @@ pub fn project_garden_world_to_screen(
         return None;
     }
     let (_view, _proj, vp) =
-        garden_view_proj(region.canvas_w / region.canvas_h, region.focus_ndc_offset);
+        garden_view_proj_for_camera(region.canvas_w / region.canvas_h, region.camera);
     let clip = vp * Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
     if !clip.is_finite() || clip.w <= 1e-5 {
         return None;
@@ -91,7 +92,7 @@ fn screen_point_to_garden_ray(
     let ndc_y = 1.0 - (py / region.canvas_h) * 2.0;
 
     let (_view, _proj, vp) =
-        garden_view_proj(region.canvas_w / region.canvas_h, region.focus_ndc_offset);
+        garden_view_proj_for_camera(region.canvas_w / region.canvas_h, region.camera);
     let inv_vp = vp.inverse();
     if !inv_vp.is_finite() {
         return None;

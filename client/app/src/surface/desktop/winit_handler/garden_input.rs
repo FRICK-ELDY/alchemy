@@ -17,19 +17,57 @@ use std::time::Instant;
 use winit::keyboard::KeyCode;
 
 use crate::gateway_scene::{
-    garden_focus_ndc_offset, GardenFrameInput, GardenHandoffEffect, GardenHandoffEvent,
-    GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome, GardenPointerOutcome,
-    GardenQualityPrefs, GardenVisibilityInput,
+    garden_focus_ndc_offset, GardenCameraSpec, GardenFrameInput, GardenHandoffEffect,
+    GardenHandoffEvent, GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome,
+    GardenMoveKeys, GardenPointerOutcome, GardenQualityPrefs, GardenVisibilityInput,
 };
 use crate::surface::desktop::App;
 
 impl App {
-    /// Apply GPU and scenery staging side effects produced by [`crate::gateway_scene::GardenHandoffController`].
+    /// True when the local onboarding garden is actively visible and Dash is closed,
+    /// enabling client-local first-person walking and mouse look (s-1027).
+    pub(in crate::surface::desktop) fn garden_exploration_active(&self) -> bool {
+        let visibility = self.garden_visibility_input();
+        self.garden_handoff.allows_render(visibility) && !self.ui.state.open
+    }
+
+    /// Advance client-local first-person garden walking when Dash is closed (s-1027).
+    pub(in crate::surface::desktop) fn tick_garden_locomotion(&mut self, now: Instant) {
+        if !self.garden_exploration_active()
+            || !self.owns_input()
+            || self.ui.accepts_text_input()
+            || self.lens.is_editing_text()
+        {
+            self.garden_locomotion.pause_clock();
+            return;
+        }
+        let sprint = self.keys_down.contains(&KeyCode::ShiftLeft)
+            || self.keys_down.contains(&KeyCode::ShiftRight)
+            || self.modifiers.shift_key();
+        let keys = GardenMoveKeys {
+            forward: self.keys_down.contains(&KeyCode::KeyW),
+            back: self.keys_down.contains(&KeyCode::KeyS),
+            left: self.keys_down.contains(&KeyCode::KeyA),
+            right: self.keys_down.contains(&KeyCode::KeyD),
+        };
+        let visible_scaffolds = self.garden.phase().visible_scaffolds();
+        let _ = self
+            .garden_locomotion
+            .step(now, keys, sprint, visible_scaffolds);
+    }
+
+    /// Apply GPU, locomotion, look-capture, and scenery staging side effects produced by
+    /// [`crate::gateway_scene::GardenHandoffController`].
     pub(in crate::surface::desktop) fn apply_garden_handoff_effect(
         &mut self,
         effect: GardenHandoffEffect,
     ) {
+        if should_release_garden_look_on_handoff(effect) {
+            self.set_look_capture(false);
+            self.keys_down.clear();
+        }
         if effect.shutdown_gpu || effect.release_gpu_transient {
+            self.garden_locomotion.reset();
             self.garden_scenery.on_handoff_clear();
         }
         if let Some(gpu) = self.gpu.as_mut() {
@@ -41,13 +79,13 @@ impl App {
         }
     }
 
-    /// Apply an explicit lifecycle handoff event to the unified garden controller (s-984).
+    /// Apply an explicit lifecycle handoff event to the unified garden controller (s-984 / s-1027).
     pub(in crate::surface::desktop) fn apply_garden_handoff(&mut self, event: GardenHandoffEvent) {
         let effect = self.garden_handoff.apply_event(event, &mut self.garden);
         self.apply_garden_handoff_effect(effect);
     }
 
-    /// Reconcile the unified garden lifecycle controller with current session visibility flags (s-984).
+    /// Reconcile the unified garden lifecycle controller with current session visibility flags (s-984 / s-1027).
     pub(in crate::surface::desktop) fn sync_garden_handoff(&mut self) {
         let visibility = self.garden_visibility_input();
         let effect = self
@@ -122,14 +160,14 @@ impl App {
                 canvas_w: vp.canvas_w,
                 canvas_h: vp.canvas_h,
                 rect,
-                focus_ndc_offset,
+                camera: GardenCameraSpec::Overview { focus_ndc_offset },
             })
         } else {
             Some(GardenInteractiveRegion {
                 canvas_w: vp.canvas_w,
                 canvas_h: vp.canvas_h,
                 rect: [0.0, 0.0, vp.canvas_w, vp.canvas_h],
-                focus_ndc_offset: [0.0, 0.0],
+                camera: self.garden_locomotion.camera_spec(),
             })
         }
     }
@@ -156,15 +194,23 @@ impl App {
         } else {
             let _ = self.garden.tick(Instant::now());
         }
-        let focus_ndc_offset = self
+        let camera = self
             .garden_interactive_region()
-            .map(|r| r.focus_ndc_offset)
-            .unwrap_or([0.0, 0.0]);
+            .map(|r| r.camera)
+            .unwrap_or_else(|| {
+                if self.ui.state.open {
+                    GardenCameraSpec::Overview {
+                        focus_ndc_offset: [0.0, 0.0],
+                    }
+                } else {
+                    self.garden_locomotion.camera_spec()
+                }
+            });
         let input = GardenFrameInput {
             phase: self.garden_handoff.phase(),
             generation: self.garden_handoff.generation(),
             visibility,
-            focus_ndc_offset,
+            camera,
             visual: self.garden.visual_state(),
         };
         (input, gate.allows_interaction())
@@ -234,5 +280,64 @@ impl App {
                 .on_keyboard_action(gate, garden_key, Instant::now()),
             GardenKeyOutcome::Consumed { .. }
         )
+    }
+}
+
+/// Pure transition guard deciding when a garden lifecycle handoff boundary must release Desktop
+/// look-capture and held movement keys so capture/keys never leak across Join/Host, Leave, Logout,
+/// operator switch, or shutdown transitions (s-1027).
+#[inline]
+pub(super) const fn should_release_garden_look_on_handoff(effect: GardenHandoffEffect) -> bool {
+    effect.release_gpu_transient || effect.shutdown_gpu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway_scene::{GardenHandoffController, GardenInteractionState};
+
+    #[test]
+    fn handoff_boundaries_release_look_capture_while_steady_state_ticks_do_not() {
+        let mut controller = GardenHandoffController::new();
+        let mut garden = GardenInteractionState::default();
+        let pre_room = GardenVisibilityInput {
+            session_enter_active: false,
+            in_room: false,
+            pending_room_bind: false,
+        };
+        let in_room = GardenVisibilityInput {
+            session_enter_active: false,
+            in_room: true,
+            pending_room_bind: false,
+        };
+
+        // Steady-state Active visibility sync must not disturb look-capture.
+        let steady_active = controller.sync_from_visibility(pre_room, &mut garden);
+        assert!(!should_release_garden_look_on_handoff(steady_active));
+
+        // Active -> Entering (Join/Host): must release look-capture and held keys.
+        let enter_eff = controller.apply_event(GardenHandoffEvent::EnterStarted, &mut garden);
+        assert!(should_release_garden_look_on_handoff(enter_eff));
+
+        // Entering -> InRoom: boundary clears transient state cleanly.
+        let live_eff = controller.apply_event(GardenHandoffEvent::RoomLive, &mut garden);
+        assert!(should_release_garden_look_on_handoff(live_eff));
+
+        // Steady-state InRoom visibility sync must NOT disturb shared-world look-capture.
+        let steady_room = controller.sync_from_visibility(in_room, &mut garden);
+        assert!(!should_release_garden_look_on_handoff(steady_room));
+
+        // InRoom -> Active (Leave): releases any residual world look-capture / keys before garden resumes.
+        let leave_eff = controller.apply_event(GardenHandoffEvent::RoomLeft, &mut garden);
+        assert!(should_release_garden_look_on_handoff(leave_eff));
+
+        // Active -> Active (Logout / operator switch): releases look-capture and keys.
+        let logout_eff =
+            controller.apply_event(GardenHandoffEvent::LoggedOutOrSwitched, &mut garden);
+        assert!(should_release_garden_look_on_handoff(logout_eff));
+
+        // Active -> ShuttingDown: releases look-capture.
+        let shut_eff = controller.apply_event(GardenHandoffEvent::Shutdown, &mut garden);
+        assert!(should_release_garden_look_on_handoff(shut_eff));
     }
 }

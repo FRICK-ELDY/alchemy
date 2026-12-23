@@ -24,9 +24,10 @@ use crate::mesh::{
 use super::gpu_xr::XrSkyGpu;
 use super::handoff::GardenGeneration;
 use super::lifecycle::GardenFrameInput;
+use super::locomotion::GardenCameraCacheKey;
 use super::scene::{
-    build_minimal_garden_objects, fill_garden_objects, garden_view_proj, GardenObject, GardenShape,
-    DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
+    build_minimal_garden_objects, fill_garden_objects, garden_view_proj_for_camera, GardenObject,
+    GardenShape, DAWN_SKY_CLEAR, MAX_GARDEN_OBJECTS,
 };
 use super::scenery::{GardenSceneryFrame, GardenSceneryGpu};
 use super::shaders::{validate_garden_wgsl, FS_MESH, FS_SKY, GARDEN_WGSL, VS_MESH, VS_SKY};
@@ -109,7 +110,12 @@ pub struct GatewaySceneGpu {
     pub(super) uniform_stride: u32,
     pub(super) uniform_bg: wgpu::BindGroup,
     pub(super) uniform_staging: Vec<u8>,
-    pub(super) last_state_key: Option<(GardenGeneration, u32, u32, u32, GardenVisualCacheKey)>,
+    pub(super) last_state_key: Option<(
+        GardenGeneration,
+        u32,
+        GardenCameraCacheKey,
+        GardenVisualCacheKey,
+    )>,
     pub(super) cube: GardenMeshBuffers,
     pub(super) octahedron: GardenMeshBuffers,
     pub(super) cone: GardenMeshBuffers,
@@ -366,15 +372,15 @@ impl GatewaySceneGpu {
         garden: GardenFrameInput,
         scenery: &GardenSceneryFrame<'_>,
     ) -> usize {
-        let (_view, _proj, view_proj) = garden_view_proj(aspect, garden.focus_ndc_offset);
+        let (_view, _proj, view_proj) = garden_view_proj_for_camera(aspect, garden.camera);
+        let camera_key = garden.camera.cache_key();
         self.scenery
-            .sync_frame(queue, view_proj, aspect, garden.focus_ndc_offset, scenery);
+            .sync_frame(queue, view_proj, aspect, camera_key, scenery);
 
         let state_key = (
             garden.generation,
             aspect.to_bits(),
-            garden.focus_ndc_offset[0].to_bits(),
-            garden.focus_ndc_offset[1].to_bits(),
+            camera_key,
             garden.visual.cache_key(),
         );
         if self.last_state_key != Some(state_key) {

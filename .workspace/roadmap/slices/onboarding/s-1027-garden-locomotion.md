@@ -1,7 +1,7 @@
 ---
 id: s-1027
 slug: garden-locomotion
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop]
 depends_on: [s-984]
@@ -37,12 +37,12 @@ depends_on: [s-984]
 
 ## 完了条件
 
-- [ ] `gateway_scene/` に庭ローカルの移動・カメラ状態（位置・yaw/pitch・歩行可能領域・リセット）を追加し、Dash 閉時の描画およびレイ判定が移動後のカメラに追従する
-- [ ] Desktop 入力経路（`client/app/src/surface/desktop/winit_handler/`）で、庭表示かつ Dash 閉のときにワールドと同じ WASD・`Z` 半速・マウスルック（look-capture 開始／`Esc`・Dash 開・フォーカス喪失での解除）が動作する
-- [ ] Welcome 表示時の結晶操作（クリック／ドラッグ／キーボード）を壊さず、入室（Join / Host）および Leave 復帰時に庭の移動状態・look-capture がワールド側へ漏れないことをテストで固定する
-- [ ] 庭由来の HTTP / Zenoh / Intent / host 起動 / 共有 Entity がゼロであることを既存テスト含め維持する
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
-- [ ] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #1027`
+- [x] `gateway_scene/` に庭ローカルの移動・カメラ状態（位置・yaw/pitch・歩行可能領域・リセット）を追加し、Dash 閉時の描画およびレイ判定が移動後のカメラに追従する
+- [x] Desktop 入力経路（`client/app/src/surface/desktop/winit_handler/`）で、庭表示かつ Dash 閉のときにワールドと同じ WASD・`Z` 半速・マウスルック（look-capture 開始／`Esc`・Dash 開・フォーカス喪失での解除）が動作する
+- [x] Welcome 表示時の結晶操作（クリック／ドラッグ／キーボード）を壊さず、入室（Join / Host）および Leave 復帰時に庭の移動状態・look-capture がワールド側へ漏れないことをテストで固定する
+- [x] 庭由来の HTTP / Zenoh / Intent / host 起動 / 共有 Entity がゼロであることを既存テスト含め維持する
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) を同一 PR で更新する
+- [x] 変更ファイルが 500 行以下ルールを満たし、`cargo fmt`・`clippy --all-targets -D warnings`・関連テストが通る。完了 PR で `status: done`・`Closes #1027`
 
 ## 主変更境界
 

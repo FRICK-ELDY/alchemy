@@ -188,6 +188,8 @@ struct App {
     last_thumb_scope: Option<(String, String, String)>,
     /// Client-local onboarding garden crystal interaction state (s-982; non-persistent).
     garden: crate::gateway_scene::GardenInteractionState,
+    /// Client-local first-person garden locomotion & camera state (s-1027; non-persistent).
+    garden_locomotion: crate::gateway_scene::GardenLocomotionState,
     /// Single lifecycle & handoff controller for garden input/render/transient resources (s-984).
     garden_handoff: crate::gateway_scene::GardenHandoffController,
     /// Optional progressive scenery & particle staging controller (s-985).
