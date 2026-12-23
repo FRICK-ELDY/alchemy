@@ -259,9 +259,9 @@ fn host_accepts_s1002_box_row_prefab_with_exact_world_positions_and_rejects_atom
         let wire_pose = physics
             .wire_entity_pose(new_eid)
             .ok_or_else(|| anyhow!("missing physics pose for box {new_eid}"))?;
-        assert!((f64::from(wire_pose.x) - expected[0]).abs() < 1e-4);
-        assert!((f64::from(wire_pose.y) - expected[1]).abs() < 1e-4);
-        assert!((f64::from(wire_pose.z) - expected[2]).abs() < 1e-4);
+        assert!((wire_pose.x - expected[0]).abs() < 1e-4);
+        assert!((wire_pose.y - expected[1]).abs() < 1e-4);
+        assert!((wire_pose.z - expected[2]).abs() < 1e-4);
 
         let led = live.lock().map_err(|_| anyhow!("ledger poisoned"))?;
         assert_eq!(
