@@ -4,7 +4,7 @@ slug: shader-spatial-node-editor
 status: planned
 area: [client, shared-sim, docs]
 surface: [desktop, vr]
-depends_on: [s-1047, s-913, s-914]
+depends_on: [s-1047, s-1051, s-913, s-914]
 ---
 
 # s-1052 — 3D 空間 Shader ノードエディタ（`dual_editor` 統合・Pack/Unpack・ポート結線）
@@ -36,7 +36,7 @@ depends_on: [s-1047, s-913, s-914]
 
 ## 主変更境界
 
-- `client/app/src/dual_editor/{extract.rs,instances.rs,interact.rs,pick.rs,colors.rs,pack.rs,tests.rs}`
+- `client/app/src/dual_editor/{extract.rs,instances.rs,interact/,pick.rs,colors.rs,pack.rs,tests.rs}`（`interact/` は `mod.rs` / `commands.rs` / `wire.rs` / `node_move.rs` / `tests.rs`）
 - `client/shared-sim/src/shader_ast/`（ポート結線・循環事前検査ヘルパ）
 - [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)
 

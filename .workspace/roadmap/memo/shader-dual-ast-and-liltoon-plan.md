@@ -78,6 +78,7 @@ flowchart TB
   S9 --> S12
   S11 --> S12
   S8 --> S13
+  S12 --> S13
   S7 --> S14
 ```
 
@@ -95,7 +96,7 @@ flowchart TB
 | 10 | Phase 3: Shader Dual-AST | [s-1049](../slices/world-editing/s-1049-shader-ir-wgsl-codegen-and-async-pso.md) | [#1049](https://github.com/FRICK-ELDY/alchemy/issues/1049) | Shader IR → 検証済み WGSL 生成と非同期 PSO ビルド（E1-2）・フォールバック | s-1042, s-1048 |
 | 11 | Phase 4: 双方向編集 UI | [s-1050](../slices/world-editing/s-1050-material-dynamic-params-and-inspector-ui.md) | [#1050](https://github.com/FRICK-ELDY/alchemy/issues/1050) | `Material` 動的パラメータオーバーライドと `SpatialLens` Inspector 自動 UI 生成 | s-1049 |
 | 12 | Phase 4: 双方向編集 UI | [s-1051](../slices/world-editing/s-1051-shader-dsl-scene-diff-apply.md) | [#1051](https://github.com/FRICK-ELDY/alchemy/issues/1051) | Shader テキスト ⇄ `ShaderRoot` 子 Slot 群の双方向 Diff Apply とテキスト編集面 UI | s-1048, s-1050, s-912 |
-| 13 | Phase 4: 双方向編集 UI | [s-1052](../slices/world-editing/s-1052-shader-spatial-node-editor.md) | [#1052](https://github.com/FRICK-ELDY/alchemy/issues/1052) | 3D 空間 Shader ノードエディタ（`dual_editor` 統合・Pack/Unpack・ポート結線） | s-1047, s-913, s-914 |
+| 13 | Phase 4: 双方向編集 UI | [s-1052](../slices/world-editing/s-1052-shader-spatial-node-editor.md) | [#1052](https://github.com/FRICK-ELDY/alchemy/issues/1052) | 3D 空間 Shader ノードエディタ（`dual_editor` 統合・Pack/Unpack・ポート結線） | s-1047, s-1051, s-913, s-914 |
 | 14 | Phase 5: アバター互換 | [s-1053](../slices/world-editing/s-1053-unity-liltoon-import-mapper.md) | [#1053](https://github.com/FRICK-ELDY/alchemy/issues/1053) | Unity / VRChat lilToon・VRM MToon パラメータ自動マッパーと GLB インポート結線 | s-1046 |
 
 PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-feature`](../../../.cursor/skills/ship-feature/SKILL.md) に従う。進捗は各スライスの `status` のみ更新する。
