@@ -152,6 +152,7 @@ flowchart TB
 | client `HostSupervisor` → host | ローカルのみ graceful stop；UI host の access JWT 失効 | TCP `127.0.0.1` + ワンタイムトークン + **AUTH_PUSH** で親が短命 access JWT を再供給（`refresh_token` は子に渡さない；IPC `OK`＝inbox 受理、適用は ParentBroker のみ；親は durable 子へ push しない）。親 remember-me refresh は OS vault（prefs は key id のみ；不能時 session-only） |
 | client Exit → host | ホスト中に部屋を落とす | **終了前 Handover stub**（失敗→部屋終了）。異常終了は Job Object / PDEATHSIG 道連れ + world 死活で別ホスト昇格。Exit Client only（host 維持）は**廃止** |
 | `GET /metrics`（host/client/assets） | 公網・Tunnel 経由の運用スクレイプ | **専用 loopback bind**（`ALCHEMY_METRICS_ADDR` / `ASSETS_METRICS_ADDR`）。公開 API ポートに載せない（Tunnel→127.0.0.1 で peer が loopback に見える経路を避ける） |
+| 任意起動 `ai-server`（Optional Profile・s-999） | 標準構成への AI 混入・巨大／壊れたフレームによるメモリ枯渇・同時実行によるキュー詰まり・障害後の二重応答／子残留・ログへの識別子漏洩 | 標準構成（`auth`/`world`/`assets`/`client`/`relay`）から完全分離（未起動・未接続・依存なし）。親子専用 stdin/stdout のみ（公開ポート・分散 Erlang なし、stdout はフレーム専用・診断ログは stderr 固定）。4 バイト長さヘッダで確保前に `1..=16_384` B（16 KiB）を検査し、0・上限超過・途中 EOF は境界復元不能として接続クローズ＋子ワーカー回収。`version=1`・`kind∈{explain,cancel}`・許可フィールドのみ受理（未知版／操作／フィールドは拒否）。同時実行 1 件・待ち行列なし（処理中の追加 `explain` は `busy` 拒否、`cancel` は処理中も受付）。`restart: :temporary`＋`Task.Supervisor` で自動再送なし・取消／期限超過／異常終了／親 EOF で確実にワーカー回収し二重応答を防止。ログは結果区分・所要時間・件数のみで要求本文・応答本文・`request_id` を出力しない。**非保証**: 実モデル推論品質、対話永続化、クライアント UI、実ルーム接続、ワールド編集権限（Mock を実モデルとして公開しない） |
 
 ## 参照スライス
 
@@ -223,3 +224,4 @@ flowchart TB
 | s-966 | `auth-server` / `world-server` / `assets-server` の認証不要・IP レート制限付き `GET /api/v1/operator`（4 項目限定・未設定時 404）と client 資格送信前照合ゲート（`api/operator/`・Auth/World 一致＋保存値一致＋`schema_version==1`・リダイレクト拒否・不一致/未確認/障害 3 区分・障害時の資格保持） |
 | s-974 | client 対話起動 Remember Me 復元の非同期化（`api/operator/async_restore/`・`session_flow/boot_restore/`；読み取り専用ワーカー評価と `(generation, auth_url, world_url, auth_work_epoch)`＋終了フラグ照合により、手動入力・接続変更・ログアウト・終了後の遅着 UI 遷移および認証状態・Vault・設定副作用をすべて拒否） |
 | s-990 | client 端末の前回入室参照（`onboarding.json` `last_rooms`、`prefs/operator/resume.rs`・`session_flow/resume.rs`）を `v1:blake3(operator_id \0 user_id)`＋`world_url` 境界へ分離し、入室成立時のみ非機密最小参照を保存、再訪時は確認済み所属かつ現在カタログ照合成功時のみ Home/MainHub へ「前回の続きを楽しむ」を表示して明示 Join のみ許可（自動 Join 禁止・認証情報／Room Token 非保存） |
+| s-999 | 任意起動 `ai-server`（Optional Profile・Elixir/OTP 独立アプリ・外部依存なし・MPL-2.0・`AiServer.Backend.Mock`）。標準構成非侵入、親子専用 stdin/stdout 4B 長さ付き UTF-8 JSON（≤16 KiB 確保前検査・境界復元不能時クローズ）、`explain`/`cancel` 限定・未知項目拒否、同時 1 件・待ち行列なし、取消／期限超過／異常終了／親 EOF での二重応答・自動再送・子残留防止、stderr 固定ログでの識別子非記録 |

@@ -120,3 +120,19 @@ flowchart LR
 ```
 
 Job Object（Win）/ 親死亡シグナル（Linux）でクラッシュ道連れは `host_supervisor` 側の責務。
+
+---
+
+## 任意起動 `ai-server`（Optional Profile・s-999）
+
+```mermaid
+flowchart LR
+    caller["検証用呼び出し元<br/>（親プロセス）"]
+    ai["ai-server<br/>(Elixir/OTP・任意起動)"]
+
+    caller <-->|"親子専用 stdin / stdout<br/>4B 長さ付き UTF-8 JSON (≤16 KiB)"| ai
+```
+
+- 標準構成（`client` / `host-server` / `auth-server` / `world-server` / `assets-server` / `relay-server`）は `ai-server` を起動・接続・参照しない。
+- `ai-server` は公開ポート・分散 Erlang・外部ネットワーク・DB を開かず、親子専用の標準入出力のみを使う（診断ログは stderr 固定）。
+- 現段階（s-999）のバックエンドは固定入力に対する `AiServer.Backend.Mock` のみ。実モデル推論・クライアント連携・ワールド編集権限は持たない。
