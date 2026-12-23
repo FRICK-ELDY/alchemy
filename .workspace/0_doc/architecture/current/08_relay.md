@@ -36,7 +36,7 @@ flowchart TB
     world -->|"revoke(room_id,sub) x015c"| wtGw
 ```
 
-`relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.wan.json5` 等）と scripts。  
+`relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.lab.json5` / `config.wan.json5` 等）と scripts。`config.lab.json5`（s-1070）は連合ラボ用に multicast / gossip 探索を無効化した明示接続専用 TCP 設定。  
 `relay-agent/` が Alchemy 側の allocate ゲート（ネイティブ Allocation + Web 案 A′）。  
 `wt-gateway/` は Web Guest の **1-RTT 認証**（x0156）、**同居 zenohd への Echo 中継**（x0158）、および **狭い本番キー中継**（x015a: `input` / `frame`|`frame/cell` / `snapshot`）。
 

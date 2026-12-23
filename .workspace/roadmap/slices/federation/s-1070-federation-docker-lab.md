@@ -1,7 +1,7 @@
 ---
 id: s-1070
 slug: federation-docker-lab
-status: planned
+status: active
 area: [auth, world, assets, relay, docs]
 surface: [desktop]
 depends_on: [s-965, s-966]
@@ -49,16 +49,38 @@ depends_on: [s-965, s-966]
 
 ## 完了条件
 
-- [ ] `auth-server`・`world-server`・`assets-server` の `dev` 実行時設定で、拠点別の署名鍵・Issuer・内部トークン・運営 ID が永続ボリューム配下で独立して機能することをテストまたは実機起動で確認する
-- [ ] `docker-compose.dev.federation.yml` と非 multicast のラボ専用 `zenohd` 設定が追加され、固定 `container_name`・共有ネットワーク名・ホスト側状態マウント・DB ポート公開を含まない。また、鍵・DB・CAS・`.env` 等のローカル生成物がビルド入力・イメージに混入しないこと（`.dockerignore` 等の除外設定を含む）を確認する
-- [ ] `.scripts/federation-lab.ps1` が `Check` / `Up` / `Health` / `Down`（対象は `A` / `B` / `Both` に限定）および `ClientEnv`（対象は `A` / `B` のみに限定）を提供し、秘密値を出力しない。また、次を確認する：
+- [x] `auth-server`・`world-server`・`assets-server` の `dev` 実行時設定で、拠点別の署名鍵（永続ボリューム `/var/lib/alchemy` 配下）と Issuer・内部トークン・運営 ID（環境変数／拠点別設定）が独立して機能することをユニットテストおよび実機起動で確認する
+- [x] `docker-compose.dev.federation.yml` と非 multicast のラボ専用 `zenohd` 設定（`relay-server/config.lab.json5`）が追加され、固定 `container_name`・共有ネットワーク名・ホスト側状態マウント・DB ポート公開を含まない。また、鍵・DB・CAS・`.env` 等のローカル生成物がビルド入力・イメージに混入しないこと（`.dockerignore` 等の除外設定を含む）を確認する
+- [x] `.scripts/federation-lab.ps1` が `Check` / `Up` / `Health` / `Down`（対象は `A` / `B` / `Both` に限定）および `ClientEnv`（対象は `A` / `B` のみに限定）を提供し、秘密値を出力しない。また、次を確認する：
   - `Check` がポート・書込み先・鍵保存先・端末プロファイルの重なりを検証し、候補ポート使用時は他用途サービスを停止せず fail-closed で中断する
+  - `Up` が共通イメージを版固定で 1 回ビルドし、DB → Auth → Assets → World の準備待ちに上限を設けて起動する
+  - `Health` が各 `/ready`・`/api/v1/operator`・JWKS `kid`（`-Site Both` 時は A/B 間の非一致）・Zenoh TCP 疎通を検証する
   - `ClientEnv` が現在のシェル配下のみを設定し、システム全体の環境変数や通常プロファイルを変更しない
   - `Down` が対象プロジェクトのみを停止し、ボリューム削除や鍵の再生成を行わない
-- [ ] Phase 1（Lab A 単体の再起動永続化と日常環境からの分離）および Phase 2（Lab A / Lab B 同時起動での非混在・片側停止時の独立稼働・同一 Client の A→B→A 切替）の検証結果を記録する
-- [ ] 変更した Elixir / スクリプト / Compose 構成に対してフォーマット・テスト・Compose 構文検証（`docker compose -f docker-compose.dev.federation.yml config` 等）が通る
-- [ ] 現行コード地図（[`current/README.md`](../../../0_doc/architecture/current/README.md) 配下）および該当する保証表（[`relay-server.md`](../../../0_doc/architecture/relay-server.md) 等）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を確認し、構成・保証が変わる場合はコードと同じ PR で更新する
+- [ ] Phase 1（Lab A 単体の再起動永続化と日常環境からの分離）および Phase 2（Lab A / Lab B 同時起動での非混在・片側停止時の独立稼働・同一 Client の A→B→A 切替）の検証結果を記録する（秘密値・展開済み Compose 全文は記録しない）
+  - Phase 1・Phase 2 の Docker / API / S2S / クロスサイト JWT 拒否 / 再起動永続化 / 片側停止 / `ClientEnv` は検証済み（下記「検証結果」参照）。残件: ネイティブ Desktop Client GUI での手動 A→B→A 接続切替確認
+- [x] 変更した Elixir / スクリプト / Compose 構成に対してフォーマット・テスト・Compose 構文検証（`docker compose -f docker-compose.dev.federation.yml config` 等）が通る
+- [x] 現行コード地図（[`current/README.md`](../../../0_doc/architecture/current/README.md) 配下の [`08_relay.md`](../../../0_doc/architecture/current/08_relay.md)）および該当する保証表（[`relay-server.md`](../../../0_doc/architecture/relay-server.md)）・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
 - [ ] 完了 PR で本スライスの `status` を `done` にし、PR 本文に `Closes #1070` を記載する
+
+---
+
+## 検証結果（2026-12-23・作業 PC / Docker Desktop Linux コンテナ）
+
+※ 記録は一致・不一致と実験用ラベルのみ（認証情報・秘密鍵・展開済み Compose 全文は記載しない）。
+
+| 項目 | 結果 | 確認内容 |
+|:---|:---|:---|
+| ユニットテスト（Elixir `runtime.exs`） | PASS | `auth-server`（`runtime_config_test.exs`: 3 tests, 0 failures）、`world-server`（`runtime_config_test.exs` + `operator_test.exs`: 8 tests, 0 failures）、`assets-server`（`runtime_config_test.exs` + `operator_test.exs`: 8 tests, 0 failures）で `:dev` 拠点別上書き・空白無視・`:test` 非汚染を確認 |
+| イメージ内ローカル生成物除外 | PASS | `alchemy-lab-{auth,world,assets}:dev` の `/app/priv` に `.pem` / `.db` / `.sqlite3` / `cas` が混入していないことを確認 |
+| 既存環境との共存 | PASS | `alchemy-web-guest-room`（`4102`–`4104` / `7547`）稼働中に Lab A（`4202`–`4204` / `7647`）および Lab B（`4302`–`4304` / `7747`）を同時起動・停止し、既存環境 `/ready` が継続 200 |
+| Phase 1 & 2 運営 ID・公開鍵の独立と再起動永続化 | PASS | Lab A / Lab B で `operator_id`・Auth/World/Assets 各 JWKS `kid` がすべて非一致。双方向の `Down` → 再 `Up` 前後で `operator_id`・全 `kid`・DB データ（部屋 `studio`）が完全一致 |
+| 同名会員・同名部屋の非混在 | PASS | 両拠点の `alice` は別 `user_id`、両拠点の部屋 `studio` は別 `owner_sub`・別 `display_name`（Lab A: `Red Box Studio` / Lab B: `Blue Sphere Studio`）で非混在 |
+| クロスサイト JWT 拒否・S2S 動作 | PASS | Lab A JWT → Lab B World/Assets および逆方向はすべて HTTP 401。同拠点 Assets `/api/v1/quota` は 200。拠点別 `AUTH_INTERNAL_TOKEN` での `friends` 部屋 S2S 照会は両拠点とも 403（503 でなく正常照会） |
+| 片側停止時の独立稼働 | PASS | Lab B 停止中に Lab A でログイン・部屋作成 201 が継続。Lab A 停止中に Lab B でログイン・部屋取得 200 が継続 |
+| ポート衝突 fail-closed | PASS | Lab B 停止中に `127.0.0.1:4302` を一時占有して `Check -Site B` を実行し、他プロセスを停止せず fail-closed で中断 |
+| `ClientEnv` 隔離 | PASS | 子 PowerShell で `Site A` / `Site B` がそれぞれ独立した接続先・`ALCHEMY_CLIENT_PREFS_DIR`・`ALCHEMY_REFRESH_VAULT_PROFILE`（`lab-a` / `lab-b`）を設定し、`-Site Both` は拒否 |
+| ネイティブ Client GUI での手動 A→B→A 切替 | 未実施 | 人間による Desktop Client 実操作確認待ち（後続確認後に `status: done` へ移行） |
 
 ---
 

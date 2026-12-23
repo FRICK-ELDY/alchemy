@@ -1,0 +1,25 @@
+// Alchemy federation lab relay-server (zenohd) — s-1070
+// Guarantees: explicit-connect-only local TCP router (multicast scouting and gossip
+// disabled so independent lab sites never auto-discover or bridge each other).
+// Does NOT guarantee: TLS/mTLS, JWT/JWKS ACL, WAN hardening, CCU/QoS.
+{
+  mode: "router",
+  metadata: {
+    name: "alchemy-lab-relay",
+  },
+  listen: {
+    endpoints: [
+      "tcp/0.0.0.0:7447",
+    ],
+  },
+  scouting: {
+    multicast: {
+      // Disabled so Lab A and Lab B routers never auto-discover each other.
+      enabled: false,
+    },
+    gossip: {
+      // Disabled so routers never form an implicit peer mesh.
+      enabled: false,
+    },
+  },
+}

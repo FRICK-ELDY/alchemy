@@ -24,6 +24,7 @@
 | ファイル | 用途 |
 |:---|:---|
 | [`config.json5`](../../../relay-server/config.json5) | ローカル / LAN（multicast ON・tcp・ACL オフ） |
+| [`config.lab.json5`](../../../relay-server/config.lab.json5) | 連合ラボ専用（multicast OFF・gossip OFF・tcp・ACL オフ、s-1070） |
 | [`config.wan.json5`](../../../relay-server/config.wan.json5) | ConoHa 公網（multicast OFF・**tls+mTLS+ACL**） |
 
 運用手順（WAN 正本: world 発行 mTLS / zenohd 検証 / Relay Agent 互換）: [`manual/relay-server-wan.md`](../manual/relay-server-wan.md)  

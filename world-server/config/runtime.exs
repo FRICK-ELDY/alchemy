@@ -216,6 +216,20 @@ if url = System.get_env("AUTH_INTERNAL_URL") do
   config :world, auth_internal_url: url
 end
 
+# s-1070: allow independent dev sites to override the dev-internal-token default
+# so world ↔ auth S2S credentials stay isolated per site. `:test` keeps test.exs;
+# `:prod` requires AUTH_INTERNAL_TOKEN below.
+if config_env() == :dev do
+  case System.get_env("AUTH_INTERNAL_TOKEN") do
+    token when is_binary(token) ->
+      trimmed = String.trim(token)
+      if trimmed != "", do: config(:world, auth_internal_token: trimmed)
+
+    _ ->
+      :ok
+  end
+end
+
 if proxies = System.get_env("TRUSTED_PROXIES") do
   list =
     proxies

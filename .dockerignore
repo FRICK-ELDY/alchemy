@@ -4,5 +4,16 @@
 **/.git
 **/node_modules
 **/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
 **/priv/data
+**/priv/**/*.pem
+**/priv/cas
+**/priv/cas_test
+**/priv/mtls
 **/.env
+**/.env.*
+.run
