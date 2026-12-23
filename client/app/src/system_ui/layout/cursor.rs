@@ -292,7 +292,11 @@ impl WidgetId {
             Self::RoomSubAi
             | Self::RoomAiToggleConsent
             | Self::RoomAiPreview
-            | Self::RoomAiConfirmSend => LaserCursorKind::Interaction,
+            | Self::RoomAiConfirmSend
+            | Self::RoomAiSetBoxRowAnchor
+            | Self::RoomAiPreviewBoxRow
+            | Self::RoomAiApproveBoxRow
+            | Self::RoomAiDiscardBoxRow => LaserCursorKind::Interaction,
         }
     }
 }

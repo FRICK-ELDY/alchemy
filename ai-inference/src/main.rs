@@ -12,7 +12,8 @@ use ai_inference::inference::{
 };
 use ai_inference::model::{DEFAULT_MAX_MODEL_BYTES, ModelSpec, verify_and_open_gguf};
 use ai_inference::protocol::{
-    decode_explain_request, encode_error_response, encode_explain_response,
+    InferenceRequest, decode_request, encode_error_response, encode_explain_response,
+    encode_propose_box_row_response,
 };
 use ai_inference::sandbox::{SandboxConfig, apply_sandbox};
 
@@ -97,9 +98,16 @@ fn main() -> ExitCode {
             }
         };
 
-        let response_bytes = match decode_explain_request(&frame) {
-            Ok(input) => match engine.explain(input) {
+        let response_bytes = match decode_request(&frame) {
+            Ok(InferenceRequest::Explain(input)) => match engine.explain(input) {
                 Ok(result) => match encode_explain_response(&result) {
+                    Ok(bytes) => bytes,
+                    Err(code) => encode_error_response(code),
+                },
+                Err(code) => encode_error_response(code),
+            },
+            Ok(InferenceRequest::ProposeBoxRow(input)) => match engine.propose_box_row(input) {
+                Ok(result) => match encode_propose_box_row_response(&result) {
                     Ok(bytes) => bytes,
                     Err(code) => encode_error_response(code),
                 },

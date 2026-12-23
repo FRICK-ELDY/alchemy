@@ -14,8 +14,8 @@
 use alchemy_shared_sim::scene_store::{EntityId, SceneStore};
 
 use crate::ai_consent::{
-    subject_scope_has_imported_asset, OperatorAiPermission, OwnerAiPermission, QuestionId,
-    RoomExclusivity, SubjectProvenance, TrustedSessionContext,
+    subject_scope_has_imported_asset, BoxRowProposalId, OperatorAiPermission, OwnerAiPermission,
+    QuestionId, RoomExclusivity, SubjectProvenance, TrustedSessionContext,
 };
 use crate::system_ui::{DashTab, RoomSubTab};
 
@@ -51,12 +51,35 @@ impl App {
         self.ai_consent
             .update_trusted_context(ctx, op_perm, owner_perm, room_excl);
 
+        let can_edit = self.ui.state.room_save_live()
+            && self.zenoh.is_some()
+            && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+        let scene_rev = self
+            .shared
+            .last_edit_scene_rev
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(0);
+        self.ai_consent.update_edit_context(can_edit, scene_rev);
+
+        let mut commit_changed = self
+            .ai_consent
+            .poll_box_row_host_timeout(self.zenoh.is_some());
+        if let Ok(mut queue) = self.shared.ai_box_row_commits.lock() {
+            for commit in queue.drain(..) {
+                if self.ai_consent.reconcile_box_row_commit(&commit) {
+                    commit_changed = true;
+                }
+            }
+        }
+
         let store = self.shared.scene_store.load();
         let selected = self.lens.state.selected_entity_id;
         let provenance = resolve_subject_provenance(&store, selected);
         self.ai_consent.update_selection(selected, provenance);
 
-        let changed = self.ai_consent.poll_events(Some(&store));
+        let changed = self.ai_consent.poll_events(Some(&store)) || commit_changed;
         let summary = self.ai_consent.ui_summary();
         if changed || self.ui.state.ai_summary != summary {
             self.ui.state.ai_summary = summary;
@@ -64,12 +87,16 @@ impl App {
         }
     }
 
+    fn refresh_ai_ui(&mut self) {
+        self.ui.state.ai_summary = self.ai_consent.ui_summary();
+        self.ui.rebuild();
+    }
+
     pub(in crate::surface::desktop) fn handle_ai_toggle_consent(&mut self) {
         self.sync_ai_consent_now();
         let next = !self.ai_consent.user_consent().is_granted();
         let _ = self.ai_consent.set_user_consent(next);
-        self.ui.state.ai_summary = self.ai_consent.ui_summary();
-        self.ui.rebuild();
+        self.refresh_ai_ui();
     }
 
     pub(in crate::surface::desktop) fn handle_ai_preview(&mut self) {
@@ -78,16 +105,87 @@ impl App {
         let _ = self
             .ai_consent
             .prepare_confirmation(&store, QuestionId::WhyBoxNotFalling);
-        self.ui.state.ai_summary = self.ai_consent.ui_summary();
-        self.ui.rebuild();
+        self.refresh_ai_ui();
     }
 
     pub(in crate::surface::desktop) fn handle_ai_confirm_send(&mut self) {
         self.sync_ai_consent_now();
-        let store = self.shared.scene_store.load();
-        let _ = self.ai_consent.confirm_and_send(&store);
-        self.ui.state.ai_summary = self.ai_consent.ui_summary();
-        self.ui.rebuild();
+        if self.ai_consent.pending_box_row_request().is_some() {
+            let _ = self.ai_consent.confirm_and_send_box_row();
+        } else {
+            let store = self.shared.scene_store.load();
+            let _ = self.ai_consent.confirm_and_send(&store);
+        }
+        self.refresh_ai_ui();
+    }
+
+    pub(in crate::surface::desktop) fn handle_ai_set_box_row_anchor(&mut self) {
+        self.sync_ai_consent_now();
+        let anchor = self.compute_desktop_box_row_anchor();
+        let _ = self.ai_consent.set_box_row_anchor(anchor);
+        self.refresh_ai_ui();
+    }
+
+    pub(in crate::surface::desktop) fn handle_ai_preview_box_row(&mut self) {
+        self.sync_ai_consent_now();
+        if self.ai_consent.box_row_anchor().is_none() {
+            let anchor = self.compute_desktop_box_row_anchor();
+            let _ = self.ai_consent.set_box_row_anchor(anchor);
+        }
+        let _ = self
+            .ai_consent
+            .prepare_box_row_confirmation(BoxRowProposalId::RedBoxRowThree);
+        self.refresh_ai_ui();
+    }
+
+    pub(in crate::surface::desktop) fn handle_ai_discard_box_row(&mut self) {
+        self.sync_ai_consent_now();
+        let _ = self.ai_consent.discard_box_row_preview();
+        self.refresh_ai_ui();
+    }
+
+    pub(in crate::surface::desktop) fn handle_ai_approve_box_row(&mut self) {
+        self.sync_ai_consent_now();
+        let Ok((prefab, plan, base_scene_rev)) = self.ai_consent.approve_box_row_for_publish()
+        else {
+            self.refresh_ai_ui();
+            return;
+        };
+        let Some(zenoh) = self.zenoh.as_ref() else {
+            self.ai_consent
+                .mark_box_row_submit_failed("room bus unavailable; proposal was not sent");
+            self.refresh_ai_ui();
+            return;
+        };
+        if let Some(op_id) =
+            publish_box_row_spawn_prefab(&self.shared, zenoh, prefab, base_scene_rev)
+        {
+            self.ai_consent
+                .mark_box_row_submitted(op_id, plan, base_scene_rev);
+        } else {
+            self.ai_consent
+                .mark_box_row_submit_failed("failed to sign or publish EditSpawnPrefab");
+        }
+        self.refresh_ai_ui();
+    }
+
+    fn compute_desktop_box_row_anchor(&self) -> [f64; 3] {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return [0.0, 1.0, -2.5];
+        };
+        let eye = crate::scene::desktop_display_eye(
+            gpu.scene.user_root_pose(),
+            self.shared.user_scale_uniform(),
+        );
+        let look = gpu.scene.look();
+        let fwd = glam::Vec3::new(
+            look.yaw.sin() * look.pitch.cos(),
+            look.pitch.sin(),
+            -look.yaw.cos() * look.pitch.cos(),
+        )
+        .normalize_or_zero();
+        let pos = eye.position() + fwd * 2.5;
+        [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)]
     }
 
     pub(in crate::surface::desktop) fn on_ai_room_boundary(&mut self) {
@@ -145,6 +243,33 @@ impl App {
             in_garden,
         }
     }
+}
+
+fn publish_box_row_spawn_prefab(
+    shared: &crate::scene::SharedState,
+    zenoh: &zenoh::Session,
+    prefab: alchemy_protocol::EditSpawnPrefab,
+    base_scene_rev: u64,
+) -> Option<u64> {
+    let wire_cap = shared.wire_cap()?;
+    let (room_key, room_key_epoch) = shared.live_room_aead()?;
+    let room_id = shared.get_room_id();
+    let proposal = {
+        let mut gate = shared.intent_session.lock().ok()?;
+        let intent = gate.as_mut()?;
+        intent.sign_edit_spawn_prefab(&room_id, base_scene_rev, prefab)
+    };
+    let op_id = proposal.op_id;
+    crate::inventory::publish_edit_proposal(
+        zenoh,
+        &room_id,
+        &wire_cap,
+        &room_key,
+        room_key_epoch,
+        &proposal,
+    )
+    .ok()?;
+    Some(op_id)
 }
 
 fn non_empty_non_deny(raw: &str) -> Option<&str> {
@@ -359,7 +484,6 @@ mod tests {
                 creator_sub: "sub-1".into()
             }
         );
-
         let _ = store.apply(CrdtOp::AttachComponent {
             ts: ts(3),
             component_id: 10,

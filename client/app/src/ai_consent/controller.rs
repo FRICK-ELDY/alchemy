@@ -40,6 +40,17 @@ pub struct ConsentEpochs {
     pub room_epoch: u64,
     pub consent_epoch: u64,
     pub selection_epoch: u64,
+    pub edit_permission_epoch: u64,
+    pub anchor_epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct InFlightBoxRowCorrelation {
+    pub(super) request_id: String,
+    pub(super) proposal_id: super::box_row::BoxRowProposalId,
+    pub(super) anchor: super::box_row::BoxRowAnchor,
+    pub(super) base_scene_rev: u64,
+    pub(super) epochs: ConsentEpochs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,12 +69,20 @@ pub struct AiConsentController {
     pub(super) owner_perm: OwnerAiPermission,
     pub(super) room_exclusivity: RoomExclusivity,
     pub(super) user_consent: UserAiConsent,
+    pub(super) can_edit: bool,
+    pub(super) current_scene_rev: u64,
+    pub(super) box_row_anchor: Option<super::box_row::BoxRowAnchor>,
     pub(super) selected_entity: Option<EntityId>,
     pub(super) subject_provenance: SubjectProvenance,
     pub(super) epochs: ConsentEpochs,
     next_request_seq: u64,
+    pub(super) next_plan_seq: u64,
     pub(super) pending_confirmation: Option<PendingConfirmationSnapshot>,
+    pub(super) pending_box_row_request: Option<super::box_row::PendingBoxRowRequestSnapshot>,
     pub(super) in_flight: Option<InFlightCorrelation>,
+    pub(super) in_flight_box_row: Option<InFlightBoxRowCorrelation>,
+    pub(super) box_row_state: super::box_row::BoxRowProposalState,
+    pub(super) box_row_preview_mesh: Option<alchemy_client_core::gizmo::GizmoMeshData>,
     pub(super) last_observed_facts: Vec<String>,
     pub(super) last_response: Option<AiExplanationDisplay>,
     pub(super) status: AiConsentStatus,
@@ -79,12 +98,20 @@ impl AiConsentController {
             owner_perm: OwnerAiPermission::Unset,
             room_exclusivity: RoomExclusivity::Unverifiable,
             user_consent: UserAiConsent::NotGranted,
+            can_edit: false,
+            current_scene_rev: 0,
+            box_row_anchor: None,
             selected_entity: None,
             subject_provenance: SubjectProvenance::Unknown,
             epochs: ConsentEpochs::default(),
             next_request_seq: 0,
+            next_plan_seq: 0,
             pending_confirmation: None,
+            pending_box_row_request: None,
             in_flight: None,
+            in_flight_box_row: None,
+            box_row_state: super::box_row::BoxRowProposalState::Idle,
+            box_row_preview_mesh: None,
             last_observed_facts: Vec::new(),
             last_response: None,
             status: AiConsentStatus::Disabled,
@@ -98,37 +125,26 @@ impl AiConsentController {
         Self::new(Box::new(StdioAiTransport::new(cmd)))
     }
 
-    /// Current explicit user consent state.
     #[inline]
     pub const fn user_consent(&self) -> UserAiConsent {
         self.user_consent
     }
-
-    /// Current controller status.
     #[inline]
     pub fn status(&self) -> &AiConsentStatus {
         &self.status
     }
-
-    /// Active pre-send confirmation snapshot, if any.
     #[inline]
     pub fn pending_confirmation(&self) -> Option<&PendingConfirmationSnapshot> {
         self.pending_confirmation.as_ref()
     }
-
-    /// Latest accepted response (only populated when strict correlation succeeded).
     #[inline]
     pub fn last_response(&self) -> Option<&AiExplanationDisplay> {
         self.last_response.as_ref()
     }
-
-    /// Returns true if an explain request is currently in flight.
     #[inline]
     pub fn is_in_flight(&self) -> bool {
-        self.in_flight.is_some()
+        self.in_flight.is_some() || self.in_flight_box_row.is_some()
     }
-
-    /// Returns true if the underlying local child process is currently running.
     #[inline]
     pub fn is_process_running(&self) -> bool {
         self.transport.is_running()
@@ -182,6 +198,8 @@ impl AiConsentController {
                 self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
                 self.user_consent = UserAiConsent::Revoked;
                 self.pending_confirmation = None;
+                self.pending_box_row_request = None;
+                self.invalidate_box_row_preview();
                 self.last_observed_facts.clear();
                 self.last_response = None;
                 self.cancel_and_reap();
@@ -239,6 +257,8 @@ impl AiConsentController {
             self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
             self.user_consent = UserAiConsent::Revoked;
             self.pending_confirmation = None;
+            self.pending_box_row_request = None;
+            self.invalidate_box_row_preview();
             self.last_observed_facts.clear();
             self.last_response = None;
             self.cancel_and_reap();
@@ -301,7 +321,7 @@ impl AiConsentController {
         store: &SceneStore,
         question_id: QuestionId,
     ) -> Result<&PendingConfirmationSnapshot, AiConsentStatus> {
-        if self.in_flight.is_some() {
+        if self.is_in_flight() {
             return Err(AiConsentStatus::InFlight);
         }
         if let Err(reason) = evaluate_session_eligibility(
@@ -347,6 +367,7 @@ impl AiConsentController {
                 subject: observed,
             },
         };
+        self.pending_box_row_request = None;
         self.pending_confirmation = Some(snapshot);
         self.status = AiConsentStatus::AwaitingConfirmation;
         // Safe because we just assigned `Some(snapshot)` above.
@@ -359,7 +380,7 @@ impl AiConsentController {
     /// Re-validates all gates and subject version against `store`, then sends the exact
     /// frozen payload from [`PendingConfirmationSnapshot`] to the local Mock transport.
     pub fn confirm_and_send(&mut self, store: &SceneStore) -> Result<String, AiConsentStatus> {
-        if self.in_flight.is_some() {
+        if self.is_in_flight() {
             return Err(AiConsentStatus::InFlight);
         }
         if let Err(reason) = evaluate_session_eligibility(
@@ -439,7 +460,11 @@ impl AiConsentController {
             self.user_consent.is_granted(),
             &self.status,
             self.pending_confirmation.as_ref(),
-            self.in_flight.is_some(),
+            self.pending_box_row_request.as_ref(),
+            self.box_row_anchor,
+            &self.box_row_state,
+            self.can_edit,
+            self.is_in_flight(),
             &self.last_observed_facts,
             self.last_response.as_ref(),
         )
@@ -449,16 +474,21 @@ impl AiConsentController {
         self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
         self.user_consent = UserAiConsent::NotGranted;
         self.pending_confirmation = None;
+        self.pending_box_row_request = None;
+        self.reset_box_row_state();
         self.last_observed_facts.clear();
         self.last_response = None;
         self.cancel_and_reap();
         self.status = AiConsentStatus::Disabled;
     }
-
     fn cancel_and_reap(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
-            let cancel_id = self.next_opaque_request_id("cancel");
-            self.transport.send_cancel(cancel_id, in_flight.request_id);
+            let id = self.next_opaque_request_id("cancel");
+            self.transport.send_cancel(id, in_flight.request_id);
+        }
+        if let Some(in_flight) = self.in_flight_box_row.take() {
+            let id = self.next_opaque_request_id("cancel");
+            self.transport.send_cancel(id, in_flight.request_id);
         }
         self.transport.shutdown();
     }

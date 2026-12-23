@@ -5,7 +5,8 @@ use candle_transformers::models::quantized_llama::ModelWeights;
 
 use crate::model::{GgufBpeTokenizer, TokenizerError, VerifiedGguf};
 use crate::protocol::{
-    CandidateId, ColliderState, ErrorCode, ExplainInput, ExplainResult, RigidBodyState,
+    BoxRowSpacingCandidate, CandidateId, ColliderState, ErrorCode, ExplainInput, ExplainResult,
+    ProposeBoxRowInput, ProposeBoxRowResult, RigidBodyState,
 };
 
 /// 既定の入力トークン上限。
@@ -49,6 +50,7 @@ pub struct InferenceEngine {
     model_id: String,
     limits: InferenceLimits,
     candidate_tokens: [(CandidateId, u32); 3],
+    box_row_spacing_tokens: [(BoxRowSpacingCandidate, u32); 3],
 }
 
 impl InferenceEngine {
@@ -63,6 +65,9 @@ impl InferenceEngine {
         let tok_missing = single_word_token(&tokenizer, " missing")?;
         let tok_unknown = single_word_token(&tokenizer, " unknown")?;
         let tok_active = single_word_token(&tokenizer, " active")?;
+        let tok_compact = single_word_token(&tokenizer, " close")?;
+        let tok_balanced = single_word_token(&tokenizer, " medium")?;
+        let tok_wide = single_word_token(&tokenizer, " wide")?;
 
         let device = Device::Cpu;
         let model = ModelWeights::from_gguf(verified.content, &mut verified.file, &device)
@@ -78,6 +83,11 @@ impl InferenceEngine {
                 (CandidateId::MissingRigidBody, tok_missing),
                 (CandidateId::RigidBodyUnknown, tok_unknown),
                 (CandidateId::CheckRigidBodyConstraints, tok_active),
+            ],
+            box_row_spacing_tokens: [
+                (BoxRowSpacingCandidate::Compact, tok_compact),
+                (BoxRowSpacingCandidate::Balanced, tok_balanced),
+                (BoxRowSpacingCandidate::Wide, tok_wide),
             ],
         })
     }
@@ -127,6 +137,66 @@ impl InferenceEngine {
             subject: input.subject,
         })
     }
+
+    /// 正規化済み `ProposeBoxRowInput` に対して実重み計算を実行し、許可範囲内の間隔候補を返す。
+    pub fn propose_box_row(
+        &mut self,
+        input: ProposeBoxRowInput,
+    ) -> Result<ProposeBoxRowResult, ErrorCode> {
+        if self.limits.max_output_tokens == 0 {
+            return Err(ErrorCode::OutputTokenLimitExceeded);
+        }
+
+        let prompt = build_box_row_prompt(input);
+        let tokens = match self.tokenizer.encode(&prompt, self.limits.max_input_tokens) {
+            Ok(ids) => ids,
+            Err(TokenizerError::InputTokenLimitExceeded { .. }) => {
+                return Err(ErrorCode::InputTokenLimitExceeded);
+            }
+            Err(_) => return Err(ErrorCode::InferenceFailed),
+        };
+        if tokens.is_empty() {
+            return Err(ErrorCode::InferenceFailed);
+        }
+
+        self.model.clear_kv_cache();
+
+        let input_tensor = Tensor::new(tokens.as_slice(), &self.device)
+            .and_then(|t| t.unsqueeze(0))
+            .map_err(|_| ErrorCode::InferenceFailed)?;
+
+        let logits = self
+            .model
+            .forward(&input_tensor, 0)
+            .map_err(|_| ErrorCode::InferenceFailed)?;
+
+        let last_logits = extract_last_logits(&logits)?;
+        let spacing = select_best_candidate(&last_logits, &self.box_row_spacing_tokens)?;
+
+        Ok(ProposeBoxRowResult {
+            proposal_id: input.proposal_id,
+            spacing,
+            model_id: self.model_id.clone(),
+            input_tokens: tokens.len(),
+            output_tokens: 1,
+        })
+    }
+}
+
+/// 赤い箱 3 個配置案の固定入力から決定論的なプロンプトを構築する。
+pub fn build_box_row_prompt(input: ProposeBoxRowInput) -> String {
+    format!(
+        "<|im_start|>user\n\
+Proposal: {}\n\
+Shape: box\n\
+Color: red\n\
+Count: 3\n\
+Choose spacing style from: close, medium, wide.\n\
+Reply with the single spacing word.<|im_end|>\n\
+<|im_start|>assistant\n\
+The spacing is",
+        input.proposal_id.as_str()
+    )
 }
 
 /// 固定入力から決定論的な診断プロンプトを構築する。
@@ -189,11 +259,11 @@ fn extract_last_logits(logits: &Tensor) -> Result<Vec<f32>, ErrorCode> {
         .map_err(|_| ErrorCode::InferenceFailed)
 }
 
-fn select_best_candidate(
+fn select_best_candidate<T: Copy>(
     logits: &[f32],
-    candidate_tokens: &[(CandidateId, u32); 3],
-) -> Result<CandidateId, ErrorCode> {
-    let mut best: Option<(CandidateId, f32)> = None;
+    candidate_tokens: &[(T, u32); 3],
+) -> Result<T, ErrorCode> {
+    let mut best: Option<(T, f32)> = None;
     for &(candidate, tok_id) in candidate_tokens {
         let idx = usize::try_from(tok_id).map_err(|_| ErrorCode::InferenceFailed)?;
         let &score = logits.get(idx).ok_or(ErrorCode::InferenceFailed)?;

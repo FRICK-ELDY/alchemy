@@ -1,7 +1,7 @@
 ---
 id: s-1002
 slug: preview-box-row
-status: planned
+status: done
 area: [client, ai-server, ai-inference, host, docs]
 surface: [desktop]
 depends_on: [s-1001]
@@ -29,9 +29,9 @@ depends_on: [s-1001]
 
 ## 完了条件
 
-- [ ] 未知の項目、個数・色・形状の不一致、非有限値、間隔超過、任意の ID・URI・コード・編集 Op を拒否する。説明用の応答では配置案を開けない。
-- [ ] プレビュー中と破棄後に共有シーン・当たり判定・Undo 履歴・保存内容が変わらず、編集要求がゼロであることを試験する。
-- [ ] 連携停止、退出、入室世代・対象の版・権限の変更では古い案を適用できない。二重クリックでも同じ案から二件の提案を発行しない。
-- [ ] [ホストの Prefab 生成](../../../../client/host-server/src/edit/prefab.rs)と通常の署名・権限・保護ロック・必要な素材検証を通す。拒否時に一部の箱だけが残らない。応答不明時は自動再送せず、確定結果を同期してから案内する。
-- [ ] 原点以外の配置基準点を指定し、ホスト受理後の三つの箱のワールド座標・相対配置・色・形が承認時のプレビューと一致する。明示保存後に AI なしのクライアントで開き直し、手動で一つを編集できる。
-- [ ] [現行コード地図](../../../0_doc/architecture/current/README.md)・[Client 保証表](../../../0_doc/architecture/client.md)・[信頼境界](../../../0_doc/architecture/trust-boundary.md)に、提案と確定の区別を実装と同時に反映する。
+- [x] 未知の項目、個数・色・形状の不一致、非有限値、間隔超過、任意の ID・URI・コード・編集 Op を拒否する。説明用の応答では配置案を開けない。（`ai-inference/src/protocol/schema.rs`、`ai-server/lib/ai_server/{protocol,backend/rust_port}.ex`、`client/app/src/ai_consent/{wire,box_row,response}.rs` + `wire_rejects_invalid_box_row_responses_and_explain_cannot_open_preview` / `protocol_test.exs` / `rust_port_test.exs`）
+- [x] プレビュー中と破棄後に共有シーン・当たり判定・Undo 履歴・保存内容が変わらず、編集要求がゼロであることを試験する。（`client/app/src/ai_consent/tests/preview_box_row.rs` の `preview_and_discard_cause_zero_scene_physics_undo_save_or_edit_side_effects`）
+- [x] 連携停止、退出、入室世代・対象の版・権限の変更では古い案を適用できない。二重クリックでも同じ案から二件の提案を発行しない。（`client/app/src/ai_consent/box_row_flow.rs` + `stale_preview_invalidation_and_double_click_guard`）
+- [x] [ホストの Prefab 生成](../../../../client/host-server/src/edit/prefab.rs)と通常の署名・権限・保護ロック・必要な素材検証を通す。拒否時に一部の箱だけが残らない。応答不明時は自動再送せず、確定結果を同期してから案内する。（`client/host-server/src/edit/box_row_prefab_tests.rs` + `host_reject_and_unknown_outcome_do_not_auto_retry_and_reconcile_on_sync`）
+- [x] 原点以外の配置基準点を指定し、ホスト受理後の三つの箱のワールド座標・相対配置・色・形が承認時のプレビューと一致する。明示保存後に AI なしのクライアントで開き直し、手動で一つを編集できる。（`non_origin_anchor_preview_matches_spawn_prefab_and_manual_edit_after_save_without_ai` + `host_accepts_s1002_box_row_prefab_with_exact_world_positions_and_rejects_atomically`）
+- [x] [現行コード地図](../../../0_doc/architecture/current/README.md)・[Client 保証表](../../../0_doc/architecture/client.md)・[信頼境界](../../../0_doc/architecture/trust-boundary.md)に、提案と確定の区別を実装と同時に反映する。（`client.md` / `trust-boundary.md` / `current/02_runtime_flows.md` / `current/10_client_app.md` 更新済み）

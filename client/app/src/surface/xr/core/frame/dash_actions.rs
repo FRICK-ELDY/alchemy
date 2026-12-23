@@ -11,7 +11,7 @@ use super::super::super::input::{
 };
 use super::super::grab_scale::hand_index;
 use super::super::laser::{DashClickTarget, UiStickySurface};
-use super::super::ui_sync::{enqueue_inventory_peer, enqueue_worlds_peer};
+use super::super::ui_sync::{cancel_xr_boot_restore, enqueue_inventory_peer, enqueue_worlds_peer};
 use super::super::XrFrameCore;
 use crate::context_radial::HandSide;
 use crate::scene::SharedState;
@@ -331,23 +331,28 @@ impl XrFrameCore {
                 self.tools.reset_all();
                 self.tool_trigger_was_down = [false; 2];
                 self.ui.state.end_session_enter();
-                self.ui.state.room.worlds_waiting_host = false;
-                self.ui.state.room.worlds_host_disconnect = false;
-                self.ui.state.room.worlds_can_host_rescue = false;
-                self.ui.state.room.worlds_seen_frame_tick = None;
-                self.ui.state.room.worlds_last_frame_at = None;
-                self.ui.state.room.worlds_in_room = false;
-                self.ui.state.room.worlds_key_stale = false;
-                self.ui.state.room.worlds_rooms.clear();
-                self.ui.state.room.worlds_selected = None;
-                self.ui.state.room.worlds_catalog_scroll = 0;
-                self.ui.state.room.worlds_catalog_scroll_accum = 0.0;
-                self.ui.state.room.worlds_status.clear();
-                self.ui.state.room.worlds_catalog_state =
-                    crate::system_ui::WorldsCatalogState::Idle;
-                self.ui.state.room.home_resume_room = None;
-                self.ui.state.room.in_session_peer = false;
-                self.ui.state.room.inventory_live_peer = false;
+                let r = &mut self.ui.state.room;
+                (
+                    r.worlds_waiting_host,
+                    r.worlds_host_disconnect,
+                    r.worlds_can_host_rescue,
+                ) = (false, false, false);
+                (r.worlds_seen_frame_tick, r.worlds_last_frame_at) = (None, None);
+                (
+                    r.worlds_in_room,
+                    r.worlds_key_stale,
+                    r.in_session_peer,
+                    r.inventory_live_peer,
+                ) = (false, false, false, false);
+                r.worlds_rooms.clear();
+                (
+                    r.worlds_selected,
+                    r.worlds_catalog_scroll,
+                    r.worlds_catalog_scroll_accum,
+                ) = (None, 0, 0.0);
+                r.worlds_status.clear();
+                r.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Idle;
+                r.home_resume_room = None;
                 if self.ui.state.tab == crate::system_ui::DashTab::Room {
                     self.ui.state.tab = crate::system_ui::DashTab::Home;
                 }
@@ -451,24 +456,22 @@ impl XrFrameCore {
             | UiAction::DisplayPrefsChanged
             | UiAction::LocaleChanged => {
                 let s = &self.ui.state;
-                crate::prefs::operator::update_prefs(|prefs| match action {
-                    UiAction::ServerOperatorChanged => prefs.server_operator = s.server_operator,
+                crate::prefs::operator::update_prefs(|p| match action {
+                    UiAction::ServerOperatorChanged => p.server_operator = s.server_operator,
                     UiAction::DesktopHudHelpChanged => {
-                        prefs.show_desktop_hud_help = s.show_desktop_hud_help;
+                        p.show_desktop_hud_help = s.show_desktop_hud_help
                     }
                     UiAction::DisplayPrefsChanged => {
-                        prefs.reduced_motion = s.reduced_motion;
-                        prefs.lightweight_display = s.lightweight_display;
-                        prefs.show_fps_hud = s.show_fps_hud;
+                        (p.reduced_motion, p.lightweight_display, p.show_fps_hud) =
+                            (s.reduced_motion, s.lightweight_display, s.show_fps_hud);
                     }
-                    UiAction::LocaleChanged => prefs.locale = s.locale,
+                    UiAction::LocaleChanged => p.locale = s.locale,
                     _ => {}
                 });
             }
             UiAction::LaserConfigChanged => crate::prefs::laser::save(&self.ui.state.laser),
             UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
             UiAction::Report(op) => _ = self.ui.apply_report_op(shared, op),
-            // x014a: TosReconsentAccept is Desktop-only and never mirrored to XR.
             UiAction::GrabRadialSave(_)
             | UiAction::GrabRadialDuplicate(_)
             | UiAction::TosReconsentAccept
@@ -476,25 +479,11 @@ impl XrFrameCore {
             #[cfg(feature = "ai-experimental")]
             UiAction::RoomAiToggleConsent
             | UiAction::RoomAiPreview
-            | UiAction::RoomAiConfirmSend => {}
+            | UiAction::RoomAiConfirmSend
+            | UiAction::RoomAiSetBoxRowAnchor
+            | UiAction::RoomAiPreviewBoxRow
+            | UiAction::RoomAiApproveBoxRow
+            | UiAction::RoomAiDiscardBoxRow => {}
         }
-    }
-}
-
-fn cancel_xr_boot_restore(ui: &mut crate::system_ui::SystemUi, shared: &SharedState) {
-    if !shared.boot_restore_active() {
-        return;
-    }
-    shared.cancel_boot_restore();
-    if ui.state.connection.home_status == crate::api::operator::CHECKING_SIGN_IN_STATUS {
-        ui.state.connection.home_status =
-            if ui.state.connection.shell == crate::system_ui::OnboardingShell::Step1Operator {
-                "Choose where to connect".into()
-            } else {
-                "Sign in to continue".into()
-            };
-        ui.mark_dash_logic_dirty();
-        ui.push_dash_logic(shared);
-        ui.rebuild();
     }
 }

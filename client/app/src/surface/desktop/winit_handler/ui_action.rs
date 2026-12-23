@@ -50,6 +50,22 @@ impl App {
                 self.handle_ai_confirm_send();
                 return;
             }
+            UiAction::RoomAiSetBoxRowAnchor => {
+                self.handle_ai_set_box_row_anchor();
+                return;
+            }
+            UiAction::RoomAiPreviewBoxRow => {
+                self.handle_ai_preview_box_row();
+                return;
+            }
+            UiAction::RoomAiApproveBoxRow => {
+                self.handle_ai_approve_box_row();
+                return;
+            }
+            UiAction::RoomAiDiscardBoxRow => {
+                self.handle_ai_discard_box_row();
+                return;
+            }
             _ => {}
         }
         handle_ui_action(
@@ -224,7 +240,13 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             session_flow::worlds_leave(ui, shared, zenoh, auth_job, room_bind);
         }
         #[cfg(feature = "ai-experimental")]
-        UiAction::RoomAiToggleConsent | UiAction::RoomAiPreview | UiAction::RoomAiConfirmSend => {}
+        UiAction::RoomAiToggleConsent
+        | UiAction::RoomAiPreview
+        | UiAction::RoomAiConfirmSend
+        | UiAction::RoomAiSetBoxRowAnchor
+        | UiAction::RoomAiPreviewBoxRow
+        | UiAction::RoomAiApproveBoxRow
+        | UiAction::RoomAiDiscardBoxRow => {}
         UiAction::None => {}
     }
 }

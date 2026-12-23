@@ -189,7 +189,11 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         WidgetId::RoomSubAi
         | WidgetId::RoomAiToggleConsent
         | WidgetId::RoomAiPreview
-        | WidgetId::RoomAiConfirmSend => FacetId::Room,
+        | WidgetId::RoomAiConfirmSend
+        | WidgetId::RoomAiSetBoxRowAnchor
+        | WidgetId::RoomAiPreviewBoxRow
+        | WidgetId::RoomAiApproveBoxRow
+        | WidgetId::RoomAiDiscardBoxRow => FacetId::Room,
         WidgetId::VoiceMicToggle
         | WidgetId::VoiceShieldToggle
         | WidgetId::VoiceSafeModeToggle

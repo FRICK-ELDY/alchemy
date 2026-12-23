@@ -336,6 +336,14 @@ impl App {
             };
         }
         let show_local_context_fallback = show_context_radial && !shared_radial_live;
+        #[cfg(feature = "ai-experimental")]
+        let ai_preview_gizmo_mesh = self.ai_consent.preview_box_row_gizmo_mesh();
+        let active_gizmo_mesh = self
+            .gizmo_mesh_visible
+            .then(|| self.lens.gizmo.cached_mesh())
+            .flatten();
+        #[cfg(feature = "ai-experimental")]
+        let active_gizmo_mesh = ai_preview_gizmo_mesh.or(active_gizmo_mesh);
         let t_render = std::time::Instant::now();
         let (rendered, drew_garden, scenery_commit) = {
             let garden_scenery_frame = self.garden_scenery.tick_and_plan_frame(
@@ -373,9 +381,7 @@ impl App {
                     &mut self.ui_upload_headers,
                     &mut self.ui_upload_prims,
                     laser_draw,
-                    self.gizmo_mesh_visible
-                        .then(|| self.lens.gizmo.cached_mesh())
-                        .flatten(),
+                    active_gizmo_mesh,
                     self.desktop_pov,
                     #[cfg(feature = "xr-emulator")]
                     emu_sbs,

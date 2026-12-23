@@ -203,6 +203,160 @@ defmodule AiServer.RustPortTest do
     assert :ok = Session.eof(session)
   end
 
+  test "propose_box_row validates real-model response fail-closed (unknown key, spacing, mock, wrong kind)" do
+    elixir_exe = System.find_executable("elixir")
+    assert is_binary(elixir_exe)
+
+    tmp_dir =
+      Path.join(
+        System.tmp_dir!(),
+        "ai_server_rust_port_box_row_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(tmp_dir)
+    on_exit(fn -> File.rm_rf!(tmp_dir) end)
+
+    script_path = Path.join(tmp_dir, "stub_box_row.exs")
+
+    File.write!(script_path, """
+    :ok = :io.setopts(:standard_io, encoding: :latin1)
+    mode = System.argv() |> List.first()
+
+    case IO.binread(:stdio, 4) do
+      <<len::unsigned-big-integer-size(32)>> ->
+        _payload = IO.binread(:stdio, len)
+
+        reply =
+          case mode do
+            "ok" ->
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "propose_box_row_result",
+                "status" => "ok",
+                "result" => %{
+                  "proposal_id" => "red_box_row_three",
+                  "shape" => "box",
+                  "color" => "red",
+                  "count" => 3,
+                  "spacing_m" => 1.2,
+                  "mock" => false,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1
+                }
+              })
+
+            "unknown_key" ->
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "propose_box_row_result",
+                "status" => "ok",
+                "result" => %{
+                  "proposal_id" => "red_box_row_three",
+                  "shape" => "box",
+                  "color" => "red",
+                  "count" => 3,
+                  "spacing_m" => 1.2,
+                  "mock" => false,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1,
+                  "extra" => true
+                }
+              })
+
+            "bad_spacing" ->
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "propose_box_row_result",
+                "status" => "ok",
+                "result" => %{
+                  "proposal_id" => "red_box_row_three",
+                  "shape" => "box",
+                  "color" => "red",
+                  "count" => 3,
+                  "spacing_m" => 3.5,
+                  "mock" => false,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1
+                }
+              })
+
+            "mock_true" ->
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "propose_box_row_result",
+                "status" => "ok",
+                "result" => %{
+                  "proposal_id" => "red_box_row_three",
+                  "shape" => "box",
+                  "color" => "red",
+                  "count" => 3,
+                  "spacing_m" => 1.2,
+                  "mock" => true,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1
+                }
+              })
+
+            "explain_kind" ->
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "explain_result",
+                "status" => "ok",
+                "result" => %{
+                  "candidate_id" => "missing_rigid_body",
+                  "mock" => false,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1
+                }
+              })
+          end
+
+        IO.binwrite(:stdio, <<byte_size(reply)::unsigned-big-integer-size(32), reply::binary>>)
+
+      _ ->
+        :ok
+    end
+    """)
+
+    stub_env =
+      ["PATH", "SystemRoot", "SYSTEMROOT", "HOME", "USERPROFILE", "ERL_FLAGS"]
+      |> Enum.flat_map(fn k ->
+        case System.get_env(k) do
+          nil -> []
+          v -> [{k, v}]
+        end
+      end)
+
+    base_opts = fn mode ->
+      [
+        inference_bin: elixir_exe,
+        raw_args: [script_path, mode],
+        extra_env: stub_env,
+        port_timeout_ms: 5_000
+      ]
+    end
+
+    input = %{proposal_id: :red_box_row_three}
+
+    assert {:ok, res} = RustPort.propose_box_row(input, base_opts.("ok"))
+    assert res["proposal_id"] == "red_box_row_three"
+    assert res["shape"] == "box"
+    assert res["color"] == "red"
+    assert res["count"] == 3
+    assert res["spacing_m"] == 1.2
+    assert res["mock"] == false
+
+    for bad_mode <- ["unknown_key", "bad_spacing", "mock_true", "explain_kind"] do
+      assert {:error, :invalid_backend_response} =
+               RustPort.propose_box_row(input, base_opts.(bad_mode))
+    end
+  end
+
   @tag :real_inference
   test "real Linux ai-inference binary distinguishes candidates via Elixir Port" do
     bin = System.get_env("AI_INFERENCE_BIN")

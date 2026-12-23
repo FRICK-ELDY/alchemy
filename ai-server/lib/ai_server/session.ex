@@ -160,10 +160,16 @@ defmodule AiServer.Session do
 
     case outcome do
       {:ok, result} when is_map(result) ->
-        send_payload(next_state, Protocol.encode_explain_ok(job.request_id, result))
+        encoded =
+          case job.kind do
+            :explain -> Protocol.encode_explain_ok(job.request_id, result)
+            :propose_box_row -> Protocol.encode_propose_box_row_ok(job.request_id, result)
+          end
+
+        send_payload(next_state, encoded)
 
         TelemetryLog.log_event(:explain_completed,
-          kind: :explain,
+          kind: job.kind,
           status: :ok,
           duration_ms: duration_ms,
           in_flight_count: 0
@@ -175,7 +181,7 @@ defmodule AiServer.Session do
 
         TelemetryLog.log_event(:explain_failed,
           level: :warning,
-          kind: :explain,
+          kind: job.kind,
           status: :error,
           error_code: code,
           duration_ms: duration_ms,
@@ -187,7 +193,7 @@ defmodule AiServer.Session do
 
         TelemetryLog.log_event(:explain_failed,
           level: :error,
-          kind: :explain,
+          kind: job.kind,
           status: :error,
           error_code: :worker_crashed,
           duration_ms: duration_ms,
@@ -271,7 +277,10 @@ defmodule AiServer.Session do
   defp handle_frame(frame_payload, state) do
     case Protocol.decode_request(frame_payload) do
       {:ok, {:explain, req_id, input}} ->
-        handle_explain(req_id, input, state)
+        handle_work(:explain, req_id, input, state)
+
+      {:ok, {:propose_box_row, req_id, input}} ->
+        handle_work(:propose_box_row, req_id, input, state)
 
       {:ok, {:cancel, req_id, target_req_id}} ->
         handle_cancel(req_id, target_req_id, state)
@@ -290,12 +299,12 @@ defmodule AiServer.Session do
     end
   end
 
-  defp handle_explain(req_id, _input, %__MODULE__{in_flight: job} = state) when job != nil do
+  defp handle_work(kind, req_id, _input, %__MODULE__{in_flight: job} = state) when job != nil do
     send_payload(state, Protocol.encode_error(req_id, :busy))
 
     TelemetryLog.log_event(:request_rejected,
       level: :warning,
-      kind: :explain,
+      kind: kind,
       status: :error,
       error_code: :busy,
       in_flight_count: 1
@@ -304,7 +313,7 @@ defmodule AiServer.Session do
     state
   end
 
-  defp handle_explain(req_id, input, state) do
+  defp handle_work(kind, req_id, input, state) do
     session_pid = self()
     work_ref = make_ref()
     backend = state.backend
@@ -317,7 +326,19 @@ defmodule AiServer.Session do
     started_at_ms = System.monotonic_time(:millisecond)
 
     worker_fun = fn ->
-      outcome = backend.explain(input, backend_opts)
+      outcome =
+        case kind do
+          :explain ->
+            backend.explain(input, backend_opts)
+
+          :propose_box_row ->
+            if function_exported?(backend, :propose_box_row, 2) do
+              backend.propose_box_row(input, backend_opts)
+            else
+              {:error, :inference_unavailable}
+            end
+        end
+
       send(session_pid, {:worker_result, work_ref, outcome})
     end
 
@@ -327,6 +348,7 @@ defmodule AiServer.Session do
         timer_ref = Process.send_after(session_pid, {:worker_timeout, work_ref}, state.timeout_ms)
 
         job = %{
+          kind: kind,
           request_id: req_id,
           work_ref: work_ref,
           pid: pid,
@@ -336,7 +358,7 @@ defmodule AiServer.Session do
         }
 
         TelemetryLog.log_event(:explain_started,
-          kind: :explain,
+          kind: kind,
           status: :ok,
           in_flight_count: 1
         )
@@ -348,7 +370,7 @@ defmodule AiServer.Session do
 
         TelemetryLog.log_event(:worker_start_failed,
           level: :error,
-          kind: :explain,
+          kind: kind,
           status: :error,
           error_code: :worker_crashed,
           in_flight_count: 0

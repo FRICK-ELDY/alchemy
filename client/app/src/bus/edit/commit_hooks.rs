@@ -34,6 +34,12 @@ pub(super) fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accept
             queue.push(commit.clone());
         }
     }
+    #[cfg(feature = "ai-experimental")]
+    if let Ok(mut queue) = shared.ai_box_row_commits.lock() {
+        if queue.len() < 16 {
+            queue.push(commit.clone());
+        }
+    }
     let kind = shared.undo_stack.lock().ok().and_then(|mut s| {
         s.resolve_pending_origin(commit);
         s.resolve_in_flight_commit(commit, accepted)

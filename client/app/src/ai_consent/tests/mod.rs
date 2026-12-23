@@ -4,6 +4,7 @@ mod explain_selected_box;
 mod gates_and_wire;
 mod lifecycle_and_process;
 mod physics_projection_parity;
+mod preview_box_row;
 mod wire_tests;
 
 use std::collections::VecDeque;
@@ -14,6 +15,11 @@ use alchemy_shared_sim::scene_store::{
     ApplyOutcome, ComponentId, ComponentKind, CrdtOp, EntityId, OpTimestamp, PropValue, SceneStore,
 };
 
+pub(super) use super::box_row::{
+    encode_propose_box_row_request, BoxRowProposalId, BoxRowProposalState, ValidatedBoxRowSpec,
+    BOX_ROW_COLOR_RED, BOX_ROW_HALF_EXTENT_M,
+};
+pub(super) use super::box_row_flow::BoxRowApproveError;
 pub(super) use super::controller::AiConsentController;
 pub(super) use super::explain::ExplanationVerdict;
 pub(super) use super::observe::{
@@ -38,6 +44,7 @@ pub(super) struct RecordedTransportState {
     pub(super) spawn_count: usize,
     pub(super) running: bool,
     pub(super) sent_explain_frames: Vec<(String, Vec<u8>)>,
+    pub(super) sent_box_row_frames: Vec<(String, Vec<u8>)>,
     pub(super) sent_cancels: Vec<(String, String)>,
     pub(super) shutdown_count: usize,
     pub(super) incoming: VecDeque<AiTransportEvent>,
@@ -75,6 +82,25 @@ impl AiTransport for StubTransport {
             st.spawn_count += 1;
         }
         st.sent_explain_frames.push((request_id, json));
+        Ok(())
+    }
+
+    fn send_propose_box_row(
+        &mut self,
+        request_id: String,
+        proposal_id: BoxRowProposalId,
+    ) -> Result<(), String> {
+        let json =
+            encode_propose_box_row_request(&request_id, proposal_id).map_err(|e| e.to_string())?;
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| "stub lock poisoned".to_string())?;
+        if !st.running {
+            st.running = true;
+            st.spawn_count += 1;
+        }
+        st.sent_box_row_frames.push((request_id, json));
         Ok(())
     }
 

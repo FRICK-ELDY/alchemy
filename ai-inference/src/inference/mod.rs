@@ -12,5 +12,5 @@ mod engine;
 
 pub use engine::{
     DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, InferenceEngine, InferenceLimits,
-    build_prompt,
+    build_box_row_prompt, build_prompt,
 };

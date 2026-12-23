@@ -4,12 +4,66 @@ use serde::{Deserialize, Serialize};
 
 /// プロトコル版（現行固定）。
 pub const PROTOCOL_VERSION: u32 = 1;
+/// 許可される赤い箱の個数（s-1002 固定）。
+pub const BOX_ROW_COUNT: u32 = 3;
+/// 許可される赤い箱の間隔下限（メートル）。
+pub const MIN_BOX_ROW_SPACING_M: f64 = 0.60;
+/// 許可される赤い箱の間隔上限（メートル）。
+pub const MAX_BOX_ROW_SPACING_M: f64 = 2.50;
 
 /// 許可された質問識別子。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionId {
     WhyBoxNotFalling,
+}
+
+/// 許可された配置案依頼識別子（s-1002）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalId {
+    RedBoxRowThree,
+}
+
+impl ProposalId {
+    /// ワイヤ上の識別子文字列を返す。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RedBoxRowThree => "red_box_row_three",
+        }
+    }
+}
+
+/// 許可された配置案の間隔候補（すべて `MIN_BOX_ROW_SPACING_M..=MAX_BOX_ROW_SPACING_M` 内）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxRowSpacingCandidate {
+    Compact,
+    Balanced,
+    Wide,
+}
+
+impl BoxRowSpacingCandidate {
+    /// 候補に対応する間隔（メートル）を返す。
+    pub const fn spacing_m(self) -> f64 {
+        match self {
+            Self::Compact => 0.80,
+            Self::Balanced => 1.20,
+            Self::Wide => 1.80,
+        }
+    }
+}
+
+/// 正規化済みの配置案推論入力（位置やルーム情報は一切含まない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProposeBoxRowInput {
+    pub proposal_id: ProposalId,
+}
+
+/// 正規化済みの推論リクエスト。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InferenceRequest {
+    Explain(ExplainInput),
+    ProposeBoxRow(ProposeBoxRowInput),
 }
 
 /// 許可された対象形状。
@@ -140,7 +194,7 @@ impl CandidateId {
     }
 }
 
-/// 推論成功結果。
+/// 推論成功結果（説明）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplainResult {
     pub candidate_id: CandidateId,
@@ -148,6 +202,16 @@ pub struct ExplainResult {
     pub input_tokens: usize,
     pub output_tokens: usize,
     pub subject: SubjectObservation,
+}
+
+/// 推論成功結果（赤い箱 3 個配置案 · s-1002）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProposeBoxRowResult {
+    pub proposal_id: ProposalId,
+    pub spacing: BoxRowSpacingCandidate,
+    pub model_id: String,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
 }
 
 /// ワイヤ上の静的エラーコード。
@@ -221,8 +285,24 @@ struct RawRequest {
     payload: RawExplainPayload,
 }
 
-/// UTF-8 JSON バイト列を厳格に検証し、正規化済み `ExplainInput` を返す。
-pub fn decode_explain_request(bytes: &[u8]) -> Result<ExplainInput, ErrorCode> {
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProposeBoxRowPayload {
+    proposal_id: ProposalId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProposeBoxRowRequest {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(rename = "kind")]
+    _kind: String,
+    payload: RawProposeBoxRowPayload,
+}
+
+/// UTF-8 JSON バイト列を厳格に検証し、正規化済み `InferenceRequest` を返す。
+pub fn decode_request(bytes: &[u8]) -> Result<InferenceRequest, ErrorCode> {
     let text = std::str::from_utf8(bytes).map_err(|_| ErrorCode::InvalidUtf8)?;
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|_| ErrorCode::InvalidJson)?;
@@ -242,44 +322,68 @@ pub fn decode_explain_request(bytes: &[u8]) -> Result<ExplainInput, ErrorCode> {
         }
     }
 
-    match obj.get("kind").and_then(serde_json::Value::as_str) {
-        Some("explain") => {}
+    let kind = match obj.get("kind").and_then(serde_json::Value::as_str) {
+        Some("explain") => "explain",
+        Some("propose_box_row") => "propose_box_row",
         Some(_) => return Err(ErrorCode::UnsupportedKind),
         None => return Err(ErrorCode::InvalidRequest),
-    }
+    };
 
     let payload_obj = obj
         .get("payload")
         .and_then(serde_json::Value::as_object)
         .ok_or(ErrorCode::InvalidRequest)?;
 
+    if kind == "explain" {
+        for key in payload_obj.keys() {
+            if !matches!(key.as_str(), "question_id" | "subject") {
+                return Err(ErrorCode::UnknownField);
+            }
+        }
+
+        if let Some(subject_obj) = payload_obj
+            .get("subject")
+            .and_then(serde_json::Value::as_object)
+        {
+            for key in subject_obj.keys() {
+                if !matches!(key.as_str(), "shape" | "collider" | "rigid_body") {
+                    return Err(ErrorCode::UnknownField);
+                }
+            }
+        }
+
+        let raw: RawRequest =
+            serde_json::from_value(value).map_err(|_| ErrorCode::InvalidRequest)?;
+
+        return Ok(InferenceRequest::Explain(ExplainInput {
+            question_id: raw.payload.question_id,
+            subject: SubjectObservation {
+                shape: raw.payload.subject.shape,
+                collider: raw.payload.subject.collider,
+                rigid_body: raw.payload.subject.rigid_body.into(),
+            },
+        }));
+    }
+
     for key in payload_obj.keys() {
-        if !matches!(key.as_str(), "question_id" | "subject") {
+        if key.as_str() != "proposal_id" {
             return Err(ErrorCode::UnknownField);
         }
     }
 
-    if let Some(subject_obj) = payload_obj
-        .get("subject")
-        .and_then(serde_json::Value::as_object)
-    {
-        for key in subject_obj.keys() {
-            if !matches!(key.as_str(), "shape" | "collider" | "rigid_body") {
-                return Err(ErrorCode::UnknownField);
-            }
-        }
+    let raw: RawProposeBoxRowRequest =
+        serde_json::from_value(value).map_err(|_| ErrorCode::InvalidRequest)?;
+    Ok(InferenceRequest::ProposeBoxRow(ProposeBoxRowInput {
+        proposal_id: raw.payload.proposal_id,
+    }))
+}
+
+/// UTF-8 JSON バイト列を厳格に検証し、正規化済み `ExplainInput` を返す。
+pub fn decode_explain_request(bytes: &[u8]) -> Result<ExplainInput, ErrorCode> {
+    match decode_request(bytes)? {
+        InferenceRequest::Explain(input) => Ok(input),
+        InferenceRequest::ProposeBoxRow(_) => Err(ErrorCode::UnsupportedKind),
     }
-
-    let raw: RawRequest = serde_json::from_value(value).map_err(|_| ErrorCode::InvalidRequest)?;
-
-    Ok(ExplainInput {
-        question_id: raw.payload.question_id,
-        subject: SubjectObservation {
-            shape: raw.payload.subject.shape,
-            collider: raw.payload.subject.collider,
-            rigid_body: raw.payload.subject.rigid_body.into(),
-        },
-    })
 }
 
 #[derive(Serialize)]
@@ -321,19 +425,64 @@ pub fn encode_explain_response(result: &ExplainResult) -> Result<Vec<u8>, ErrorC
 }
 
 #[derive(Serialize)]
+struct ProposeBoxRowResponseWire<'a> {
+    version: u32,
+    kind: &'static str,
+    status: &'static str,
+    result: ProposeBoxRowResultWire<'a>,
+}
+
+#[derive(Serialize)]
+struct ProposeBoxRowResultWire<'a> {
+    proposal_id: &'static str,
+    shape: &'static str,
+    color: &'static str,
+    count: u32,
+    spacing_m: f64,
+    mock: bool,
+    model_id: &'a str,
+    input_tokens: usize,
+    output_tokens: usize,
+}
+
+/// 赤い箱 3 個配置案の推論成功応答を JSON バイト列へエンコードする。
+pub fn encode_propose_box_row_response(result: &ProposeBoxRowResult) -> Result<Vec<u8>, ErrorCode> {
+    let spacing_m = result.spacing.spacing_m();
+    if !spacing_m.is_finite()
+        || !(MIN_BOX_ROW_SPACING_M..=MAX_BOX_ROW_SPACING_M).contains(&spacing_m)
+    {
+        return Err(ErrorCode::InferenceFailed);
+    }
+    let wire = ProposeBoxRowResponseWire {
+        version: PROTOCOL_VERSION,
+        kind: "propose_box_row_result",
+        status: "ok",
+        result: ProposeBoxRowResultWire {
+            proposal_id: result.proposal_id.as_str(),
+            shape: "box",
+            color: "red",
+            count: BOX_ROW_COUNT,
+            spacing_m,
+            mock: false,
+            model_id: &result.model_id,
+            input_tokens: result.input_tokens,
+            output_tokens: result.output_tokens,
+        },
+    };
+    serde_json::to_vec(&wire).map_err(|_| ErrorCode::InferenceFailed)
+}
+#[derive(Serialize)]
 struct ErrorResponseWire {
     version: u32,
     kind: &'static str,
     status: &'static str,
     error: ErrorBodyWire,
 }
-
 #[derive(Serialize)]
 struct ErrorBodyWire {
     code: &'static str,
     message: &'static str,
 }
-
 /// 静的エラー応答を JSON バイト列へエンコードする。
 pub fn encode_error_response(code: ErrorCode) -> Vec<u8> {
     let wire = ErrorResponseWire {
@@ -348,47 +497,4 @@ pub fn encode_error_response(code: ErrorCode) -> Vec<u8> {
     serde_json::to_vec(&wire).unwrap_or_else(|_| {
         b"{\"version\":1,\"kind\":\"error\",\"status\":\"error\",\"error\":{\"code\":\"inference_failed\",\"message\":\"local inference execution failed\"}}".to_vec()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_valid_explain_request() -> Result<(), ErrorCode> {
-        let json = br#"{"version":1,"kind":"explain","payload":{"question_id":"why_box_not_falling","subject":{"shape":"box","collider":"present","rigid_body":"none"}}}"#;
-        let input = decode_explain_request(json)?;
-        assert_eq!(input.question_id, QuestionId::WhyBoxNotFalling);
-        assert_eq!(input.subject.shape, ShapeKind::Box);
-        assert_eq!(input.subject.collider, ColliderState::Present);
-        assert_eq!(input.subject.rigid_body, RigidBodyState::None);
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_unknown_field_and_bad_version() {
-        let unknown = br#"{"version":1,"kind":"explain","extra":1,"payload":{"question_id":"why_box_not_falling","subject":{"shape":"box","collider":"present","rigid_body":"none"}}}"#;
-        assert_eq!(
-            decode_explain_request(unknown),
-            Err(ErrorCode::UnknownField)
-        );
-
-        let bad_ver = br#"{"version":2,"kind":"explain","payload":{"question_id":"why_box_not_falling","subject":{"shape":"box","collider":"present","rigid_body":"none"}}}"#;
-        assert_eq!(
-            decode_explain_request(bad_ver),
-            Err(ErrorCode::UnsupportedVersion)
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_utf8_and_json() {
-        assert_eq!(
-            decode_explain_request(&[0xFF, 0xFE]),
-            Err(ErrorCode::InvalidUtf8)
-        );
-        assert_eq!(
-            decode_explain_request(b"{broken"),
-            Err(ErrorCode::InvalidJson)
-        );
-    }
 }

@@ -52,6 +52,19 @@ defmodule AiServer.Backend.RustPort do
                          "summary",
                          "checks"
                        ])
+  @allowed_box_row_result_keys MapSet.new([
+                                 "proposal_id",
+                                 "shape",
+                                 "color",
+                                 "count",
+                                 "spacing_m",
+                                 "mock",
+                                 "model_id",
+                                 "input_tokens",
+                                 "output_tokens"
+                               ])
+  @min_box_row_spacing_m 0.60
+  @max_box_row_spacing_m 2.50
 
   @default_port_timeout_ms 30_000
   @default_rayon_threads "4"
@@ -68,11 +81,41 @@ defmodule AiServer.Backend.RustPort do
     with {:ok, bin_path} <- fetch_executable_path(opts),
          {:ok, args} <- build_args(opts),
          {:ok, req_frame} <- encode_explain_frame(:why_box_not_falling, subject, max_frame_bytes) do
-      run_port_request(bin_path, args, req_frame, max_frame_bytes, timeout_ms, opts)
+      run_port_request(bin_path, args, req_frame, :explain, max_frame_bytes, timeout_ms, opts)
     end
   end
 
   def explain(%{question_id: _unsupported}, _opts) do
+    {:error, :invalid_request}
+  end
+
+  @doc """
+  正規化済み `propose_box_row` 入力を独立した Rust プロセスへ送信し、検証済み配置案マップを返す（s-1002）。
+  """
+  @impl true
+  @spec propose_box_row(Protocol.propose_box_row_input(), keyword()) ::
+          {:ok, map()} | {:error, atom()}
+  def propose_box_row(%{proposal_id: :red_box_row_three}, opts) when is_list(opts) do
+    max_frame_bytes = Keyword.get(opts, :max_frame_bytes, Framing.default_max_frame_bytes())
+    timeout_ms = Keyword.get(opts, :port_timeout_ms, @default_port_timeout_ms)
+
+    with {:ok, bin_path} <- fetch_executable_path(opts),
+         {:ok, args} <- build_args(opts),
+         {:ok, req_frame} <-
+           encode_propose_box_row_frame(:red_box_row_three, max_frame_bytes) do
+      run_port_request(
+        bin_path,
+        args,
+        req_frame,
+        :propose_box_row,
+        max_frame_bytes,
+        timeout_ms,
+        opts
+      )
+    end
+  end
+
+  def propose_box_row(%{proposal_id: _unsupported}, _opts) do
     {:error, :invalid_request}
   end
 
@@ -170,7 +213,31 @@ defmodule AiServer.Backend.RustPort do
     end
   end
 
-  defp run_port_request(bin_path, args, req_frame, max_frame_bytes, timeout_ms, opts) do
+  defp encode_propose_box_row_frame(proposal_id, max_frame_bytes) do
+    payload =
+      JSON.encode!(%{
+        "version" => Protocol.version(),
+        "kind" => "propose_box_row",
+        "payload" => %{
+          "proposal_id" => Atom.to_string(proposal_id)
+        }
+      })
+
+    case Framing.encode(payload, max_frame_bytes) do
+      {:ok, frame} -> {:ok, frame}
+      {:error, _reason} -> {:error, :invalid_request}
+    end
+  end
+
+  defp run_port_request(
+         bin_path,
+         args,
+         req_frame,
+         expected_kind,
+         max_frame_bytes,
+         timeout_ms,
+         opts
+       ) do
     # 親（Task.Supervisor.terminate_child）からの :shutdown を捕捉し、OS 子プロセスを確実に回収する。
     prev_trap = Process.flag(:trap_exit, true)
 
@@ -190,7 +257,7 @@ defmodule AiServer.Backend.RustPort do
 
       try do
         true = Port.command(port, req_frame)
-        recv_response(port, <<>>, max_frame_bytes, deadline_ms)
+        recv_response(port, <<>>, expected_kind, max_frame_bytes, deadline_ms)
       after
         safe_close_and_reap(port, os_pid)
       end
@@ -203,17 +270,17 @@ defmodule AiServer.Backend.RustPort do
     end
   end
 
-  defp recv_response(port, buffer, max_frame_bytes, deadline_ms) do
+  defp recv_response(port, buffer, expected_kind, max_frame_bytes, deadline_ms) do
     case Framing.decode_all(buffer, max_frame_bytes) do
       {:ok, [payload | _], _rest} ->
-        decode_backend_response(payload)
+        decode_backend_response(payload, expected_kind)
 
       {:ok, [], rest} ->
         remaining_ms = max(0, deadline_ms - System.monotonic_time(:millisecond))
 
         receive do
           {^port, {:data, chunk}} ->
-            recv_response(port, rest <> chunk, max_frame_bytes, deadline_ms)
+            recv_response(port, rest <> chunk, expected_kind, max_frame_bytes, deadline_ms)
 
           {^port, :eof} ->
             {:error, :inference_unavailable}
@@ -236,10 +303,10 @@ defmodule AiServer.Backend.RustPort do
     end
   end
 
-  defp decode_backend_response(payload) do
+  defp decode_backend_response(payload, expected_kind) do
     with true <- String.valid?(payload),
          {:ok, decoded} when is_map(decoded) <- JSON.decode(payload) do
-      validate_backend_map(decoded)
+      validate_backend_map(decoded, expected_kind)
     else
       _ -> {:error, :invalid_backend_response}
     end
@@ -251,7 +318,8 @@ defmodule AiServer.Backend.RustPort do
            "kind" => "explain_result",
            "status" => "ok",
            "result" => result
-         } = top
+         } = top,
+         :explain
        )
        when is_map(result) do
     with :ok <- check_known_keys(top, @allowed_ok_top_keys),
@@ -266,10 +334,30 @@ defmodule AiServer.Backend.RustPort do
   defp validate_backend_map(
          %{
            "version" => 1,
+           "kind" => "propose_box_row_result",
+           "status" => "ok",
+           "result" => result
+         } = top,
+         :propose_box_row
+       )
+       when is_map(result) do
+    with :ok <- check_known_keys(top, @allowed_ok_top_keys),
+         :ok <- check_known_keys(result, @allowed_box_row_result_keys),
+         {:ok, validated} <- validate_box_row_result_fields(result) do
+      {:ok, validated}
+    else
+      _ -> {:error, :invalid_backend_response}
+    end
+  end
+
+  defp validate_backend_map(
+         %{
+           "version" => 1,
            "kind" => "error",
            "status" => "error",
            "error" => %{"code" => code}
-         } = top
+         } = top,
+         _expected_kind
        )
        when is_binary(code) do
     case check_known_keys(top, @allowed_err_top_keys) do
@@ -278,7 +366,7 @@ defmodule AiServer.Backend.RustPort do
     end
   end
 
-  defp validate_backend_map(_other) do
+  defp validate_backend_map(_other, _expected_kind) do
     {:error, :invalid_backend_response}
   end
 
@@ -309,6 +397,32 @@ defmodule AiServer.Backend.RustPort do
   end
 
   defp validate_result_fields(_other), do: :error
+
+  defp validate_box_row_result_fields(
+         %{
+           "proposal_id" => "red_box_row_three",
+           "shape" => "box",
+           "color" => "red",
+           "count" => 3,
+           "spacing_m" => spacing_m,
+           "mock" => false,
+           "model_id" => model_id,
+           "input_tokens" => in_tok,
+           "output_tokens" => out_tok
+         } = result
+       )
+       when is_number(spacing_m) and spacing_m >= @min_box_row_spacing_m and
+              spacing_m <= @max_box_row_spacing_m and is_binary(model_id) and
+              byte_size(model_id) > 0 and byte_size(model_id) <= 128 and is_integer(in_tok) and
+              in_tok >= 0 and is_integer(out_tok) and out_tok >= 0 do
+    if Protocol.valid_request_id?(model_id) do
+      {:ok, result}
+    else
+      :error
+    end
+  end
+
+  defp validate_box_row_result_fields(_other), do: :error
 
   defp validate_optional_allowed_string(map, key, allowed_set) do
     case Map.fetch(map, key) do
@@ -349,14 +463,9 @@ defmodule AiServer.Backend.RustPort do
   end
 
   defp safe_close_and_reap(port, os_pid) do
-    was_alive? = Port.info(port) != nil
-
-    if was_alive? do
+    if Port.info(port) != nil do
       Port.close(port)
-
-      if is_integer(os_pid) do
-        reap_os_process(os_pid)
-      end
+      if is_integer(os_pid), do: reap_os_process(os_pid)
     end
 
     receive do
@@ -373,7 +482,6 @@ defmodule AiServer.Backend.RustPort do
   defp reap_os_process(os_pid) do
     case :os.type() do
       {:unix, _} ->
-        # パイプ閉鎖で終了していない場合のみ強制終了する（既に終了済みなら無害）。
         _ = System.cmd("kill", ["-9", Integer.to_string(os_pid)], stderr_to_stdout: true)
         :ok
 

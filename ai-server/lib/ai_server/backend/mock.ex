@@ -38,6 +38,39 @@ defmodule AiServer.Backend.Mock do
     {:ok, build_explanation(subject, false)}
   end
 
+  @impl true
+  def propose_box_row(%{proposal_id: :slow_mock_box_row}, opts) do
+    delay_ms = Keyword.get(opts, :slow_delay_ms, @default_slow_delay_ms)
+
+    if is_integer(delay_ms) and delay_ms > 0 do
+      Process.sleep(delay_ms)
+    end
+
+    {:ok, build_box_row_proposal(true)}
+  end
+
+  def propose_box_row(%{proposal_id: :red_box_row_three}, opts) do
+    delay_ms = Keyword.get(opts, :delay_ms, 0)
+
+    if is_integer(delay_ms) and delay_ms > 0 do
+      Process.sleep(delay_ms)
+    end
+
+    {:ok, build_box_row_proposal(false)}
+  end
+
+  defp build_box_row_proposal(mock_slow?) do
+    %{
+      "proposal_id" => "red_box_row_three",
+      "shape" => "box",
+      "color" => "red",
+      "count" => 3,
+      "spacing_m" => 1.2,
+      "mock" => true,
+      "slow" => mock_slow?
+    }
+  end
+
   defp build_explanation(%{shape: :box, collider: collider, rigid_body: :none}, mock_slow?) do
     %{
       "candidate_id" => "missing_rigid_body",

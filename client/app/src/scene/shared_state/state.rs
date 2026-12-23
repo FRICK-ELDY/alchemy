@@ -224,6 +224,9 @@ pub struct SharedState {
     pub pending_hierarchy_select: Mutex<Option<u32>>,
     /// Local-authored `EditCommit` queue consumed by `SpatialLens` Formula two-phase Apply (s-912).
     pub formula_apply_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
+    /// Local-authored `EditCommit` queue consumed by Optional-Profile AI box-row approval tracking (s-1002).
+    #[cfg(feature = "ai-experimental")]
+    pub ai_box_row_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
     /// Dual-AST Ring 2 volatile visual overrides (light intensity / material emissive · S24).
     pub volatile_visual_overrides: Mutex<VolatileVisualOverrides>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
@@ -450,6 +453,8 @@ impl SharedState {
             pending_parent_reparent_ops: Mutex::new(HashMap::new()),
             pending_hierarchy_select: Mutex::new(None),
             formula_apply_commits: Mutex::new(Vec::new()),
+            #[cfg(feature = "ai-experimental")]
+            ai_box_row_commits: Mutex::new(Vec::new()),
             volatile_visual_overrides: Mutex::new(VolatileVisualOverrides::default()),
             eye_pose_cache: Mutex::new(None),
         }

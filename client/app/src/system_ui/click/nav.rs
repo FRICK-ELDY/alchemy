@@ -151,6 +151,14 @@ impl SystemUi {
             WidgetId::RoomAiPreview => UiAction::RoomAiPreview,
             #[cfg(feature = "ai-experimental")]
             WidgetId::RoomAiConfirmSend => UiAction::RoomAiConfirmSend,
+            #[cfg(feature = "ai-experimental")]
+            WidgetId::RoomAiSetBoxRowAnchor => UiAction::RoomAiSetBoxRowAnchor,
+            #[cfg(feature = "ai-experimental")]
+            WidgetId::RoomAiPreviewBoxRow => UiAction::RoomAiPreviewBoxRow,
+            #[cfg(feature = "ai-experimental")]
+            WidgetId::RoomAiApproveBoxRow => UiAction::RoomAiApproveBoxRow,
+            #[cfg(feature = "ai-experimental")]
+            WidgetId::RoomAiDiscardBoxRow => UiAction::RoomAiDiscardBoxRow,
             // Chrome speaker icon: shortcut to Room → Voice (volume / personal space live there).
             WidgetId::Volume => {
                 self.state.clear_settings_scrollbar_drag();

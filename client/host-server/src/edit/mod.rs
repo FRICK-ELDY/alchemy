@@ -34,6 +34,8 @@
 
 mod acl;
 mod batch;
+#[cfg(test)]
+mod box_row_prefab_tests;
 mod commit;
 #[cfg(test)]
 mod formula_collab_tests;

@@ -128,4 +128,73 @@ defmodule AiServer.ProtocolTest do
     assert decoded["status"] == "error"
     assert decoded["error"]["code"] == "unknown_field"
   end
+
+  test "decodes valid propose_box_row request and rejects unknown fields or disallowed proposal_id" do
+    raw =
+      JSON.encode!(%{
+        "version" => 1,
+        "request_id" => "prop-001",
+        "kind" => "propose_box_row",
+        "payload" => %{"proposal_id" => "red_box_row_three"}
+      })
+
+    assert {:ok, {:propose_box_row, "prop-001", %{proposal_id: :red_box_row_three}}} =
+             Protocol.decode_request(raw)
+
+    with_anchor =
+      JSON.encode!(%{
+        "version" => 1,
+        "request_id" => "prop-002",
+        "kind" => "propose_box_row",
+        "payload" => %{"proposal_id" => "red_box_row_three", "anchor" => [1, 2, 3]}
+      })
+
+    assert {:error, :unknown_field, "prop-002"} = Protocol.decode_request(with_anchor)
+
+    bad_proposal =
+      JSON.encode!(%{
+        "version" => 1,
+        "request_id" => "prop-003",
+        "kind" => "propose_box_row",
+        "payload" => %{"proposal_id" => "arbitrary_edit"}
+      })
+
+    assert {:error, :invalid_request, "prop-003"} = Protocol.decode_request(bad_proposal)
+  end
+
+  test "Session serves propose_box_row via Mock backend with propose_box_row_result kind" do
+    parent = self()
+
+    {:ok, session} =
+      AiServer.Session.start_link(
+        backend: AiServer.Backend.Mock,
+        reply_fun: fn frame ->
+          send(parent, {:reply_frame, frame})
+          :ok
+        end
+      )
+
+    req =
+      JSON.encode!(%{
+        "version" => 1,
+        "request_id" => "prop-mock-001",
+        "kind" => "propose_box_row",
+        "payload" => %{"proposal_id" => "red_box_row_three"}
+      })
+
+    {:ok, frame} = AiServer.Framing.encode(req)
+    assert :ok = AiServer.Session.feed_bytes(session, frame)
+    assert_receive {:reply_frame, reply_bytes}, 2_000
+    assert {:ok, [resp_json], <<>>} = AiServer.Framing.decode_all(reply_bytes)
+    resp = JSON.decode!(resp_json)
+    assert resp["kind"] == "propose_box_row_result"
+    assert resp["status"] == "ok"
+    assert resp["result"]["proposal_id"] == "red_box_row_three"
+    assert resp["result"]["shape"] == "box"
+    assert resp["result"]["color"] == "red"
+    assert resp["result"]["count"] == 3
+    assert resp["result"]["spacing_m"] == 1.2
+    assert resp["result"]["mock"] == true
+    assert :ok = AiServer.Session.eof(session)
+  end
 end

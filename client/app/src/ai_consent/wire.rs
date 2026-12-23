@@ -15,6 +15,7 @@ use std::io::{self, Read};
 
 use serde::{Deserialize, Serialize};
 
+use super::box_row::{decode_backend_metadata, decode_propose_box_row_result, ValidatedBoxRowSpec};
 use super::observe::ApprovedExplainPayload;
 
 /// Protocol version matching `AiServer.Protocol.version/0`.
@@ -168,11 +169,16 @@ struct WireCancelPayload<'a> {
 }
 
 /// Decoded response from `ai-server`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AiServerResponse {
     ExplainOk {
         request_id: String,
         candidate_id: ExplanationCandidateId,
+        backend: ExplanationBackend,
+    },
+    ProposeBoxRowOk {
+        request_id: String,
+        spec: ValidatedBoxRowSpec,
         backend: ExplanationBackend,
     },
     CancelOk {
@@ -225,11 +231,11 @@ struct RawErrorBody {
     message: String,
 }
 
-fn valid_request_id(id: &str) -> bool {
+pub(super) fn valid_request_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_REQUEST_ID_BYTES && !id.bytes().any(|b| b < 0x20 || b == 0x7F)
 }
 
-fn valid_model_id(id: &str) -> bool {
+pub(super) fn valid_model_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_MODEL_ID_BYTES && !id.bytes().any(|b| b < 0x20 || b == 0x7F)
 }
 
@@ -300,7 +306,6 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, WireError>
     if len > MAX_FRAME_BYTES {
         return Err(WireError::FrameTooLarge { len });
     }
-
     let mut payload = vec![0u8; len];
     let mut offset = 0usize;
     while offset < len {
@@ -376,64 +381,18 @@ pub fn decode_response(bytes: &[u8]) -> Result<AiServerResponse, WireError> {
 
     match (env.kind.as_str(), env.status.as_str()) {
         ("explain_result", "ok") => {
-            if env.error.is_some() {
-                return Err(WireError::InvalidResponse(
-                    "explain_result must not carry error field".into(),
-                ));
-            }
-            let req_id = env.request_id.ok_or_else(|| {
-                WireError::InvalidResponse("missing request_id on explain_result".into())
-            })?;
-            if !valid_request_id(&req_id) {
-                return Err(WireError::InvalidRequestId);
-            }
-            let result_val = env.result.ok_or_else(|| {
-                WireError::InvalidResponse("missing result on explain_result".into())
-            })?;
+            let (req_id, result_val) = extract_ok_fields(env, "explain_result")?;
             let parsed: RawExplainResult = serde_json::from_value(result_val)
                 .map_err(|e| WireError::InvalidResponse(e.to_string()))?;
             let candidate_id = ExplanationCandidateId::parse(&parsed.candidate_id)?;
             validate_no_unapproved_free_text(parsed.summary.as_deref(), parsed.checks.as_deref())?;
-
-            let backend = if parsed.mock {
-                if parsed.model_id.is_some()
-                    || parsed.input_tokens.is_some()
-                    || parsed.output_tokens.is_some()
-                {
-                    return Err(WireError::InvalidResponse(
-                        "mock response must not carry real-model metadata".into(),
-                    ));
-                }
-                let slow = parsed.slow.ok_or_else(|| {
-                    WireError::InvalidResponse("mock response missing slow flag".into())
-                })?;
-                ExplanationBackend::Mock { slow }
-            } else {
-                if parsed.slow.is_some() {
-                    return Err(WireError::InvalidResponse(
-                        "real-model response must not carry mock slow flag".into(),
-                    ));
-                }
-                let model_id = parsed.model_id.ok_or_else(|| {
-                    WireError::InvalidResponse("real-model response missing model_id".into())
-                })?;
-                if !valid_model_id(&model_id) {
-                    return Err(WireError::InvalidResponse(
-                        "real-model response has invalid model_id".into(),
-                    ));
-                }
-                let input_tokens = parsed.input_tokens.ok_or_else(|| {
-                    WireError::InvalidResponse("real-model response missing input_tokens".into())
-                })?;
-                let output_tokens = parsed.output_tokens.ok_or_else(|| {
-                    WireError::InvalidResponse("real-model response missing output_tokens".into())
-                })?;
-                ExplanationBackend::LocalModel {
-                    model_id,
-                    input_tokens,
-                    output_tokens,
-                }
-            };
+            let backend = decode_backend_metadata(
+                parsed.mock,
+                parsed.slow,
+                parsed.model_id,
+                parsed.input_tokens,
+                parsed.output_tokens,
+            )?;
 
             Ok(AiServerResponse::ExplainOk {
                 request_id: req_id,
@@ -441,21 +400,17 @@ pub fn decode_response(bytes: &[u8]) -> Result<AiServerResponse, WireError> {
                 backend,
             })
         }
+        ("propose_box_row_result", "ok") => {
+            let (req_id, result_val) = extract_ok_fields(env, "propose_box_row_result")?;
+            let (spec, backend) = decode_propose_box_row_result(result_val)?;
+            Ok(AiServerResponse::ProposeBoxRowOk {
+                request_id: req_id,
+                spec,
+                backend,
+            })
+        }
         ("cancel_result", "ok") => {
-            if env.error.is_some() {
-                return Err(WireError::InvalidResponse(
-                    "cancel_result must not carry error field".into(),
-                ));
-            }
-            let req_id = env.request_id.ok_or_else(|| {
-                WireError::InvalidResponse("missing request_id on cancel_result".into())
-            })?;
-            if !valid_request_id(&req_id) {
-                return Err(WireError::InvalidRequestId);
-            }
-            let result_val = env.result.ok_or_else(|| {
-                WireError::InvalidResponse("missing result on cancel_result".into())
-            })?;
+            let (req_id, result_val) = extract_ok_fields(env, "cancel_result")?;
             let parsed: RawCancelResult = serde_json::from_value(result_val)
                 .map_err(|e| WireError::InvalidResponse(e.to_string()))?;
             if !valid_request_id(&parsed.target_request_id) {
@@ -491,4 +446,25 @@ pub fn decode_response(bytes: &[u8]) -> Result<AiServerResponse, WireError> {
             "unexpected kind/status: {kind}/{status}"
         ))),
     }
+}
+
+fn extract_ok_fields(
+    env: RawResponseEnvelope,
+    kind: &str,
+) -> Result<(String, serde_json::Value), WireError> {
+    if env.error.is_some() {
+        return Err(WireError::InvalidResponse(format!(
+            "{kind} must not carry error field"
+        )));
+    }
+    let req_id = env
+        .request_id
+        .ok_or_else(|| WireError::InvalidResponse(format!("missing request_id on {kind}")))?;
+    if !valid_request_id(&req_id) {
+        return Err(WireError::InvalidRequestId);
+    }
+    let result_val = env
+        .result
+        .ok_or_else(|| WireError::InvalidResponse(format!("missing result on {kind}")))?;
+    Ok((req_id, result_val))
 }
