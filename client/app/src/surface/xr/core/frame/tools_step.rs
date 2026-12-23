@@ -175,7 +175,7 @@ impl XrFrameCore {
         }
     }
 
-    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (panel UI arrives in s-1059 · s-1058).
+    /// Flux Tool Context Radial: `OpenNodeBrowser` hook (s-1059).
     pub(super) fn handle_xr_flux_open_node_browser(&mut self) {
         let owner = self.context_owner_hand();
         if !self
@@ -185,8 +185,12 @@ impl XrFrameCore {
         {
             return;
         }
-        self.context_radial
-            .set_status("Node Browser (available in s-1059)");
+        if self.lens.state.read_only {
+            self.context_radial
+                .set_status("Node Browser requires Live edit permission");
+            return;
+        }
+        self.context_radial.set_status("Node Browser ready");
         log::info!("XR flux_tool open_node_browser hand={owner:?}");
     }
 

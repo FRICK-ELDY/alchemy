@@ -137,6 +137,8 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::ARC_LAYOUT_LABEL_RADIUS
             | edit_field_id::SCENE_INSPECTOR_ROOT_ENTITY
             | edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY
+            | edit_field_id::NODE_BROWSER_DOMAIN
+            | edit_field_id::NODE_BROWSER_CATEGORY_HASH
     )
 }
 

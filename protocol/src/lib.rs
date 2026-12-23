@@ -129,8 +129,8 @@ pub use edit_field::{
 };
 
 pub use edit_field_ids::{
-    edit_field_id, edit_reject, primitive_kind, texture_color_space, texture_filter_mode,
-    texture_wrap_mode,
+    edit_field_id, edit_reject, node_browser_domain, primitive_kind, texture_color_space,
+    texture_filter_mode, texture_wrap_mode,
 };
 
 #[allow(deprecated)]

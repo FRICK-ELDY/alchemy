@@ -19,6 +19,7 @@ mod interaction_block;
 mod layout;
 mod layout_element;
 mod mask;
+mod node_browser;
 mod outlined_arc;
 mod rect;
 mod scene_inspector;
@@ -60,6 +61,7 @@ pub use layout_element::{
     LAYOUT_ELEMENT_MAX_SIZE_PX, LAYOUT_ELEMENT_UNSET,
 };
 pub use mask::{MASK_COMPONENT_SPEC, MASK_FIELD_SPECS};
+pub use node_browser::NODE_BROWSER_COMPONENT_SPEC;
 pub use outlined_arc::{
     validate_outlined_arc_geometry, OUTLINED_ARC_COMPONENT_SPEC, OUTLINED_ARC_DEFAULT_BORDER_COLOR,
     OUTLINED_ARC_DEFAULT_BORDER_WIDTH, OUTLINED_ARC_DEFAULT_FILL_COLOR,
