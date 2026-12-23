@@ -242,9 +242,12 @@ impl XrFrameCore {
         if cur_room_id.as_ref() != self.last_room_id.as_str() {
             self.last_room_id.clear();
             self.last_room_id.push_str(cur_room_id.as_ref());
+            self.dual_editor.clear_pending_pull_wires();
         }
         self.was_room_save_live = cur_room_save_live;
-        self.tools.sync_from_scene(&shared.scene_store.load());
+        let scene_now = shared.scene_store.load();
+        self.tools.sync_from_scene(&scene_now);
+        self.dual_editor.sync_from_scene(&scene_now);
     }
 
     pub fn push_dash_logic(&mut self, shared: &SharedState) {

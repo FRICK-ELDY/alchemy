@@ -4,6 +4,7 @@
 //! `E` + mouse rotation, and laser beam draw assembly; plus `App` grab/wheel methods.
 //! Non-guarantees: winit event dispatch or GPU rendering.
 
+mod dual_editor;
 mod hold;
 mod input_gate;
 mod laser;

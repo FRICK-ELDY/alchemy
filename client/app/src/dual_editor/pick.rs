@@ -27,6 +27,10 @@ use crate::world_hit::Ray;
 
 /// Generous pick radius multiplier around visible port dots for comfortable VR/Desktop aiming.
 const PORT_PICK_RADIUS_SCALE: f32 = 2.0;
+/// Tube pick radius around 3D Bezier wires for comfortable `FluxTool` laser cutting (s-1060).
+const WIRE_PICK_RADIUS_M: f32 = 0.035;
+/// Polyline subdivision count per cubic Bezier wire during ray picking (s-1060).
+const WIRE_PICK_SEGMENTS: usize = 12;
 /// Maximum pick distance in meters.
 const MAX_PICK_DIST_M: f32 = 16.0;
 /// Minimum ray-plane denominator to avoid grazing NaN/inf hits.
@@ -248,4 +252,159 @@ fn ray_sphere_hit(ray: Ray, center: Vec3, radius: f32) -> Option<f32> {
 #[inline]
 fn ray_is_valid(ray: Ray) -> bool {
     ray.origin.is_finite() && ray.dir.is_finite() && ray.dir.length_squared() > 1e-6
+}
+
+/// Result of ray-picking a 3D Bezier wire connecting two Unpacked `FormulaNode` ports (s-1060).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DualEditorWireHit {
+    pub src_component_id: ComponentId,
+    pub dst_component_id: ComponentId,
+    pub dst_owner_entity_id: EntityId,
+    pub dst_root_entity_id: EntityId,
+    pub dst_port: FormulaInputPort,
+    pub lane: crate::dual_editor::colors::WireLane,
+    pub t: f32,
+    pub world_point: Vec3,
+}
+
+/// Pick the closest 3D cubic Bezier wire intersected by `ray` (fail-closed on hidden/Packed/NaN).
+pub fn pick_dual_editor_wire(
+    store: &SceneStore,
+    pose_source: PoseSource<'_>,
+    ray: Ray,
+    visible: bool,
+    drag_override: Option<(EntityId, Vec3)>,
+) -> Option<DualEditorWireHit> {
+    if !visible || !ray_is_valid(ray) {
+        return None;
+    }
+    let (_, extracted) = extract_unpacked_graph_with_override(store, pose_source, drag_override);
+    pick_wire_in_extracted(&extracted, ray)
+}
+
+/// Pick the closest 3D cubic Bezier wire inside an already-extracted Unpacked graph (s-1060).
+pub fn pick_wire_in_extracted(
+    extracted: &ExtractedDualGraph,
+    ray: Ray,
+) -> Option<DualEditorWireHit> {
+    if extracted.wires.is_empty() || !ray_is_valid(ray) {
+        return None;
+    }
+    let ray = Ray {
+        origin: ray.origin,
+        dir: ray.dir.normalize_or_zero(),
+    };
+    if !ray_is_valid(ray) {
+        return None;
+    }
+    let max_dist_sq = WIRE_PICK_RADIUS_M * WIRE_PICK_RADIUS_M;
+    let mut best: Option<DualEditorWireHit> = None;
+
+    for wire in &extracted.wires {
+        if wire.src_component_id == 0 || wire.dst_component_id == 0 {
+            continue;
+        }
+        if !wire.p0.is_finite()
+            || !wire.p1.is_finite()
+            || !wire.p2.is_finite()
+            || !wire.p3.is_finite()
+        {
+            continue;
+        }
+        let Some((t, world_point)) =
+            ray_cubic_bezier_hit(ray, wire.p0, wire.p1, wire.p2, wire.p3, max_dist_sq)
+        else {
+            continue;
+        };
+        if best.is_some_and(|cur| t >= cur.t) {
+            continue;
+        }
+        let Some(dst_node) = extracted
+            .nodes
+            .iter()
+            .find(|n| n.component_id == wire.dst_component_id)
+        else {
+            continue;
+        };
+        best = Some(DualEditorWireHit {
+            src_component_id: wire.src_component_id,
+            dst_component_id: wire.dst_component_id,
+            dst_owner_entity_id: dst_node.owner_entity_id,
+            dst_root_entity_id: dst_node.root_entity_id,
+            dst_port: wire.dst_port,
+            lane: wire.lane,
+            t,
+            world_point,
+        });
+    }
+    best
+}
+
+#[inline]
+fn eval_cubic_bezier(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: f32) -> Vec3 {
+    let inv = 1.0 - u;
+    let inv2 = inv * inv;
+    let u2 = u * u;
+    p0 * (inv2 * inv) + p1 * (3.0 * inv2 * u) + p2 * (3.0 * inv * u2) + p3 * (u2 * u)
+}
+
+fn ray_cubic_bezier_hit(
+    ray: Ray,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    max_dist_sq: f32,
+) -> Option<(f32, Vec3)> {
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut a = p0;
+    for i in 1..=WIRE_PICK_SEGMENTS {
+        let u = (i as f32) / (WIRE_PICK_SEGMENTS as f32);
+        let b = eval_cubic_bezier(p0, p1, p2, p3, u);
+        if let Some((t, pt)) = ray_segment_hit(ray, a, b, max_dist_sq) {
+            if best.is_none_or(|(cur_t, _)| t < cur_t) {
+                best = Some((t, pt));
+            }
+        }
+        a = b;
+    }
+    best
+}
+
+/// Closest approach between unit-direction `ray` (`t in (0, MAX_PICK_DIST_M]`) and segment `[a, b]`.
+fn ray_segment_hit(ray: Ray, a: Vec3, b: Vec3, max_dist_sq: f32) -> Option<(f32, Vec3)> {
+    let seg = b - a;
+    let seg_len_sq = seg.length_squared();
+    let w0 = ray.origin - a;
+    let b_dot = ray.dir.dot(seg);
+    let d_dot = ray.dir.dot(w0);
+    let e_dot = seg.dot(w0);
+    let denom = seg_len_sq - b_dot * b_dot;
+
+    let (t, s) = if seg_len_sq < 1e-8 || denom.abs() < 1e-6 {
+        let s_clamped = if seg_len_sq < 1e-8 {
+            0.0
+        } else {
+            (e_dot / seg_len_sq).clamp(0.0, 1.0)
+        };
+        let t_val = ((a + seg * s_clamped) - ray.origin).dot(ray.dir);
+        (t_val, s_clamped)
+    } else {
+        let s_raw = (e_dot - b_dot * d_dot) / denom;
+        let s_clamped = s_raw.clamp(0.0, 1.0);
+        let t_val = ((a + seg * s_clamped) - ray.origin).dot(ray.dir);
+        (t_val, s_clamped)
+    };
+
+    if !t.is_finite() || t <= 0.0 || t > MAX_PICK_DIST_M {
+        return None;
+    }
+    let ray_pt = ray.origin + ray.dir * t;
+    let seg_pt = a + seg * s;
+    let dist_sq = (ray_pt - seg_pt).length_squared();
+    if dist_sq.is_finite() && dist_sq <= max_dist_sq {
+        Some((t, seg_pt))
+    } else {
+        None
+    }
 }

@@ -85,14 +85,15 @@ impl XrFrameCore {
         // defer world physical Grab so two-hand scale/rotate & Gizmo never conflict.
         let next_grip_left = update_grip_hysteresis(self.grip_held[0], input.grab[0]);
         let next_grip_right = update_grip_hysteresis(self.grip_held[1], input.grab[1]);
+        let pre_floor_model = make_floor_model(self.view_yaw);
         self.step_xr_ref_grab(
             [next_grip_left, next_grip_right],
             smooth_left,
             smooth_right,
+            pre_floor_model,
             resuming_from_yield,
             shared,
         );
-        let pre_floor_model = make_floor_model(self.view_yaw);
         let dual_editor_grip_consumed = self.step_xr_dual_editor_grip(
             [next_grip_left, next_grip_right],
             smooth_left,

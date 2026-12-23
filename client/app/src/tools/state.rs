@@ -18,6 +18,7 @@
 
 use std::time::{Duration, Instant};
 
+use alchemy_shared_sim::dual_ast::FormulaRefSpawnMode;
 use alchemy_shared_sim::SceneStore;
 
 use super::spec::{find_live_common_tool_entity, identify_common_tool_entity, CommonToolKind};
@@ -82,6 +83,7 @@ enum EquippedTool {
     FluxTool {
         selected_node_id: Option<u32>,
         packing_root_entity_id: Option<u32>,
+        ref_spawn_mode: FormulaRefSpawnMode,
     },
 }
 
@@ -94,6 +96,7 @@ impl EquippedTool {
             CommonToolKind::FluxTool => Self::FluxTool {
                 selected_node_id: None,
                 packing_root_entity_id: None,
+                ref_spawn_mode: FormulaRefSpawnMode::Source,
             },
         }
     }
@@ -185,6 +188,40 @@ impl ToolEquipState {
         };
         *packing_root_entity_id = entity_id.filter(|&eid| eid != 0);
         true
+    }
+
+    /// Active `HeldRefGrab` spatial drop spawn mode while `FluxTool` is equipped (s-1060).
+    #[inline]
+    pub fn flux_ref_spawn_mode(&self) -> FormulaRefSpawnMode {
+        match self.equipped {
+            Some(EquippedTool::FluxTool { ref_spawn_mode, .. }) => ref_spawn_mode,
+            _ => FormulaRefSpawnMode::Source,
+        }
+    }
+
+    /// Set the active `HeldRefGrab` spatial drop spawn mode while `FluxTool` is equipped (s-1060).
+    #[cfg(test)]
+    pub fn set_flux_ref_spawn_mode(&mut self, mode: FormulaRefSpawnMode) -> bool {
+        let Some(EquippedTool::FluxTool { ref_spawn_mode, .. }) = self.equipped.as_mut() else {
+            return false;
+        };
+        *ref_spawn_mode = mode;
+        true
+    }
+
+    /// Cycle the active `HeldRefGrab` spatial drop spawn mode (`Source -> Drive -> Write -> Source`)
+    /// while `FluxTool` is equipped (s-1060).
+    pub fn cycle_flux_ref_spawn_mode(&mut self) -> Option<FormulaRefSpawnMode> {
+        let Some(EquippedTool::FluxTool { ref_spawn_mode, .. }) = self.equipped.as_mut() else {
+            return None;
+        };
+        let next = match *ref_spawn_mode {
+            FormulaRefSpawnMode::Source => FormulaRefSpawnMode::Drive,
+            FormulaRefSpawnMode::Drive => FormulaRefSpawnMode::Write,
+            FormulaRefSpawnMode::Write => FormulaRefSpawnMode::Source,
+        };
+        *ref_spawn_mode = next;
+        Some(next)
     }
 
     /// Explicitly equip `kind` using `Instant::now()`.
@@ -344,6 +381,7 @@ impl ToolEquipState {
             Some(EquippedTool::FluxTool {
                 selected_node_id,
                 packing_root_entity_id,
+                ..
             }) if !scene.is_empty() => {
                 if let Some(sel) = *selected_node_id {
                     if !scene.is_live(sel) {

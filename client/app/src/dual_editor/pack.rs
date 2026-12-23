@@ -226,6 +226,7 @@ impl DualEditorPacker {
             extracted.wires.push(ExtractedWire {
                 src_component_id: 0,
                 dst_component_id: 0,
+                dst_port: alchemy_shared_sim::dual_ast::FormulaInputPort::DataIn(0),
                 lane: pw.lane,
                 value_type: pw.value_type,
                 p0: pw.p0,

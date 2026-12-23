@@ -1,7 +1,7 @@
 ---
 id: s-1060
 slug: flux-tool-wire-cut-pull-and-ref-spawn
-status: planned
+status: done
 area: [shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1057, s-1059, s-905]
@@ -27,12 +27,12 @@ depends_on: [s-1057, s-1059, s-905]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/dual_ast/ast/formula_connect/` にポート自動引き出し時の型推論・デフォルト定数生成および外部フィールド参照からの Source / Drive / Set ノード仕様生成ヘルパが実装され、不正型・自己書換 fail-closed テストが緑
-- [ ] `client/app/src/dual_editor/pick.rs` と `interact/` に 3D ベジェワイヤー交差判定・ワイヤー切断・空空間への Input(`Const`) / `Display` 自動引き出し生成（2 段階確定または `EditSpawnPrefab`＋`EditSetField`）の単体テストが緑
-- [ ] `HeldRefGrab` 保持中の `FluxTool` 空間ドロップで `ReadComponentField` / `DriveField` / `SetField` ノードが自動生成され、`read_only`・`SCENE_FLAG_LOCKED`・非対応ロールでは fail-closed 拒否＋ローカル警告フィードバックが出るテストが緑
-- [ ] Desktop（LMB/RMB/修飾キー）および OpenXR（Trigger/Grip）双方の入力ルーティング・既存ノード移動／結線との非競合テストが緑
-- [ ] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/dual_ast/ast/formula_connect/` にポート自動引き出し時の型推論・デフォルト定数生成および外部フィールド参照からの Source / Drive / Set ノード仕様生成ヘルパが実装され、不正型・自己書換 fail-closed テストが緑
+- [x] `client/app/src/dual_editor/pick.rs` と `interact/` に 3D ベジェワイヤー交差判定・ワイヤー切断・空空間への Input(`Const`) / `Display` 自動引き出し生成（2 段階確定または `EditSpawnPrefab`＋`EditSetField`）の単体テストが緑
+- [x] `HeldRefGrab` 保持中の `FluxTool` 空間ドロップで `ReadComponentField` / `DriveField` / `SetField` ノードが自動生成され、`read_only`・`SCENE_FLAG_LOCKED`・非対応ロールでは fail-closed 拒否＋ローカル警告フィードバックが出るテストが緑
+- [x] Desktop（LMB/RMB/修飾キー）および OpenXR（Trigger/Grip）双方の入力ルーティング・既存ノード移動／結線との非競合テストが緑
+- [x] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

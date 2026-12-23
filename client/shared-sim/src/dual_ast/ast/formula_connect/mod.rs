@@ -18,7 +18,10 @@
 mod cycle;
 mod external_ref;
 mod port;
+mod spawn_plan;
 
+#[cfg(test)]
+mod spawn_plan_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +30,12 @@ pub use external_ref::can_bind_external_ref;
 pub use port::{
     can_connect_port, can_disconnect_port, data_input_field_id, op_data_input_count,
     op_has_data_out, op_has_impulse_in, op_has_impulse_out, op_impulse_output_count,
+};
+pub use spawn_plan::{
+    default_const_value_for_type, infer_data_input_value_type, plan_pull_input_const,
+    plan_pull_output_display, plan_ref_node_spawn, FormulaPullSpawnKind, FormulaPullSpawnPlan,
+    FormulaPullSpawnReject, FormulaPullWireTarget, FormulaRefNodeSpawnSpec, FormulaRefSpawnMode,
+    FormulaRefSpawnReject,
 };
 
 use super::formula_types::FormulaValueType;

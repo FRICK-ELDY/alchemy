@@ -379,6 +379,35 @@ impl App {
                     log::warn!("dual_editor component field pair commit failed: {err:#}");
                 }
             }
+            DualEditorCommand::SpawnFormulaNode {
+                prefab,
+                pending_wire,
+            } => {
+                let can_edit = self.ui.state.room_save_live()
+                    && !self.lens.state.read_only
+                    && crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+                if !can_edit {
+                    return;
+                }
+                let Some(zenoh) = self.zenoh.as_ref() else {
+                    log::warn!("dual_editor pull/ref spawn skipped: no zenoh");
+                    return;
+                };
+                match crate::node_browser::publish_spawn_shared_node_browser(
+                    &self.shared,
+                    zenoh,
+                    prefab,
+                ) {
+                    Ok(op_id) => {
+                        if let Some(pending) = pending_wire {
+                            self.dual_editor.register_pending_pull_wire(op_id, pending);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("dual_editor pull/ref spawn failed: {err:#}");
+                    }
+                }
+            }
         }
     }
 
@@ -410,7 +439,11 @@ impl App {
         }
         let shared = &self.shared;
         let zenoh = self.zenoh.as_ref();
+        let mut pending_cmds = Vec::new();
         for commit in commits {
+            if let Some(cmd) = self.dual_editor.resolve_pending_pull_wire_commit(&commit) {
+                pending_cmds.push(cmd);
+            }
             self.lens.for_each_formula_text_mut(|formula_text| {
                 let next = formula_text.on_edit_commit(&commit);
                 if let Some(
@@ -429,6 +462,9 @@ impl App {
                     }
                 }
             });
+        }
+        for cmd in pending_cmds {
+            self.dispatch_dual_editor_command(cmd);
         }
     }
 }

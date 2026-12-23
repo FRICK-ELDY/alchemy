@@ -24,6 +24,17 @@ use crate::world_hit::Ray;
 
 use super::session::{SpatialLensCommand, SpatialLensController};
 
+/// Outcome of releasing a locally held `s-905` [`HeldRefGrab`] along a pointer ray (s-906 / s-1060).
+#[derive(Clone, Debug)]
+pub enum HeldRefReleaseOutcome {
+    /// Released over a valid Hierarchy row / `* Root` -> emit `ReparentNode`.
+    Reparent(SpatialLensCommand),
+    /// Released over an Inspector panel surface (non-reparentable area; not empty space).
+    DroppedOnPanel,
+    /// Released outside all visible Inspector panels (eligible for `FluxTool` spatial node spawn).
+    DroppedInSpace(HeldRefGrab),
+}
+
 impl SpatialLensController {
     /// Currently held local reference grab token, if any (s-905 / s-914).
     #[inline]
@@ -55,38 +66,62 @@ impl SpatialLensController {
     /// Always clears `self.held_ref` regardless of whether a valid drop target was hit.
     /// Never emits a reference bind (`SetComponentField`); reference fields respond exclusively
     /// to Primary interact.
+    #[cfg(test)]
     pub fn release_held_ref_for_ray(
         &mut self,
         ray: Option<Ray>,
         frame: &FrameViewPair,
     ) -> Option<SpatialLensCommand> {
+        match self.release_held_ref_for_ray_with_outcome(ray, frame) {
+            Some(HeldRefReleaseOutcome::Reparent(cmd)) => Some(cmd),
+            _ => None,
+        }
+    }
+
+    /// Release any held reference grab token and classify the drop as Hierarchy `Reparent`,
+    /// `DroppedOnPanel`, or `DroppedInSpace(held)` for `FluxTool` spatial node spawn (s-1060).
+    pub fn release_held_ref_for_ray_with_outcome(
+        &mut self,
+        ray: Option<Ray>,
+        frame: &FrameViewPair,
+    ) -> Option<HeldRefReleaseOutcome> {
         let held = self.held_ref.take()?;
         self.fresh_pack = false;
-        let ray = ray?;
+        let Some(ray) = ray else {
+            return Some(HeldRefReleaseOutcome::DroppedInSpace(held));
+        };
         if !self.state.visible
             || self.state.scrub.is_some()
             || self.state.scalar_scrub.is_some()
             || self.headers.is_empty()
         {
-            return None;
+            return Some(HeldRefReleaseOutcome::DroppedInSpace(held));
         }
-        let hit = pick_panel(ray, &self.headers, &self.prims)?;
+        let Some(hit) = pick_panel(ray, &self.headers, &self.prims) else {
+            return Some(HeldRefReleaseOutcome::DroppedInSpace(held));
+        };
         if hit.binding_id == 0 {
-            return None;
+            return Some(HeldRefReleaseOutcome::DroppedOnPanel);
         }
         let action = if hit.panel_index == 0 {
             self.state
                 .try_drop_reparent_at_binding(hit.binding_id, held, frame)
         } else {
             let visible_extra_idx = (hit.panel_index - 1) as usize;
-            let extra = self
+            let Some(extra) = self
                 .extra_slots
                 .iter_mut()
                 .filter(|e| e.visible)
-                .nth(visible_extra_idx)?;
+                .nth(visible_extra_idx)
+            else {
+                return Some(HeldRefReleaseOutcome::DroppedOnPanel);
+            };
             extra.try_drop_reparent_at_binding(hit.binding_id, held, frame)
         };
-        action.map(SpatialLensCommand::Action)
+        Some(match action {
+            Some(act) => HeldRefReleaseOutcome::Reparent(SpatialLensCommand::Action(act)),
+            None => HeldRefReleaseOutcome::DroppedOnPanel,
+        })
     }
 
     /// Attempt to start a reference grab from `binding` on the currently focused panel (s-905).

@@ -29,6 +29,7 @@ mod tick;
 
 #[cfg(test)]
 pub use rebase::append_rebased_panels;
+pub use ref_grab::HeldRefReleaseOutcome;
 pub use session::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
 
 #[cfg(test)]

@@ -34,8 +34,9 @@ mod shaders;
 mod tests;
 
 pub use arbitration::{
-    arbitrate_desktop_lmb, arbitrate_desktop_rmb, arbitrate_xr_grip, arbitrate_xr_trigger,
-    DesktopLmbTarget, DesktopRmbTarget, XrGripTarget, XrTriggerTarget,
+    arbitrate_desktop_lmb_with_flux, arbitrate_desktop_rmb_with_wire, arbitrate_xr_grip_with_wire,
+    arbitrate_xr_trigger_with_flux, DesktopLmbTarget, DesktopRmbTarget, XrGripTarget,
+    XrTriggerTarget,
 };
 pub use interact::{
     build_component_field_pair_batch_ops, build_node_move_pos_batch_ops,

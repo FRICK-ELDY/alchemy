@@ -457,3 +457,41 @@ fn dev_tool_spawn_pending_expires_and_resets_on_empty_scene() {
         ToolEquipOutcome::EquippedNeedsSpawn(CommonToolKind::DevTool)
     );
 }
+
+#[test]
+fn flux_tool_ref_spawn_mode_defaults_to_source_and_updates_when_equipped() {
+    use alchemy_shared_sim::dual_ast::FormulaRefSpawnMode;
+
+    let store = SceneStore::default();
+    let mut state = ToolEquipState::new();
+    assert_eq!(state.flux_ref_spawn_mode(), FormulaRefSpawnMode::Source);
+    assert!(!state.set_flux_ref_spawn_mode(FormulaRefSpawnMode::Drive));
+
+    assert_eq!(
+        state.equip(CommonToolKind::FluxTool, &store, false),
+        ToolEquipOutcome::EquippedLocal(CommonToolKind::FluxTool)
+    );
+    assert_eq!(state.flux_ref_spawn_mode(), FormulaRefSpawnMode::Source);
+    assert!(state.set_flux_ref_spawn_mode(FormulaRefSpawnMode::Drive));
+    assert_eq!(state.flux_ref_spawn_mode(), FormulaRefSpawnMode::Drive);
+    assert!(state.set_flux_ref_spawn_mode(FormulaRefSpawnMode::Write));
+    assert_eq!(state.flux_ref_spawn_mode(), FormulaRefSpawnMode::Write);
+    assert_eq!(
+        state.cycle_flux_ref_spawn_mode(),
+        Some(FormulaRefSpawnMode::Source)
+    );
+    assert_eq!(
+        state.cycle_flux_ref_spawn_mode(),
+        Some(FormulaRefSpawnMode::Drive)
+    );
+    assert_eq!(
+        state.cycle_flux_ref_spawn_mode(),
+        Some(FormulaRefSpawnMode::Write)
+    );
+
+    // Unequipping falls back to Source and rejects mutation.
+    assert_eq!(state.unequip(), Some(CommonToolKind::FluxTool));
+    assert_eq!(state.flux_ref_spawn_mode(), FormulaRefSpawnMode::Source);
+    assert!(!state.set_flux_ref_spawn_mode(FormulaRefSpawnMode::Drive));
+    assert_eq!(state.cycle_flux_ref_spawn_mode(), None);
+}

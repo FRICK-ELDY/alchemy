@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::dual_ast::{
-    eval_formula_display_values, FormulaGraph, FormulaGraphNode, FormulaOp, FormulaValue,
-    FormulaValueType, MAX_LOGIC_NODES_PER_TICK,
+    eval_formula_display_values, FormulaGraph, FormulaGraphNode, FormulaInputPort, FormulaOp,
+    FormulaValue, FormulaValueType, MAX_LOGIC_NODES_PER_TICK,
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 use glam::Vec3;
@@ -49,6 +49,7 @@ pub struct ExtractedNode {
 pub struct ExtractedWire {
     pub src_component_id: ComponentId,
     pub dst_component_id: ComponentId,
+    pub dst_port: FormulaInputPort,
     pub lane: WireLane,
     pub value_type: FormulaValueType,
     pub p0: Vec3,
@@ -292,6 +293,7 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
                 &mut wires,
                 src,
                 dst,
+                FormulaInputPort::DataIn(slot as u8),
                 WireLane::Dataflow,
                 src.value_type,
                 p0,
@@ -316,6 +318,7 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
                     &mut wires,
                     src,
                     dst,
+                    FormulaInputPort::ImpulseIn,
                     WireLane::Impulse,
                     src.value_type,
                     p0,
@@ -345,6 +348,7 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
             &mut wires,
             src,
             dst,
+            FormulaInputPort::ImpulseIn,
             WireLane::Feedback,
             state_var.value_type,
             p0,
@@ -355,10 +359,12 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
     wires
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_wire(
     wires: &mut Vec<ExtractedWire>,
     src: &ExtractedNode,
     dst: &ExtractedNode,
+    dst_port: FormulaInputPort,
     lane: WireLane,
     value_type: FormulaValueType,
     p0: Vec3,
@@ -368,6 +374,7 @@ fn push_wire(
         wires.push(ExtractedWire {
             src_component_id: src.component_id,
             dst_component_id: dst.component_id,
+            dst_port,
             lane,
             value_type,
             p0,
