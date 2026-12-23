@@ -1248,6 +1248,7 @@ fn handover_runtime_state_roundtrip_and_non_finite_sanitization() {
             timer_accum_sec: -2.0,
             initialized: true,
             last_applied_value: Some(FormulaValue::Vec3([1.0, f32::INFINITY, 0.0])),
+            ..Default::default()
         },
     );
     k.import_runtime_state(DualAstRuntimeState {

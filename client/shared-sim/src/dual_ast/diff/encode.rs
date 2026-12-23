@@ -103,9 +103,12 @@ pub(super) fn target_component_is_internal_node(op: FormulaOp) -> bool {
 /// preserved by `format_formula_dsl`.
 #[inline]
 pub(super) fn is_named_dataflow_op(op: FormulaOp) -> bool {
-    !matches!(op, FormulaOp::DriveField | FormulaOp::DriveTransformDelta)
-        && !op.is_impulse_trigger()
+    !matches!(
+        op,
+        FormulaOp::DriveField | FormulaOp::DriveTransformDelta | FormulaOp::Display
+    ) && !op.is_impulse_trigger()
         && !op.is_impulse_sink()
+        && !op.is_impulse_flow_control()
 }
 
 /// Build `PrefabSpawnProp` entries for a newly spawned `FormulaNode` component.
@@ -159,6 +162,12 @@ pub(super) fn build_spawn_formula_node_props(
         push(
             edit_field_id::FORMULA_NODE_IMPULSE_IN,
             PropValue::ComponentRef(impulse_in_local),
+        );
+    }
+    if node.impulse_in_slot != 0 {
+        push(
+            edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+            PropValue::U32(u32::from(node.impulse_in_slot)),
         );
     }
     if node.source_field_id != 0 {

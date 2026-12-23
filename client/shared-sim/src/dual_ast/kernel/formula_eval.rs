@@ -20,13 +20,13 @@
 
 use std::collections::BTreeMap;
 
-use super::super::ast::{FormulaFieldChannel, FormulaOp, FormulaValue};
-use super::effects::{Ring1DiscreteEffect, VolatileRing2Effect};
+use super::super::ast::{FormulaFieldChannel, FormulaGraph, FormulaOp, FormulaValue};
+use super::effects::{Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_OPS_PER_TICK};
 use super::formula_impulse::eval_impulse_lane;
 use super::formula_ir::{CompiledFormulaProgram, NO_NODE, UNRESOLVED_NODE};
 use super::formula_math::eval_math_or_vector_op;
 use super::formula_registry::{eval_drive_field, eval_drive_transform_delta, read_component_field};
-use crate::scene_store::{EntityId, SceneStore};
+use crate::scene_store::{ComponentId, EntityId, SceneStore};
 
 /// Mutable Ring 1 / Ring 2 output sinks shared with [`super::DualAstKernel`].
 pub(super) struct FormulaEvalContext<'a> {
@@ -69,7 +69,7 @@ fn eval_dataflow_lane(prog: &mut CompiledFormulaProgram, ctx: &mut FormulaEvalCo
         }
 
         let op = prog.ops[idx];
-        if op.is_impulse_trigger() || op.is_impulse_sink() {
+        if op.is_impulse_trigger() || op.is_impulse_sink() || op.is_impulse_flow_control() {
             continue;
         }
 
@@ -79,6 +79,10 @@ fn eval_dataflow_lane(prog: &mut CompiledFormulaProgram, ctx: &mut FormulaEvalCo
             }
             FormulaOp::DriveTransformDelta => {
                 eval_drive_transform_delta(prog, idx, ctx);
+            }
+            FormulaOp::Display => {
+                // Pure read-only observer: caches upstream typed value without any Ring 1/Ring 2 writes (s-1057).
+                prog.values[idx] = read_port(prog, prog.in_a_idx[idx]).filter(|v| v.is_finite());
             }
             _ => {
                 let evaluated = eval_dataflow_value(prog, idx, ctx.store, ctx.now_sec, ctx.dt);
@@ -393,4 +397,59 @@ fn eval_make_quat(prog: &CompiledFormulaProgram, idx: usize) -> Option<FormulaVa
         }
         _ => None,
     }
+}
+
+/// Pure read-only Dataflow evaluation returning current typed values for every `Display` node
+/// in `graph` without emitting Ring 1 / Ring 2 effects or mutating `store` (s-1057).
+///
+/// Returns an empty map immediately when `graph` contains no `FormulaOp::Display` nodes.
+pub fn eval_formula_display_values(
+    store: &SceneStore,
+    graph: &FormulaGraph,
+    now_sec: f64,
+    dt: f32,
+) -> BTreeMap<ComponentId, FormulaValue> {
+    if !graph.nodes.iter().any(|n| n.op == FormulaOp::Display) {
+        return BTreeMap::new();
+    }
+    let mut prog = CompiledFormulaProgram::default();
+    let empty_prior = BTreeMap::new();
+    prog.compile(graph, &empty_prior);
+    prog.values.fill(None);
+
+    let topo_len = prog.dataflow_topo_order.len();
+    for step in 0..topo_len {
+        if step >= MAX_LOGIC_OPS_PER_TICK {
+            break;
+        }
+        let idx = prog.dataflow_topo_order[step] as usize;
+        if !prog.enabled[idx] {
+            continue;
+        }
+        let op = prog.ops[idx];
+        if op.is_impulse_trigger()
+            || op.is_impulse_sink()
+            || op.is_impulse_flow_control()
+            || matches!(op, FormulaOp::DriveField | FormulaOp::DriveTransformDelta)
+        {
+            continue;
+        }
+        if op == FormulaOp::Display {
+            prog.values[idx] = read_port(&prog, prog.in_a_idx[idx]).filter(|v| v.is_finite());
+        } else {
+            let evaluated = eval_dataflow_value(&mut prog, idx, store, now_sec, dt);
+            prog.values[idx] =
+                evaluated.filter(|v| v.is_finite() && v.value_type() == prog.value_types[idx]);
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for i in 0..prog.component_ids.len() {
+        if prog.ops[i] == FormulaOp::Display {
+            if let Some(val) = prog.values[i] {
+                out.insert(prog.component_ids[i], val);
+            }
+        }
+    }
+    out
 }

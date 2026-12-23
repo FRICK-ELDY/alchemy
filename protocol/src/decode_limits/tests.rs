@@ -373,3 +373,34 @@ fn sim_state_rejects_out_of_range_formula_value_type() {
     };
     assert!(check_sim_state(&ok_state).is_ok());
 }
+
+#[test]
+fn sim_state_rejects_excessive_pending_delay_sec_entries() {
+    let ok = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 50,
+            is_formula_node: true,
+            pending_delay_sec: vec![0.5; MAX_PENDING_DELAYS_PER_NODE],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(check_sim_state(&ok).is_ok());
+
+    let too_many = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 51,
+            is_formula_node: true,
+            pending_delay_sec: vec![0.5; MAX_PENDING_DELAYS_PER_NODE + 1],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_sim_state(&too_many),
+        Err(DecodeLimitError::TooManyEntries {
+            field: "dual_ast_state.pending_delay_sec",
+            ..
+        })
+    ));
+}

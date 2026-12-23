@@ -1,4 +1,4 @@
-//! Discrete Impulse lane evaluation (triggers, bounded BFS propagation, Ring 1 rate-limited sinks · s-910).
+//! Discrete Impulse lane evaluation (triggers, bounded LIFO DFS propagation, Ring 1 rate-limited sinks · s-910 / s-1057).
 //!
 //! Guarantees:
 //! - Zero heap allocation on steady 60Hz ticks (reuses `CompiledFormulaProgram::impulse_queue`
@@ -18,7 +18,8 @@ use alchemy_protocol::edit_field_id;
 
 use super::super::ast::{FormulaOp, FormulaValue};
 use super::effects::{
-    Ring1DiscreteEffect, MAX_IMPULSE_STEPS_PER_TICK, MAX_LOGIC_EFFECTS_PER_TICK,
+    Ring1DiscreteEffect, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
+    MAX_LOGIC_EFFECTS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE, MAX_PENDING_DELAYS_TOTAL,
     MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 use super::formula_eval::{read_port, FormulaEvalContext};
@@ -31,9 +32,37 @@ pub(super) fn eval_impulse_lane(
     prog: &mut CompiledFormulaProgram,
     ctx: &mut FormulaEvalContext<'_>,
 ) {
-    prog.impulse_queue.clear();
+    let mut steps = 0usize;
 
-    // Step 1: evaluate deterministic trigger edges and seed preallocated impulse queue.
+    // Step 1a (2-pass): advance ALL existing pending `Delay` timers first so a newly-enqueued
+    // downstream `Delay` in a `Delay A -> Delay B` chain is never decremented in the same tick
+    // regardless of `component_id` ordering (s-1057).
+    let delay_len = prog.delay_nodes.len();
+    for d in 0..delay_len {
+        let idx = prog.delay_nodes[d] as usize;
+        prog.delay_matured_scratch[d] = if prog.enabled[idx] {
+            advance_delay_queue(prog, idx, ctx.dt)
+        } else {
+            0
+        };
+    }
+    for d in 0..delay_len {
+        let matured = prog.delay_matured_scratch[d];
+        if matured == 0 {
+            continue;
+        }
+        let idx = prog.delay_nodes[d] as usize;
+        for _ in 0..matured {
+            if steps >= MAX_IMPULSE_STEPS_PER_TICK {
+                break;
+            }
+            prog.impulse_queue.clear();
+            push_impulse_children_for_slot(prog, idx, 0);
+            drain_impulse_stack(prog, ctx, &mut steps);
+        }
+    }
+
+    // Step 1b: evaluate deterministic trigger edges and dispatch each within step budget.
     let trig_len = prog.impulse_triggers.len();
     for t in 0..trig_len {
         let idx = prog.impulse_triggers[t] as usize;
@@ -48,48 +77,144 @@ pub(super) fn eval_impulse_lane(
             FormulaOp::OnPulse => eval_trigger_pulse(prog, idx, ctx.store),
             _ => false,
         };
-        if fired {
-            enqueue_impulse_children(prog, idx);
+        if fired && steps < MAX_IMPULSE_STEPS_PER_TICK {
+            prog.impulse_queue.clear();
+            push_impulse_children_for_slot(prog, idx, 0);
+            drain_impulse_stack(prog, ctx, &mut steps);
         }
     }
+}
 
-    // Step 2: BFS impulse propagation strictly bounded by MAX_IMPULSE_STEPS_PER_TICK.
-    let mut head = 0usize;
-    let mut steps = 0usize;
-    while head < prog.impulse_queue.len() && steps < MAX_IMPULSE_STEPS_PER_TICK {
-        let idx = prog.impulse_queue[head] as usize;
-        head += 1;
-        steps += 1;
+/// LIFO DFS impulse propagation strictly bounded by [`MAX_IMPULSE_STEPS_PER_TICK`].
+///
+/// Using a LIFO stack with reverse child pushing guarantees that `Sequence` completes the
+/// entire slot-0 sub-chain before starting slot-1, while preserving ascending `component_id`
+/// order among siblings.
+fn drain_impulse_stack(
+    prog: &mut CompiledFormulaProgram,
+    ctx: &mut FormulaEvalContext<'_>,
+    steps: &mut usize,
+) {
+    while *steps < MAX_IMPULSE_STEPS_PER_TICK {
+        let Some(idx_u32) = prog.impulse_queue.pop() else {
+            break;
+        };
+        *steps += 1;
+        let idx = idx_u32 as usize;
 
         if !prog.enabled[idx] {
             continue;
         }
 
-        let executed = match prog.ops[idx] {
-            FormulaOp::SetVar => eval_impulse_set_var(prog, idx),
-            FormulaOp::SetField => eval_impulse_set_field(prog, idx, ctx),
-            FormulaOp::SetNodeActive => eval_impulse_set_node_active(prog, idx, ctx),
-            _ => false,
-        };
-
-        if executed {
-            enqueue_impulse_children(prog, idx);
+        match prog.ops[idx] {
+            FormulaOp::SetVar => {
+                if eval_impulse_set_var(prog, idx) {
+                    push_impulse_children_for_slot(prog, idx, 0);
+                }
+            }
+            FormulaOp::SetField => {
+                if eval_impulse_set_field(prog, idx, ctx) {
+                    push_impulse_children_for_slot(prog, idx, 0);
+                }
+            }
+            FormulaOp::SetNodeActive => {
+                if eval_impulse_set_node_active(prog, idx, ctx) {
+                    push_impulse_children_for_slot(prog, idx, 0);
+                }
+            }
+            FormulaOp::If => {
+                if let Some(FormulaValue::Bool(cond)) = read_port(prog, prog.in_a_idx[idx]) {
+                    let slot = u8::from(!cond);
+                    push_impulse_children_for_slot(prog, idx, slot);
+                }
+            }
+            FormulaOp::Sequence => {
+                // Push slot 1 first so LIFO pops and finishes slot 0's entire sub-chain first.
+                push_impulse_children_for_slot(prog, idx, 1);
+                push_impulse_children_for_slot(prog, idx, 0);
+            }
+            FormulaOp::Delay => {
+                eval_impulse_delay_enqueue(prog, idx);
+            }
+            _ => {}
         }
     }
 }
 
-fn enqueue_impulse_children(prog: &mut CompiledFormulaProgram, src_idx: usize) {
+/// Push all Impulse children wired to `src_idx`'s `slot` onto the LIFO stack in reverse order
+/// so they pop in ascending `component_id` order without reallocating `impulse_queue`.
+fn push_impulse_children_for_slot(prog: &mut CompiledFormulaProgram, src_idx: usize, slot: u8) {
     let start = prog.impulse_adj_offsets[src_idx] as usize;
     let end = prog.impulse_adj_offsets[src_idx + 1] as usize;
-    for pos in start..end {
-        if prog.impulse_queue.len() >= MAX_IMPULSE_STEPS_PER_TICK {
+    let cap = prog.impulse_queue.capacity();
+    for pos in (start..end).rev() {
+        if prog.impulse_queue.len() >= cap {
             break;
+        }
+        if prog.impulse_adj_slots[pos] != slot {
+            continue;
         }
         let dst = prog.impulse_adj_targets[pos];
         if dst != NO_NODE {
             prog.impulse_queue.push(dst);
         }
     }
+}
+
+/// Decrement pending `Delay` timers by `dt`, compact remaining entries in-place (zero alloc),
+/// and return how many matured this tick.
+fn advance_delay_queue(prog: &mut CompiledFormulaProgram, idx: usize, dt: f32) -> u8 {
+    let len = usize::from(prog.pending_delay_len[idx]).min(MAX_PENDING_DELAYS_PER_NODE);
+    if len == 0 {
+        return 0;
+    }
+    let mut write = 0usize;
+    let mut matured = 0u8;
+    for read in 0..len {
+        let rem = prog.pending_delays[idx][read] - dt;
+        if !rem.is_finite() {
+            // Fail-closed: drop corrupted non-finite timer without firing.
+            prog.total_pending_delays = prog.total_pending_delays.saturating_sub(1);
+        } else if rem <= 0.0 {
+            matured += 1;
+            prog.total_pending_delays = prog.total_pending_delays.saturating_sub(1);
+        } else {
+            prog.pending_delays[idx][write] = rem;
+            write += 1;
+        }
+    }
+    for slot in write..len {
+        prog.pending_delays[idx][slot] = 0.0;
+    }
+    prog.pending_delay_len[idx] = write as u8;
+    matured
+}
+
+/// Enqueue a new `Delay` countdown on `idx`; fail-closed on non-finite, negative, out-of-range,
+/// or full per-node / global delay queues (zero alloc).
+fn eval_impulse_delay_enqueue(prog: &mut CompiledFormulaProgram, idx: usize) {
+    let in_a = prog.in_a_idx[idx];
+    let delay_sec = if in_a != NO_NODE {
+        match read_port(prog, in_a) {
+            Some(FormulaValue::F32(sec)) => sec,
+            _ => return,
+        }
+    } else {
+        match prog.const_values[idx] {
+            FormulaValue::F32(sec) => sec,
+            _ => return,
+        }
+    };
+    if !delay_sec.is_finite() || delay_sec < 0.0 || delay_sec > MAX_DELAY_DURATION_SEC {
+        return;
+    }
+    let len = usize::from(prog.pending_delay_len[idx]);
+    if len >= MAX_PENDING_DELAYS_PER_NODE || prog.total_pending_delays >= MAX_PENDING_DELAYS_TOTAL {
+        return;
+    }
+    prog.pending_delays[idx][len] = delay_sec;
+    prog.pending_delay_len[idx] = (len + 1) as u8;
+    prog.total_pending_delays += 1;
 }
 
 fn eval_trigger_button(prog: &mut CompiledFormulaProgram, idx: usize, store: &SceneStore) -> bool {

@@ -71,8 +71,9 @@ pub use topology::{
 
 pub use dual_ast::{
     can_bind_external_ref, can_connect_port, can_disconnect_port, data_input_field_id,
-    extract_formula_root_graph, format_formula_dsl, format_formula_root_dsl, op_data_input_count,
-    op_has_data_out, op_has_impulse_in, op_has_impulse_out, parse_dsl_text, parse_formula_dsl,
+    eval_formula_display_values, extract_formula_root_graph, format_formula_dsl,
+    format_formula_root_dsl, op_data_input_count, op_has_data_out, op_has_impulse_in,
+    op_has_impulse_out, op_impulse_output_count, parse_dsl_text, parse_formula_dsl,
     plan_formula_create_new_root, plan_formula_diff_for_existing_root, plan_formula_text_diff,
     would_create_dataflow_cycle, would_create_impulse_cycle, DslParseError, DualAstKernel,
     DualAstRuntimeState, DualAstStepOutput, FormulaConnectPlan, FormulaConnectReject,
@@ -82,8 +83,9 @@ pub use dual_ast::{
     FormulaNodeRuntimeState, FormulaOp, FormulaOutputPort, FormulaValue, FormulaValueType,
     LogicCompareOp, LogicEffect, LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp,
     NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, FORMULA_ROOT_SCHEMA_VERSION_V1,
-    MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH, MAX_IMPULSE_STEPS_PER_TICK,
-    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
+    MAX_DELAY_DURATION_SEC, MAX_DSL_TEXT_BYTES, MAX_FORMULA_DSL_EXPR_DEPTH,
+    MAX_IMPULSE_STEPS_PER_TICK, MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK,
+    MAX_LOGIC_OPS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE, MAX_PENDING_DELAYS_TOTAL,
     MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 pub use ids::{

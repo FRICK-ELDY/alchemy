@@ -88,6 +88,8 @@ pub const MAX_VISUAL_OVERRIDES: usize = 4096;
 pub const MAX_DUAL_AST_STATES: usize = 4096;
 /// Maximum valid `DualAstNodeState.formula_value_type` discriminant (`0=Bool..=6=ComponentRef`; s-910).
 pub const MAX_FORMULA_VALUE_TYPE: u32 = 6;
+/// Maximum pending `Delay` countdown entries persisted per `FormulaNode` in `DualAstNodeState` (s-1057).
+pub const MAX_PENDING_DELAYS_PER_NODE: usize = 8;
 
 /// Post-decode string / JWT / key ceilings (bytes).
 pub const MAX_PROTOCOL_PIN_BYTES: usize = 128;

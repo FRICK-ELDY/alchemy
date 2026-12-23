@@ -20,7 +20,7 @@ use crate::dual_editor::extract::{extract_unpacked_graph, extract_unpacked_graph
 use crate::dual_editor::pick::{pick_in_extracted, DualEditorHitKind, DualEditorPort};
 use crate::dual_editor::pose::{
     data_input_port_local, data_output_port_local, impulse_input_port_local,
-    impulse_output_port_local, port_world_pos, PoseSource,
+    impulse_output_port_local_slot, port_world_pos, PoseSource,
 };
 use crate::spatial_lens::extract::{GrabbedRefPayload, HeldRefGrab};
 use crate::world_hit::Ray;
@@ -71,13 +71,18 @@ impl DualEditorInteraction {
         else {
             return false;
         };
+        let src_layout = op_port_layout(src_node.op);
         let (local_offset, lane) = match src_port {
             FormulaOutputPort::DataOut => (
                 data_output_port_local(src_node.pose.scale),
                 WireLane::Dataflow,
             ),
-            FormulaOutputPort::ImpulseOut => (
-                impulse_output_port_local(src_node.pose.scale),
+            FormulaOutputPort::ImpulseOut | FormulaOutputPort::ImpulseOutAlt => (
+                impulse_output_port_local_slot(
+                    src_port.impulse_slot().unwrap_or(0),
+                    src_layout.impulse_outputs,
+                    src_node.pose.scale,
+                ),
                 WireLane::Impulse,
             ),
         };
@@ -186,6 +191,27 @@ impl DualEditorInteraction {
                     return None;
                 }
                 self.last_feedback = None;
+                let existing_slot = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.component_id == plan.target_component_id)
+                    .map_or(0, |n| n.impulse_in_slot);
+                if let Some(slot) = plan.impulse_in_slot {
+                    if slot != 0 || existing_slot != slot {
+                        return Some(DualEditorCommand::SetComponentFieldPair {
+                            entity_id: plan.target_entity_id,
+                            component_id: plan.target_component_id,
+                            first: (
+                                alchemy_protocol::edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+                                PropValue::U32(u32::from(slot)),
+                            ),
+                            second: (
+                                plan.field_id,
+                                PropValue::ComponentRef(plan.value_component_id),
+                            ),
+                        });
+                    }
+                }
                 Some(DualEditorCommand::SetComponentField {
                     entity_id: plan.target_entity_id,
                     component_id: plan.target_component_id,
@@ -240,6 +266,24 @@ impl DualEditorInteraction {
             return None;
         }
         self.last_feedback = None;
+        let existing_slot = graph
+            .nodes
+            .iter()
+            .find(|n| n.component_id == plan.target_component_id)
+            .map_or(0, |n| n.impulse_in_slot);
+        if let Some(slot) = plan.impulse_in_slot {
+            if existing_slot != slot {
+                return Some(DualEditorCommand::SetComponentFieldPair {
+                    entity_id: plan.target_entity_id,
+                    component_id: plan.target_component_id,
+                    first: (
+                        alchemy_protocol::edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+                        PropValue::U32(u32::from(slot)),
+                    ),
+                    second: (plan.field_id, PropValue::ComponentRef(0)),
+                });
+            }
+        }
         Some(DualEditorCommand::SetComponentField {
             entity_id: plan.target_entity_id,
             component_id: plan.target_component_id,

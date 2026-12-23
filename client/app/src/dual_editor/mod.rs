@@ -38,8 +38,8 @@ pub use arbitration::{
     DesktopLmbTarget, DesktopRmbTarget, XrGripTarget, XrTriggerTarget,
 };
 pub use interact::{
-    build_node_move_pos_batch_ops, build_toggle_pack_unpack_command, DualEditorCommand,
-    DualEditorInteraction,
+    build_component_field_pair_batch_ops, build_node_move_pos_batch_ops,
+    build_toggle_pack_unpack_command, DualEditorCommand, DualEditorInteraction,
 };
 pub use pick::DualEditorHitKind;
 pub use pose::PoseSource;

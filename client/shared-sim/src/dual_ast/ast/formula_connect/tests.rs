@@ -28,6 +28,7 @@ fn make_node(
         in_b: 0,
         in_c: 0,
         impulse_in: 0,
+        impulse_in_slot: 0,
         source_entity: 0,
         source_field_id: 0,
         target_entity: 0,
@@ -83,6 +84,7 @@ fn dataflow_connect_valid_and_rejects_type_self_cross_root_and_cycle() {
             field_id: edit_field_id::FORMULA_NODE_IN_B,
             value_component_id: 101,
             is_feedback_edge: false,
+            impulse_in_slot: None,
         })
     );
 
@@ -188,6 +190,7 @@ fn set_var_to_state_var_feedback_edge_accepted_without_cycle_rejection() {
             field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
             value_component_id: 104,
             is_feedback_edge: false,
+            impulse_in_slot: Some(0),
         })
     );
 
@@ -206,6 +209,7 @@ fn set_var_to_state_var_feedback_edge_accepted_without_cycle_rejection() {
             field_id: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
             value_component_id: 101,
             is_feedback_edge: true,
+            impulse_in_slot: None,
         })
     );
 
@@ -253,6 +257,7 @@ fn disconnect_port_clears_dataflow_impulse_and_feedback() {
             field_id: edit_field_id::FORMULA_NODE_IN_A,
             value_component_id: 0,
             is_feedback_edge: false,
+            impulse_in_slot: None,
         })
     );
     assert_eq!(
@@ -263,6 +268,7 @@ fn disconnect_port_clears_dataflow_impulse_and_feedback() {
             field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
             value_component_id: 0,
             is_feedback_edge: false,
+            impulse_in_slot: Some(0),
         })
     );
     // Disconnecting StateVar's ImpulseIn clears SetVar.target_component.
@@ -274,6 +280,7 @@ fn disconnect_port_clears_dataflow_impulse_and_feedback() {
             field_id: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
             value_component_id: 0,
             is_feedback_edge: true,
+            impulse_in_slot: None,
         })
     );
 }
@@ -443,5 +450,173 @@ fn external_ref_bind_validates_button_slider_light_entity_and_rejects_self_rewri
     assert_eq!(
         can_bind_external_ref(&store, &graph, 103, FormulaExternalRef::Entity(50)),
         Err(FormulaExternalRefReject::TypeMismatch)
+    );
+}
+
+#[test]
+fn flow_control_dual_impulse_slots_type_safety_and_cycle_checks() {
+    let n_bool = make_node(101, 11, 10, FormulaOp::Const, FormulaValueType::Bool);
+    let n_f32 = make_node(102, 12, 10, FormulaOp::Const, FormulaValueType::F32);
+    let n_vec3 = make_node(103, 13, 10, FormulaOp::Const, FormulaValueType::Vec3);
+    let n_if = make_node(104, 14, 10, FormulaOp::If, FormulaValueType::Bool);
+    let mut n_seq = make_node(105, 15, 10, FormulaOp::Sequence, FormulaValueType::Bool);
+    n_seq.impulse_in = 104;
+    n_seq.impulse_in_slot = 0;
+    let n_delay = make_node(106, 16, 10, FormulaOp::Delay, FormulaValueType::F32);
+    let n_set_a = make_node(107, 17, 10, FormulaOp::SetVar, FormulaValueType::F32);
+    let n_set_b = make_node(108, 18, 10, FormulaOp::SetVar, FormulaValueType::F32);
+    let n_disp = make_node(109, 19, 10, FormulaOp::Display, FormulaValueType::F32);
+
+    let graph = FormulaGraph::from_parts(
+        vec![make_root(100, 10)],
+        vec![
+            n_bool, n_f32, n_vec3, n_if, n_seq, n_delay, n_set_a, n_set_b, n_disp,
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+
+    // `If` accepts Bool on DataIn(0), rejects F32.
+    assert!(can_connect_port(
+        &graph,
+        101,
+        FormulaOutputPort::DataOut,
+        104,
+        FormulaInputPort::DataIn(0),
+    )
+    .is_ok());
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            102,
+            FormulaOutputPort::DataOut,
+            104,
+            FormulaInputPort::DataIn(0),
+        ),
+        Err(FormulaConnectReject::TypeMismatch {
+            expected: FormulaValueType::Bool,
+            actual: FormulaValueType::F32,
+        })
+    );
+
+    // `If` and `Sequence` expose 2 Impulse output slots (0 and 1); `Delay` exposes only slot 0.
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            104,
+            FormulaOutputPort::ImpulseOut,
+            107,
+            FormulaInputPort::ImpulseIn,
+        ),
+        Ok(FormulaConnectPlan {
+            target_entity_id: 17,
+            target_component_id: 107,
+            field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value_component_id: 104,
+            is_feedback_edge: false,
+            impulse_in_slot: Some(0),
+        })
+    );
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            104,
+            FormulaOutputPort::ImpulseOutAlt,
+            108,
+            FormulaInputPort::ImpulseIn,
+        ),
+        Ok(FormulaConnectPlan {
+            target_entity_id: 18,
+            target_component_id: 108,
+            field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value_component_id: 104,
+            is_feedback_edge: false,
+            impulse_in_slot: Some(1),
+        })
+    );
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            105,
+            FormulaOutputPort::ImpulseOutAlt,
+            106,
+            FormulaInputPort::ImpulseIn,
+        ),
+        Ok(FormulaConnectPlan {
+            target_entity_id: 16,
+            target_component_id: 106,
+            field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            value_component_id: 105,
+            is_feedback_edge: false,
+            impulse_in_slot: Some(1),
+        })
+    );
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            106,
+            FormulaOutputPort::ImpulseOutAlt,
+            107,
+            FormulaInputPort::ImpulseIn,
+        ),
+        Err(FormulaConnectReject::UnsupportedSourcePort)
+    );
+
+    // Impulse cycle check: 105 (`Sequence`) already receives from 104 (`If`), so 105 -> 104 must reject.
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            105,
+            FormulaOutputPort::ImpulseOutAlt,
+            104,
+            FormulaInputPort::ImpulseIn,
+        ),
+        Err(FormulaConnectReject::CycleDetected)
+    );
+
+    // `Delay` accepts F32 on DataIn(0), rejects Bool.
+    assert!(can_connect_port(
+        &graph,
+        102,
+        FormulaOutputPort::DataOut,
+        106,
+        FormulaInputPort::DataIn(0),
+    )
+    .is_ok());
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            101,
+            FormulaOutputPort::DataOut,
+            106,
+            FormulaInputPort::DataIn(0),
+        ),
+        Err(FormulaConnectReject::TypeMismatch {
+            expected: FormulaValueType::F32,
+            actual: FormulaValueType::Bool,
+        })
+    );
+
+    // `Display` accepts any typed Dataflow value and exposes no DataOut / Impulse ports.
+    for src_cid in [101u64, 102, 103] {
+        assert!(can_connect_port(
+            &graph,
+            src_cid,
+            FormulaOutputPort::DataOut,
+            109,
+            FormulaInputPort::DataIn(0),
+        )
+        .is_ok());
+    }
+    assert_eq!(
+        can_connect_port(
+            &graph,
+            109,
+            FormulaOutputPort::DataOut,
+            107,
+            FormulaInputPort::DataIn(0),
+        ),
+        Err(FormulaConnectReject::UnsupportedSourcePort)
     );
 }

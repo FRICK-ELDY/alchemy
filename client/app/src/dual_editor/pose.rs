@@ -79,11 +79,21 @@ pub fn data_output_port_local(scale: f32) -> Vec3 {
 
 #[inline]
 pub fn impulse_output_port_local(scale: f32) -> Vec3 {
-    Vec3::new(
-        CARD_WIDTH_M * 0.5 * scale,
-        CARD_HEIGHT_M * 0.24 * scale,
-        0.002 * scale,
-    )
+    impulse_output_port_local_slot(0, 1, scale)
+}
+
+/// Local anchor for Impulse output port `slot` (`0` = Primary/True, `1` = Alt/False) when a
+/// node exposes `count` Impulse outputs (`1` or `2`; s-1057).
+#[inline]
+pub fn impulse_output_port_local_slot(slot: u8, count: u8, scale: f32) -> Vec3 {
+    let y = if count <= 1 {
+        CARD_HEIGHT_M * 0.24
+    } else if slot == 0 {
+        CARD_HEIGHT_M * 0.28
+    } else {
+        CARD_HEIGHT_M * 0.06
+    };
+    Vec3::new(CARD_WIDTH_M * 0.5 * scale, y * scale, 0.002 * scale)
 }
 
 /// Transform a card-local offset into world space.

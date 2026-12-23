@@ -34,7 +34,8 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         | FormulaOp::OnTimer
         | FormulaOp::OnGrabStart
         | FormulaOp::OnGrabEnd
-        | FormulaOp::OnPulse => 0,
+        | FormulaOp::OnPulse
+        | FormulaOp::Sequence => 0,
         FormulaOp::Neg
         | FormulaOp::Not
         | FormulaOp::ExtractChannel
@@ -49,7 +50,10 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         | FormulaOp::SetVar
         | FormulaOp::DriveField
         | FormulaOp::SetField
-        | FormulaOp::SetNodeActive => 1,
+        | FormulaOp::SetNodeActive
+        | FormulaOp::If
+        | FormulaOp::Delay
+        | FormulaOp::Display => 1,
         FormulaOp::Add
         | FormulaOp::Sub
         | FormulaOp::Mul
@@ -84,19 +88,29 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
 pub const fn op_has_data_out(op: FormulaOp) -> bool {
     !op.is_impulse_trigger()
         && !op.is_impulse_sink()
-        && !matches!(op, FormulaOp::DriveField | FormulaOp::DriveTransformDelta)
+        && !op.is_impulse_flow_control()
+        && !matches!(
+            op,
+            FormulaOp::DriveField | FormulaOp::DriveTransformDelta | FormulaOp::Display
+        )
 }
 
-/// True when `op` exposes an Impulse output port.
+/// Number of discrete Impulse output slots exposed by `op` (`0`, `1`, or `2` · s-1057).
+#[inline]
+pub const fn op_impulse_output_count(op: FormulaOp) -> u8 {
+    op.impulse_output_count()
+}
+
+/// True when `op` exposes at least one Impulse output port.
 #[inline]
 pub const fn op_has_impulse_out(op: FormulaOp) -> bool {
-    op.is_impulse_trigger() || op.is_impulse_sink()
+    op.impulse_output_count() > 0
 }
 
 /// True when `op` exposes an Impulse input port (including `StateVar` feedback target).
 #[inline]
 pub const fn op_has_impulse_in(op: FormulaOp) -> bool {
-    op.is_impulse_sink() || matches!(op, FormulaOp::StateVar)
+    op.accepts_impulse_in() || matches!(op, FormulaOp::StateVar)
 }
 
 /// Validate whether connecting `src_cid::src_port -> dst_cid::dst_port` is legal in `graph`.
@@ -147,10 +161,15 @@ pub fn can_connect_port(
                 field_id,
                 value_component_id: src.component_id,
                 is_feedback_edge: false,
+                impulse_in_slot: None,
             })
         }
-        (FormulaOutputPort::ImpulseOut, FormulaInputPort::ImpulseIn) => {
-            if !op_has_impulse_out(src.op) {
+        (
+            FormulaOutputPort::ImpulseOut | FormulaOutputPort::ImpulseOutAlt,
+            FormulaInputPort::ImpulseIn,
+        ) => {
+            let slot = src_port.impulse_slot().unwrap_or(0);
+            if slot >= op_impulse_output_count(src.op) {
                 return Err(FormulaConnectReject::UnsupportedSourcePort);
             }
             // Feedback edge: SetVar -> StateVar (excluded from pure Dataflow Kahn cycles).
@@ -167,12 +186,13 @@ pub fn can_connect_port(
                     field_id: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
                     value_component_id: dst.component_id,
                     is_feedback_edge: true,
+                    impulse_in_slot: None,
                 });
             }
             if dst.op == FormulaOp::StateVar {
                 return Err(FormulaConnectReject::FeedbackSourceNotSetVar);
             }
-            if !dst.op.is_impulse_sink() {
+            if !dst.op.accepts_impulse_in() {
                 return Err(FormulaConnectReject::UnsupportedTargetPort);
             }
             if would_create_impulse_cycle(graph, src_cid, dst_cid) {
@@ -184,12 +204,14 @@ pub fn can_connect_port(
                 field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
                 value_component_id: src.component_id,
                 is_feedback_edge: false,
+                impulse_in_slot: Some(slot),
             })
         }
         (FormulaOutputPort::DataOut, FormulaInputPort::ImpulseIn)
-        | (FormulaOutputPort::ImpulseOut, FormulaInputPort::DataIn(_)) => {
-            Err(FormulaConnectReject::LaneMismatch)
-        }
+        | (
+            FormulaOutputPort::ImpulseOut | FormulaOutputPort::ImpulseOutAlt,
+            FormulaInputPort::DataIn(_),
+        ) => Err(FormulaConnectReject::LaneMismatch),
     }
 }
 
@@ -223,6 +245,7 @@ pub fn can_disconnect_port(
                 field_id,
                 value_component_id: 0,
                 is_feedback_edge: false,
+                impulse_in_slot: None,
             })
         }
         FormulaInputPort::ImpulseIn => {
@@ -241,9 +264,10 @@ pub fn can_disconnect_port(
                     field_id: edit_field_id::FORMULA_NODE_TARGET_COMPONENT,
                     value_component_id: 0,
                     is_feedback_edge: true,
+                    impulse_in_slot: None,
                 });
             }
-            if !node.op.is_impulse_sink() || node.impulse_in == 0 {
+            if !node.op.accepts_impulse_in() || node.impulse_in == 0 {
                 return None;
             }
             Some(FormulaConnectPlan {
@@ -252,6 +276,7 @@ pub fn can_disconnect_port(
                 field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN,
                 value_component_id: 0,
                 is_feedback_edge: false,
+                impulse_in_slot: Some(0),
             })
         }
     }
@@ -409,7 +434,10 @@ fn validate_data_input_type(
             }
         }
         FormulaOp::SetVar | FormulaOp::DriveField | FormulaOp::SetField => check_eq(dst.value_type),
-        FormulaOp::SetNodeActive => check_eq(FormulaValueType::Bool),
+        FormulaOp::SetNodeActive | FormulaOp::If => check_eq(FormulaValueType::Bool),
+        FormulaOp::Delay => check_eq(FormulaValueType::F32),
+        // Pure read-only observer accepts any typed Dataflow value (s-1057).
+        FormulaOp::Display => Ok(()),
         // Matches DualAstKernel (`formula_registry.rs`): in_a accepts F32 or Vec3 (delta_pos_y),
         // in_b accepts F32 (delta_yaw_rad).
         FormulaOp::DriveTransformDelta => match slot {

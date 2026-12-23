@@ -66,6 +66,8 @@ pub fn dual_ast_state_to_proto(
         });
     }
     for (&component_id, st) in &state.formula_states {
+        let delay_len =
+            usize::from(st.pending_delay_len).min(alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE);
         let mut msg = alchemy_protocol::DualAstNodeState {
             component_id,
             prev_pulse: st.prev_pulse,
@@ -75,6 +77,7 @@ pub fn dual_ast_state_to_proto(
             has_prev_button_pulse: st.prev_button_pulse.is_some(),
             prev_button_pulse: st.prev_button_pulse.unwrap_or(0),
             prev_grabbed: st.prev_grabbed,
+            pending_delay_sec: st.pending_delays[..delay_len].to_vec(),
             ..Default::default()
         };
         if let Some(val) = st.value {
@@ -201,6 +204,17 @@ pub fn dual_ast_state_from_proto(
             } else {
                 None
             };
+            let mut pending_delays = [0.0f32; alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE];
+            let pending_delay_len =
+                if n.pending_delay_sec.len() > alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE {
+                    // Preserve an out-of-bounds marker so quarantine rejects it fail-closed.
+                    u8::MAX
+                } else {
+                    for (dst, &src) in pending_delays.iter_mut().zip(n.pending_delay_sec.iter()) {
+                        *dst = src;
+                    }
+                    n.pending_delay_sec.len() as u8
+                };
             formula_states.insert(
                 n.component_id,
                 alchemy_shared_sim::FormulaNodeRuntimeState {
@@ -211,6 +225,8 @@ pub fn dual_ast_state_from_proto(
                     timer_accum_sec: n.timer_accum_sec,
                     initialized: n.initialized,
                     last_applied_value,
+                    pending_delays,
+                    pending_delay_len,
                 },
             );
         } else {
@@ -311,10 +327,16 @@ pub fn quarantine_planned_handover_bundle(
         }
     }
     for (&cid, st) in &bundle.dual_ast_state.formula_states {
+        let delay_len = usize::from(st.pending_delay_len);
+        let delays_invalid = delay_len > alchemy_shared_sim::MAX_PENDING_DELAYS_PER_NODE
+            || st.pending_delays[..delay_len].iter().any(|&d| {
+                !d.is_finite() || d < 0.0 || d > alchemy_shared_sim::MAX_DELAY_DURATION_SEC
+            });
         if st.value.is_some_and(|v| !v.is_finite())
             || !st.timer_accum_sec.is_finite()
             || st.timer_accum_sec < 0.0
             || st.last_applied_value.is_some_and(|v| !v.is_finite())
+            || delays_invalid
         {
             return Err(HandoverBundleError::InvalidDualAstState { component_id: cid });
         }

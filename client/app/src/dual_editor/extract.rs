@@ -7,6 +7,8 @@
 //!
 //! Non-guarantees:
 //! - 3D pose math and Bezier control-point computation (see [`super::pose`]).
+//! - Live 60Hz `ElapsedTime`/`DeltaTime` evaluation on `FormulaOp::Display` cards (local display
+//!   observation evaluates a static snapshot at `now_sec = 0.0, dt = 0.0`).
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::dual_ast::{
-    FormulaGraph, FormulaGraphNode, FormulaOp, FormulaValueType, MAX_LOGIC_NODES_PER_TICK,
+    eval_formula_display_values, FormulaGraph, FormulaGraphNode, FormulaOp, FormulaValue,
+    FormulaValueType, MAX_LOGIC_NODES_PER_TICK,
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 use glam::Vec3;
@@ -22,8 +25,8 @@ use glam::Vec3;
 use super::colors::{op_port_layout, NodeWarningFlags, WireLane};
 use super::pose::{
     compute_bezier_controls, data_input_port_local, data_output_port_local,
-    impulse_input_port_local, impulse_output_port_local, port_world_pos, resolve_node_pose,
-    NodeWorldPose, PoseSource,
+    impulse_input_port_local, impulse_output_port_local, impulse_output_port_local_slot,
+    port_world_pos, resolve_node_pose, NodeWorldPose, PoseSource,
 };
 
 /// Extracted Unpacked node ready for instance packing.
@@ -37,6 +40,8 @@ pub struct ExtractedNode {
     pub value_type: FormulaValueType,
     pub pose: NodeWorldPose,
     pub warnings: NodeWarningFlags,
+    /// Read-only observed value for `FormulaOp::Display` nodes (`None` for all other ops; s-1057).
+    pub display_value: Option<FormulaValue>,
 }
 
 /// Extracted non-coplanar 3D cubic Bezier wire between two Unpacked node ports.
@@ -75,6 +80,22 @@ pub fn extract_unpacked_graph_with_override(
     pose_source: PoseSource<'_>,
     preview_override: Option<(EntityId, Vec3)>,
 ) -> (FormulaGraph, ExtractedDualGraph) {
+    extract_unpacked_graph_with_display_cache(store, pose_source, preview_override, None)
+}
+
+/// Reusable cache of read-only `FormulaOp::Display` values keyed by `(mutation_rev, store_len)`.
+pub type DisplayValueCache = (Option<(u64, usize)>, BTreeMap<ComponentId, FormulaValue>);
+
+/// Same as [`extract_unpacked_graph_with_override`], optionally reusing a caller-owned `Display`
+/// evaluation cache keyed by `(store.mutation_rev(), store.len())` so steady frames with
+/// Unpacked `Display` nodes avoid recompiling the Dataflow program every frame while still
+/// refreshing on external component mutations (`ReadComponentField -> Display`; s-1057).
+pub fn extract_unpacked_graph_with_display_cache(
+    store: &SceneStore,
+    pose_source: PoseSource<'_>,
+    preview_override: Option<(EntityId, Vec3)>,
+    display_cache: Option<&mut DisplayValueCache>,
+) -> (FormulaGraph, ExtractedDualGraph) {
     let graph = FormulaGraph::from_scene_store(store);
 
     let mut unpacked_roots: BTreeSet<EntityId> = BTreeSet::new();
@@ -104,6 +125,29 @@ pub fn extract_unpacked_graph_with_override(
     let cycle_set: BTreeSet<ComponentId> = graph.cycle_nodes.iter().copied().collect();
     let quarantined_node_set: BTreeSet<ComponentId> =
         graph.quarantined_nodes.iter().copied().collect();
+
+    let has_display = graph
+        .nodes
+        .iter()
+        .any(|n| n.op == FormulaOp::Display && unpacked_roots.contains(&n.root_entity_id));
+    let mut local_display_values: BTreeMap<ComponentId, FormulaValue> = BTreeMap::new();
+    let display_values: &BTreeMap<ComponentId, FormulaValue> = if !has_display {
+        if let Some((key, cache)) = display_cache {
+            *key = None;
+            cache.clear();
+        }
+        &local_display_values
+    } else if let Some((key, cache)) = display_cache {
+        let rev_key = (store.mutation_rev(), store.len());
+        if *key != Some(rev_key) {
+            *cache = eval_formula_display_values(store, &graph, 0.0, 0.0);
+            *key = Some(rev_key);
+        }
+        cache
+    } else {
+        local_display_values = eval_formula_display_values(store, &graph, 0.0, 0.0);
+        &local_display_values
+    };
 
     let mut nodes: Vec<ExtractedNode> = Vec::new();
     let mut root_slot_counters: BTreeMap<EntityId, usize> = BTreeMap::new();
@@ -145,6 +189,7 @@ pub fn extract_unpacked_graph_with_override(
             value_type: gnode.value_type,
             pose,
             warnings,
+            display_value: display_values.get(&gnode.component_id).copied(),
         });
     }
 
@@ -184,6 +229,7 @@ pub fn extract_unpacked_graph_with_override(
                     value_type: FormulaValueType::F32,
                     pose,
                     warnings: NodeWarningFlags::QUARANTINED,
+                    display_value: None,
                 });
             }
         }
@@ -256,7 +302,15 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
         if gnode.impulse_in != 0 {
             if let Some(&src_idx) = node_by_cid.get(&gnode.impulse_in) {
                 let src = &nodes[src_idx];
-                let p0 = port_world_pos(src.pose, impulse_output_port_local(src.pose.scale));
+                let src_layout = op_port_layout(src.op);
+                let p0 = port_world_pos(
+                    src.pose,
+                    impulse_output_port_local_slot(
+                        gnode.impulse_in_slot,
+                        src_layout.impulse_outputs,
+                        src.pose.scale,
+                    ),
+                );
                 let p3 = port_world_pos(dst.pose, impulse_input_port_local(dst.pose.scale));
                 push_wire(
                     &mut wires,

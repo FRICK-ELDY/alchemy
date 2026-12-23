@@ -9,9 +9,9 @@ pub mod kernel;
 pub use ast::{
     can_bind_external_ref, can_connect_port, can_disconnect_port, data_input_field_id,
     format_formula_dsl, op_data_input_count, op_has_data_out, op_has_impulse_in,
-    op_has_impulse_out, parse_dsl_text, parse_formula_dsl, would_create_dataflow_cycle,
-    would_create_impulse_cycle, DslParseError, FormulaConnectPlan, FormulaConnectReject,
-    FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, FormulaExternalRef,
+    op_has_impulse_out, op_impulse_output_count, parse_dsl_text, parse_formula_dsl,
+    would_create_dataflow_cycle, would_create_impulse_cycle, DslParseError, FormulaConnectPlan,
+    FormulaConnectReject, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan, FormulaExternalRef,
     FormulaExternalRefPlan, FormulaExternalRefReject, FormulaFeedbackEdge, FormulaFieldChannel,
     FormulaGraph, FormulaGraphNode, FormulaGraphRoot, FormulaInputPort, FormulaOp,
     FormulaOutputPort, FormulaValue, FormulaValueType, LogicCompareOp, LogicGraph, LogicGraphNode,
@@ -23,9 +23,11 @@ pub use diff::{
     plan_formula_diff_for_existing_root, plan_formula_text_diff, FormulaDiffError, FormulaDiffPlan,
 };
 pub use kernel::{
-    DualAstKernel, DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect,
-    NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, MAX_IMPULSE_STEPS_PER_TICK,
-    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    eval_formula_display_values, DualAstKernel, DualAstRuntimeState, DualAstStepOutput,
+    FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState, Ring1DiscreteEffect,
+    VolatileRing2Effect, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
+    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE,
+    MAX_PENDING_DELAYS_TOTAL, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 
 #[cfg(test)]

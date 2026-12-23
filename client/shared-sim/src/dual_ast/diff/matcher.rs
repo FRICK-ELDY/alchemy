@@ -27,6 +27,7 @@ use super::super::ast::{
 use crate::scene_store::{
     ComponentId, ComponentKind, ComponentRecord, EntityId, PropValue, SceneStore,
     FORMULA_NODE_CONST_MAX, FORMULA_NODE_CONST_MIN, FORMULA_NODE_FIELD_ID_MAX,
+    FORMULA_NODE_IMPULSE_IN_SLOT_MAX,
 };
 
 /// Result of matching desired AST nodes against existing child Slots under a `FormulaRoot`.
@@ -291,6 +292,11 @@ fn decode_formula_node(
     let in_b = read_comp_ref(comp, edit_field_id::FORMULA_NODE_IN_B)?;
     let in_c = read_comp_ref(comp, edit_field_id::FORMULA_NODE_IN_C)?;
     let impulse_in = read_comp_ref(comp, edit_field_id::FORMULA_NODE_IMPULSE_IN)?;
+    let impulse_in_slot_raw = read_u32(comp, edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT)?;
+    if impulse_in_slot_raw > FORMULA_NODE_IMPULSE_IN_SLOT_MAX {
+        return None;
+    }
+    let impulse_in_slot = impulse_in_slot_raw as u8;
     let source_entity = read_entity_ref(comp, edit_field_id::FORMULA_NODE_SOURCE_ENTITY)?;
     let source_field_id = read_u32(comp, edit_field_id::FORMULA_NODE_SOURCE_FIELD_ID)?;
     if source_field_id > FORMULA_NODE_FIELD_ID_MAX {
@@ -322,6 +328,7 @@ fn decode_formula_node(
         in_b,
         in_c,
         impulse_in,
+        impulse_in_slot,
         source_entity,
         source_field_id,
         target_entity,

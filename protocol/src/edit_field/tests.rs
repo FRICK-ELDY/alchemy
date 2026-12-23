@@ -485,6 +485,7 @@ fn formula_root_and_node_field_ids_band_and_fail_closed() {
         (11, edit_field_id::FORMULA_NODE_FIELD_CHANNEL),
         (12, edit_field_id::FORMULA_NODE_CONST_F32X4),
         (13, edit_field_id::FORMULA_NODE_CONST_U32),
+        (14, edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT),
     ];
     for (local_idx, id) in node_fields {
         assert!(seen.insert(id), "duplicate FormulaNode field_id {id}");
@@ -498,7 +499,7 @@ fn formula_root_and_node_field_ids_band_and_fail_closed() {
     }
 
     // Unassigned offsets in bands 3000..=3099 (ContextRadialRoot), 3100..=3199, 3200..=3299, and 3500+ fail closed.
-    for unknown in [3000u32, 3099, 3103, 3199, 3214, 3299, 3500] {
+    for unknown in [3000u32, 3099, 3103, 3199, 3215, 3299, 3500] {
         assert!(
             !is_formula_field_id(unknown),
             "unknown id {unknown} must not match is_formula_field_id"

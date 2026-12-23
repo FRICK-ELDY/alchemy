@@ -20,7 +20,7 @@ use super::colors::op_port_layout;
 use super::extract::{extract_unpacked_graph_with_override, ExtractedDualGraph, ExtractedNode};
 use super::pose::{
     data_input_port_local, data_output_port_local, impulse_input_port_local,
-    impulse_output_port_local, port_world_pos, PoseSource, CARD_HEIGHT_M, CARD_WIDTH_M,
+    impulse_output_port_local_slot, port_world_pos, PoseSource, CARD_HEIGHT_M, CARD_WIDTH_M,
     PORT_DOT_RADIUS_M,
 };
 use crate::world_hit::Ray;
@@ -39,6 +39,8 @@ pub enum DualEditorPort {
     DataOut,
     ImpulseIn,
     ImpulseOut,
+    /// Secondary Impulse output port (`slot 1`: `If` False / `Sequence` Then; s-1057).
+    ImpulseOutAlt,
 }
 
 impl DualEditorPort {
@@ -47,6 +49,7 @@ impl DualEditorPort {
         match self {
             Self::DataOut => Some(FormulaOutputPort::DataOut),
             Self::ImpulseOut => Some(FormulaOutputPort::ImpulseOut),
+            Self::ImpulseOutAlt => Some(FormulaOutputPort::ImpulseOutAlt),
             Self::DataIn(_) | Self::ImpulseIn => None,
         }
     }
@@ -56,7 +59,7 @@ impl DualEditorPort {
         match self {
             Self::DataIn(slot) => Some(FormulaInputPort::DataIn(slot)),
             Self::ImpulseIn => Some(FormulaInputPort::ImpulseIn),
-            Self::DataOut | Self::ImpulseOut => None,
+            Self::DataOut | Self::ImpulseOut | Self::ImpulseOutAlt => None,
         }
     }
 }
@@ -170,8 +173,16 @@ fn pick_node_ports(node: &ExtractedNode, ray: Ray) -> Option<DualEditorHit> {
     if layout.has_data_out {
         test_port(DualEditorPort::DataOut, data_output_port_local(s));
     }
-    if layout.has_impulse_out {
-        test_port(DualEditorPort::ImpulseOut, impulse_output_port_local(s));
+    for slot in 0..layout.impulse_outputs {
+        let port = if slot == 0 {
+            DualEditorPort::ImpulseOut
+        } else {
+            DualEditorPort::ImpulseOutAlt
+        };
+        test_port(
+            port,
+            impulse_output_port_local_slot(slot, layout.impulse_outputs, s),
+        );
     }
 
     best

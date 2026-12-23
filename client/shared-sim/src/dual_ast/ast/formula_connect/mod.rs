@@ -26,7 +26,7 @@ pub use cycle::{would_create_dataflow_cycle, would_create_impulse_cycle};
 pub use external_ref::can_bind_external_ref;
 pub use port::{
     can_connect_port, can_disconnect_port, data_input_field_id, op_data_input_count,
-    op_has_data_out, op_has_impulse_in, op_has_impulse_out,
+    op_has_data_out, op_has_impulse_in, op_has_impulse_out, op_impulse_output_count,
 };
 
 use super::formula_types::FormulaValueType;
@@ -37,8 +37,22 @@ use crate::scene_store::{ComponentId, ComponentKind, EntityId, PropValue};
 pub enum FormulaOutputPort {
     /// Continuous Dataflow value output (right side of card).
     DataOut,
-    /// Discrete Impulse flow output (top-right of card).
+    /// Discrete Impulse primary output slot `0` (True / First / Next; top-right of card).
     ImpulseOut,
+    /// Discrete Impulse alternate output slot `1` (False / Second; `If` / `Sequence` only · s-1057).
+    ImpulseOutAlt,
+}
+
+impl FormulaOutputPort {
+    /// Return the Impulse output slot index (`0` or `1`) if this is an Impulse output port.
+    #[inline]
+    pub const fn impulse_slot(self) -> Option<u8> {
+        match self {
+            Self::ImpulseOut => Some(0),
+            Self::ImpulseOutAlt => Some(1),
+            Self::DataOut => None,
+        }
+    }
 }
 
 /// Input port kind on a `FormulaNode`.
@@ -58,6 +72,8 @@ pub struct FormulaConnectPlan {
     pub field_id: u32,
     pub value_component_id: ComponentId,
     pub is_feedback_edge: bool,
+    /// When updating `FORMULA_NODE_IMPULSE_IN`, also sets `FORMULA_NODE_IMPULSE_IN_SLOT` (`0` or `1` · s-1057).
+    pub impulse_in_slot: Option<u8>,
 }
 
 /// Fail-closed rejection reason from [`can_connect_port`].

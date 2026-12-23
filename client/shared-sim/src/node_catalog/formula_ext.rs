@@ -1,4 +1,4 @@
-//! Extended math, vector, and time `FormulaOp` catalog entries (`33..=50`, s-1056).
+//! Extended math, vector, time, flow-control, and display `FormulaOp` catalog entries (`33..=54`, s-1056 / s-1057).
 
 #![forbid(unsafe_code)]
 
@@ -6,12 +6,13 @@ use crate::dual_ast::{FormulaOp, FormulaValueType};
 
 use super::entry::NodeCatalogEntry;
 use super::formula_ports::{
-    make_entry, CAT_INPUT_TIME, CAT_MATH_ARITH, CAT_MATH_FUNC, CAT_MATH_TRIG, CAT_MATH_VEC,
-    IN_1_ANY, IN_1_F32, IN_1_VEC3, IN_2_ANY, IN_2_F32_POW, IN_2_VEC3, IN_SMOOTHSTEP, NO_PORTS,
-    OUT_ANY, OUT_F32, OUT_VEC3,
+    make_entry, CAT_DEBUG_DISPLAY, CAT_FLOW_CONTROL, CAT_INPUT_TIME, CAT_MATH_ARITH, CAT_MATH_FUNC,
+    CAT_MATH_TRIG, CAT_MATH_VEC, IN_1_ANY, IN_1_F32, IN_1_VEC3, IN_2_ANY, IN_2_F32_POW, IN_2_VEC3,
+    IN_DELAY, IN_IF, IN_IMP, IN_SMOOTHSTEP, NO_PORTS, OUT_ANY, OUT_F32, OUT_IMP, OUT_IMP_IF,
+    OUT_IMP_SEQ, OUT_VEC3,
 };
 
-pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 18] = [
+pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 22] = [
     make_entry(
         "formula.math.sin",
         "Sin",
@@ -226,6 +227,54 @@ pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 18] = [
         Some("delta_time"),
         "Current tick delta time in seconds",
         FormulaOp::DeltaTime,
+        FormulaValueType::F32,
+    ),
+    make_entry(
+        "formula.flow.if",
+        "If",
+        CAT_FLOW_CONTROL,
+        IN_IF,
+        OUT_IMP_IF,
+        &["branch", "condition", "else"],
+        Some("if"),
+        "Branch Impulse to slot 0 (True) or slot 1 (False) based on Bool condition",
+        FormulaOp::If,
+        FormulaValueType::Bool,
+    ),
+    make_entry(
+        "formula.flow.sequence",
+        "Sequence",
+        CAT_FLOW_CONTROL,
+        IN_IMP,
+        OUT_IMP_SEQ,
+        &["seq", "order", "then"],
+        Some("sequence"),
+        "Dispatch Impulse slot 0 chain completely, then slot 1 chain deterministically",
+        FormulaOp::Sequence,
+        FormulaValueType::Bool,
+    ),
+    make_entry(
+        "formula.flow.delay",
+        "Delay",
+        CAT_FLOW_CONTROL,
+        IN_DELAY,
+        OUT_IMP,
+        &["wait", "sleep", "after"],
+        Some("delay"),
+        "Delay Impulse propagation by F32 seconds with fixed-capacity timer queue",
+        FormulaOp::Delay,
+        FormulaValueType::F32,
+    ),
+    make_entry(
+        "formula.debug.display",
+        "Display",
+        CAT_DEBUG_DISPLAY,
+        IN_1_ANY,
+        NO_PORTS,
+        &["watch", "inspect", "print", "probe"],
+        Some("display"),
+        "Observe current Dataflow value on 3D node card MSDF label (read-only)",
+        FormulaOp::Display,
         FormulaValueType::F32,
     ),
 ];

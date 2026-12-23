@@ -1886,7 +1886,7 @@ fn s909_formula_root_and_node_specs_logic_rev_and_packed_zero_projection() {
         node_spec.arena_summary_bit,
         Some(crate::sim_arena::COMP_LOGIC)
     );
-    assert_eq!(node_spec.fields.len(), 14);
+    assert_eq!(node_spec.fields.len(), 15);
 
     // category_path_children exposes FormulaRoot and FormulaNode under ["Uncategorized", "Formula"].
     let formula_cat = category_path_children(&["Uncategorized", "Formula"]);
@@ -1981,6 +1981,23 @@ fn s909_formula_root_and_node_specs_logic_rev_and_packed_zero_projection() {
             .decode_and_validate(&encode_flags(FORMULA_NODE_FIELD_ID_MAX + 1))
             .is_none());
     }
+
+    // s-1057: FORMULA_NODE_IMPULSE_IN_SLOT accepts 0..=1 and rejects >= 2 fail-closed.
+    let Some(imp_slot) = lookup_field_spec(edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT) else {
+        panic!("missing FORMULA_NODE_IMPULSE_IN_SLOT");
+    };
+    assert_eq!(
+        imp_slot.decode_and_validate(&encode_flags(0)),
+        Some(PropValue::U32(0))
+    );
+    assert_eq!(
+        imp_slot.decode_and_validate(&encode_flags(1)),
+        Some(PropValue::U32(1))
+    );
+    assert!(imp_slot.decode_and_validate(&encode_flags(2)).is_none());
+    assert!(imp_slot
+        .decode_and_validate(&encode_flags(u32::MAX))
+        .is_none());
 
     let Some(const_f) = lookup_field_spec(edit_field_id::FORMULA_NODE_CONST_F32X4) else {
         panic!("missing FORMULA_NODE_CONST_F32X4");

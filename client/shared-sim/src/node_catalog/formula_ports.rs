@@ -80,6 +80,10 @@ pub(super) const IN_MAKE_QUAT: &[NodePortSpec] = &[
 ];
 pub(super) const IN_SET_ANY: &[NodePortSpec] = &[data_port("value", T_ANY), imp_port("exec")];
 pub(super) const IN_SET_BOOL: &[NodePortSpec] = &[data_port("active", T_BOOL), imp_port("exec")];
+pub(super) const IN_IF: &[NodePortSpec] = &[data_port("cond", T_BOOL), imp_port("exec")];
+pub(super) const IN_DELAY: &[NodePortSpec] = &[data_port("seconds", T_F32), imp_port("exec")];
+pub(super) const OUT_IMP_IF: &[NodePortSpec] = &[imp_port("true"), imp_port("false")];
+pub(super) const OUT_IMP_SEQ: &[NodePortSpec] = &[imp_port("first"), imp_port("second")];
 pub(super) const IN_DRIVE_DELTA: &[NodePortSpec] =
     &[data_port("delta_y", T_ANY), data_port("delta_yaw", T_F32)];
 
@@ -92,7 +96,9 @@ pub(super) const CAT_MATH_FUNC: &[&str] = &["Math", "Functions"];
 pub(super) const CAT_MATH_VEC: &[&str] = &["Math", "Vector"];
 pub(super) const CAT_LOGIC_CMP: &[&str] = &["Logic", "Comparison"];
 pub(super) const CAT_LOGIC_BOOL: &[&str] = &["Logic", "Boolean"];
+pub(super) const CAT_FLOW_CONTROL: &[&str] = &["Flow", "Control"];
 pub(super) const CAT_FLOW_IMPULSE: &[&str] = &["Flow", "Impulse"];
+pub(super) const CAT_DEBUG_DISPLAY: &[&str] = &["Debug", "Display"];
 pub(super) const CAT_ACT_STATE: &[&str] = &["Actions", "State"];
 pub(super) const CAT_ACT_SCENE: &[&str] = &["Actions", "Scene"];
 

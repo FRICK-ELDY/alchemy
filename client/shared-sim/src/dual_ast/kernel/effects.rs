@@ -9,6 +9,13 @@ use crate::scene_store::{ComponentId, EntityId, PropValue};
 pub const MAX_LOGIC_OPS_PER_TICK: usize = 4096;
 /// Hard ceiling on discrete Impulse propagation steps per tick (s-910).
 pub const MAX_IMPULSE_STEPS_PER_TICK: usize = 256;
+/// Hard ceiling on pending `Delay` timers retained per `Delay` node (s-1057).
+pub const MAX_PENDING_DELAYS_PER_NODE: usize =
+    alchemy_protocol::decode_limits::MAX_PENDING_DELAYS_PER_NODE;
+/// Hard ceiling on pending `Delay` timers retained across all `Delay` nodes (s-1057).
+pub const MAX_PENDING_DELAYS_TOTAL: usize = 256;
+/// Upper bound on a single `Delay` duration in seconds (s-1057).
+pub const MAX_DELAY_DURATION_SEC: f32 = 3600.0;
 /// Hard ceiling on emitted [`LogicEffect`] records per tick.
 pub const MAX_LOGIC_EFFECTS_PER_TICK: usize = 256;
 /// Host-side rate limit for Ring 1 discrete writes per target component per second (S20).
@@ -161,6 +168,10 @@ pub struct FormulaNodeRuntimeState {
     pub initialized: bool,
     /// Last applied Dataflow sink value (deduplicates unchanged Ring 1 writes).
     pub last_applied_value: Option<FormulaValue>,
+    /// Fixed-capacity pending `Delay` countdowns in seconds remaining (`0..pending_delay_len` · s-1057).
+    pub pending_delays: [f32; MAX_PENDING_DELAYS_PER_NODE],
+    /// Number of active entries in [`Self::pending_delays`] (`<= MAX_PENDING_DELAYS_PER_NODE`).
+    pub pending_delay_len: u8,
 }
 
 /// Deterministic snapshot of all live [`super::DualAstKernel`] node states.

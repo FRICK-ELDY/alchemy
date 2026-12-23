@@ -282,10 +282,20 @@ pub enum FormulaOp {
     // --- Time inputs (s-1056) ---
     ElapsedTime = 49,
     DeltaTime = 50,
+
+    // --- Flow control & observation (s-1057) ---
+    /// Impulse conditional branch: `in_a: Bool` selects output slot `0` (True) or `1` (False).
+    If = 51,
+    /// Deterministic sequential Impulse dispatch: fires output slot `0` chain, then slot `1` chain.
+    Sequence = 52,
+    /// Fixed-capacity delayed Impulse dispatch: fires output slot `0` after `in_a: F32` seconds.
+    Delay = 53,
+    /// Pure read-only Dataflow value observer rendered on 3D node card MSDF labels (zero Ring 1 writes).
+    Display = 54,
 }
 
 impl FormulaOp {
-    /// UI / registry labels aligned 1:1 with discriminants `0..=50`.
+    /// UI / registry labels aligned 1:1 with discriminants `0..=54`.
     pub const LABELS: &'static [&'static str] = &[
         "Const",
         "StateVar",
@@ -338,6 +348,10 @@ impl FormulaOp {
         "Distance",
         "ElapsedTime",
         "DeltaTime",
+        "If",
+        "Sequence",
+        "Delay",
+        "Display",
     ];
 
     /// Parse from wire `u32` discriminant (unknown fails closed to `None`).
@@ -395,6 +409,10 @@ impl FormulaOp {
             48 => Some(Self::Distance),
             49 => Some(Self::ElapsedTime),
             50 => Some(Self::DeltaTime),
+            51 => Some(Self::If),
+            52 => Some(Self::Sequence),
+            53 => Some(Self::Delay),
+            54 => Some(Self::Display),
             _ => None,
         }
     }
@@ -422,6 +440,33 @@ impl FormulaOp {
     #[inline]
     pub const fn is_impulse_sink(self) -> bool {
         matches!(self, Self::SetVar | Self::SetField | Self::SetNodeActive)
+    }
+
+    /// True when this op controls Impulse routing/timing (`If` / `Sequence` / `Delay` · s-1057).
+    #[inline]
+    pub const fn is_impulse_flow_control(self) -> bool {
+        matches!(self, Self::If | Self::Sequence | Self::Delay)
+    }
+
+    /// True when this op accepts an incoming Impulse edge (`impulse_in` · s-1057).
+    #[inline]
+    pub const fn accepts_impulse_in(self) -> bool {
+        self.is_impulse_sink() || self.is_impulse_flow_control()
+    }
+
+    /// Number of discrete Impulse output slots exposed by this op (`0`, `1`, or `2` · s-1057).
+    #[inline]
+    pub const fn impulse_output_count(self) -> u8 {
+        match self {
+            Self::If | Self::Sequence => 2,
+            _ if self.is_impulse_trigger()
+                || self.is_impulse_sink()
+                || self.is_impulse_flow_control() =>
+            {
+                1
+            }
+            _ => 0,
+        }
     }
 
     /// True when this op writes back to a `StateVar` via an Impulse feedback edge

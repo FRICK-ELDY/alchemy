@@ -25,6 +25,9 @@ use crate::scene_store::PropValue;
 /// Maximum `edit_field_id` accepted in `FORMULA_NODE_SOURCE_FIELD_ID` / `FORMULA_NODE_TARGET_FIELD_ID`.
 pub const FORMULA_NODE_FIELD_ID_MAX: u32 = 100_000;
 
+/// Maximum upstream Impulse output slot accepted in `FORMULA_NODE_IMPULSE_IN_SLOT` (`0=Primary/True`, `1=Alt/False` · s-1057).
+pub const FORMULA_NODE_IMPULSE_IN_SLOT_MAX: u32 = 1;
+
 /// Lower bound for each component of `FORMULA_NODE_CONST_F32X4`.
 pub const FORMULA_NODE_CONST_MIN: f32 = -1_000_000.0;
 
@@ -41,6 +44,10 @@ fn validate_formula_value_type(v: &PropValue) -> bool {
 
 fn validate_formula_field_id(v: &PropValue) -> bool {
     matches!(v, PropValue::U32(id) if *id <= FORMULA_NODE_FIELD_ID_MAX)
+}
+
+fn validate_formula_impulse_in_slot(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(slot) if *slot <= FORMULA_NODE_IMPULSE_IN_SLOT_MAX)
 }
 
 fn validate_formula_field_channel(v: &PropValue) -> bool {
@@ -201,6 +208,18 @@ pub static FORMULA_NODE_FIELD_SPECS: &[FieldSpec] = &[
         },
         default_value: || PropValue::U32(0),
         validate: validate_any_u32,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::FORMULA_NODE_IMPULSE_IN_SLOT,
+        label: "Impulse Slot",
+        kind: FieldValueKind::U32Range {
+            min: 0,
+            max: FORMULA_NODE_IMPULSE_IN_SLOT_MAX,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_formula_impulse_in_slot,
         wire_encode: encode_u32_prop,
         wire_decode: decode_u32_prop,
     },

@@ -13,8 +13,8 @@
 #![forbid(unsafe_code)]
 
 use alchemy_shared_sim::dual_ast::{
-    op_data_input_count, op_has_data_out, op_has_impulse_in, op_has_impulse_out, FormulaOp,
-    FormulaValueType,
+    op_data_input_count, op_has_data_out, op_has_impulse_in, op_has_impulse_out,
+    op_impulse_output_count, FormulaOp, FormulaValueType,
 };
 
 /// Pack `[r, g, b, a]` bytes into little-endian RGBA8 `u32` (matches WGSL `unpack_rgba`).
@@ -152,6 +152,8 @@ pub struct OpPortLayout {
     pub has_data_out: bool,
     /// Whether an Impulse output port is displayed on the top-right.
     pub has_impulse_out: bool,
+    /// Number of Impulse output ports on the right (`0..=2`; `If`/`Sequence` have 2).
+    pub impulse_outputs: u8,
 }
 
 /// Determine visible input/output ports for a [`FormulaOp`].
@@ -162,5 +164,6 @@ pub const fn op_port_layout(op: FormulaOp) -> OpPortLayout {
         has_impulse_in: op_has_impulse_in(op),
         has_data_out: op_has_data_out(op),
         has_impulse_out: op_has_impulse_out(op),
+        impulse_outputs: op_impulse_output_count(op),
     }
 }

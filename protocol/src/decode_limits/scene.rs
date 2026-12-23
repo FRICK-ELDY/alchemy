@@ -10,12 +10,12 @@ use super::ceilings::{
     check_bytes, check_count, check_exact_bytes, check_payload_bytes, check_str,
     CheckedDecodeError, DecodeLimitError, WireClass, MAX_BLAKE3_HEX_BYTES, MAX_DUAL_AST_STATES,
     MAX_FORMULA_VALUE_TYPE, MAX_FRAME_REMOVES, MAX_FRAME_UPSERTS, MAX_INTENT_SIG_BYTES,
-    MAX_JWT_STRING_BYTES, MAX_MANIFEST_ENTRIES, MAX_PRESENCE_ASSIGNMENTS, MAX_PRESENCE_SUB_BYTES,
-    MAX_PROTOCOL_PIN_BYTES, MAX_SCENE_SNAPSHOT_BLAKE3_BYTES, MAX_SCENE_SNAPSHOT_COMPONENTS,
-    MAX_SCENE_SNAPSHOT_NODES, MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES,
-    MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM, MAX_SCENE_SNAPSHOT_PROP_BYTES,
-    MAX_SCENE_SNAPSHOT_TOTAL_PROPS, MAX_SESSION_PUB_BYTES, MAX_SIM_STATE_ENTITIES,
-    MAX_VISUAL_OVERRIDES,
+    MAX_JWT_STRING_BYTES, MAX_MANIFEST_ENTRIES, MAX_PENDING_DELAYS_PER_NODE,
+    MAX_PRESENCE_ASSIGNMENTS, MAX_PRESENCE_SUB_BYTES, MAX_PROTOCOL_PIN_BYTES,
+    MAX_SCENE_SNAPSHOT_BLAKE3_BYTES, MAX_SCENE_SNAPSHOT_COMPONENTS, MAX_SCENE_SNAPSHOT_NODES,
+    MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES, MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM,
+    MAX_SCENE_SNAPSHOT_PROP_BYTES, MAX_SCENE_SNAPSHOT_TOTAL_PROPS, MAX_SESSION_PUB_BYTES,
+    MAX_SIM_STATE_ENTITIES, MAX_VISUAL_OVERRIDES,
 };
 
 /// Post-decode Manifest structural limits (entries + strings).
@@ -177,6 +177,11 @@ pub fn check_sim_state(state: &SimState) -> Result<(), DecodeLimitError> {
                 max: u64::from(MAX_FORMULA_VALUE_TYPE),
             });
         }
+        check_count(
+            "dual_ast_state.pending_delay_sec",
+            st.pending_delay_sec.len(),
+            MAX_PENDING_DELAYS_PER_NODE,
+        )?;
     }
     if let Some(ref snap) = state.scene_snapshot {
         check_scene_snapshot(snap)?;
