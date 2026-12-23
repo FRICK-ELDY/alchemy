@@ -152,6 +152,7 @@ impl App {
         self.hud_toast.clear();
         self.grab_down = false;
         self.keys_down.clear();
+        self.cancel_garden_laser_grab();
         self.garden_locomotion.pause_clock();
         // Held PTT must not survive Desktop↔XR ownership flips (x0152 Phase 2).
         self.shared.voice.control.release_ptt();
@@ -388,7 +389,8 @@ impl App {
             self.apply_garden_handoff_effect(effect);
         }
         self.sync_garden_handoff();
-        if !self.garden_input_gate().allows_interaction() {
+        if !self.garden_input_gate().allows_any_interaction() {
+            self.cancel_garden_laser_grab();
             self.garden.clear_transient();
         }
     }

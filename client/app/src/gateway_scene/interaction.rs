@@ -283,7 +283,7 @@ impl GardenInteractionState {
         now: Instant,
     ) -> GardenKeyOutcome {
         if !gate.allows_interaction() {
-            if self.has_transient() {
+            if !gate.allows_laser_grab() && self.has_transient() {
                 self.clear_transient();
                 self.note_visual_change(now);
             }

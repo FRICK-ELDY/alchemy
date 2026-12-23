@@ -349,7 +349,8 @@ fn welcome_overview_interaction_and_handoff_isolation_keep_shared_world_untouche
         modal_active: false,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     };
     let crystal = crystal_object_for_state(garden.visual_state());
     let Some(c_pos) =

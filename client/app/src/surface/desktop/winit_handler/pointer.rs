@@ -70,7 +70,13 @@ impl App {
                 self.ui.on_scroll(px, py, dy);
             }
         } else if self.garden_exploration_active() {
-            // Local garden exploration does not route wheel gestures into shared-world Grab/Scale/Lens/UIX.
+            // Local garden exploration adjusts laser-grab distance only; never routes wheel
+            // gestures into shared-world Grab/Scale/Lens/UIX (s-1034).
+            let scroll_steps = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 48.0,
+            };
+            self.handle_garden_mouse_wheel(scroll_steps);
         } else if !self.context_radial.open && self.look_captured && self.owns_input() {
             let scroll_steps = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,
@@ -454,6 +460,7 @@ impl App {
         }
         if self.garden_exploration_active() {
             self.grab_down = false;
+            self.handle_garden_mouse_right(state == ElementState::Pressed);
             return;
         }
         if self.owns_input() {

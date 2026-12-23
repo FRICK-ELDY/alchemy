@@ -159,6 +159,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Focused(false) => {
+                self.cancel_garden_laser_grab();
                 self.set_look_capture(false);
                 self.garden.clear_transient();
                 self.garden_locomotion.pause_clock();
@@ -244,7 +245,9 @@ impl ApplicationHandler for App {
                 self.handle_cursor_moved(position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.garden.clear_pointer_hover();
+                if !self.look_captured {
+                    self.garden.clear_pointer_hover();
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.handle_mouse_wheel(delta);
@@ -384,6 +387,7 @@ impl App {
     /// Unified post-queue handling for `Resized` and `ScaleFactorChanged` (s-975).
     fn on_viewport_event_queued(&mut self, was_suspended: bool) {
         self.primary_down = false;
+        self.cancel_garden_laser_grab();
         self.garden.clear_transient();
         if self.ui.clear_pointer_without_rebuild() {
             self.viewport_pointer_cleared = true;

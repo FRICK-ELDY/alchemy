@@ -30,7 +30,8 @@ fn welcome_gate() -> GardenInputGate {
         modal_active: false,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     }
 }
 
@@ -433,9 +434,16 @@ fn modals_text_inputs_warnings_and_non_welcome_menus_win_over_garden_input() {
             },
         ),
         (
-            "context_radial_or_look_captured",
+            "context_radial_open",
             GardenInputGate {
-                context_radial_or_look_captured: true,
+                context_radial_open: true,
+                ..gate
+            },
+        ),
+        (
+            "look_captured",
+            GardenInputGate {
+                look_captured: true,
                 ..gate
             },
         ),

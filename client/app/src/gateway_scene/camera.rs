@@ -144,6 +144,26 @@ pub fn garden_view_proj(aspect: f32, focus_ndc_offset: [f32; 2]) -> (Mat4, Mat4,
     garden_view_proj_for_camera(aspect, GardenCameraSpec::Overview { focus_ndc_offset })
 }
 
+/// Compute a normalized forward unit vector for first-person `yaw` / `pitch` angles.
+///
+/// Shared by [`garden_view_proj_for_camera`] and [`super::locomotion::GardenLocomotionState::look_ray`]
+/// so GPU rendering and 3D laser ray picking always use the exact same look direction.
+#[inline]
+pub(super) fn first_person_forward(yaw: f32, pitch: f32) -> Vec3 {
+    let safe_yaw = if yaw.is_finite() { yaw } else { 0.0 };
+    let safe_pitch = if pitch.is_finite() {
+        pitch.clamp(-1.54, 1.54)
+    } else {
+        0.0
+    };
+    Vec3::new(
+        safe_yaw.sin() * safe_pitch.cos(),
+        safe_pitch.sin(),
+        -safe_yaw.cos() * safe_pitch.cos(),
+    )
+    .normalize_or_zero()
+}
+
 /// Build `(view, proj, view_proj)` for either the fixed Welcome overview camera or the
 /// client-local first-person exploration camera (`s-1027`).
 pub fn garden_view_proj_for_camera(aspect: f32, camera: GardenCameraSpec) -> (Mat4, Mat4, Mat4) {
@@ -179,18 +199,7 @@ pub fn garden_view_proj_for_camera(aspect: f32, camera: GardenCameraSpec) -> (Ma
             } else {
                 GardenCamera::default().eye
             };
-            let safe_yaw = if yaw.is_finite() { yaw } else { 0.0 };
-            let safe_pitch = if pitch.is_finite() {
-                pitch.clamp(-1.54, 1.54)
-            } else {
-                0.0
-            };
-            let forward = Vec3::new(
-                safe_yaw.sin() * safe_pitch.cos(),
-                safe_pitch.sin(),
-                -safe_yaw.cos() * safe_pitch.cos(),
-            )
-            .normalize_or_zero();
+            let forward = first_person_forward(yaw, pitch);
             let view = Mat4::look_at_rh(safe_eye, safe_eye + forward, Vec3::Y);
             let proj = Mat4::perspective_rh(GARDEN_FIRST_PERSON_FOV_Y_RAD, safe_aspect, 0.05, 80.0);
             let view_proj = proj * view;

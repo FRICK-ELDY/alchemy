@@ -146,12 +146,14 @@ pub struct GardenInputGate {
     pub text_input_active: bool,
     /// True when an actionable connection warning (`OperatorMismatch` / cleartext remote warning) is shown.
     pub warning_active: bool,
-    /// True when Context Radial is open or Desktop look-capture is active.
-    pub context_radial_or_look_captured: bool,
+    /// True when Context Radial is open.
+    pub context_radial_open: bool,
+    /// True when Desktop mouse-look cursor capture is active.
+    pub look_captured: bool,
 }
 
 impl GardenInputGate {
-    /// Return `true` iff garden pointer/keyboard interaction is allowed right now.
+    /// Return `true` iff 2D pointer/keyboard garden interaction is allowed right now.
     #[inline]
     pub const fn allows_interaction(&self) -> bool {
         self.garden_visible
@@ -161,7 +163,28 @@ impl GardenInputGate {
             && !self.modal_active
             && !self.text_input_active
             && !self.warning_active
-            && !self.context_radial_or_look_captured
+            && !self.context_radial_open
+            && !self.look_captured
+    }
+
+    /// Return `true` iff Desktop first-person 3D laser grab in the local garden is allowed (s-1034).
+    #[inline]
+    pub const fn allows_laser_grab(&self) -> bool {
+        self.garden_visible
+            && self.renderer_ready
+            && self.owns_input
+            && !self.dash_open
+            && !self.modal_active
+            && !self.text_input_active
+            && !self.warning_active
+            && !self.context_radial_open
+            && self.look_captured
+    }
+
+    /// Return `true` when either 2D pointer/keyboard or first-person 3D laser interaction is allowed.
+    #[inline]
+    pub const fn allows_any_interaction(&self) -> bool {
+        self.allows_interaction() || self.allows_laser_grab()
     }
 }
 

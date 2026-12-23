@@ -4,6 +4,7 @@
 //! and near-plane-safe beam origin offset.
 //! Non-guarantees: wgpu laser pipeline submission.
 
+use crate::gateway_scene::{GardenLaserFeedback, GARDEN_LASER_MAX_DISTANCE};
 use crate::spatial_lens::{LaserCursorKind, QuadraticBezier3};
 use crate::surface::xr::input::{laser_length_context_board, LASER_TIP_GAP, OPEN_AIR_LASER_LENGTH};
 use crate::surface::xr::wgpu_overlays::LaserBeamDraw;
@@ -118,4 +119,56 @@ pub(in crate::surface::desktop) fn build_desktop_laser_draw(
         ),
         cursor,
     }
+}
+
+/// Inputs for resolving the Desktop 3D laser beam in local first-person garden exploration (s-1034).
+pub(in crate::surface::desktop) struct GardenDesktopLaserInput {
+    pub(in crate::surface::desktop) show_in_desktop: bool,
+    pub(in crate::surface::desktop) laser_grab_allowed: bool,
+    pub(in crate::surface::desktop) look_ray: Ray,
+    pub(in crate::surface::desktop) feedback: GardenLaserFeedback,
+}
+
+/// Pure resolver for Desktop first-person garden 3D laser beam and tip cursor (s-1034).
+pub(in crate::surface::desktop) fn resolve_garden_desktop_laser_draw(
+    input: GardenDesktopLaserInput,
+) -> Option<LaserBeamDraw> {
+    if !input.show_in_desktop || !input.laser_grab_allowed {
+        return None;
+    }
+    let dir = input.look_ray.dir.normalize_or_zero();
+    if !input.look_ray.origin.is_finite() || !dir.is_finite() || dir.length_squared() <= 1e-8 {
+        return None;
+    }
+    let ray = Ray {
+        origin: input.look_ray.origin,
+        dir,
+    };
+    let (target, cursor) = match input.feedback {
+        GardenLaserFeedback::GrabbingCrystal { crystal_pos } => {
+            if !crystal_pos.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            (glam::Vec3::from_array(crystal_pos), LaserCursorKind::Grab)
+        }
+        GardenLaserFeedback::HoverCrystal { hit_t } => {
+            if !hit_t.is_finite() {
+                return None;
+            }
+            let len = (hit_t - LASER_TIP_GAP).clamp(0.01, GARDEN_LASER_MAX_DISTANCE);
+            (ray.origin + ray.dir * len, LaserCursorKind::Grab)
+        }
+        GardenLaserFeedback::HoverPedestal { hit_t } => {
+            if !hit_t.is_finite() {
+                return None;
+            }
+            let len = (hit_t - LASER_TIP_GAP).clamp(0.01, GARDEN_LASER_MAX_DISTANCE);
+            (ray.origin + ray.dir * len, LaserCursorKind::Interaction)
+        }
+        GardenLaserFeedback::OpenAir => (
+            ray.origin + ray.dir * OPEN_AIR_LASER_LENGTH,
+            LaserCursorKind::Default,
+        ),
+    };
+    Some(build_desktop_laser_draw(ray, target, cursor))
 }

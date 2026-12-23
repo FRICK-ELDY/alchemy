@@ -19,7 +19,8 @@ use winit::keyboard::KeyCode;
 use crate::gateway_scene::{
     garden_focus_ndc_offset, GardenCameraSpec, GardenFrameInput, GardenHandoffEffect,
     GardenHandoffEvent, GardenInputGate, GardenInteractiveRegion, GardenKey, GardenKeyOutcome,
-    GardenMoveKeys, GardenPointerOutcome, GardenQualityPrefs, GardenVisibilityInput,
+    GardenLaserFeedback, GardenMoveKeys, GardenPointerOutcome, GardenQualityPrefs,
+    GardenVisibilityInput,
 };
 use crate::surface::desktop::App;
 
@@ -63,10 +64,13 @@ impl App {
         effect: GardenHandoffEffect,
     ) {
         if should_release_garden_look_on_handoff(effect) {
+            self.cancel_garden_laser_grab();
             self.set_look_capture(false);
             self.keys_down.clear();
         }
         if effect.shutdown_gpu || effect.release_gpu_transient {
+            self.garden_laser_grab.clear_state_only();
+            self.garden_laser_feedback = GardenLaserFeedback::OpenAir;
             self.garden_locomotion.reset();
             self.garden_scenery.on_handoff_clear();
         }
@@ -136,7 +140,8 @@ impl App {
             modal_active,
             text_input_active,
             warning_active,
-            context_radial_or_look_captured: self.context_radial.open || self.look_captured,
+            context_radial_open: self.context_radial.open,
+            look_captured: self.look_captured,
         }
     }
 
@@ -183,16 +188,29 @@ impl App {
 
     /// Build [`GardenFrameInput`] for `DesktopGpu::render`, keeping camera framing identical
     /// to [`Self::garden_interactive_region`].
-    pub(super) fn build_garden_frame_input(&mut self) -> (GardenFrameInput, bool) {
+    pub(super) fn build_garden_frame_input(&mut self, now: Instant) -> (GardenFrameInput, bool) {
         self.sync_garden_handoff();
         let visibility = self.garden_visibility_input();
         let gate = self.garden_input_gate();
         if !gate.garden_visible {
             self.garden.reset_all();
-        } else if !gate.allows_interaction() {
+            self.garden_laser_grab.clear_state_only();
+            self.garden_laser_feedback = GardenLaserFeedback::OpenAir;
+        } else if !gate.allows_any_interaction() {
+            self.garden_laser_grab.cancel(&mut self.garden, now);
+            self.garden_laser_feedback = GardenLaserFeedback::OpenAir;
             self.garden.clear_transient();
         } else {
-            let _ = self.garden.tick(Instant::now());
+            let _ = self.garden.tick(now);
+            if gate.allows_laser_grab() {
+                let (origin, dir) = self.garden_locomotion.look_ray();
+                self.garden_laser_feedback =
+                    self.garden_laser_grab
+                        .update_aim(true, origin, dir, &mut self.garden, now);
+            } else {
+                self.garden_laser_grab.cancel(&mut self.garden, now);
+                self.garden_laser_feedback = GardenLaserFeedback::OpenAir;
+            }
         }
         let camera = self
             .garden_interactive_region()
@@ -213,7 +231,35 @@ impl App {
             camera,
             visual: self.garden.visual_state(),
         };
-        (input, gate.allows_interaction())
+        (input, gate.allows_any_interaction())
+    }
+
+    /// Cancel any active first-person garden laser grab without disturbing Welcome 2D pointer drags (s-1034).
+    pub(in crate::surface::desktop) fn cancel_garden_laser_grab(&mut self) {
+        self.garden_laser_grab
+            .cancel(&mut self.garden, Instant::now());
+        self.garden_laser_feedback = GardenLaserFeedback::OpenAir;
+    }
+
+    /// Route Desktop RMB press/release to the client-local first-person garden laser grab (s-1034).
+    pub(super) fn handle_garden_mouse_right(&mut self, pressed: bool) {
+        let gate = self.garden_input_gate();
+        let (origin, dir) = self.garden_locomotion.look_ray();
+        let _ = self.garden_laser_grab.on_right_button(
+            gate.allows_laser_grab(),
+            origin,
+            dir,
+            pressed,
+            &mut self.garden,
+            Instant::now(),
+        );
+    }
+
+    /// Adjust the held garden crystal distance with mouse wheel while laser-grabbing (s-1034).
+    pub(super) fn handle_garden_mouse_wheel(&mut self, scroll_steps: f32) {
+        if self.garden_input_gate().allows_laser_grab() && self.garden_laser_grab.is_grabbing() {
+            let _ = self.garden_laser_grab.adjust_distance(scroll_steps);
+        }
     }
 
     /// Update crystal hover state from Desktop cursor movement (respecting Dash widget hit priority).
@@ -339,5 +385,80 @@ mod tests {
         // Active -> ShuttingDown: releases look-capture.
         let shut_eff = controller.apply_event(GardenHandoffEvent::Shutdown, &mut garden);
         assert!(should_release_garden_look_on_handoff(shut_eff));
+    }
+
+    #[test]
+    fn garden_desktop_laser_draw_respects_gate_and_maps_feedback_cursors() {
+        use crate::spatial_lens::LaserCursorKind;
+        use crate::surface::desktop::grab_laser::{
+            resolve_garden_desktop_laser_draw, GardenDesktopLaserInput,
+        };
+        use crate::world_hit::Ray;
+
+        let look_ray = Ray {
+            origin: glam::Vec3::new(0.0, 1.0, 1.15),
+            dir: glam::Vec3::NEG_Z,
+        };
+
+        assert!(resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: false,
+            laser_grab_allowed: true,
+            look_ray,
+            feedback: GardenLaserFeedback::OpenAir,
+        })
+        .is_none());
+        assert!(resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: true,
+            laser_grab_allowed: false,
+            look_ray,
+            feedback: GardenLaserFeedback::OpenAir,
+        })
+        .is_none());
+
+        let open = match resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: true,
+            laser_grab_allowed: true,
+            look_ray,
+            feedback: GardenLaserFeedback::OpenAir,
+        }) {
+            Some(d) => d,
+            None => panic!("expected open-air garden laser"),
+        };
+        assert_eq!(open.cursor, LaserCursorKind::Default);
+
+        let hover_crystal = match resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: true,
+            laser_grab_allowed: true,
+            look_ray,
+            feedback: GardenLaserFeedback::HoverCrystal { hit_t: 1.5 },
+        }) {
+            Some(d) => d,
+            None => panic!("expected crystal-hover garden laser"),
+        };
+        assert_eq!(hover_crystal.cursor, LaserCursorKind::Grab);
+
+        let hover_pedestal = match resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: true,
+            laser_grab_allowed: true,
+            look_ray,
+            feedback: GardenLaserFeedback::HoverPedestal { hit_t: 1.4 },
+        }) {
+            Some(d) => d,
+            None => panic!("expected pedestal-hover garden laser"),
+        };
+        assert_eq!(hover_pedestal.cursor, LaserCursorKind::Interaction);
+
+        let crystal_pos = [0.0, 0.76, 0.05];
+        let grabbing = match resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+            show_in_desktop: true,
+            laser_grab_allowed: true,
+            look_ray,
+            feedback: GardenLaserFeedback::GrabbingCrystal { crystal_pos },
+        }) {
+            Some(d) => d,
+            None => panic!("expected grabbing garden laser"),
+        };
+        assert_eq!(grabbing.cursor, LaserCursorKind::Grab);
+        assert_eq!(grabbing.curve.target, crystal_pos);
     }
 }

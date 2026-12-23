@@ -276,6 +276,8 @@ pub fn run(
         last_thumb_scope: None,
         garden: crate::gateway_scene::GardenInteractionState::default(),
         garden_locomotion: crate::gateway_scene::GardenLocomotionState::new(),
+        garden_laser_grab: crate::gateway_scene::GardenLaserGrabController::new(),
+        garden_laser_feedback: crate::gateway_scene::GardenLaserFeedback::OpenAir,
         garden_handoff: crate::gateway_scene::GardenHandoffController::new(),
         garden_scenery: crate::gateway_scene::GardenSceneryController::new(),
         ime_suppress_key_text: None,
