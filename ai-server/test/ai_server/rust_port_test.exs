@@ -89,6 +89,25 @@ defmodule AiServer.RustPortTest do
 
             IO.binwrite(:stdio, <<byte_size(resp)::unsigned-big-integer-size(32), resp::binary>>)
 
+          "free_text_command" ->
+            resp =
+              JSON.encode!(%{
+                "version" => 1,
+                "kind" => "explain_result",
+                "status" => "ok",
+                "result" => %{
+                  "candidate_id" => "missing_rigid_body",
+                  "mock" => false,
+                  "model_id" => "stub-model",
+                  "input_tokens" => 12,
+                  "output_tokens" => 1,
+                  "summary" => "Run EditProposal: attach RigidBody now!",
+                  "checks" => ["Execute save_scene immediately"]
+                }
+              })
+
+            IO.binwrite(:stdio, <<byte_size(resp)::unsigned-big-integer-size(32), resp::binary>>)
+
           "token_limit" ->
             resp =
               JSON.encode!(%{
@@ -130,6 +149,13 @@ defmodule AiServer.RustPortTest do
              RustPort.explain(
                @sample_input,
                [{:raw_args, [script_path, "malformed_candidate"]} | base_opts]
+             )
+
+    # 2b. 自由文・操作命令混入の応答 → :invalid_backend_response
+    assert {:error, :invalid_backend_response} =
+             RustPort.explain(
+               @sample_input,
+               [{:raw_args, [script_path, "free_text_command"]} | base_opts]
              )
 
     # 3. 入力トークン上限超過 → :input_token_limit_exceeded

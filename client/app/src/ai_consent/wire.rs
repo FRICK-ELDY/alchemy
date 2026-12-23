@@ -22,6 +22,84 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Maximum frame payload length in bytes (16 KiB, matching `AiServer.Framing`).
 pub const MAX_FRAME_BYTES: usize = 16_384;
 const MAX_REQUEST_ID_BYTES: usize = 128;
+const MAX_MODEL_ID_BYTES: usize = 128;
+
+const ALLOWED_STATIC_SUMMARIES: &[&str] = &[
+    "No active RigidBody was observed on the box or its parent.",
+    "RigidBody state could not be confirmed from the provided observation.",
+    "An active RigidBody was observed; check kinematic or gravity constraints.",
+];
+
+const ALLOWED_STATIC_CHECKS: &[&str] = &[
+    "Inspect whether a RigidBody component is attached to this box.",
+    "Confirm whether RigidBody is enabled on the box or an ancestor slot.",
+    "Verify that the RigidBody is not kinematic or locked on the vertical axis.",
+    "Collider is present; check if it rests on another surface.",
+    "No Collider was observed; attach one if contact is expected.",
+    "Collider state is unknown; inspect Collider settings locally.",
+];
+
+/// Closed allowlist of explanation candidate identifiers accepted from `ai-server`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExplanationCandidateId {
+    MissingRigidBody,
+    RigidBodyUnknown,
+    CheckRigidBodyConstraints,
+}
+
+impl ExplanationCandidateId {
+    /// Parses a wire candidate ID string strictly against the closed allowlist.
+    pub fn parse(raw: &str) -> Result<Self, WireError> {
+        match raw {
+            "missing_rigid_body" => Ok(Self::MissingRigidBody),
+            "rigid_body_unknown" => Ok(Self::RigidBodyUnknown),
+            "check_rigid_body_constraints" => Ok(Self::CheckRigidBodyConstraints),
+            _ => Err(WireError::InvalidResponse(
+                "unknown or disallowed candidate_id".into(),
+            )),
+        }
+    }
+
+    /// Canonical wire string for this candidate identifier.
+    #[inline]
+    pub const fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::MissingRigidBody => "missing_rigid_body",
+            Self::RigidBodyUnknown => "rigid_body_unknown",
+            Self::CheckRigidBodyConstraints => "check_rigid_body_constraints",
+        }
+    }
+}
+
+/// Verified backend source reported in an `explain_result` response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplanationBackend {
+    /// Deterministic test mock (`mock: true`).
+    Mock { slow: bool },
+    /// Local Pure-Rust CPU model (`mock: false`).
+    LocalModel {
+        model_id: String,
+        input_tokens: usize,
+        output_tokens: usize,
+    },
+}
+
+impl ExplanationBackend {
+    /// Short display label distinguishing real local model responses from Mock responses.
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Mock { .. } => "Local Mock (test only)".to_string(),
+            Self::LocalModel { model_id, .. } => format!("Local Model ({model_id})"),
+        }
+    }
+
+    /// Returns true if this response came from a real local model rather than Mock.
+    #[cfg(test)]
+    #[inline]
+    pub const fn is_real_model(&self) -> bool {
+        matches!(self, Self::LocalModel { .. })
+    }
+}
 
 /// Framing or protocol error on the local stdio channel.
 #[derive(Debug)]
@@ -94,11 +172,8 @@ struct WireCancelPayload<'a> {
 pub enum AiServerResponse {
     ExplainOk {
         request_id: String,
-        candidate_id: String,
-        mock: bool,
-        slow: bool,
-        summary: String,
-        checks: Vec<String>,
+        candidate_id: ExplanationCandidateId,
+        backend: ExplanationBackend,
     },
     CancelOk {
         request_id: String,
@@ -128,9 +203,12 @@ struct RawResponseEnvelope {
 struct RawExplainResult {
     candidate_id: String,
     mock: bool,
-    slow: bool,
-    summary: String,
-    checks: Vec<String>,
+    slow: Option<bool>,
+    model_id: Option<String>,
+    input_tokens: Option<usize>,
+    output_tokens: Option<usize>,
+    summary: Option<String>,
+    checks: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +227,34 @@ struct RawErrorBody {
 
 fn valid_request_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_REQUEST_ID_BYTES && !id.bytes().any(|b| b < 0x20 || b == 0x7F)
+}
+
+fn valid_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_MODEL_ID_BYTES && !id.bytes().any(|b| b < 0x20 || b == 0x7F)
+}
+
+/// Rejects any response containing unapproved free-form text or editing/operation commands.
+fn validate_no_unapproved_free_text(
+    summary: Option<&str>,
+    checks: Option<&[String]>,
+) -> Result<(), WireError> {
+    if let Some(s) = summary {
+        if !ALLOWED_STATIC_SUMMARIES.contains(&s) {
+            return Err(WireError::InvalidResponse(
+                "unapproved free-form text or command in summary".into(),
+            ));
+        }
+    }
+    if let Some(items) = checks {
+        for item in items {
+            if !ALLOWED_STATIC_CHECKS.contains(&item.as_str()) {
+                return Err(WireError::InvalidResponse(
+                    "unapproved free-form text or command in checks".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Wraps a UTF-8 JSON payload in a 4-byte big-endian length-prefixed frame.
@@ -254,8 +360,13 @@ pub fn decode_response(bytes: &[u8]) -> Result<AiServerResponse, WireError> {
     if std::str::from_utf8(bytes).is_err() {
         return Err(WireError::InvalidUtf8);
     }
-    let env: RawResponseEnvelope =
-        serde_json::from_slice(bytes).map_err(|e| WireError::InvalidJson(e.to_string()))?;
+    let env: RawResponseEnvelope = serde_json::from_slice(bytes).map_err(|e| {
+        if e.is_data() {
+            WireError::InvalidResponse(e.to_string())
+        } else {
+            WireError::InvalidJson(e.to_string())
+        }
+    })?;
     if env.version != PROTOCOL_VERSION {
         return Err(WireError::InvalidResponse(format!(
             "unsupported response version {}",
@@ -281,18 +392,53 @@ pub fn decode_response(bytes: &[u8]) -> Result<AiServerResponse, WireError> {
             })?;
             let parsed: RawExplainResult = serde_json::from_value(result_val)
                 .map_err(|e| WireError::InvalidResponse(e.to_string()))?;
-            if !parsed.mock {
-                return Err(WireError::InvalidResponse(
-                    "s-998 accepts local mock responses only (mock must be true)".into(),
-                ));
-            }
+            let candidate_id = ExplanationCandidateId::parse(&parsed.candidate_id)?;
+            validate_no_unapproved_free_text(parsed.summary.as_deref(), parsed.checks.as_deref())?;
+
+            let backend = if parsed.mock {
+                if parsed.model_id.is_some()
+                    || parsed.input_tokens.is_some()
+                    || parsed.output_tokens.is_some()
+                {
+                    return Err(WireError::InvalidResponse(
+                        "mock response must not carry real-model metadata".into(),
+                    ));
+                }
+                let slow = parsed.slow.ok_or_else(|| {
+                    WireError::InvalidResponse("mock response missing slow flag".into())
+                })?;
+                ExplanationBackend::Mock { slow }
+            } else {
+                if parsed.slow.is_some() {
+                    return Err(WireError::InvalidResponse(
+                        "real-model response must not carry mock slow flag".into(),
+                    ));
+                }
+                let model_id = parsed.model_id.ok_or_else(|| {
+                    WireError::InvalidResponse("real-model response missing model_id".into())
+                })?;
+                if !valid_model_id(&model_id) {
+                    return Err(WireError::InvalidResponse(
+                        "real-model response has invalid model_id".into(),
+                    ));
+                }
+                let input_tokens = parsed.input_tokens.ok_or_else(|| {
+                    WireError::InvalidResponse("real-model response missing input_tokens".into())
+                })?;
+                let output_tokens = parsed.output_tokens.ok_or_else(|| {
+                    WireError::InvalidResponse("real-model response missing output_tokens".into())
+                })?;
+                ExplanationBackend::LocalModel {
+                    model_id,
+                    input_tokens,
+                    output_tokens,
+                }
+            };
+
             Ok(AiServerResponse::ExplainOk {
                 request_id: req_id,
-                candidate_id: parsed.candidate_id,
-                mock: parsed.mock,
-                slow: parsed.slow,
-                summary: parsed.summary,
-                checks: parsed.checks,
+                candidate_id,
+                backend,
             })
         }
         ("cancel_result", "ok") => {

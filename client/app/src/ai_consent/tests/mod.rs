@@ -1,7 +1,9 @@
 //! Test suite for Optional-Profile AI selection consent and local Mock transport (s-998).
 
+mod explain_selected_box;
 mod gates_and_wire;
 mod lifecycle_and_process;
+mod physics_projection_parity;
 mod wire_tests;
 
 use std::collections::VecDeque;
@@ -13,6 +15,7 @@ use alchemy_shared_sim::scene_store::{
 };
 
 pub(super) use super::controller::AiConsentController;
+pub(super) use super::explain::ExplanationVerdict;
 pub(super) use super::observe::{
     observe_selected_box, subject_scope_has_imported_asset, ApprovedExplainPayload,
     BoxObserveError, ObservedBoxSubject, ObservedCollider, ObservedRigidBodyScope, ObservedShape,
@@ -26,7 +29,9 @@ pub(super) use super::process::{
     AiProcessCommand, AiTransport, AiTransportEvent, StdioAiTransport,
 };
 pub(super) use super::summary::AiConsentStatus;
-pub(super) use super::wire::{encode_explain_request, AiServerResponse};
+pub(super) use super::wire::{
+    encode_explain_request, AiServerResponse, ExplanationBackend, ExplanationCandidateId,
+};
 
 #[derive(Default)]
 pub(super) struct RecordedTransportState {

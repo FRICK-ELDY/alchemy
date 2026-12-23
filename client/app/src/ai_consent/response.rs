@@ -1,12 +1,15 @@
-//! Non-blocking transport polling and strict late-response correlation checks (s-998).
+//! Non-blocking transport polling, strict late-response correlation, and candidate verification (s-998 / s-1001).
 //!
 //! # Guarantees
 //! - Proactively invalidates both pending confirmation snapshots and in-flight requests
 //!   if the selected box mutates (never leaves UI stuck in `InFlight`).
 //! - Accepts a response **only** when `request_id`, all 5 monotonic lifecycle epochs,
 //!   selected `entity_id`, live `SubjectVersion`, 3-party permissions, room exclusivity,
-//!   and subject provenance all still match; otherwise discards fail-closed.
-//! - Reaps broken child processes via `transport.shutdown()` on `TransportError`.
+//!   subject provenance, AND local-observation candidate verification all succeed;
+//!   otherwise discards or rejects fail-closed.
+//! - Distinguishes inference unavailability (`InferenceUnavailable`), observation-insufficient
+//!   judgment deferral (`ObservationDeferred`), and rejected model responses (`ResponseRejected`).
+//! - Reaps broken child processes via `transport.shutdown()` on `TransportError` / `InvalidResponse`.
 //!
 //! # Non-guarantees
 //! - Automatic retries on transport or worker errors.
@@ -14,14 +17,33 @@
 use alchemy_shared_sim::scene_store::SceneStore;
 
 use super::controller::{AiConsentController, InFlightCorrelation};
+use super::explain::{
+    build_local_fallback_checks, build_local_observed_facts, build_model_selected_explanation,
+    verify_candidate_against_observation, ExplanationVerdict,
+};
 use super::observe::{current_subject_version, observe_selected_box};
 use super::policy::{evaluate_session_eligibility, evaluate_subject_eligibility};
 use super::process::AiTransportEvent;
 use super::summary::{AiConsentStatus, AiExplanationDisplay};
 use super::wire::AiServerResponse;
 
+fn is_inference_unavailable_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        "inference_unavailable"
+            | "worker_crashed"
+            | "timeout"
+            | "input_token_limit_exceeded"
+            | "output_token_limit_exceeded"
+    )
+}
+
+fn is_response_rejected_error_code(code: &str) -> bool {
+    code == "invalid_backend_response"
+}
+
 impl AiConsentController {
-    /// Drains non-blocking transport events and enforces strict correlation & subject-version checks.
+    /// Drains non-blocking transport events and enforces strict correlation & candidate verification.
     ///
     /// Returns true if the UI-visible state changed.
     pub fn poll_events(&mut self, store: Option<&SceneStore>) -> bool {
@@ -70,20 +92,39 @@ impl AiConsentController {
                         changed = true;
                     }
                 }
+                AiTransportEvent::InvalidResponse(msg) => {
+                    // Reject disallowed candidate / free-form / command response and reap child.
+                    self.transport.shutdown();
+                    if let Some(corr) = self.in_flight.take() {
+                        self.last_response = None;
+                        self.last_observed_facts =
+                            build_local_fallback_checks(corr.sent_payload.subject);
+                        self.status = AiConsentStatus::ResponseRejected(msg);
+                        changed = true;
+                    }
+                }
                 AiTransportEvent::TransportError(msg) => {
                     // Reap broken child process immediately on wire/framing error.
                     self.transport.shutdown();
-                    if self.in_flight.take().is_some() {
-                        self.status = AiConsentStatus::Error(msg);
+                    if let Some(corr) = self.in_flight.take() {
+                        self.last_response = None;
+                        self.last_observed_facts =
+                            build_local_fallback_checks(corr.sent_payload.subject);
+                        self.status = AiConsentStatus::InferenceUnavailable(msg);
                         changed = true;
                     }
                 }
                 AiTransportEvent::ProcessExited => {
-                    if self.in_flight.take().is_some() && self.user_consent.is_granted() {
-                        self.status = AiConsentStatus::Error(
-                            "local AI mock process exited before responding".into(),
-                        );
-                        changed = true;
+                    if let Some(corr) = self.in_flight.take() {
+                        if self.user_consent.is_granted() {
+                            self.last_response = None;
+                            self.last_observed_facts =
+                                build_local_fallback_checks(corr.sent_payload.subject);
+                            self.status = AiConsentStatus::InferenceUnavailable(
+                                "local AI process exited before responding".into(),
+                            );
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -98,10 +139,7 @@ impl AiConsentController {
             AiServerResponse::ExplainOk {
                 request_id,
                 candidate_id,
-                mock,
-                slow,
-                summary,
-                checks,
+                backend,
             } => {
                 let Some(corr) = self.in_flight.as_ref() else {
                     return false;
@@ -109,23 +147,45 @@ impl AiConsentController {
                 if corr.request_id != request_id {
                     return false;
                 }
-                let corr = match self.in_flight.take() {
-                    Some(c) => c,
-                    None => return false,
+                let Some(corr) = self.in_flight.take() else {
+                    return false;
                 };
                 if !self.correlation_still_valid(&corr, store) {
                     return self.clear_stuck_in_flight_status();
                 }
-                self.last_response = Some(AiExplanationDisplay {
-                    observed_payload: corr.sent_payload,
-                    candidate_id,
-                    mock,
-                    slow,
-                    summary,
-                    checks,
-                });
-                self.status = AiConsentStatus::Completed;
-                true
+
+                let observed = corr.sent_payload.subject;
+                match verify_candidate_against_observation(observed, candidate_id) {
+                    Ok(verdict) => {
+                        let local_facts = build_local_observed_facts(observed);
+                        let (explanation_summary, next_checks) =
+                            build_model_selected_explanation(observed, candidate_id, verdict);
+                        self.last_observed_facts = local_facts.clone();
+                        self.last_response = Some(AiExplanationDisplay {
+                            observed_payload: corr.sent_payload,
+                            candidate_id,
+                            backend,
+                            verdict,
+                            local_facts,
+                            explanation_summary,
+                            next_checks,
+                        });
+                        self.status = match verdict {
+                            ExplanationVerdict::Accepted => AiConsentStatus::Completed,
+                            ExplanationVerdict::ObservationDeferred => {
+                                AiConsentStatus::ObservationDeferred
+                            }
+                        };
+                        true
+                    }
+                    Err(mismatch) => {
+                        // Contradictory candidate: do NOT adopt model explanation; retain local facts only.
+                        self.last_response = None;
+                        self.last_observed_facts = build_local_fallback_checks(observed);
+                        self.status = AiConsentStatus::ResponseRejected(mismatch.to_string());
+                        true
+                    }
+                }
             }
             AiServerResponse::Error {
                 request_id,
@@ -142,14 +202,21 @@ impl AiConsentController {
                         return false;
                     }
                 }
-                let corr = match self.in_flight.take() {
-                    Some(c) => c,
-                    None => return false,
+                let Some(corr) = self.in_flight.take() else {
+                    return false;
                 };
                 if !self.correlation_still_valid(&corr, store) {
                     return self.clear_stuck_in_flight_status();
                 }
-                self.status = AiConsentStatus::Error(format!("{code}: {message}"));
+                self.last_response = None;
+                self.last_observed_facts = build_local_fallback_checks(corr.sent_payload.subject);
+                self.status = if is_response_rejected_error_code(&code) {
+                    AiConsentStatus::ResponseRejected(format!("{code}: {message}"))
+                } else if is_inference_unavailable_error_code(&code) {
+                    AiConsentStatus::InferenceUnavailable(format!("{code}: {message}"))
+                } else {
+                    AiConsentStatus::Error(format!("{code}: {message}"))
+                };
                 true
             }
         }

@@ -25,6 +25,7 @@
 //! - Undoing transmission of information that was already sent prior to revocation.
 
 mod controller;
+mod explain;
 mod observe;
 mod policy;
 mod process;

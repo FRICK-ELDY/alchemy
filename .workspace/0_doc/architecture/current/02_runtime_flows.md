@@ -123,7 +123,7 @@ Job Object（Win）/ 親死亡シグナル（Linux）でクラッシュ道連れ
 
 ---
 
-## 任意起動 `ai-server` / `ai-inference`（Optional Profile・s-999 / s-998 / s-1000）
+## 任意起動 `ai-server` / `ai-inference`（Optional Profile・s-999 / s-998 / s-1000 / s-1001）
 
 ```mermaid
 flowchart LR
@@ -138,6 +138,6 @@ flowchart LR
 ```
 
 - 標準構成（`client`［`default = []`］/ `host-server` / `auth-server` / `world-server` / `assets-server` / `relay-server`）は `ai-server` および `ai-inference` を起動・接続・参照せず、専用 UI・子プロセス管理コードを含まない。
-- 検証用配布（`client --features ai-experimental`・s-998）でも既定オフとし、起動直後・錬成の庭・未入室・本人同意前は起動・送信ゼロ。三者許可・専用試験ルーム・自作試験箱由来・送信前確認スナップショットを通過したときのみ配布設定固定の同一端末 Mock を親子専用 stdio で起動し、オフ／退出／切替／終了時に `cancel` 送信＋バックグラウンド回収を行う。
+- 検証用配布（`client --features ai-experimental`・s-998 / s-1001）でも既定オフとし、起動直後・錬成の庭・未入室・本人同意前は起動・送信ゼロ。三者許可・専用試験ルーム・自作試験箱由来・送信前確認スナップショットを通過したときのみ配布設定固定の同一端末 `ai-server`（Mock または `--backend rust_port` 実モデル）を親子専用 stdio で起動し、候補 ID と手元の観察結果を照合して不明 ID・矛盾候補・自由文／操作命令を拒否、ローカル観察事実とモデル選択説明を分離した読み取り専用表示のみを行う（`EditProposal`/シーン変更/Undo/保存ゼロ）。オフ／退出／切替／終了時に `cancel` 送信＋バックグラウンド回収を行う。
 - `ai-server` は公開ポート・分散 Erlang・外部ネットワーク・DB を開かず、親子専用の標準入出力のみを使う（診断ログは stderr 固定）。既定バックエンドは `AiServer.Backend.Mock`、`--backend rust_port` 明示指定時のみ独立した `ai-inference` バイナリを Elixir Port 経由で起動する（自動探索・Mock への自動フォールバック禁止、親の環境変数非引き渡し）。
 - `ai-inference` は `Linux x86_64` 先行の Pure Rust CPU バイナリ（`candle-core` + `candle-transformers` 0.11.1 CPU 専用・Python/C/C++ 依存なし）。モデル読込前に `setrlimit`・`PR_SET_NO_NEW_PRIVS`・Landlock（許可モデルファイル 1 件のみ読取）・seccomp-bpf（ネットワーク・`execve`・`fork` 等を `EPERM` 拒否）を適用し、承認済み GGUF（SHA-256・サイズ上限・メタデータ検査）で固定候補識別子のみを返す。Windows/macOS・GPU・自由対話品質・ワールド接続・編集権限は非保証。

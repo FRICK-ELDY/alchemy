@@ -19,6 +19,7 @@
 
 use alchemy_shared_sim::scene_store::{EntityId, SceneStore};
 
+use super::explain::build_local_fallback_checks;
 use super::observe::{
     current_subject_version, observe_selected_box, ApprovedExplainPayload,
     PendingConfirmationSnapshot, QuestionId, SubjectVersion,
@@ -63,6 +64,7 @@ pub struct AiConsentController {
     next_request_seq: u64,
     pub(super) pending_confirmation: Option<PendingConfirmationSnapshot>,
     pub(super) in_flight: Option<InFlightCorrelation>,
+    pub(super) last_observed_facts: Vec<String>,
     pub(super) last_response: Option<AiExplanationDisplay>,
     pub(super) status: AiConsentStatus,
     pub(super) transport: Box<dyn AiTransport>,
@@ -83,6 +85,7 @@ impl AiConsentController {
             next_request_seq: 0,
             pending_confirmation: None,
             in_flight: None,
+            last_observed_facts: Vec::new(),
             last_response: None,
             status: AiConsentStatus::Disabled,
             transport,
@@ -179,6 +182,7 @@ impl AiConsentController {
                 self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
                 self.user_consent = UserAiConsent::Revoked;
                 self.pending_confirmation = None;
+                self.last_observed_facts.clear();
                 self.last_response = None;
                 self.cancel_and_reap();
                 self.status = AiConsentStatus::Denied(reason);
@@ -214,6 +218,7 @@ impl AiConsentController {
         self.subject_provenance = provenance;
         self.epochs.selection_epoch = self.epochs.selection_epoch.wrapping_add(1);
         self.pending_confirmation = None;
+        self.last_observed_facts.clear();
         self.last_response = None;
         if let Some(in_flight) = self.in_flight.take() {
             let cancel_id = self.next_opaque_request_id("cancel");
@@ -234,6 +239,7 @@ impl AiConsentController {
             self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
             self.user_consent = UserAiConsent::Revoked;
             self.pending_confirmation = None;
+            self.last_observed_facts.clear();
             self.last_response = None;
             self.cancel_and_reap();
             self.status = AiConsentStatus::Disabled;
@@ -257,6 +263,7 @@ impl AiConsentController {
             consent_epoch: self.epochs.consent_epoch,
         };
         self.pending_confirmation = None;
+        self.last_observed_facts.clear();
         self.last_response = None;
         self.status = AiConsentStatus::ReadyToPrepare;
         Ok(())
@@ -406,11 +413,14 @@ impl AiConsentController {
             .transport
             .send_explain(request_id.clone(), snapshot.payload)
         {
-            self.status = AiConsentStatus::Error(err);
+            self.last_observed_facts = build_local_fallback_checks(snapshot.payload.subject);
+            self.last_response = None;
+            self.status = AiConsentStatus::InferenceUnavailable(err);
             return Err(self.status.clone());
         }
 
         self.pending_confirmation = None;
+        self.last_observed_facts.clear();
         self.last_response = None;
         self.in_flight = Some(InFlightCorrelation {
             request_id: request_id.clone(),
@@ -430,6 +440,7 @@ impl AiConsentController {
             &self.status,
             self.pending_confirmation.as_ref(),
             self.in_flight.is_some(),
+            &self.last_observed_facts,
             self.last_response.as_ref(),
         )
     }
@@ -438,6 +449,7 @@ impl AiConsentController {
         self.epochs.consent_epoch = self.epochs.consent_epoch.wrapping_add(1);
         self.user_consent = UserAiConsent::NotGranted;
         self.pending_confirmation = None;
+        self.last_observed_facts.clear();
         self.last_response = None;
         self.cancel_and_reap();
         self.status = AiConsentStatus::Disabled;

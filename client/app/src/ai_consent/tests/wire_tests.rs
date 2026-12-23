@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use super::super::wire::{
     decode_response, encode_cancel_request, encode_explain_request, encode_frame, read_frame,
-    AiServerResponse, WireError, MAX_FRAME_BYTES,
+    AiServerResponse, ExplanationBackend, ExplanationCandidateId, WireError, MAX_FRAME_BYTES,
 };
 use super::{
     full_trusted_context, make_test_box_scene, self_provenance, AiConsentController,
@@ -104,11 +104,9 @@ fn decode_response_matches_ai_server_fixtures_and_rejects_malformed() -> Result<
         decoded,
         AiServerResponse::ExplainOk {
             ref request_id,
-            ref candidate_id,
-            mock: true,
-            slow: false,
-            ..
-        } if request_id == "req-missing-rb" && candidate_id == "missing_rigid_body"
+            candidate_id: ExplanationCandidateId::MissingRigidBody,
+            backend: ExplanationBackend::Mock { slow: false },
+        } if request_id == "req-missing-rb"
     ));
 
     // 2. Valid `cancel_result` ok response.
@@ -146,8 +144,37 @@ fn decode_response_matches_ai_server_fixtures_and_rejects_malformed() -> Result<
         AiServerResponse::Error { ref code, .. } if code == "forbidden_field"
     ));
 
-    // 4. Reject `mock: false` (s-998 only allows explicit Mock backend).
-    let non_mock_json = br#"{
+    // 4. Accept valid real-model (`mock: false`) response with required metadata, and reject
+    // malformed `mock: false` responses missing `model_id` / tokens or carrying `slow`.
+    let valid_real_model_json = br#"{
+        "version": 1,
+        "kind": "explain_result",
+        "request_id": "req-real-1",
+        "status": "ok",
+        "result": {
+            "candidate_id": "missing_rigid_body",
+            "mock": false,
+            "model_id": "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "input_tokens": 60,
+            "output_tokens": 1,
+            "summary": "No active RigidBody was observed on the box or its parent.",
+            "checks": ["Inspect whether a RigidBody component is attached to this box."]
+        }
+    }"#;
+    assert!(matches!(
+        decode_response(valid_real_model_json).map_err(|e| e.to_string())?,
+        AiServerResponse::ExplainOk {
+            ref request_id,
+            candidate_id: ExplanationCandidateId::MissingRigidBody,
+            backend: ExplanationBackend::LocalModel {
+                ref model_id,
+                input_tokens: 60,
+                output_tokens: 1,
+            },
+        } if request_id == "req-real-1" && model_id == "SmolLM2-135M-Instruct-Q4_K_M.gguf"
+    ));
+
+    let bad_real_model_json = br#"{
         "version": 1,
         "kind": "explain_result",
         "request_id": "req-1",
@@ -156,11 +183,11 @@ fn decode_response_matches_ai_server_fixtures_and_rejects_malformed() -> Result<
             "candidate_id": "missing_rigid_body",
             "mock": false,
             "slow": false,
-            "summary": "x",
+            "summary": "No active RigidBody was observed on the box or its parent.",
             "checks": []
         }
     }"#;
-    assert!(decode_response(non_mock_json).is_err());
+    assert!(decode_response(bad_real_model_json).is_err());
 
     // 5. Reject unknown fields (`deny_unknown_fields`).
     let unknown_field_json = br#"{
@@ -218,7 +245,10 @@ fn decode_shared_ai_server_fixtures_json_directly() -> Result<(), String> {
         let decoded = decode_response(&bytes).map_err(|e| format!("{case_name}: {e}"))?;
         assert!(matches!(
             decoded,
-            AiServerResponse::ExplainOk { mock: true, .. }
+            AiServerResponse::ExplainOk {
+                backend: ExplanationBackend::Mock { .. },
+                ..
+            }
         ));
     }
 
