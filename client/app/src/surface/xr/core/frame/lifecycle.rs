@@ -102,6 +102,7 @@ impl XrFrameCore {
             held_grab: None,
             ref_grab_hand: None,
             dual_editor: crate::dual_editor::DualEditorInteraction::new(),
+            node_browser: crate::node_browser::NodeBrowserController::new(),
             dual_editor_trigger_was_down: [false; 2],
             grip_held: [false; 2],
             tools: crate::tools::PerHandToolEquipState::new(),
@@ -235,6 +236,7 @@ impl XrFrameCore {
             || (self.was_room_save_live && !cur_room_save_live)
         {
             self.tools.reset_all();
+            self.node_browser.reset();
             self.tool_trigger_was_down = [false; 2];
         }
         if cur_room_id.as_ref() != self.last_room_id.as_str() {

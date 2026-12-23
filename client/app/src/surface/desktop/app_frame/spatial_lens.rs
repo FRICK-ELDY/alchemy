@@ -251,6 +251,29 @@ impl App {
                 }
                 clear_sticky();
             }
+            SpatialLensCommand::SpawnSharedNodeBrowser {
+                pos,
+                rot,
+                domain,
+                category_hash,
+            } => self.dispatch_spawn_shared_node_browser(pos, rot, domain, category_hash),
+            SpatialLensCommand::DespawnSharedNodeBrowser { entity_id } => {
+                self.dispatch_despawn_shared_node_browser(entity_id);
+            }
+            SpatialLensCommand::SyncNodeBrowserFields {
+                entity_id,
+                component_id,
+                domain,
+                category_hash,
+            } => self.dispatch_sync_node_browser_fields(
+                entity_id,
+                component_id,
+                domain,
+                category_hash,
+            ),
+            SpatialLensCommand::SpawnFormulaNodePrefab(prefab) => {
+                self.dispatch_spawn_formula_node_prefab(prefab);
+            }
             SpatialLensCommand::DualEditor(cmd) => self.dispatch_dual_editor_command(cmd),
         }
     }

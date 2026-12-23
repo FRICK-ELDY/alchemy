@@ -311,6 +311,13 @@ impl App {
                 q.push(cmd);
             }
         }
+        // Sync shared NodeBrowser Slot pose after Grab prediction updated this frame (s-1059).
+        self.node_browser.sync_from_scene(
+            &self.shared,
+            &frame_pair.scene,
+            frame_pair.display.as_deref(),
+            glam::Mat4::IDENTITY,
+        );
         if self.lens.is_visible() {
             self.dash_pack.begin_boards_tier2_frame();
             self.lens.repack_with_tier2(
@@ -374,6 +381,7 @@ impl App {
                     self.world_ui_hover,
                     &self.world_ui_volatile,
                     &self.dual_editor,
+                    &mut self.node_browser,
                     show_local_context_fallback
                         .then_some((&mut self.context_uix, &self.context_radial)),
                     context_board,
