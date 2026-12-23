@@ -409,6 +409,9 @@ pub struct DashState {
     pub auth_control_focus: Option<WidgetId>,
     /// Keyboard focus on ToS re-consent dialog buttons (`TosReconsentAgree` / `TosReconsentClose`; s-978).
     pub tos_control_focus: Option<WidgetId>,
+    /// Read-only snapshot for Room → AI sub-tab (s-998; omitted from standard builds).
+    #[cfg(feature = "ai-experimental")]
+    pub ai_summary: crate::ai_consent::AiUiSummary,
 }
 
 impl Default for DashState {
@@ -479,6 +482,8 @@ impl Default for DashState {
             auth_scroll_drag: None,
             auth_control_focus: None,
             tos_control_focus: None,
+            #[cfg(feature = "ai-experimental")]
+            ai_summary: crate::ai_consent::AiUiSummary::default(),
         }
     }
 }

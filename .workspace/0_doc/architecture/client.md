@@ -58,6 +58,7 @@
 | visibility 正本は world DB。host `ROOM_VISIBILITY` は **初回 create 既定**；owner の client PUT が後勝ち。Start session は visibility Applied → local host spawn → join（LeftExisting は spawn しない） | 異アカウントが先に create したときの host 昇格 |
 | OpenXR ランタイムあり（**Windows/Linux**）→ XR session **+ Desktop companion**。なし／`ALCHEMY_FORCE_DESKTOP`／**macOS（wgpu Vulkan HAL 無し）** → Desktop のみ。**READY 前は Desktop が Intent 所有**（SteamVR 待ちのデッドゾーンなし）。READY 後 F8 / Settings / presence で切替。`ALCHEMY_HOTSWITCH=0` で auto 初期 OFF。**init 失敗は Desktop Solo 相当継続**。Zenoh 正本は Desktop のみ。XR スレッド panic でも `xr_session_live` をクリア | WSL2 実 HMD；**macOS HMD / OpenXR**；Quest/WebXR 同等 UX；Virtual Desktop presence 完全一致；壊れた近接センサの万能救済（auto 抑止＋F8）；companion 窓の VR 中ミラー描画コスト；Zenoh 無し時の Leave/host shutdown put |
 | OpenXR: XR Vulkan を wgpu-hal で採用し SceneGpu dual-eye＋UI／レーザー／コントローラ overlay（**Windows/Linux**）。ash は enable／interop のみ（`cfg(any(windows, target_os = "linux"))`；macOS 非リンク）。Desktop 非 active 時は empty layers で session 維持 | macOS Metal 上の OpenXR；multiview；CompositionLayerQuad；Bevy；単一 GPU での窓+swapchain 共有 |
+| 任意起動 AI 選択確認・同意（Optional Profile・s-998）: 標準配布（`default = []`）には AI 専用 UI・子プロセス・モデルを一切含めない。検証用配布（`--features ai-experimental`・`client/app/src/ai_consent/`）でも既定オフ（`UserAiConsent::NotGranted`）とし、起動直後・錬成の庭・未入室・本人同意前は `ai-server` の起動・送信ゼロ。運営・ワールド所有者・利用者本人の三者許可を信頼設定へ個別拘束し、本人以外が入れない専用試験ルーム（人数は根拠にしない）と自作の試験用の箱（オブジェクト名やモデル指示は根拠にしない）に限る。送信前確認表示（定型質問・形状・Collider・有効な剛体範囲 `self`/`parent`/`none`/`unknown`・送信先同一端末 Mock）と送信 JSON は単一の凍結スナップショット（`PendingConfirmationSnapshot`）から生成し、親子の名称・他 Slot・運営/会員/ルーム ID・資格情報・会話/音声・アセット URI を含めない。確認後の対象変更は送信を止め再確認を要求；送信後の選択 A→B→A・対象変更・同意撤回→再同意・退出→再入室・運営/会員切替では 5 世代トークン＋対象バージョン照合で遅着応答を破棄。オフ（撤回）で次の送信を止め、実行中要求に `cancel` を送り、子プロセスを UI スレッド外で非ブロッキング回収する（停止失敗や応答待ちで通常操作を止めない） | 共有ルームの同意集約；自由入力；音声入力；実モデルによる推論品質；ワールド編集提案の適用；既に送信済みの情報を撤回によって未送信に戻すこと；自動再送・自動再起動 |
 
 ## チャネル分離
 
@@ -132,6 +133,7 @@
 | s-913 / s-914 | Dual Editor（Unpacked `FormulaRoot`/`FormulaNode` の Zero-SubSlot 3D カード・ベジェワイヤー描画と Desktop/XR ポート結線） |
 | s-975–s-980 | Desktop Dash 可変ビューポート・Welcome / Step1 / Auth / 全 Dash ページレスポンシブ化・固定 960×540 板撤去 |
 | s-981–s-984 | 未入室オンボーディング庭（`gateway_scene/`）の単純形状描画・結晶タッチ／橋完成・入退室／復元／ログアウト／終了の単一寿命ハンドオフ統一 |
+| s-998 | Optional Profile 選択確認・同意ゲート（`ai-experimental` feature 分離・既定オフ・三者許可・専用試験ルーム・自作試験箱由来・単一凍結スナップショット送信・5 世代遅着破棄・非ブロッキング取消＆子プロセス回収） |
 
 ## 関連
 

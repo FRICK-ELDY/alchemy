@@ -33,6 +33,24 @@ impl App {
             UiAction::ExitClientOnly | UiAction::ExitClientAndHost
         ) {
             self.apply_garden_handoff(GardenHandoffEvent::Shutdown);
+            #[cfg(feature = "ai-experimental")]
+            self.shutdown_ai_consent();
+        }
+        #[cfg(feature = "ai-experimental")]
+        match action {
+            UiAction::RoomAiToggleConsent => {
+                self.handle_ai_toggle_consent();
+                return;
+            }
+            UiAction::RoomAiPreview => {
+                self.handle_ai_preview();
+                return;
+            }
+            UiAction::RoomAiConfirmSend => {
+                self.handle_ai_confirm_send();
+                return;
+            }
+            _ => {}
         }
         handle_ui_action(
             action,
@@ -57,6 +75,8 @@ impl App {
             | UiAction::ResetOperatorMismatch
             | UiAction::ApplyOperatorEndpoints => {
                 self.apply_garden_handoff(GardenHandoffEvent::LoggedOutOrSwitched);
+                #[cfg(feature = "ai-experimental")]
+                self.on_ai_member_or_operator_switch();
             }
             UiAction::WorldsLeave | UiAction::ReportKeepAndLeave => {
                 let ev = if was_entering {
@@ -65,6 +85,8 @@ impl App {
                     GardenHandoffEvent::RoomLeft
                 };
                 self.apply_garden_handoff(ev);
+                #[cfg(feature = "ai-experimental")]
+                self.on_ai_room_boundary();
             }
             UiAction::StartSession
             | UiAction::JoinRoom
@@ -76,6 +98,8 @@ impl App {
                 if self.ui.state.room.session_enter_active || self.pending_room_bind.is_some() =>
             {
                 self.apply_garden_handoff(GardenHandoffEvent::EnterStarted);
+                #[cfg(feature = "ai-experimental")]
+                self.on_ai_room_boundary();
             }
             _ => {}
         }
@@ -199,6 +223,8 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             let _ = ui.apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
             session_flow::worlds_leave(ui, shared, zenoh, auth_job, room_bind);
         }
+        #[cfg(feature = "ai-experimental")]
+        UiAction::RoomAiToggleConsent | UiAction::RoomAiPreview | UiAction::RoomAiConfirmSend => {}
         UiAction::None => {}
     }
 }

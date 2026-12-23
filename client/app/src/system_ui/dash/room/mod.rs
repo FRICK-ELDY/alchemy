@@ -1,5 +1,7 @@
 //! Room / in-session shell page views, Save status paint, and Room → Voice sub-tab.
 
+#[cfg(feature = "ai-experimental")]
+mod ai;
 mod session;
 mod users;
 mod voice;

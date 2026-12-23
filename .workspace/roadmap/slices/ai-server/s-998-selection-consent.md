@@ -1,7 +1,7 @@
 ---
 id: s-998
 slug: selection-consent
-status: planned
+status: done
 area: [client, ai-server, docs]
 surface: [desktop]
 depends_on: [s-999]
@@ -28,9 +28,9 @@ depends_on: [s-999]
 
 ## 完了条件
 
-- [ ] 標準配布には専用 UI・AI 子プロセス・モデルがない。検証用配布でも起動直後、[錬成の庭](../../memo/alchemy-gateway-plan.md)、未入室、本人の同意前は AI の起動・送信がゼロ。
-- [ ] 三者の一つずつを拒否・未設定・確認不能にし、専用ルームでない場合、対象の由来が不明な場合も含め、連携開始と送信が成立しないことを試験する。
-- [ ] 全許可時の Mock の受信内容を許可項目と照合する。親子の名称、他の Slot、運営・会員・ルームの ID、資格情報、会話・音声、アセット URI を含まない。
-- [ ] 確認後の対象変更は送信を止める。送信後の選択 A → B → A、対象変更、同意撤回と再同意、退出と再入室、運営・会員切替で遅い応答を表示しない。
-- [ ] オフにすると次の送信を止め、実行中の要求を取り消し、子プロセスを回収する。停止失敗や応答待ちで通常の操作を止めない。
-- [ ] [Client 保証表](../../../0_doc/architecture/client.md)・[現行コード地図](../../../0_doc/architecture/current/README.md)・[信頼境界](../../../0_doc/architecture/trust-boundary.md)に対象の制約と同意の寿命を実装と同時に反映する。
+- [x] 標準配布には専用 UI・AI 子プロセス・モデルがない。検証用配布でも起動直後、[錬成の庭](../../memo/alchemy-gateway-plan.md)、未入室、本人の同意前は AI の起動・送信がゼロ。（`client/app/Cargo.toml` の `ai-experimental` feature 分離、`default = []` で完全除外；`ai_consent::tests::gates_and_wire::default_off_and_zero_spawn_in_boot_garden_out_of_room_before_consent`）
+- [x] 三者の一つずつを拒否・未設定・確認不能にし、専用ルームでない場合、対象の由来が不明な場合も含め、連携開始と送信が成立しないことを試験する。（`ai_consent::tests::gates_and_wire::three_party_permissions_room_exclusivity_and_provenance_fail_closed`）
+- [x] 全許可時の Mock の受信内容を許可項目と照合する。親子の名称、他の Slot、運営・会員・ルームの ID、資格情報、会話・音声、アセット URI を含まない。（`ai_consent::tests::wire_tests::mock_payload_matches_confirmation_snapshot_and_omits_all_forbidden_fields`）
+- [x] 確認後の対象変更は送信を止める。送信後の選択 A → B → A、対象変更、同意撤回と再同意、退出と再入室、運営・会員切替で遅い応答を表示しない。（`ai_consent::tests::lifecycle_and_process` 各テスト）
+- [x] オフにすると次の送信を止め、実行中の要求を取り消し、子プロセスを回収する。停止失敗や応答待ちで通常の操作を止めない。（`ai_consent::tests::lifecycle_and_process::{turning_off_stops_future_sends_cancels_in_flight_and_reaps_child,non_blocking_shutdown_even_when_child_ignores_eof_or_stalls}`）
+- [x] [Client 保証表](../../../0_doc/architecture/client.md)・[現行コード地図](../../../0_doc/architecture/current/README.md)・[信頼境界](../../../0_doc/architecture/trust-boundary.md)に対象の制約と同意の寿命を実装と同時に反映する。（`client.md`・`trust-boundary.md`・`current/02_runtime_flows.md`・`current/10_client_app.md` を更新）

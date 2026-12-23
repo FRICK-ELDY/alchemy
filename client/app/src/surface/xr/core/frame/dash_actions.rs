@@ -465,18 +465,18 @@ impl XrFrameCore {
                     _ => {}
                 });
             }
-            UiAction::LaserConfigChanged => {
-                crate::prefs::laser::save(&self.ui.state.laser);
-            }
+            UiAction::LaserConfigChanged => crate::prefs::laser::save(&self.ui.state.laser),
             UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
-            UiAction::Report(op) => {
-                let _ = self.ui.apply_report_op(shared, op);
-            }
+            UiAction::Report(op) => _ = self.ui.apply_report_op(shared, op),
             // x014a: TosReconsentAccept is Desktop-only and never mirrored to XR.
             UiAction::GrabRadialSave(_)
             | UiAction::GrabRadialDuplicate(_)
             | UiAction::TosReconsentAccept
             | UiAction::None => {}
+            #[cfg(feature = "ai-experimental")]
+            UiAction::RoomAiToggleConsent
+            | UiAction::RoomAiPreview
+            | UiAction::RoomAiConfirmSend => {}
         }
     }
 }
