@@ -1,7 +1,7 @@
 ---
 id: s-1040
 slug: material-renderer-ref-sync
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 ---
