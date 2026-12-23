@@ -467,12 +467,19 @@ impl DesktopGpu {
             );
         }
 
+        let laser_view_proj = if drew_garden {
+            let (_garden_view, _garden_proj, garden_vp) =
+                crate::gateway_scene::garden_view_proj_for_camera(aspect, garden.camera);
+            garden_vp
+        } else {
+            proj * view
+        };
         if let Some(prepared) = laser_draw.and_then(|beam| self.laser.prepare(beam, LASER_RADIUS)) {
             self.laser.draw(
                 &mut encoder,
                 &frame_view,
                 &self.depth_view,
-                proj * view,
+                laser_view_proj,
                 prepared,
             );
         }

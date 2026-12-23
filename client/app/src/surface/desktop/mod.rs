@@ -192,6 +192,10 @@ struct App {
     garden: crate::gateway_scene::GardenInteractionState,
     /// Client-local first-person garden locomotion & camera state (s-1027; non-persistent).
     garden_locomotion: crate::gateway_scene::GardenLocomotionState,
+    /// Client-local first-person garden 3D laser grab controller (s-1034; non-persistent).
+    garden_laser_grab: crate::gateway_scene::GardenLaserGrabController,
+    /// Latest per-frame garden laser target feedback for Desktop 3D laser rendering (s-1034).
+    garden_laser_feedback: crate::gateway_scene::GardenLaserFeedback,
     /// Single lifecycle & handoff controller for garden input/render/transient resources (s-984).
     garden_handoff: crate::gateway_scene::GardenHandoffController,
     /// Optional progressive scenery & particle staging controller (s-985).

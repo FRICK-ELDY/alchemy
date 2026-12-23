@@ -19,7 +19,10 @@ pub(super) use input_gate::{
 };
 #[cfg(test)]
 pub(super) use laser::build_desktop_laser_draw;
-pub(super) use laser::{resolve_desktop_laser_draw, DesktopLaserInput};
+pub(super) use laser::{
+    resolve_desktop_laser_draw, resolve_garden_desktop_laser_draw, DesktopLaserInput,
+    GardenDesktopLaserInput,
+};
 pub(super) use math::{
     adjust_desktop_grab_local_distance, adjust_desktop_grab_uniform_scale,
     adjust_desktop_user_scale_uniform, apply_desktop_grab_mouse_rotate, desktop_grab_world_aim,

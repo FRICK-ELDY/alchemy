@@ -14,7 +14,8 @@ use crate::world_hit::{desktop_look_ray, pick_grabbable_desktop};
 
 use crate::surface::desktop::grab_laser::{
     apply_desktop_grab_mouse_rotate, dash_requires_look_release, desktop_grab_world_aim,
-    desktop_world_grab_button_held, resolve_desktop_laser_draw, DesktopLaserInput,
+    desktop_world_grab_button_held, resolve_desktop_laser_draw, resolve_garden_desktop_laser_draw,
+    DesktopLaserInput, GardenDesktopLaserInput,
 };
 use crate::surface::desktop::{App, LOOK_SENSITIVITY, PITCH_LIMIT};
 
@@ -103,6 +104,7 @@ impl App {
     /// Esc open and programmatic Dash open (`Host connection lost`, enter modal, …)
     /// share this path so OS cursor UV can hit Leave / Join (#364).
     pub(in crate::surface::desktop) fn release_look_for_dash(&mut self) {
+        self.cancel_garden_laser_grab();
         self.set_look_capture(false);
         self.clear_grab_attach(true);
         self.grab_down = false;
@@ -174,6 +176,10 @@ impl App {
             };
             self.apply_hidden_cursor(&window);
             self.look_captured = true;
+            if self.garden_exploration_active() {
+                // Clear any uncaptured 2D hover or keyboard focus so it cannot linger under look-capture.
+                self.garden.clear_transient();
+            }
             self.device_look_active = false;
             self.pending_cursor_look = (0.0, 0.0);
             self.skip_cursor_warp = false;
@@ -182,6 +188,7 @@ impl App {
                 "mouse look capture on ({mode:?}); aim at a box then hold RMB to Grab (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate)"
             );
         } else if self.look_captured {
+            self.cancel_garden_laser_grab();
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             self.apply_cursor_after_look_release(&window);
             self.look_captured = false;
@@ -227,7 +234,13 @@ impl App {
         world_hit_t: Option<f32>,
     ) -> Option<LaserBeamDraw> {
         if self.garden_exploration_active() {
-            return None;
+            let (origin, dir) = self.garden_locomotion.look_ray();
+            return resolve_garden_desktop_laser_draw(GardenDesktopLaserInput {
+                show_in_desktop: self.ui.state.laser.show_lasers_in_desktop_mode,
+                laser_grab_allowed: self.garden_input_gate().allows_laser_grab(),
+                look_ray: crate::world_hit::Ray { origin, dir },
+                feedback: self.garden_laser_feedback,
+            });
         }
         let (eye, look) = self.eye_and_look();
         let look_ray = desktop_look_ray(eye, look);

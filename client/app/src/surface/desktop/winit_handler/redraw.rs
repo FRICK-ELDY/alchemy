@@ -281,7 +281,7 @@ impl App {
             }
         }
         self.tick_garden_locomotion(now);
-        let (garden_input, garden_interactive) = self.build_garden_frame_input();
+        let (garden_input, garden_interactive) = self.build_garden_frame_input(now);
         let garden_prefs = self.garden_quality_prefs();
         let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
         let hud_toast_layout = (!self.ui.state.open && owns_input)
@@ -296,7 +296,8 @@ impl App {
             && self.ui.state.show_desktop_hud_help
             && self.keys_down.is_empty()
             && !self.primary_down
-            && !self.grab_down;
+            && !self.grab_down
+            && !self.garden_laser_grab.is_grabbing();
         let hud_help_layout =
             self.hud_help
                 .layout_at(hud_help_eligible, now, viewport.canvas_w, viewport.canvas_h);

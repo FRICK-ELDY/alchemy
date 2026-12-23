@@ -335,6 +335,8 @@ impl App {
                 if self.ui.close_gateway_prefs_panel() {
                     self.sync_ime_allowed();
                     log::info!("gateway display prefs closed (Esc)");
+                } else if self.garden_laser_grab.is_grabbing() {
+                    self.cancel_garden_laser_grab();
                 } else if self.garden.is_dragging() {
                     self.garden.clear_pointer_hover();
                 } else if self.lens.release_held_ref() {

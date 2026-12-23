@@ -295,7 +295,8 @@ fn t_touch_and_reaction_latency_measurements_track_single_clock_and_stay_within_
         modal_active: false,
         text_input_active: false,
         warning_active: false,
-        context_radial_or_look_captured: false,
+        context_radial_open: false,
+        look_captured: false,
     };
     let mut garden = GardenInteractionState::default();
     let crystal = crystal_object_for_state(garden.visual_state());
