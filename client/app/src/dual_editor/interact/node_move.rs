@@ -5,14 +5,16 @@
 use alchemy_shared_sim::{EntityId, SceneStore};
 use glam::Vec3;
 
-use super::commands::is_entity_or_root_locked;
+use super::commands::is_entity_or_ancestor_locked;
 use super::{
     DualEditorCommand, DualEditorFeedback, DualEditorInteraction, DualEditorRejectReason,
-    NodeMoveDrag, PreviewWire, NODE_MOVE_POS_EPS,
+    NodeMoveDrag, PreviewWire, WireDragAnchor, NODE_MOVE_POS_EPS,
 };
 use crate::context_radial::HandSide;
 use crate::dual_editor::extract::extract_unpacked_graph;
-use crate::dual_editor::pick::{pick_in_extracted, DualEditorHit, DualEditorHitKind};
+use crate::dual_editor::pick::{
+    pick_in_extracted, DualEditorHit, DualEditorHitKind, DualEditorWireHit,
+};
 use crate::dual_editor::pose::{compute_bezier_controls, PoseSource};
 use crate::world_hit::Ray;
 
@@ -23,6 +25,7 @@ impl DualEditorInteraction {
             drag_node: None,
             drag_wire: None,
             last_feedback: None,
+            pending_pull_wires: Vec::new(),
         }
     }
 
@@ -58,12 +61,12 @@ impl DualEditorInteraction {
     pub fn preview_wire(&self) -> Option<PreviewWire> {
         let drag = self.drag_wire?;
         let warning = matches!(drag.validation, Some(Err(_)));
-        let (p0, p1, p2, p3) = compute_bezier_controls(
-            drag.src_world_pos,
-            drag.src_rot,
-            drag.tip_world_pos,
-            drag.src_rot,
-        )?;
+        let (start, end) = match drag.anchor {
+            WireDragAnchor::Output(_) => (drag.anchor_world_pos, drag.tip_world_pos),
+            WireDragAnchor::Input(_) => (drag.tip_world_pos, drag.anchor_world_pos),
+        };
+        let (p0, p1, p2, p3) =
+            compute_bezier_controls(start, drag.anchor_rot, end, drag.anchor_rot)?;
         Some(PreviewWire {
             lane: drag.lane,
             value_type: drag.value_type,
@@ -90,6 +93,22 @@ impl DualEditorInteraction {
         ray: Ray,
     ) -> Option<DualEditorHit> {
         crate::dual_editor::pick::pick_dual_editor(
+            store,
+            pose_source,
+            ray,
+            self.visible,
+            self.preview_node_override(),
+        )
+    }
+
+    /// Pick the closest Unpacked 3D Bezier wire under `ray` (s-1060).
+    pub fn pick_wire(
+        &self,
+        store: &SceneStore,
+        pose_source: PoseSource<'_>,
+        ray: Ray,
+    ) -> Option<DualEditorWireHit> {
+        crate::dual_editor::pick::pick_dual_editor_wire(
             store,
             pose_source,
             ray,
@@ -125,7 +144,9 @@ impl DualEditorInteraction {
             });
             return false;
         }
-        if is_entity_or_root_locked(store, hit.owner_entity_id, hit.root_entity_id) {
+        if is_entity_or_ancestor_locked(store, hit.owner_entity_id)
+            || is_entity_or_ancestor_locked(store, hit.root_entity_id)
+        {
             self.last_feedback = Some(DualEditorFeedback {
                 reason: DualEditorRejectReason::Locked,
                 target_component_id: Some(hit.component_id),
@@ -181,7 +202,9 @@ impl DualEditorInteraction {
     /// Finish the node move drag and emit a single `CommitNodeMove` command (up to 3 world POS ops).
     pub fn end_node_move(&mut self, store: &SceneStore) -> Option<DualEditorCommand> {
         let drag = self.drag_node.take()?;
-        if is_entity_or_root_locked(store, drag.owner_entity_id, drag.root_entity_id) {
+        if is_entity_or_ancestor_locked(store, drag.owner_entity_id)
+            || is_entity_or_ancestor_locked(store, drag.root_entity_id)
+        {
             self.last_feedback = Some(DualEditorFeedback {
                 reason: DualEditorRejectReason::Locked,
                 target_component_id: Some(drag.component_id),

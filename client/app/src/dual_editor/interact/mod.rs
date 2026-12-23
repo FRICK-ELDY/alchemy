@@ -1,13 +1,17 @@
-//! Client-local spatial interaction state machine for Unpacked `FormulaNode` editing (s-914):
+//! Client-local spatial interaction state machine for Unpacked `FormulaNode` editing (s-914 / s-1060):
 //! node move drag (volatile preview -> 3-axis POS batch commit), port-to-port wire drag
-//! (`shared-sim` pre-validation + local feedback), port disconnect, `s-905` `HeldRefGrab`
-//! application, and Pack/Unpack / node add-delete command builders.
+//! (`shared-sim` pre-validation + local feedback), 3D Bezier wire cutting, empty-space
+//! Input (`Const`) / `Display` auto-pull spawn, `s-905` `HeldRefGrab` binding & spatial node
+//! spawn (`ReadComponentField` / `DriveField` / `SetField`), and Pack/Unpack command builders.
 //!
 //! Guarantees:
 //! - Never replicates 60Hz drag/wire preview over the network; only emits signed `EditProposal`
-//!   commands on release/confirm (`POS_X/Y/Z` max-3-op batch or `EditSetField`).
-//! - Pre-validates every port connection via [`alchemy_shared_sim::dual_ast::can_connect_port`]
-//!   and every `HeldRefGrab` via [`alchemy_shared_sim::dual_ast::can_bind_external_ref`].
+//!   commands on release/confirm (`POS_X/Y/Z` max-3-op batch, `EditSetField`, or `EditSpawnPrefab`).
+//! - Pre-validates every port connection via [`alchemy_shared_sim::dual_ast::can_connect_port`],
+//!   every pull-spawn via [`alchemy_shared_sim::dual_ast::plan_pull_input_const`] /
+//!   [`alchemy_shared_sim::dual_ast::plan_pull_output_display`], and every `HeldRefGrab` via
+//!   [`alchemy_shared_sim::dual_ast::can_bind_external_ref`] /
+//!   [`alchemy_shared_sim::dual_ast::plan_ref_node_spawn`].
 //! - Rejects `read_only` and `SCENE_FLAG_LOCKED` targets fail-closed with local visual feedback.
 //!
 //! Non-guarantees:
@@ -17,8 +21,13 @@
 
 mod commands;
 mod node_move;
+mod prefab;
+mod ref_spawn;
 mod wire;
+mod wire_cut;
 
+#[cfg(test)]
+mod s1060_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,9 +36,10 @@ pub use commands::{
     build_toggle_pack_unpack_command,
 };
 
+use alchemy_protocol::EditSpawnPrefab;
 use alchemy_shared_sim::dual_ast::{
     FormulaConnectPlan, FormulaConnectReject, FormulaExternalRefReject, FormulaInputPort,
-    FormulaOutputPort, FormulaValueType,
+    FormulaOutputPort, FormulaPullSpawnReject, FormulaRefSpawnReject, FormulaValueType,
 };
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue};
 use glam::{Quat, Vec3};
@@ -41,6 +51,17 @@ use crate::context_radial::HandSide;
 pub(super) const NODE_MOVE_POS_EPS: f64 = 1e-4;
 /// Default preview wire tip distance when not hovering a target port.
 pub(super) const DEFAULT_WIRE_PREVIEW_DIST_M: f32 = 1.25;
+/// Maximum in-flight Phase A -> Phase B pull-wire registrations retained locally.
+pub(super) const MAX_PENDING_PULL_WIRES: usize = 16;
+
+/// Phase B follow-up wiring required after a Phase A `Const` pull-spawn `EditSpawnPrefab` commits (s-1060).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingPullWireConnect {
+    pub local_component_id: u64,
+    pub target_entity_id: EntityId,
+    pub target_component_id: ComponentId,
+    pub field_id: u32,
+}
 
 /// Device-agnostic edit command emitted by [`DualEditorInteraction`] on release/confirm.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,15 +86,26 @@ pub enum DualEditorCommand {
         first: (u32, PropValue),
         second: (u32, PropValue),
     },
+    /// Spawn a `FormulaNode` prefab (pull-spawned `Const`/`Display` or `HeldRefGrab` Source/Drive/Write; s-1060).
+    ///
+    /// When `pending_wire` is `Some`, caller must register `(op_id, pending_wire)` via
+    /// [`DualEditorInteraction::register_pending_pull_wire`] so Phase B `EditSetField` fires
+    /// once the host `EditCommit` remaps `local_component_id` to the assigned `ComponentId`.
+    SpawnFormulaNode {
+        prefab: EditSpawnPrefab,
+        pending_wire: Option<PendingPullWireConnect>,
+    },
 }
 
-/// Local-only visual feedback reason when a spatial wiring or ref-bind attempt is rejected.
+/// Local-only visual feedback reason when a spatial wiring, cut, pull-spawn, or ref-spawn fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DualEditorRejectReason {
     ReadOnly,
     Locked,
     Connect(FormulaConnectReject),
     ExternalRef(FormulaExternalRefReject),
+    PullSpawn(FormulaPullSpawnReject),
+    RefSpawn(FormulaRefSpawnReject),
 }
 
 /// Local visual feedback record rendered via card warning highlight + port warning marker (never synced).
@@ -97,20 +129,36 @@ pub struct NodeMoveDrag {
     pub preview_world_pos: Vec3,
 }
 
-/// Active local volatile port-to-port wire drag.
+/// Anchor port side where a [`WireDrag`] originated (s-1060).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireDragAnchor {
+    /// Started on an output port (`DataOut` / `ImpulseOut` / `ImpulseOutAlt`).
+    Output(FormulaOutputPort),
+    /// Started on an input port (`DataIn(slot)`) for reverse wiring or `Const` pull-spawn.
+    Input(FormulaInputPort),
+}
+
+/// Hovered opposite-side port target during an active [`WireDrag`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireDragHover {
+    Input(ComponentId, FormulaInputPort),
+    Output(ComponentId, FormulaOutputPort),
+}
+
+/// Active local volatile port-to-port or empty-space pull wire drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WireDrag {
-    pub src_component_id: ComponentId,
-    pub src_owner_entity_id: EntityId,
-    pub src_root_entity_id: EntityId,
-    pub src_port: FormulaOutputPort,
+    pub anchor_component_id: ComponentId,
+    pub anchor_owner_entity_id: EntityId,
+    pub anchor_root_entity_id: EntityId,
+    pub anchor: WireDragAnchor,
     pub hand: Option<HandSide>,
-    pub src_world_pos: Vec3,
-    pub src_rot: Quat,
+    pub anchor_world_pos: Vec3,
+    pub anchor_rot: Quat,
     pub value_type: FormulaValueType,
     pub lane: WireLane,
     pub tip_world_pos: Vec3,
-    pub hover_target: Option<(ComponentId, FormulaInputPort)>,
+    pub hover_target: Option<WireDragHover>,
     pub validation: Option<Result<FormulaConnectPlan, FormulaConnectReject>>,
 }
 
@@ -133,6 +181,7 @@ pub struct DualEditorInteraction {
     pub drag_node: Option<NodeMoveDrag>,
     pub drag_wire: Option<WireDrag>,
     pub last_feedback: Option<DualEditorFeedback>,
+    pub(super) pending_pull_wires: Vec<(u64, PendingPullWireConnect)>,
 }
 
 impl Default for DualEditorInteraction {

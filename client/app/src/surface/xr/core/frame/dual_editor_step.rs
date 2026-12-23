@@ -20,8 +20,8 @@ use super::super::XrFrameCore;
 use super::super::PRIMARY_TRIGGER_THRESHOLD;
 use crate::context_radial::HandSide;
 use crate::dual_editor::{
-    arbitrate_xr_grip, arbitrate_xr_trigger, DualEditorHitKind, PoseSource, XrGripTarget,
-    XrTriggerTarget,
+    arbitrate_xr_grip_with_wire, arbitrate_xr_trigger_with_flux, DualEditorHitKind, PoseSource,
+    XrGripTarget, XrTriggerTarget,
 };
 use crate::scene::SharedState;
 use crate::spatial_lens::SpatialLensCommand;
@@ -114,17 +114,29 @@ impl XrFrameCore {
             .tools
             .hand(HandSide::Left)
             .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
-        match arbitrate_xr_grip(
+        let right_hits_wire = right_flux_equipped
+            && right_hit.is_none()
+            && right_ray
+                .and_then(|r| self.dual_editor.pick_wire(&scene, pose_source, r))
+                .is_some();
+        let left_hits_wire = left_flux_equipped
+            && left_hit.is_none()
+            && left_ray
+                .and_then(|r| self.dual_editor.pick_wire(&scene, pose_source, r))
+                .is_some();
+        match arbitrate_xr_grip_with_wire(
             blocked,
             self.dual_editor.active_hand(),
             right_flux_equipped,
             right_rising,
             right_hits_body,
             right_hits_port,
+            right_hits_wire,
             left_flux_equipped,
             left_rising,
             left_hits_body,
             left_hits_port,
+            left_hits_wire,
         ) {
             XrGripTarget::DualEditorNodeMove(hand) => {
                 let ray_opt = match hand {
@@ -165,6 +177,23 @@ impl XrFrameCore {
                             if let Ok(mut q) = shared.spatial_lens_commands.lock() {
                                 q.push(SpatialLensCommand::DualEditor(cmd));
                             }
+                        }
+                    }
+                }
+                true
+            }
+            XrGripTarget::DualEditorCutWire(hand) => {
+                let ray_opt = match hand {
+                    HandSide::Left => left_ray,
+                    HandSide::Right => right_ray,
+                };
+                if let Some(ray) = ray_opt {
+                    if let Some(cmd) =
+                        self.dual_editor
+                            .try_cut_wire_at_ray(&scene, pose_source, ray, read_only)
+                    {
+                        if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                            q.push(SpatialLensCommand::DualEditor(cmd));
                         }
                     }
                 }
@@ -227,10 +256,17 @@ impl XrFrameCore {
             if !next_down[h_idx] {
                 if let Some(ray) = world_ray {
                     let read_only = self.dual_editor_read_only(shared);
-                    if let Some(cmd) =
-                        self.dual_editor
-                            .end_wire_drag(&scene, pose_source, ray, read_only)
-                    {
+                    let hand_flux = self
+                        .tools
+                        .hand(hand)
+                        .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
+                    if let Some(cmd) = self.dual_editor.end_wire_drag_with_pull(
+                        &scene,
+                        pose_source,
+                        ray,
+                        read_only,
+                        hand_flux,
+                    ) {
                         if let Ok(mut q) = shared.spatial_lens_commands.lock() {
                             q.push(SpatialLensCommand::DualEditor(cmd));
                         }
@@ -273,11 +309,16 @@ impl XrFrameCore {
             dual_hit.map(|h| h.kind),
             Some(DualEditorHitKind::Port(p)) if p.as_output().is_some()
         );
+        let hit_is_data_input_port = matches!(
+            dual_hit.map(|h| h.kind),
+            Some(DualEditorHitKind::Port(p))
+                if matches!(p.as_input(), Some(alchemy_shared_sim::dual_ast::FormulaInputPort::DataIn(_)))
+        );
         let hand_flux_equipped = self
             .tools
             .hand(hand)
             .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
-        match arbitrate_xr_trigger(
+        match arbitrate_xr_trigger_with_flux(
             Some(hand),
             hand_flux_equipped,
             self.lens.hit_t().is_some(),
@@ -285,6 +326,7 @@ impl XrFrameCore {
             self.lens.is_holding_ref(),
             dual_hit.is_some(),
             hit_is_output_port,
+            hit_is_data_input_port,
         ) {
             XrTriggerTarget::DualEditorApplyHeldRef(_) => {
                 if let Some(held) = self.lens.held_ref() {
@@ -303,12 +345,13 @@ impl XrFrameCore {
                 true
             }
             XrTriggerTarget::DualEditorWireDrag(h) => {
-                let started = self.dual_editor.begin_wire_drag(
+                let started = self.dual_editor.begin_wire_drag_or_pull(
                     &scene,
                     pose_source,
                     world_ray,
                     Some(h),
                     read_only,
+                    hand_flux_equipped,
                 );
                 if started {
                     self.world_ui_volatile.cancel_drags();

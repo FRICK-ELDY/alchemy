@@ -124,6 +124,7 @@ impl App {
             self.shared.scene_store.load(),
         );
         self.tools.sync_from_scene(&frame_pair.scene);
+        self.dual_editor.sync_from_scene(&frame_pair.scene);
         // Lens hit before Grab so panel look blocks world pick this frame.
         self.tick_spatial_lens(&frame_pair);
         if self.owns_input() {

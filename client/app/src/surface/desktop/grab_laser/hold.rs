@@ -116,12 +116,19 @@ impl App {
                     .is_equipped_kind(crate::tools::CommonToolKind::FluxTool);
                 let display_snap = self.shared.epoch.display_frame_snapshot();
                 let scene = self.shared.scene_store.load();
-                let dual_hit = {
+                let (dual_hit, hit_wire) = {
                     let pose_source = crate::dual_editor::PoseSource::Shared {
                         shared: &self.shared,
                         display: display_snap.as_deref(),
                     };
-                    self.dual_editor.pick(&scene, pose_source, ray)
+                    let hit = self.dual_editor.pick(&scene, pose_source, ray);
+                    let wire = flux_equipped
+                        && hit.is_none()
+                        && self
+                            .dual_editor
+                            .pick_wire(&scene, pose_source, ray)
+                            .is_some();
+                    (hit, wire)
                 };
                 let is_body = matches!(
                     dual_hit.map(|h| h.kind),
@@ -136,15 +143,14 @@ impl App {
                     Some(crate::dual_editor::DualEditorHitKind::Port(p)) if p.as_output().is_some()
                 );
                 let lens_visible = self.lens.is_visible();
-                // s-905 / s-914 / s-1058: Single arbitration decision using `arbitrate_desktop_rmb`.
-                // When FluxTool is equipped, Unpacked node/port ops outrank InspectorRefGrab;
-                // otherwise InspectorRefGrab runs first before DualEditor / world Grab.
-                let rmb_target = crate::dual_editor::arbitrate_desktop_rmb(
+                // s-905 / s-914 / s-1058 / s-1060: Single arbitration decision using `arbitrate_desktop_rmb_with_wire`.
+                let rmb_target = crate::dual_editor::arbitrate_desktop_rmb_with_wire(
                     flux_equipped,
                     lens_visible,
                     is_body,
                     is_in_port,
                     is_out_port,
+                    hit_wire,
                 );
                 let handled = match rmb_target {
                     crate::dual_editor::DesktopRmbTarget::InspectorRefGrab => {
@@ -160,14 +166,15 @@ impl App {
                             self.world_ui_hit = None;
                             self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
                             true
-                        } else if dual_hit.is_some() {
+                        } else if dual_hit.is_some() || hit_wire {
                             // Inspector panel margin / miss: fall back to DualEditor if hit.
-                            let fallback = crate::dual_editor::arbitrate_desktop_rmb(
+                            let fallback = crate::dual_editor::arbitrate_desktop_rmb_with_wire(
                                 flux_equipped,
                                 false,
                                 is_body,
                                 is_in_port,
                                 is_out_port,
+                                hit_wire,
                             );
                             self.try_handle_dual_editor_rmb(
                                 fallback,
@@ -297,17 +304,31 @@ impl App {
                 }
             }
         } else {
-            // s-905 / s-906: releasing RMB over a valid Hierarchy row / `* Root` while holding
-            // an Entity reference emits ReparentNode; otherwise cancels without applying a ref bind.
+            // s-905 / s-906 / s-1060: releasing RMB over a valid Hierarchy row / `* Root` emits
+            // ReparentNode; releasing in empty space while FluxTool is equipped spawns Source/Drive/Set.
             if self.lens.is_holding_ref() {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
+                let scene = self.shared.scene_store.load();
                 let frame = crate::spatial_lens::FrameViewPair::new(
                     self.shared.epoch.display_frame_snapshot(),
-                    self.shared.scene_store.load(),
+                    scene.clone(),
                 );
-                if let Some(cmd) = self.lens.release_held_ref_for_ray(Some(ray), &frame) {
-                    self.dispatch_spatial_lens_command(cmd);
+                match self
+                    .lens
+                    .release_held_ref_for_ray_with_outcome(Some(ray), &frame)
+                {
+                    Some(crate::spatial_lens::controller::HeldRefReleaseOutcome::Reparent(cmd)) => {
+                        self.dispatch_spatial_lens_command(cmd);
+                    }
+                    Some(
+                        crate::spatial_lens::controller::HeldRefReleaseOutcome::DroppedInSpace(
+                            held,
+                        ),
+                    ) => {
+                        self.try_spawn_desktop_flux_ref_drop(&scene, ray, held);
+                    }
+                    _ => {}
                 }
             }
             if self.dual_editor.drag_node.is_some() {
@@ -407,53 +428,6 @@ impl App {
 
         if let Ok(mut guard) = self.shared.intent.lock() {
             *guard = intent;
-        }
-    }
-
-    /// Execute a DualEditor RMB target decided by `arbitrate_desktop_rmb` (s-914 / s-1058).
-    /// Returns `true` when the RMB press was consumed (suppressing world Grab).
-    fn try_handle_dual_editor_rmb(
-        &mut self,
-        target: crate::dual_editor::DesktopRmbTarget,
-        scene: &alchemy_shared_sim::SceneStore,
-        display: Option<&crate::sync::epoch_view::DisplayFrame>,
-        ray: crate::world_hit::Ray,
-    ) -> bool {
-        let pose_source = crate::dual_editor::PoseSource::Shared {
-            shared: &self.shared,
-            display,
-        };
-        match target {
-            crate::dual_editor::DesktopRmbTarget::DualEditorDisconnectPort => {
-                let read_only = self.lens.state.read_only
-                    || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
-                if let Some(cmd) =
-                    self.dual_editor
-                        .try_disconnect_port_at_ray(scene, pose_source, ray, read_only)
-                {
-                    self.dispatch_dual_editor_command(cmd);
-                }
-                self.grab_needs_release = true;
-                true
-            }
-            crate::dual_editor::DesktopRmbTarget::DualEditorNodeMove => {
-                let read_only = self.lens.state.read_only
-                    || !crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
-                let _ = self
-                    .dual_editor
-                    .begin_node_move(scene, pose_source, ray, None, read_only);
-                self.grab_needs_release = true;
-                self.world_ui_volatile.cancel_drags();
-                self.world_ui_hit = None;
-                self.world_ui_hover = crate::world_ui::WorldUiHoverState::default();
-                true
-            }
-            crate::dual_editor::DesktopRmbTarget::DualEditorSuppressGrab => {
-                self.grab_needs_release = true;
-                true
-            }
-            crate::dual_editor::DesktopRmbTarget::InspectorRefGrab
-            | crate::dual_editor::DesktopRmbTarget::WorldGrab => false,
         }
     }
 }

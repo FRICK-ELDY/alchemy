@@ -130,7 +130,9 @@ impl XrFrameCore {
 
         let box_defs = shared.box_defs_snapshot();
         shared.begin_display_frame();
-        self.tools.sync_from_scene(&shared.scene_store.load());
+        let scene_now = shared.scene_store.load();
+        self.tools.sync_from_scene(&scene_now);
+        self.dual_editor.sync_from_scene(&scene_now);
         let user_root = shared.user_root_pose();
         let user_root_xyz = Vec3::new(user_root.x, user_root.y, user_root.z);
         let pick_floor_model = xr_floor_model_from_user_root(

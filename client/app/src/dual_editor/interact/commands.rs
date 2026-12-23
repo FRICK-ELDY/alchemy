@@ -1,4 +1,4 @@
-//! Command builders and lock checks for DualEditor spatial edits (s-914).
+//! Command builders and lock checks for DualEditor spatial edits (s-914 / s-1060).
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +19,7 @@ pub fn build_toggle_pack_unpack_command(
     if read_only || root_entity_id == 0 || !store.is_live(root_entity_id) {
         return None;
     }
-    if is_entity_locked(store, root_entity_id) {
+    if is_entity_or_ancestor_locked(store, root_entity_id) {
         return None;
     }
     let root_comp = store
@@ -108,11 +108,20 @@ pub(super) fn is_entity_locked(store: &SceneStore, entity_id: EntityId) -> bool 
     )
 }
 
-#[inline]
-pub(super) fn is_entity_or_root_locked(
-    store: &SceneStore,
-    entity_id: EntityId,
-    root_entity_id: EntityId,
-) -> bool {
-    is_entity_locked(store, entity_id) || is_entity_locked(store, root_entity_id)
+pub(super) fn is_entity_or_ancestor_locked(store: &SceneStore, entity_id: EntityId) -> bool {
+    let mut cur = entity_id;
+    for _ in 0..64 {
+        if cur == 0 {
+            return false;
+        }
+        if is_entity_locked(store, cur) {
+            return true;
+        }
+        match store.parent(cur) {
+            Some(p) if p == cur => return true,
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+    true
 }

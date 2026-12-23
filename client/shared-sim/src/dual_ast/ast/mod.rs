@@ -24,10 +24,14 @@ mod nodes;
 pub use dsl::parse_dsl_text;
 pub use formula_connect::{
     can_bind_external_ref, can_connect_port, can_disconnect_port, data_input_field_id,
-    op_data_input_count, op_has_data_out, op_has_impulse_in, op_has_impulse_out,
-    op_impulse_output_count, would_create_dataflow_cycle, would_create_impulse_cycle,
-    FormulaConnectPlan, FormulaConnectReject, FormulaExternalRef, FormulaExternalRefPlan,
-    FormulaExternalRefReject, FormulaInputPort, FormulaOutputPort,
+    default_const_value_for_type, infer_data_input_value_type, op_data_input_count,
+    op_has_data_out, op_has_impulse_in, op_has_impulse_out, op_impulse_output_count,
+    plan_pull_input_const, plan_pull_output_display, plan_ref_node_spawn,
+    would_create_dataflow_cycle, would_create_impulse_cycle, FormulaConnectPlan,
+    FormulaConnectReject, FormulaExternalRef, FormulaExternalRefPlan, FormulaExternalRefReject,
+    FormulaInputPort, FormulaOutputPort, FormulaPullSpawnKind, FormulaPullSpawnPlan,
+    FormulaPullSpawnReject, FormulaPullWireTarget, FormulaRefNodeSpawnSpec, FormulaRefSpawnMode,
+    FormulaRefSpawnReject,
 };
 pub use formula_dsl::{
     format_formula_dsl, parse_formula_dsl, FormulaDslError, FormulaDslErrorKind, FormulaDslSpan,
