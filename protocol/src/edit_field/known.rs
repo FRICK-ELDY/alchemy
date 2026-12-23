@@ -207,10 +207,22 @@ pub fn is_procedural_cone_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a `Texture2D` component property (band `3800..=3899` · s-1042).
+#[inline]
+pub fn is_texture_2d_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::TEXTURE_2D_ASSET_URI
+            | edit_field_id::TEXTURE_2D_COLOR_SPACE
+            | edit_field_id::TEXTURE_2D_WRAP_MODE
+            | edit_field_id::TEXTURE_2D_FILTER_MODE
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
 /// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula
-/// + s-926 procedural cone).
+/// + s-926 procedural cone + s-1042 Texture2D).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -236,4 +248,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_static_mesh_field_id(field_id)
         || is_formula_field_id(field_id)
         || is_procedural_cone_field_id(field_id)
+        || is_texture_2d_field_id(field_id)
 }

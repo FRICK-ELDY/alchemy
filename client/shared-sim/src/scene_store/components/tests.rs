@@ -45,6 +45,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ConeMesh,
         ComponentKind::ConeCollider,
         ComponentKind::DevTool,
+        ComponentKind::Texture2D,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -99,6 +100,9 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
     );
     assert_eq!(ComponentKind::from_u16(35), Some(ComponentKind::DevTool));
     assert_eq!(ComponentKind::from_u16(36), None);
+    assert_eq!(ComponentKind::from_u16(37), None);
+    assert_eq!(ComponentKind::from_u16(38), Some(ComponentKind::Texture2D));
+    assert_eq!(ComponentKind::from_u16(39), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -138,6 +142,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::ConeMesh,
         ComponentKind::ConeCollider,
         ComponentKind::DevTool,
+        ComponentKind::Texture2D,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -224,6 +229,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::QuadMesh, "QuadMesh"),
             (ComponentKind::StaticMesh, "StaticMesh"),
             (ComponentKind::ConeMesh, "ConeMesh"),
+            (ComponentKind::Texture2D, "Texture2D"),
         ]
     );
     assert_eq!(
@@ -572,6 +578,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ConeMesh, ComponentRole::Mesh),
         (ComponentKind::ConeCollider, ComponentRole::Collider),
         (ComponentKind::DevTool, ComponentRole::Marker),
+        (ComponentKind::Texture2D, ComponentRole::Texture),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -885,7 +892,12 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
     let assets = category_path_children(&["Assets"]);
     assert_eq!(
         assets.subcategories,
-        vec!["Materials", "Procedural Meshes", "Static Meshes"]
+        vec![
+            "Materials",
+            "Procedural Meshes",
+            "Static Meshes",
+            "Textures"
+        ]
     );
     assert!(assets.components.is_empty());
 

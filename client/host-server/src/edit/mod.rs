@@ -49,6 +49,8 @@ mod prefab;
 mod save;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod texture_2d_tests;
 
 #[allow(unused_imports)]
 pub use acl::subtree_acl_allows;

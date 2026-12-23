@@ -24,6 +24,7 @@
 
 mod cpu;
 mod gpu;
+mod texture_cache;
 
 #[allow(unused_imports)]
 pub use alchemy_client_core::material::{
@@ -33,8 +34,17 @@ pub use alchemy_client_core::material::{
 pub use cpu::{EntityMaterialSlot, MaterialTableCpu, MAX_MATERIAL_SLOTS};
 #[allow(unused_imports)]
 pub use gpu::{MaterialTableGpu, MaterialToonGpu};
+#[allow(unused_imports)]
+pub use texture_cache::{
+    decode_texture2d_rgba, wgpu_format_for_color_space, DecodedTextureRgba, DefaultTextureKind,
+    GpuTextureCache, TextureCacheIndex, TextureCacheKey, TextureDecodeError,
+    DEFAULT_FLAT_NORMAL_RGBA, DEFAULT_WHITE_RGBA, TEXTURE_CACHE_DEFAULT_MAX_EDGE,
+    TEXTURE_CACHE_DEFAULT_MAX_ENTRIES, TEXTURE_CACHE_DEFAULT_MAX_VRAM_BYTES,
+};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_ref_sync;
+#[cfg(test)]
+mod tests_texture_cache;

@@ -159,8 +159,8 @@ pub fn static_mesh_asset_uri(store: &SceneStore, component_id: ComponentId) -> O
 }
 
 /// True iff `blake3_hex` (case-insensitive 64-hex) is already referenced by any live node
-/// (`NODE_PROP_BLAKE3`) or live `StaticMesh` component in `store` (s-814 ownership-laundering
-/// quarantine helper).
+/// (`NODE_PROP_BLAKE3`) or live `StaticMesh` / `Texture2D` component in `store`
+/// (s-814 / s-1042 ownership-laundering quarantine helper).
 pub fn scene_contains_blob_blake3(store: &SceneStore, blake3_hex: &str) -> bool {
     if blake3_hex.len() != 64 || !blake3_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
@@ -175,11 +175,15 @@ pub fn scene_contains_blob_blake3(store: &SceneStore, blake3_hex: &str) -> bool 
             }
         }
         for rec in store.entity_components(eid) {
-            if !(rec.attached && rec.kind == ComponentKind::StaticMesh) {
+            if !rec.attached {
                 continue;
             }
-            let Some(PropValue::Bytes(bytes)) =
-                store.component_property(rec.id, edit_field_id::STATIC_MESH_ASSET_URI)
+            let uri_field_id = match rec.kind {
+                ComponentKind::StaticMesh => edit_field_id::STATIC_MESH_ASSET_URI,
+                ComponentKind::Texture2D => edit_field_id::TEXTURE_2D_ASSET_URI,
+                _ => continue,
+            };
+            let Some(PropValue::Bytes(bytes)) = store.component_property(rec.id, uri_field_id)
             else {
                 continue;
             };

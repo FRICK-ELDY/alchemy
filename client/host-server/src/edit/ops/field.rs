@@ -124,17 +124,29 @@ pub(in crate::edit) fn validate_and_decode_set_field(
     Ok((cur, prop))
 }
 
-/// Fail-closed ownership-laundering guard for `StaticMesh.asset_uri` live edits (s-814).
+/// True when `field_id` carries an `alch://` Asset URI subject to provenance checks & canonicalization
+/// (`StaticMesh` s-814 / `Texture2D` s-1042).
+#[inline]
+pub(in crate::edit) fn is_asset_uri_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+            | alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+    )
+}
+
+/// Fail-closed ownership-laundering guard for `StaticMesh` / `Texture2D` `asset_uri` live edits
+/// (s-814 / s-1042).
 ///
 /// Permits clearing (`""`) or referencing a BLAKE3 digest already present in the live room
-/// (`SceneStore` node `BLAKE3` or existing `StaticMesh` component); rejects unauthenticated
-/// foreign digests with `edit_reject::AUTH`.
-pub(in crate::edit) fn check_static_mesh_uri_provenance(
+/// (`SceneStore` node `BLAKE3` or existing `StaticMesh` / `Texture2D` component); rejects
+/// unauthenticated foreign digests with `edit_reject::AUTH`.
+pub(in crate::edit) fn check_asset_uri_provenance(
     led: &LiveEditLedger,
     field_id: u32,
     prop: &PropValue,
 ) -> std::result::Result<(), u32> {
-    if field_id != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+    if !is_asset_uri_field_id(field_id) {
         return Ok(());
     }
     let PropValue::Bytes(raw) = prop else {
@@ -357,22 +369,21 @@ fn apply_set_component_field(
         Ok(ok) => ok,
         Err(reason) => return Ok((Some(reject_commit(proposal, reason, tip)), None)),
     };
-    if let Err(reason) = check_static_mesh_uri_provenance(&led, f.field_id, &prop) {
+    if let Err(reason) = check_asset_uri_provenance(&led, f.field_id, &prop) {
         return Ok((Some(reject_commit(proposal, reason, tip)), None));
     }
     if led.soft_lease_allows(owner, actor_id).is_err() {
         return Ok((Some(reject_soft_lease(proposal, tip, &led, owner)), None));
     }
-    let canonical_asset_uri_bytes =
-        if f.field_id == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
-            if let PropValue::Bytes(ref b) = prop {
-                Some(b.clone())
-            } else {
-                None
-            }
+    let canonical_asset_uri_bytes = if is_asset_uri_field_id(f.field_id) {
+        if let PropValue::Bytes(ref b) = prop {
+            Some(b.clone())
         } else {
             None
-        };
+        }
+    } else {
+        None
+    };
     let outcome = led.apply_set_component_field(f.component_id, f.field_id, prop);
     if !outcome.is_success() {
         return Ok((

@@ -1,7 +1,7 @@
 ---
 id: s-1042
 slug: texture2d-asset-and-gpu-cache
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 ---
@@ -26,12 +26,12 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `TEXTURE_2D_*`（`3800..=3803`）が登録され、URI・Enum の fail-closed 検証テストが緑
-- [ ] `client/shared-sim/src/scene_store/components/` に `ComponentRole::Texture`・`Texture2DAssetView`・`ComponentKind::Texture2D = 38` が登録され、`texture_2d_asset_view` と `scene_contains_blob_blake3`（`Texture2D` URI 含む）のテストが緑
-- [ ] `client/app/src/material/texture_cache.rs` に `AssetDecodeBudget` 保護付きデコード・LRU/上限管理・キャッシュヒット再利用・破損データ時のデフォルトフォールバック（白・平坦法線）が実装され、単体テストが緑
-- [ ] `client/host-server/src/edit/` で `Texture2D` の Attach / SetField / `RoomSnapshot` 往復テストが緑
-- [ ] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `TEXTURE_2D_*`（`3800..=3803`）が登録され、URI・Enum の fail-closed 検証テストが緑
+- [x] `client/shared-sim/src/scene_store/components/` に `ComponentRole::Texture`・`Texture2DAssetView`・`ComponentKind::Texture2D = 38` が登録され、`texture_2d_asset_view` と `scene_contains_blob_blake3`（`Texture2D` URI 含む）のテストが緑
+- [x] `client/app/src/material/texture_cache.rs` に `AssetDecodeBudget` 保護付きデコード・LRU/上限管理・キャッシュヒット再利用・破損データ時のデフォルトフォールバック（白・平坦法線）が実装され、単体テストが緑
+- [x] `client/host-server/src/edit/` で `Texture2D` の Attach / SetField / `RoomSnapshot` 往復テストが緑
+- [x] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

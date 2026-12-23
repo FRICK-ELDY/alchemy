@@ -115,7 +115,7 @@ pub(super) fn apply_batch(
                         }
                     };
                     if let Err(reason) =
-                        super::ops::check_static_mesh_uri_provenance(&led, f.field_id, &prop)
+                        super::ops::check_asset_uri_provenance(&led, f.field_id, &prop)
                     {
                         batch_err = Some(reason);
                         break;
@@ -125,7 +125,7 @@ pub(super) fn apply_batch(
                         batch_err = Some(edit_reject::SOFT_LEASE);
                         break;
                     }
-                    if f.field_id == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                    if super::ops::is_asset_uri_field_id(f.field_id) {
                         if let PropValue::Bytes(ref b) = prop {
                             f.value = b.clone();
                         }

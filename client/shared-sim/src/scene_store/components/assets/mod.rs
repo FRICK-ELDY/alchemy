@@ -6,6 +6,7 @@
 mod materials;
 mod procedural_meshes;
 mod static_meshes;
+mod textures;
 
 pub use materials::{MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
 pub use procedural_meshes::{
@@ -18,3 +19,9 @@ pub use procedural_meshes::{
     SPHERE_MESH_SEGMENT_PRESET_LABELS,
 };
 pub use static_meshes::{STATIC_MESH_COMPONENT_SPEC, STATIC_MESH_FIELD_SPECS};
+pub use textures::{
+    TextureColorSpace, TextureFilterMode, TextureWrapMode, TEXTURE_2D_COLOR_SPACE_LABELS,
+    TEXTURE_2D_COMPONENT_SPEC, TEXTURE_2D_DEFAULT_COLOR_SPACE, TEXTURE_2D_DEFAULT_FILTER_MODE,
+    TEXTURE_2D_DEFAULT_WRAP_MODE, TEXTURE_2D_FIELD_SPECS, TEXTURE_2D_FILTER_MODE_LABELS,
+    TEXTURE_2D_WRAP_MODE_LABELS,
+};

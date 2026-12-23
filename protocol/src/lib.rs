@@ -122,13 +122,16 @@ pub use edit_field::{
     is_logic_field_id, is_material_or_light_field_id, is_pos_field_id, is_procedural_box_field_id,
     is_procedural_cone_field_id, is_procedural_quad_field_id, is_procedural_sphere_field_id,
     is_rigid_body_field_id, is_rot_field_id, is_scale_field_id, is_static_mesh_field_id,
-    is_transform_field_id, is_ui_field_id, is_valid_node_name, is_valid_ui_text, known_field_id,
-    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
-    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
-    MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    is_texture_2d_field_id, is_transform_field_id, is_ui_field_id, is_valid_node_name,
+    is_valid_ui_text, known_field_id, pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS,
+    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
+    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
-pub use edit_field_ids::{edit_field_id, edit_reject, primitive_kind};
+pub use edit_field_ids::{
+    edit_field_id, edit_reject, primitive_kind, texture_color_space, texture_filter_mode,
+    texture_wrap_mode,
+};
 
 #[allow(deprecated)]
 pub use frame_tick::{cell_frame_sub_enabled, cell_frame_sub_enabled_from, CELL_FRAME_SUB_ENV};
