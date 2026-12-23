@@ -1,7 +1,7 @@
 ---
 id: s-1061
 slug: code-editor-panel-ui-and-diagnostics
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-1057, s-912]
@@ -27,12 +27,12 @@ depends_on: [s-1057, s-912]
 
 ## 完了条件
 
-- [ ] `client/app/src/code_editor/` のバッファ編集（改行・削除・キャレット移動・範囲選択・Undo/Redo・クリップボード貼付・UTF-8 境界安全・`MAX_DSL_TEXT_BYTES` 超過 fail-closed）単体テストが緑
-- [ ] 縦横スクロール、トークナイザ構文ハイライト（Formula / Shader 切替対応）、診断クリックによる該当行・列ジャンプ、およびバッファ未変更フレームでのキャッシュ再利用（再構築スキップ）テストが緑
-- [ ] `spatial_lens/formula_text/` が新 `code_editor` 経由で 8 行超の Formula DSL を編集・Apply・Revert でき、既存の `s-912` リモート変更保護・2 フェーズ Apply・`read_only` 拒否テストがすべて緑
-- [ ] 独立パネル表示と Inspector 埋め込み表示の切替および Desktop / XR ポインタ・スクロール入力ルーティングテストが緑
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/code_editor/` のバッファ編集（改行・削除・キャレット移動・範囲選択・Undo/Redo・クリップボード貼付・UTF-8 境界安全・`MAX_DSL_TEXT_BYTES` 超過 fail-closed）単体テストが緑
+- [x] 縦横スクロール、トークナイザ構文ハイライト（Formula / Shader 切替対応）、診断クリックによる該当行・列ジャンプ、およびバッファ未変更フレームでのキャッシュ再利用（再構築スキップ）テストが緑
+- [x] `spatial_lens/formula_text/` が新 `code_editor` 経由で 8 行超の Formula DSL を編集・Apply・Revert でき、既存の `s-912` リモート変更保護・2 フェーズ Apply・`read_only` 拒否テストがすべて緑
+- [x] 独立パネル表示と Inspector 埋め込み表示の切替および Desktop / XR ポインタ・スクロール入力ルーティングテストが緑
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

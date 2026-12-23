@@ -192,8 +192,49 @@ pub const ACTION_FORMULA_APPLY: u16 = 31;
 pub const ACTION_FORMULA_REVERT: u16 = 32;
 /// Inspector: Toggle Pack / Unpack (`FORMULA_ROOT_UNPACKED`) on selected `FormulaRoot` (s-914).
 pub const ACTION_FORMULA_TOGGLE_UNPACK: u16 = 33;
+/// Inspector / Detached Code Panel: toggle Embedded vs Detached code editor panel mode (s-1061).
+pub const ACTION_FORMULA_TOGGLE_DETACH: u16 = 34;
+/// Code editor vertical scroll up button (s-1061).
+pub const ACTION_FORMULA_SCROLL_UP: u16 = 35;
+/// Code editor vertical scroll down button (s-1061).
+pub const ACTION_FORMULA_SCROLL_DOWN: u16 = 36;
+/// Code editor horizontal scroll left button (s-1061).
+pub const ACTION_FORMULA_SCROLL_LEFT: u16 = 37;
+/// Code editor horizontal scroll right button (s-1061).
+pub const ACTION_FORMULA_SCROLL_RIGHT: u16 = 38;
+/// Code editor diagnostic row click jump (`sub_slot` = diagnostic index `0..16` · s-1061).
+pub const ACTION_FORMULA_DIAG_JUMP: u16 = 39;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
+
+/// Encode a clickable Formula diagnostic jump row (`diag_index` in `0..16` · s-1061).
+#[inline]
+pub const fn formula_diag_binding(diag_index: usize) -> u32 {
+    if diag_index >= 16 {
+        return 0;
+    }
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_FORMULA_DIAG_JUMP,
+        diag_index as u8,
+    )
+}
+
+/// Decode a clickable Formula diagnostic jump row binding -> diagnostic index `0..16` (s-1061).
+#[inline]
+pub const fn decode_formula_diag_index(binding: u32) -> Option<usize> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.field_idx != ACTION_FORMULA_DIAG_JUMP
+    {
+        return None;
+    }
+    Some(dec.sub_slot as usize)
+}
 
 /// Encode Attach-browser subcategory row (`listed_index` into current level's sorted direct
 /// child categories, max 16 via 4-bit `sub_slot` · s-771).

@@ -265,6 +265,8 @@ pub struct SpatialLensState {
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
     pub last_hover_uv: Option<[f32; 2]>,
+    /// True when the pointer is currently hovering the side-by-side Detached Code Editor panel (s-1061).
+    pub last_hover_detached_code: bool,
     /// True while the Name input field has desktop keyboard focus (I-1).
     pub name_editing: bool,
     /// True while the Hierarchy search field has keyboard focus (S28 / P2-2).
@@ -297,8 +299,8 @@ pub struct SpatialLensState {
     /// Monotonic local sequence for peer-partitioned `ComponentId` generation (S7 / S19).
     pub(in super::super) next_local_component_seq: u32,
     /// Reused AdaptedLayout / GPU spans across packs (foundation P4 · x0103).
-    pub(in super::super) pack_view: AdaptedLayout,
-    pub(in super::super) pack_spans: Vec<GpuPrimSpan>,
+    pub(in crate::spatial_lens) pack_view: AdaptedLayout,
+    pub(in crate::spatial_lens) pack_spans: Vec<GpuPrimSpan>,
 }
 
 /// Left Hierarchy pane width in px (I-1).
@@ -350,6 +352,7 @@ impl Default for SpatialLensState {
             collapsed_entities: HashSet::new(),
             hovered_binding: 0,
             last_hover_uv: None,
+            last_hover_detached_code: false,
             name_editing: false,
             hierarchy_filter_editing: false,
             attach_menu_open: false,

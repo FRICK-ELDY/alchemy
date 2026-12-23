@@ -13,8 +13,9 @@ use crate::surface::hotswitch::DesktopRole;
 use crate::system_ui::UiAction;
 
 use super::hotkeys::{
-    apply_desktop_gizmo_shortcut, resolve_desktop_gizmo_shortcut, resolve_desktop_tool_hotkey,
-    DesktopGizmoShortcutContext, DesktopToolHotkeyAction, DesktopToolHotkeyContext,
+    apply_desktop_gizmo_shortcut, dispatch_desktop_code_editor_key, resolve_desktop_gizmo_shortcut,
+    resolve_desktop_tool_hotkey, DesktopGizmoShortcutContext, DesktopToolHotkeyAction,
+    DesktopToolHotkeyContext,
 };
 use crate::surface::desktop::grab_laser::{
     escape_toggles_dash, has_any_modifier, is_shortcut_chord,
@@ -169,16 +170,34 @@ impl App {
                     _ => {}
                 }
             }
-            // Name / Hierarchy-filter capture (I-1 / P2-2): consume key *presses* only.
-            // Releases fall through so held-key state (movement, PTT, grab) still clears.
+            // Name / Hierarchy-filter / Formula code editor capture (I-1 / P2-2 / s-1061):
+            // consume key *presses* only. Releases fall through so held-key state still clears.
             if pressed
                 && !is_synthetic
-                && !shortcut_chord
                 && self.owns_input()
                 && !self.ui.state.open
                 && self.lens.is_editing_text()
             {
-                if self.lens.is_editing_hierarchy_filter() {
+                let shift = self.modifiers.shift_key()
+                    || self.keys_down.contains(&KeyCode::ShiftLeft)
+                    || self.keys_down.contains(&KeyCode::ShiftRight);
+                if self.lens.is_editing_formula_text() {
+                    let text = event
+                        .text
+                        .as_deref()
+                        .filter(|t| !self.take_ime_commit_echo(t));
+                    dispatch_desktop_code_editor_key(
+                        &mut self.lens,
+                        code,
+                        shortcut_chord,
+                        shift,
+                        event.repeat,
+                        text,
+                    );
+                    self.sync_ime_allowed();
+                    return;
+                }
+                if !shortcut_chord && self.lens.is_editing_hierarchy_filter() {
                     match code {
                         KeyCode::Enter | KeyCode::NumpadEnter => {
                             self.lens.finish_hierarchy_filter_edit();
@@ -197,7 +216,9 @@ impl App {
                             }
                         }
                     }
-                } else if self.lens.is_editing_name() {
+                    self.sync_ime_allowed();
+                    return;
+                } else if !shortcut_chord && self.lens.is_editing_name() {
                     match code {
                         KeyCode::Enter | KeyCode::NumpadEnter => {
                             if let Some(act) = self.lens.finish_name_edit() {
@@ -218,9 +239,9 @@ impl App {
                             }
                         }
                     }
+                    self.sync_ime_allowed();
+                    return;
                 }
-                self.sync_ime_allowed();
-                return;
             }
             if pressed && !event.repeat && code == KeyCode::F8 {
                 self.toggle_hotswitch_manual();

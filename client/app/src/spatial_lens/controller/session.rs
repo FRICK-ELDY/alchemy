@@ -96,6 +96,14 @@ pub struct SpatialLensPointerInput {
     pub active_grab_entity: Option<u32>,
 }
 
+/// Logical owner of each packed [`GpuPanelHeader`] inside [`SpatialLensController::headers`] (s-1061).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelOwner {
+    PrimaryInspector,
+    DetachedCodeEditor,
+    ExtraInspector(usize),
+}
+
 /// Device-agnostic Spatial Lens state machine + GPU prim buffer owner (S10 / s-887).
 #[derive(Debug)]
 pub struct SpatialLensController {
@@ -103,6 +111,8 @@ pub struct SpatialLensController {
     pub state: SpatialLensState,
     /// Additional live room-shared `SceneInspector` panel states (volatile state isolated per Slot · s-887).
     pub(super) extra_slots: Vec<SpatialLensState>,
+    /// Logical owner for each entry in [`Self::headers`] (keeps Detached Code Panel distinct from extra slots · s-1061).
+    pub(super) panel_owners: Vec<PanelOwner>,
     /// Shared `SceneInspector` Slot entity IDs currently pending Despawn RTT (s-887).
     pub(super) closing_slot_entity_ids: Vec<u32>,
     /// Deferred `SCENE_INSPECTOR_SELECTED_ENTITY` applied once a newly spawned shared Slot binds (s-701).
@@ -135,6 +145,7 @@ impl SpatialLensController {
         Self {
             state: SpatialLensState::default(),
             extra_slots: Vec::new(),
+            panel_owners: Vec::new(),
             closing_slot_entity_ids: Vec::new(),
             pending_selected_entity_on_bind: None,
             held_ref: None,
@@ -167,7 +178,12 @@ impl SpatialLensController {
         self.state.is_editing_hierarchy_filter()
     }
 
-    /// True when Name or Hierarchy filter is capturing keyboard input.
+    #[inline]
+    pub fn is_editing_formula_text(&self) -> bool {
+        self.state.is_editing_formula_text()
+    }
+
+    /// True when Name, Hierarchy filter, or Formula code editor is capturing keyboard input.
     #[inline]
     pub fn is_editing_text(&self) -> bool {
         self.state.is_editing_text()
@@ -258,6 +274,10 @@ impl SpatialLensController {
             &mut self.headers,
             &mut self.prims,
         );
+        self.panel_owners.clear();
+        if !self.headers.is_empty() {
+            self.panel_owners.push(PanelOwner::PrimaryInspector);
+        }
         // Grab gate from real pick against the active pointer ray (eye on Desktop, hand on XR).
         self.hit_t = pick_ray
             .and_then(|ray| pick_panel(ray, &self.headers, &self.prims))
@@ -288,9 +308,11 @@ impl SpatialLensController {
         }
         self.state.hovered_binding = 0;
         self.state.last_hover_uv = None;
+        self.state.last_hover_detached_code = false;
         for extra in &mut self.extra_slots {
             extra.hovered_binding = 0;
             extra.last_hover_uv = None;
+            extra.last_hover_detached_code = false;
         }
         self.held_ref = None;
         self.hit_t = None;
@@ -319,15 +341,11 @@ impl SpatialLensController {
         self.pending_selected_entity_on_bind = None;
         self.headers.clear();
         self.prims.clear();
+        self.panel_owners.clear();
         self.state.hovered_binding = 0;
+        self.state.last_hover_detached_code = false;
         self.hit_t = None;
         self.last_tick = None;
-        self.fresh_pack = false;
-    }
-
-    /// Scroll whichever pane (Hierarchy / Inspector) is currently hovered.
-    pub fn scroll_at_hover(&mut self, steps: isize) {
-        self.state.scroll_at_hover(steps);
         self.fresh_pack = false;
     }
 

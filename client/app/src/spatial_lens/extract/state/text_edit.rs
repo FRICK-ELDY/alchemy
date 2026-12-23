@@ -27,10 +27,10 @@ impl SpatialLensState {
         self.visible && self.hierarchy_filter_editing
     }
 
-    /// True when the Formula DSL text surface is actively capturing keyboard input (s-912).
+    /// True when the Formula DSL text surface is actively capturing keyboard input (s-912 / s-1061).
     #[inline]
     pub fn is_editing_formula_text(&self) -> bool {
-        self.visible && self.formula_text.editing && self.formula_text.root_entity_id.is_some()
+        self.visible && self.formula_text.is_editing()
     }
 
     /// True when Name, Hierarchy filter, or Formula DSL text is capturing keyboard input.
@@ -238,19 +238,53 @@ impl SpatialLensState {
         }
     }
 
-    /// Handle Formula DSL text surface click actions (s-912 / s-914).
+    /// Handle Formula DSL text surface click actions (s-912 / s-914 / s-1061).
     pub(super) fn handle_formula_text_click(
         &mut self,
         binding: u32,
         frame: &super::super::super::frame_view::FrameViewPair,
     ) -> Option<(bool, Option<InspectorAction>)> {
+        use super::super::super::binding::decode_formula_diag_index;
         use super::super::bindings::{
             INSPECT_ACTION_FORMULA_APPLY, INSPECT_ACTION_FORMULA_REVERT,
-            INSPECT_ACTION_FORMULA_TEXT_FOCUS, INSPECT_ACTION_FORMULA_TOGGLE_UNPACK,
+            INSPECT_ACTION_FORMULA_SCROLL_DOWN, INSPECT_ACTION_FORMULA_SCROLL_LEFT,
+            INSPECT_ACTION_FORMULA_SCROLL_RIGHT, INSPECT_ACTION_FORMULA_SCROLL_UP,
+            INSPECT_ACTION_FORMULA_TEXT_FOCUS, INSPECT_ACTION_FORMULA_TOGGLE_DETACH,
+            INSPECT_ACTION_FORMULA_TOGGLE_UNPACK,
         };
+        if let Some(diag_idx) = decode_formula_diag_index(binding) {
+            let _ = self
+                .formula_text
+                .jump_to_diagnostic(diag_idx, self.read_only);
+            return Some((true, None));
+        }
         match binding {
             INSPECT_ACTION_FORMULA_TEXT_FOCUS => {
-                self.formula_text.begin_edit(self.read_only);
+                if let Some(uv) = self.last_hover_uv {
+                    self.formula_text.click_editor_at_uv(uv, self.read_only);
+                } else {
+                    self.formula_text.begin_edit(self.read_only);
+                }
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_TOGGLE_DETACH => {
+                self.formula_text.toggle_display_mode();
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_SCROLL_UP => {
+                self.formula_text.on_scroll(-3, 0);
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_SCROLL_DOWN => {
+                self.formula_text.on_scroll(3, 0);
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_SCROLL_LEFT => {
+                self.formula_text.on_scroll(0, -6);
+                Some((true, None))
+            }
+            INSPECT_ACTION_FORMULA_SCROLL_RIGHT => {
+                self.formula_text.on_scroll(0, 6);
                 Some((true, None))
             }
             INSPECT_ACTION_FORMULA_REVERT => {

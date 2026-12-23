@@ -314,7 +314,7 @@ pub(super) fn push_inspector_pane(
                 state.draft.as_ref(),
                 &state.collapsed_components,
                 held_ref,
-                &state.formula_text,
+                &mut state.formula_text,
                 state.read_only,
             );
         });
