@@ -24,6 +24,7 @@ mod body_scope;
 mod canvas_drive;
 mod draw;
 mod resolve;
+mod texture_views;
 
 #[cfg(test)]
 mod tests;
@@ -58,4 +59,7 @@ pub use resolve::{
     entity_has_enabled_kind, entity_has_enabled_role, resolve_component_ref,
     resolve_component_ref_by_role, resolve_same_entity_component_ref,
     resolve_same_entity_component_ref_by_role,
+};
+pub use texture_views::{
+    entity_texture_2d_asset_view, texture_2d_asset_uri, texture_2d_asset_view,
 };

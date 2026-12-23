@@ -419,6 +419,16 @@ pub mod edit_field_id {
     pub const CONE_COLLIDER_HEIGHT: u32 = 3401;
     /// ConeCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
     pub const CONE_COLLIDER_OFFSET: u32 = 3402;
+
+    // --- Texture2D (ComponentKind = 38 → band 3800..=3899; s-1042) ---
+    /// Texture2D federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-1042).
+    pub const TEXTURE_2D_ASSET_URI: u32 = 3800;
+    /// Texture2D color space (`u32` LE enum: `0 = sRGB`, `1 = Linear`; default `0` · s-1042).
+    pub const TEXTURE_2D_COLOR_SPACE: u32 = 3801;
+    /// Texture2D wrap mode (`u32` LE enum: `0 = Repeat`, `1 = Clamp`, `2 = Mirror`; default `0` · s-1042).
+    pub const TEXTURE_2D_WRAP_MODE: u32 = 3802;
+    /// Texture2D filter mode (`u32` LE enum: `0 = Linear`, `1 = Nearest`; default `0` · s-1042).
+    pub const TEXTURE_2D_FILTER_MODE: u32 = 3803;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
@@ -430,5 +440,39 @@ pub mod primitive_kind {
     #[inline]
     pub const fn is_valid(kind: u32) -> bool {
         matches!(kind, EMPTY | BOX | SPHERE)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_COLOR_SPACE` values (s-1042).
+pub mod texture_color_space {
+    pub const SRGB: u32 = 0;
+    pub const LINEAR: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, SRGB | LINEAR)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_WRAP_MODE` values (s-1042).
+pub mod texture_wrap_mode {
+    pub const REPEAT: u32 = 0;
+    pub const CLAMP: u32 = 1;
+    pub const MIRROR: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, REPEAT | CLAMP | MIRROR)
+    }
+}
+
+/// `edit_field_id::TEXTURE_2D_FILTER_MODE` values (s-1042).
+pub mod texture_filter_mode {
+    pub const LINEAR: u32 = 0;
+    pub const NEAREST: u32 = 1;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, LINEAR | NEAREST)
     }
 }

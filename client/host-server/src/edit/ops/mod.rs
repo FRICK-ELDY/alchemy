@@ -30,8 +30,8 @@ pub(super) use component::{
 #[cfg(test)]
 pub(super) use field::apply_set_field;
 pub(super) use field::{
-    apply_set_field_with_author, apply_set_fields_pos, check_legacy_blake3_provenance,
-    check_static_mesh_uri_provenance, validate_and_decode_set_field,
+    apply_set_field_with_author, apply_set_fields_pos, check_asset_uri_provenance,
+    check_legacy_blake3_provenance, is_asset_uri_field_id, validate_and_decode_set_field,
 };
 #[cfg(test)]
 pub(super) use lifecycle::{apply_despawn, apply_reparent};

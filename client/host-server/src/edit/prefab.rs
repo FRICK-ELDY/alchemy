@@ -104,8 +104,8 @@ pub(super) fn apply_spawn_prefab_with_author(
         ));
     }
 
-    // s-814: Prevent ownership laundering via StaticMesh components embedded in SpawnPrefab.
-    // Every non-empty StaticMesh blake3 must either already exist in the room SceneStore or be
+    // s-814 / s-1042: Prevent ownership laundering via StaticMesh / Texture2D components embedded in SpawnPrefab.
+    // Every non-empty asset blake3 must either already exist in the room SceneStore or be
     // covered by a mesh child in the same Prefab (which undergoes SpawnTicket verification below).
     {
         let led = live_edit
@@ -113,11 +113,17 @@ pub(super) fn apply_spawn_prefab_with_author(
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
         let tip = led.tip;
         for comp in &doc.prefab.components {
-            if comp.kind != alchemy_shared_sim::ComponentKind::StaticMesh {
-                continue;
-            }
+            let expected_uri_field = match comp.kind {
+                alchemy_shared_sim::ComponentKind::StaticMesh => {
+                    alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+                }
+                alchemy_shared_sim::ComponentKind::Texture2D => {
+                    alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+                }
+                _ => continue,
+            };
             for (prop_key, value) in &comp.props {
-                if *prop_key != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+                if *prop_key != expected_uri_field {
                     continue;
                 }
                 let PropValue::Bytes(raw) = value else {
@@ -267,15 +273,21 @@ pub(super) fn apply_spawn_prefab_with_author(
         }
     }
 
-    // s-814: Re-verify non-ticketed StaticMesh blake3 provenance under the final lock to close
-    // any TOCTOU window between the pre-HTTP check and commit.
-    let mut static_mesh_auth_failed = false;
+    // s-814 / s-1042: Re-verify non-ticketed StaticMesh / Texture2D blake3 provenance under the final lock
+    // to close any TOCTOU window between the pre-HTTP check and commit.
+    let mut asset_uri_auth_failed = false;
     for comp in &doc.prefab.components {
-        if comp.kind != alchemy_shared_sim::ComponentKind::StaticMesh {
-            continue;
-        }
+        let expected_uri_field = match comp.kind {
+            alchemy_shared_sim::ComponentKind::StaticMesh => {
+                alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+            }
+            alchemy_shared_sim::ComponentKind::Texture2D => {
+                alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+            }
+            _ => continue,
+        };
         for (prop_key, value) in &comp.props {
-            if *prop_key != alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
+            if *prop_key != expected_uri_field {
                 continue;
             }
             if let PropValue::Bytes(raw) = value {
@@ -292,18 +304,18 @@ pub(super) fn apply_spawn_prefab_with_author(
                                 blake3_hex,
                             )
                         {
-                            static_mesh_auth_failed = true;
+                            asset_uri_auth_failed = true;
                             break;
                         }
                     }
                 }
             }
         }
-        if static_mesh_auth_failed {
+        if asset_uri_auth_failed {
             break;
         }
     }
-    if static_mesh_auth_failed {
+    if asset_uri_auth_failed {
         drop(led);
         for eid in registered_world_ids.into_iter().rev() {
             compensate_overlay_spawn_delete(
@@ -397,17 +409,23 @@ pub(super) fn apply_spawn_prefab_with_author(
     let parent_entity_id = p.parent_entity_id;
     let mut committed = p;
     committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
-                                    // s-814: align broadcast EditSpawnPrefab StaticMesh URI bytes with canonical SceneStore form.
+                                    // s-814 / s-1042: align broadcast EditSpawnPrefab StaticMesh / Texture2D URI bytes with canonical SceneStore form.
     for comp in &mut committed.components {
-        if comp.component_kind == alchemy_shared_sim::ComponentKind::StaticMesh as u32 {
-            for prop in &mut comp.props {
-                if prop.prop_key == alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI {
-                    if let Some(alchemy_protocol::prefab_spawn_prop::Value::BytesVal(ref mut raw)) =
-                        prop.value
-                    {
-                        if let Some(canonical) = alchemy_protocol::decode_asset_uri(raw) {
-                            *raw = canonical.into_bytes();
-                        }
+        let expected_uri_field =
+            if comp.component_kind == alchemy_shared_sim::ComponentKind::StaticMesh as u32 {
+                alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+            } else if comp.component_kind == alchemy_shared_sim::ComponentKind::Texture2D as u32 {
+                alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+            } else {
+                continue;
+            };
+        for prop in &mut comp.props {
+            if prop.prop_key == expected_uri_field {
+                if let Some(alchemy_protocol::prefab_spawn_prop::Value::BytesVal(ref mut raw)) =
+                    prop.value
+                {
+                    if let Some(canonical) = alchemy_protocol::decode_asset_uri(raw) {
+                        *raw = canonical.into_bytes();
                     }
                 }
             }

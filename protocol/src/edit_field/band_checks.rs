@@ -23,6 +23,7 @@ use crate::edit_field_id::{
     SCROLL_RECT_SENSITIVITY, SCROLL_RECT_VERTICAL, SLIDER_DIRECTION, SLIDER_FILL_COLOR,
     SLIDER_HANDLE_COLOR, SLIDER_MAX, SLIDER_MIN, SLIDER_VALUE, SLIDER_WHOLE_NUMBERS,
     SPHERE_COLLIDER_RADIUS, SPHERE_MESH_RADIUS, SPHERE_MESH_SEGMENTS, STATIC_MESH_ASSET_URI,
+    TEXTURE_2D_ASSET_URI, TEXTURE_2D_COLOR_SPACE, TEXTURE_2D_FILTER_MODE, TEXTURE_2D_WRAP_MODE,
     UI_BUTTON_HOVER_COLOR, UI_BUTTON_PRESS_COLOR, UI_BUTTON_PULSE, UI_CANVAS_BG_COLOR,
     UI_CANVAS_COLLIDER, UI_CANVAS_HEIGHT_M, UI_CANVAS_INTERACTABLE, UI_CANVAS_RES_X,
     UI_CANVAS_RES_Y, UI_CANVAS_WIDTH_M, UI_IMAGE_BORDER_COLOR, UI_IMAGE_BORDER_WIDTH,
@@ -351,5 +352,21 @@ const _: () = {
     assert!(matches!(
         component_field_id(34, 2),
         Some(CONE_COLLIDER_OFFSET)
+    ));
+    assert!(matches!(
+        component_field_id(38, 0),
+        Some(TEXTURE_2D_ASSET_URI)
+    ));
+    assert!(matches!(
+        component_field_id(38, 1),
+        Some(TEXTURE_2D_COLOR_SPACE)
+    ));
+    assert!(matches!(
+        component_field_id(38, 2),
+        Some(TEXTURE_2D_WRAP_MODE)
+    ));
+    assert!(matches!(
+        component_field_id(38, 3),
+        Some(TEXTURE_2D_FILTER_MODE)
     ));
 };
