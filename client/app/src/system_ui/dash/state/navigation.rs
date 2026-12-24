@@ -188,6 +188,10 @@ pub enum HomeField {
     RoomId,
     /// Room → Users: kick target sub (x0105).
     KickSub,
+    /// Inventory → Spatial VCS branch name (s-1105).
+    VcsBranch,
+    /// Inventory → Spatial VCS commit message (s-1105).
+    VcsMessage,
 }
 
 impl HomeField {

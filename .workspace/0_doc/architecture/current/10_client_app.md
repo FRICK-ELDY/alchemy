@@ -40,6 +40,7 @@ flowchart TB
         zc["zenoh-connect"]
         trust["alchemy-client-trust"]
         wApi["api/ (world · world_token · auth · operator · assets_fetch)"]
+        vcsMod["vcs/ (alchemy-vcs-store · s-1105)"]
     end
 
     subgraph renderLayer["描画・予測"]
@@ -149,7 +150,7 @@ flowchart LR
 | app モジュール | 行き先 |
 |:---|:---|
 | `api/auth/{client,session,affiliation}.rs` / `api/refresh_vault.rs` | `auth-server`（`/api/v1/auth/me` 所属取得含む） |
-| `api/assets_fetch/` / `inventory/` / `place_read.rs` | `assets-server` · `world-server` place_read |
+| `api/assets_fetch/` / `inventory/` / `vcs/` / `place_read.rs` | `assets-server`（Spatial VCS promote/negotiate/push 含む・s-1105） · `world-server` place_read |
 | `api/world/` / `api/world_token.rs` / `room/` | `world-server` |
 | `host_supervisor/` | 子 `host-server` |
 | `bus/*` | Zenoh（`relay-server`）via `zenoh-connect` |

@@ -36,7 +36,8 @@ defmodule AssetsWeb.Router do
     post "/inventory/blobs", BlobController, :create_inventory
     # x00b5: Grant-backed SpawnTicket for world scene/overlay append.
     post "/spawn_tickets", SpawnTicketController, :create
-    # x00cd: Spatial VCS negotiate / push (owner JWT; blobs via POST /blobs).
+    # x00cd / s-1105: Spatial VCS promote / negotiate / push (owner JWT; blobs via POST /blobs).
+    post "/drive/nodes/:node_id/promote_vcs", VcsController, :promote_prefab
     post "/vcs/repos/:repo_id/negotiate", VcsController, :negotiate
     post "/vcs/repos/:repo_id/push", VcsController, :push
   end

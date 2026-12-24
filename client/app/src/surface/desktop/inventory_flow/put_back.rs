@@ -50,9 +50,11 @@ pub(in crate::surface::desktop) fn inventory_put_back(ui: &mut SystemUi, shared:
 /// Put_back terminal: always `Some(ok)` + consume peer correlation after publish (x00ce).
 pub(super) fn publish_put_back_outcome(ui: &mut SystemUi, shared: &SharedState, ok: bool) {
     let correlation = ui.state.inventory_put_back_correlation;
-    if shared.publish_inventory_mirror(
+    if shared.publish_inventory_mirror_with_vcs(
         ui.state.inventory_nodes.clone(),
         ui.state.inventory_status.clone(),
+        ui.state.inventory_vcs.repos.clone(),
+        ui.state.inventory_vcs.status.clone(),
         Some(ok),
         correlation,
     ) {
@@ -129,6 +131,15 @@ pub(in crate::surface::desktop) fn run_put_back_for_entities_result(
         match crate::inventory::put_back_prefab_children(&assets, &access, &name, &children) {
             Ok(node) => {
                 if let Ok(nodes) = crate::inventory::list_drive_nodes(&assets, &access) {
+                    ui.state.inventory_vcs.repos.clear();
+                    for n in &nodes {
+                        if let Some(repo_id) = n.vcs_repo_id.as_ref().filter(|s| !s.is_empty()) {
+                            ui.state
+                                .inventory_vcs
+                                .repos
+                                .insert(n.node_id.clone(), repo_id.clone());
+                        }
+                    }
                     ui.state.inventory_nodes = nodes
                         .into_iter()
                         .map(|n| (n.node_id, n.kind, n.name))
@@ -227,6 +238,15 @@ pub(in crate::surface::desktop) fn run_put_back_subtree_prefab_result(
     let result = match crate::inventory::put_back_subtree_prefab(&assets, &access, &name, &doc) {
         Ok(node) => {
             if let Ok(nodes) = crate::inventory::list_drive_nodes(&assets, &access) {
+                ui.state.inventory_vcs.repos.clear();
+                for n in &nodes {
+                    if let Some(repo_id) = n.vcs_repo_id.as_ref().filter(|s| !s.is_empty()) {
+                        ui.state
+                            .inventory_vcs
+                            .repos
+                            .insert(n.node_id.clone(), repo_id.clone());
+                    }
+                }
                 ui.state.inventory_nodes = nodes
                     .into_iter()
                     .map(|n| (n.node_id, n.kind, n.name))

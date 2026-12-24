@@ -292,6 +292,34 @@ impl SharedState {
         true
     }
 
+    /// Desktop → XR: publish Drive rows + inventory status + Spatial VCS state (s-1105).
+    pub fn publish_inventory_mirror_with_vcs(
+        &self,
+        nodes: Vec<(String, String, String)>,
+        status: String,
+        vcs_repos: std::collections::BTreeMap<String, String>,
+        vcs_status: String,
+        put_back_ok: Option<bool>,
+        put_back_correlation: Option<u64>,
+    ) -> bool {
+        let Ok(mut m) = self.inventory_mirror.lock() else {
+            log::warn!("inventory_mirror lock poisoned — XR list not updated");
+            return false;
+        };
+        m.nodes = nodes;
+        m.status = status;
+        m.vcs_repos = vcs_repos;
+        m.vcs_status = vcs_status;
+        m.last_put_back_ok = put_back_ok;
+        m.last_put_back_correlation = if put_back_ok.is_some() {
+            put_back_correlation
+        } else {
+            None
+        };
+        m.revision = m.revision.saturating_add(1);
+        true
+    }
+
     /// Desktop → XR: publish Worlds catalog rows + status + lifecycle state + verified resume room (x0124 / s-989 / s-990 / s-991).
     pub fn publish_worlds_mirror(
         &self,

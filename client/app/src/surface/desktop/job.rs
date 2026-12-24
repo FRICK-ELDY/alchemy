@@ -66,6 +66,13 @@ pub(super) enum AuthJobOutcome {
     InventoryTakeOutDone {
         status: String,
     },
+    /// Spatial VCS promote / local commit / remote push finished (s-1105).
+    InventoryVcsDone {
+        fence: crate::vcs::VcsJobFence,
+        node_id: Option<String>,
+        promoted_repo_id: Option<String>,
+        status: String,
+    },
     /// `GET /auth/tos` finished (x014a re-consent prompt).
     TosInfo(Result<crate::api::tos_gate::TosInfo, String>),
     /// `POST /auth/tos` finished (x014a). The worker already swapped the access token on
@@ -131,6 +138,14 @@ pub(super) fn discard_auth_job(
         ui.state.inventory_take_out_override = None;
         publish_inventory_mirror_from_ui(ui, shared);
     }
+    if ui.state.inventory_vcs.status.starts_with("VCS promoting")
+        || ui.state.inventory_vcs.status.starts_with("VCS committing")
+        || ui.state.inventory_vcs.status.starts_with("VCS pushing")
+    {
+        ui.state.inventory_vcs.status = "VCS operation cancelled".into();
+        ui.state.inventory_vcs.override_req = None;
+        publish_inventory_mirror_from_ui(ui, shared);
+    }
 }
 
 /// Arm a new worker against the current epoch (call only when `auth_job` is empty).
@@ -167,7 +182,9 @@ impl AuthJobOutcome {
     pub(super) fn is_inventory_outcome(&self) -> bool {
         matches!(
             self,
-            Self::InventoryTakeOutProgress { .. } | Self::InventoryTakeOutDone { .. }
+            Self::InventoryTakeOutProgress { .. }
+                | Self::InventoryTakeOutDone { .. }
+                | Self::InventoryVcsDone { .. }
         )
     }
 }

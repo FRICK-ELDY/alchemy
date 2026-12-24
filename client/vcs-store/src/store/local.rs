@@ -79,6 +79,21 @@ impl Store {
         &self.config.default_branch
     }
 
+    /// Switch `HEAD` to a validated local branch name (s-1105).
+    pub fn set_branch(&self, branch: &str) -> Result<(), VcsStoreError> {
+        validate_branch_name(branch)?;
+        fs::write(
+            self.root.join("HEAD"),
+            format!("ref: refs/heads/{branch}\n"),
+        )?;
+        Ok(())
+    }
+
+    /// Current branch name referenced by `HEAD` (validated).
+    pub fn branch(&self) -> Result<String, VcsStoreError> {
+        self.current_branch()
+    }
+
     pub fn put_object(&self, hash_hex: &str, bytes: &[u8]) -> Result<(), VcsStoreError> {
         let expected = hash_hex.to_ascii_lowercase();
         let actual = hash_to_hex(&vcs_object::object_id(bytes));

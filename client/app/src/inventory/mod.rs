@@ -19,7 +19,11 @@ mod tests;
 pub use drive::{
     list_drive_nodes, publish_edit_proposal, put_back_auto_name, put_back_children_for_entities,
     put_back_prefab_children, put_back_subtree_prefab, room_token_role_unverified, take_out_node,
+    TakeOutResult,
 };
+pub use subtree_v2::subtree_prefab_to_v2_payload_json;
 
 #[cfg(test)]
-pub use subtree_v2::{subtree_prefab_from_v2_json, subtree_prefab_to_v2_payload_json};
+pub use drive::{DriveNodeDto, TakeOutBlob};
+#[cfg(test)]
+pub use subtree_v2::subtree_prefab_from_v2_json;

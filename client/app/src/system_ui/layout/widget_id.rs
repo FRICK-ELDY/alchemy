@@ -152,6 +152,12 @@ pub enum WidgetId {
     InventoryPutBack,
     /// Scene mesh despawn (x007b).
     InventoryDespawn,
+    /// Spatial VCS promote / branch / commit message / commit / push (s-1105).
+    InventoryVcsPromote,
+    InventoryVcsBranchField,
+    InventoryVcsMessageField,
+    InventoryVcsCommit,
+    InventoryVcsPush,
     InventoryRow0,
     InventoryRow1,
     InventoryRow2,

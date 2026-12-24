@@ -52,6 +52,82 @@ defmodule Assets.Vcs.Promote do
     end
   end
 
+  @doc """
+  Idempotent Prefab → VcsRepo promotion for HTTP (`POST /api/v1/drive/nodes/:node_id/promote_vcs`, s-1105).
+
+  Promotes a `kind = "prefab"` Drive node via `promote_prefab/2`. If the owner's node is
+  already promoted (`kind = "vcs_repo"` with a valid `vcs_repo_id`), returns the existing
+  `repo_id`, default branch (`"main"`), and current `main` head commit hash idempotently.
+  """
+  @spec promote_prefab_idempotent(String.t(), String.t()) ::
+          {:ok,
+           %{
+             repo_id: String.t(),
+             default_branch: String.t(),
+             head_commit_hash: String.t(),
+             head_commit_bytes: binary() | nil,
+             node: Node.t()
+           }}
+          | {:error, :not_found | :not_prefab | :no_grant | :invalid_prefab | term()}
+  def promote_prefab_idempotent(owner_sub, node_id)
+      when is_binary(owner_sub) and is_binary(node_id) do
+    case promote_prefab(owner_sub, node_id) do
+      {:ok, %{repo: repo, commit: commit, node: node}} ->
+        head_bytes =
+          case Vcs.get_object(commit.commit_hash) do
+            {:ok, obj} -> obj.bytes
+            _ -> nil
+          end
+
+        {:ok,
+         %{
+           repo_id: repo.repo_id,
+           default_branch: "main",
+           head_commit_hash: commit.commit_hash,
+           head_commit_bytes: head_bytes,
+           node: node
+         }}
+
+      {:error, :not_prefab} ->
+        fetch_already_promoted(owner_sub, node_id)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp fetch_already_promoted(owner_sub, node_id) do
+    case Repo.get_by(Node, node_id: node_id, owner_sub: owner_sub) do
+      %Node{kind: "vcs_repo", vcs_repo_id: repo_id} = node
+      when is_binary(repo_id) and repo_id != "" ->
+        with %VcsRepo{owner_sub: ^owner_sub} <- Repo.get(VcsRepo, repo_id),
+             {:ok, vref} <- Vcs.get_ref(repo_id, "main") do
+          head_bytes =
+            case Vcs.get_object(vref.commit_hash) do
+              {:ok, obj} -> obj.bytes
+              _ -> nil
+            end
+
+          {:ok,
+           %{
+             repo_id: repo_id,
+             default_branch: "main",
+             head_commit_hash: vref.commit_hash,
+             head_commit_bytes: head_bytes,
+             node: node
+           }}
+        else
+          _ -> {:error, :not_found}
+        end
+
+      %Node{} ->
+        {:error, :not_prefab}
+
+      nil ->
+        {:error, :not_found}
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # Private — promote prepare (Port IPC, no DB TX)
   # ---------------------------------------------------------------------------

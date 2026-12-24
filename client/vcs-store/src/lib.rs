@@ -21,7 +21,7 @@ mod store;
 
 pub use error::VcsStoreError;
 pub use remote::{
-    HttpRemote, MockRemote, NegotiateRequest, NegotiateResult, PushObject, PushRequest, PushResult,
-    Remote, RemoteRef,
+    validate_repo_id, HttpRemote, MockRemote, NegotiateRequest, NegotiateResult, PromoteResult,
+    PushObject, PushRequest, PushResult, Remote, RemoteRef,
 };
 pub use store::{CommitRequest, CommitResult, Store, TreeChildSpec};

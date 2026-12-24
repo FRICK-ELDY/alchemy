@@ -70,6 +70,18 @@ pub(in crate::surface::desktop) fn apply_inventory_peer_request(
             Some(UiAction::InventoryDespawn)
         }
         InventoryPeerRequest::RoomSaveChanges => Some(UiAction::RoomSaveChanges),
+        InventoryPeerRequest::VcsPromote { .. } => {
+            ui.state.inventory_vcs.override_req = Some(req.clone());
+            Some(UiAction::InventoryVcsPromote)
+        }
+        InventoryPeerRequest::VcsCommit { .. } => {
+            ui.state.inventory_vcs.override_req = Some(req.clone());
+            Some(UiAction::InventoryVcsCommit)
+        }
+        InventoryPeerRequest::VcsPush { .. } => {
+            ui.state.inventory_vcs.override_req = Some(req.clone());
+            Some(UiAction::InventoryVcsPush)
+        }
     }
 }
 
@@ -103,6 +115,15 @@ pub(in crate::surface::desktop) fn inventory_refresh(ui: &mut SystemUi, shared: 
     match token {
         Some(access) => match crate::inventory::list_drive_nodes(&assets, &access) {
             Ok(nodes) => {
+                ui.state.inventory_vcs.repos.clear();
+                for n in &nodes {
+                    if let Some(repo_id) = n.vcs_repo_id.as_ref().filter(|s| !s.is_empty()) {
+                        ui.state
+                            .inventory_vcs
+                            .repos
+                            .insert(n.node_id.clone(), repo_id.clone());
+                    }
+                }
                 ui.state.inventory_nodes = nodes
                     .into_iter()
                     .map(|n| (n.node_id, n.kind, n.name))

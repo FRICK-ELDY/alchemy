@@ -174,6 +174,21 @@ pub(in crate::surface::desktop) fn apply_inventory_job_outcome(
             publish_inventory_mirror_from_ui(ui, shared);
             ui.rebuild();
         }
+        AuthJobOutcome::InventoryVcsDone {
+            fence,
+            node_id,
+            promoted_repo_id,
+            status,
+        } => {
+            super::vcs_ops::apply_vcs_job_outcome(
+                ui,
+                shared,
+                fence,
+                node_id,
+                promoted_repo_id,
+                status,
+            );
+        }
         other => {
             debug_assert!(
                 !other.is_inventory_outcome(),
