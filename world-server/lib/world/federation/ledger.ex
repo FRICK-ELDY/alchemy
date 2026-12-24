@@ -16,6 +16,7 @@ defmodule World.Federation.Ledger do
 
   import Ecto.Query, only: [from: 2]
 
+  alias World.Federation.AssetAuthority
   alias World.Federation.ExhibitCache
   alias World.Federation.Peer
   alias World.Repo
@@ -47,6 +48,46 @@ defmodule World.Federation.Ledger do
     )
     |> Repo.all()
     |> MapSet.new()
+  end
+
+  @max_allowed_asset_authorities 64
+
+  @doc """
+  Lists normalized operator-approved external Assets authorities for authenticated clients (s-1116).
+
+  Guarantees:
+  - Returns `[]` by default (only peers with `allow_external_assets == true`,
+    `suspended == false`, and a non-empty `asset_authority` are eligible).
+  - Re-validates every authority via `World.Federation.AssetAuthority.validate/1` at
+    distribution time so private networks, IP literals, ports, or reserved TLDs can never
+    be distributed even if persisted out-of-band.
+  - Always emits `scheme: "https"`, deduplicated by canonical authority, sorted by canonical
+    authority, and capped at #{@max_allowed_asset_authorities} entries.
+  """
+  @spec list_allowed_asset_authorities() :: [
+          %{authority: String.t(), scheme: String.t(), operator_id: String.t()}
+        ]
+  def list_allowed_asset_authorities do
+    from(p in Peer,
+      where:
+        p.allow_external_assets == true and p.suspended == false and
+          not is_nil(p.asset_authority),
+      order_by: [asc: p.operator_id],
+      select: {p.asset_authority, p.operator_id}
+    )
+    |> Repo.all()
+    |> Enum.reduce([], fn {raw_authority, operator_id}, acc ->
+      case AssetAuthority.validate(raw_authority) do
+        {:ok, authority} ->
+          [%{authority: authority, scheme: "https", operator_id: operator_id} | acc]
+
+        {:error, :invalid_asset_authority} ->
+          acc
+      end
+    end)
+    |> Enum.sort_by(&{&1.authority, &1.operator_id})
+    |> Enum.uniq_by(& &1.authority)
+    |> Enum.take(@max_allowed_asset_authorities)
   end
 
   @doc "Fetches a single peer by `operator_id` (case-insensitive UUID)."
@@ -106,7 +147,8 @@ defmodule World.Federation.Ledger do
   end
 
   @doc """
-  Updates independent capability flags (`receive_exhibits`, `publish_exhibits`, `suspended`).
+  Updates independent capability flags (`receive_exhibits`, `publish_exhibits`,
+  `allow_external_assets`, `suspended`).
 
   Purges `ExhibitCache` immediately if `suspended` becomes `true` or `receive_exhibits` becomes `false`.
   """
@@ -120,9 +162,11 @@ defmodule World.Federation.Ledger do
           k in [
             :receive_exhibits,
             :publish_exhibits,
+            :allow_external_assets,
             :suspended,
             "receive_exhibits",
             "publish_exhibits",
+            "allow_external_assets",
             "suspended"
           ]
         end)

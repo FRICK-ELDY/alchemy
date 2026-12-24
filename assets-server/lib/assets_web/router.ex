@@ -5,6 +5,11 @@ defmodule AssetsWeb.Router do
     plug AssetsWeb.Plugs.AuthenticateUser
   end
 
+  # s-1116: Bearer present -> strict AuthenticateUser; absent -> federated PlaceRead / PublicRead boundary.
+  pipeline :blob_read_auth do
+    plug AssetsWeb.Plugs.AuthenticateBlobRead
+  end
+
   # x00d9: IP×sub RL on heavy write paths only (must follow :user_auth for auth_sub).
   # s-966: also enforces IP-only RL for unauthenticated GET /api/v1/operator.
   pipeline :rate_limited do
@@ -18,9 +23,14 @@ defmodule AssetsWeb.Router do
   end
 
   scope "/api/v1", AssetsWeb do
-    pipe_through [:user_auth]
+    pipe_through [:blob_read_auth, :rate_limited]
 
     get "/blobs/:blake3", BlobController, :show
+  end
+
+  scope "/api/v1", AssetsWeb do
+    pipe_through [:user_auth]
+
     get "/quota", QuotaController, :show
     # x006d / x006e: Drive list + take-out resolve + put-back save_prefab.
     get "/drive/nodes", DriveController, :index

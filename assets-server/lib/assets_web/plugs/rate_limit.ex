@@ -3,8 +3,9 @@ defmodule AssetsWeb.Plugs.RateLimit do
   Applies per-endpoint rate limits to heavy assets HTTP routes (x00d9).
 
   Actions: `blob_put` / `vcs_negotiate` / `vcs_push` / `spawn_ticket`
-  (IP + `auth_sub`, must run after `:user_auth`) and `operator_info`
-  (IP-only, unauthenticated `GET /api/v1/operator`, s-966).
+  (IP + `auth_sub`, must run after `:user_auth`), `operator_info`
+  (IP-only, unauthenticated `GET /api/v1/operator`, s-966), and `blob_get_unauth`
+  (IP-only, unauthenticated/federated `GET /api/v1/blobs/:blake3` when `auth_sub == nil`, s-1116).
   """
 
   import Plug.Conn
@@ -60,6 +61,13 @@ defmodule AssetsWeb.Plugs.RateLimit do
   defp action_for(%{method: "GET", path_info: ["api", "v1", "operator"]}),
     do: :operator_info
 
+  defp action_for(%{
+         method: "GET",
+         path_info: ["api", "v1", "blobs", _blake3],
+         assigns: %{auth_sub: nil}
+       }),
+       do: :blob_get_unauth
+
   defp action_for(%{method: "POST", path_info: ["api", "v1", "blobs"]}), do: :blob_put
 
   defp action_for(%{method: "POST", path_info: ["api", "v1", "inventory", "blobs"]}),
@@ -79,7 +87,7 @@ defmodule AssetsWeb.Plugs.RateLimit do
 
   defp action_for(_conn), do: nil
 
-  defp rate_limit_keys(conn, :operator_info) do
+  defp rate_limit_keys(conn, action) when action in [:operator_info, :blob_get_unauth] do
     [{:ip, ClientIp.from_conn(conn)}]
   end
 
@@ -96,6 +104,7 @@ defmodule AssetsWeb.Plugs.RateLimit do
   end
 
   defp bucket(:operator_info, :ip), do: :operator_info_ip
+  defp bucket(:blob_get_unauth, :ip), do: :blob_get_unauth_ip
   defp bucket(:blob_put, :ip), do: :blob_put_ip
   defp bucket(:blob_put, :user), do: :blob_put_user
   defp bucket(:vcs_negotiate, :ip), do: :vcs_negotiate_ip

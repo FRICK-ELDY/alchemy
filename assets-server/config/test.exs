@@ -63,6 +63,9 @@ config :assets, Assets.RateLimit,
     },
     operator_info: %{
       ip: %{limit: 10_000, period_ms: 60_000}
+    },
+    blob_get_unauth: %{
+      ip: %{limit: 10_000, period_ms: 60_000}
     }
   }
 

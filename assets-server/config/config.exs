@@ -67,7 +67,11 @@ config :assets,
   quarantine_worker: Assets.Quarantine.HeaderCheckWorker,
   # s-966: optional self-declared operator identity (OPERATOR_ID / OPERATOR_DISPLAY_NAME /
   # OPERATOR_HANDLE_DOMAIN). nil = unset; partial or invalid config fails startup.
-  operator: nil
+  operator: nil,
+  # s-1116: explicit operator-approved federated World ledger (default [] = fail-closed)
+  # and explicit public-read blob allowlist (default [] = none).
+  federated_worlds: [],
+  public_read_blake3s: []
 
 config :ex_aws,
   json_codec: Jason,
@@ -113,6 +117,10 @@ config :assets, Assets.RateLimit,
     # s-966: unauthenticated pre-connect operator metadata (IP only).
     operator_info: %{
       ip: %{limit: 60, period_ms: 60_000}
+    },
+    # s-1116: unauthenticated/federated external blob read (IP only; authenticated reads bypass).
+    blob_get_unauth: %{
+      ip: %{limit: 120, period_ms: 60_000}
     }
   }
 

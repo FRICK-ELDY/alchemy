@@ -1,7 +1,7 @@
 ---
 id: s-1116
 slug: federated-alch-uri-allowlist-fetch
-status: planned
+status: done
 area: [world, assets, app, protocol]
 surface: [desktop, vr]
 depends_on: [s-1115]

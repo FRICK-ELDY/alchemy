@@ -33,7 +33,16 @@ defmodule AssetsWeb.BlobController do
         _ -> []
       end
 
-    case Blobs.fetch(blake3, conn.assigns.auth_sub, opts) do
+    fetch_result =
+      case conn.assigns.auth_sub do
+        auth_sub when is_binary(auth_sub) ->
+          Blobs.fetch(blake3, auth_sub, opts)
+
+        nil ->
+          Blobs.fetch_federated(blake3, opts)
+      end
+
+    case fetch_result do
       {:ok, data, blob} ->
         # x008b / P2-3: never echo CasObject.mime as Content-Type (first-writer
         # squatting / XSS foothold). Display mime stays on Manifest / client.
@@ -50,6 +59,16 @@ defmodule AssetsWeb.BlobController do
         |> put_resp_header("x-content-type-options", "nosniff")
         |> put_resp_header("x-alchemy-blake3", blob.blake3)
         |> redirect(external: url)
+
+      {:error, :unauthorized} ->
+        error_code =
+          if Keyword.has_key?(opts, :place_read),
+            do: "invalid_federated_place_read",
+            else: "missing_auth_token"
+
+        conn
+        |> put_status(:unauthorized)
+        |> json(%{error: error_code})
 
       {:error, :not_found} ->
         conn

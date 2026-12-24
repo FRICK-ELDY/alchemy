@@ -27,6 +27,7 @@ pub(in crate::surface::desktop) fn clear_worlds_catalog(ui: &mut SystemUi, share
     ui.state.room.home_resume_room = None;
     ui.state.room.federated_exhibits.clear();
     ui.state.room.federation_visit_confirm = None;
+    shared.clear_federated_asset_authorities();
     publish_worlds_mirror_from_ui(ui, shared);
 }
 
@@ -190,6 +191,9 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
         ui.state.room.worlds_catalog_scroll_accum = 0.0;
         ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::AuthExpired;
         ui.state.room.home_resume_room = None;
+        ui.state.room.federated_exhibits.clear();
+        ui.state.room.federation_visit_confirm = None;
+        shared.clear_federated_asset_authorities();
         ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
         publish_worlds_mirror_from_ui(ui, shared);
         ui.rebuild();
@@ -236,11 +240,24 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
         } else {
             Vec::new()
         };
+        // s-1116: fetch site A's approved external Assets authority allowlist (fail-closed -> []).
+        let allowed_asset_authorities = if result.is_ok() {
+            match crate::api::federation::list_allowed_asset_authorities(&world_url, &access) {
+                Ok(list) => list,
+                Err(err) => {
+                    log::debug!("allowed asset authorities fetch skipped/failed: {err}");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
         if shared_job.auth_work_is_current(epoch) {
             let _ = tx.send(AuthJobOutcome::WorldsList {
                 result,
                 mine_only: mine,
                 federated_exhibits,
+                allowed_asset_authorities,
             });
         }
     });
@@ -329,6 +346,7 @@ mod tests {
             ]),
             mine_only: false,
             federated_exhibits: Vec::new(),
+            allowed_asset_authorities: Vec::new(),
         });
         poll_auth_job(
             &mut ui,
@@ -354,6 +372,7 @@ mod tests {
             result: Err(ListRoomsError::Other("503 unavailable".into())),
             mine_only: false,
             federated_exhibits: Vec::new(),
+            allowed_asset_authorities: Vec::new(),
         });
         poll_auth_job(
             &mut ui,
@@ -380,6 +399,7 @@ mod tests {
             result: Err(ListRoomsError::AuthExpired),
             mine_only: false,
             federated_exhibits: Vec::new(),
+            allowed_asset_authorities: Vec::new(),
         });
         poll_auth_job(
             &mut ui,

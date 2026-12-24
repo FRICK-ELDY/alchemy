@@ -217,4 +217,143 @@ defmodule WorldWeb.FederationControllerTest do
       assert elapsed_ms < 500
     end
   end
+
+  describe "GET /api/v1/federation/asset-authorities (s-1116)" do
+    test "requires user auth, defaults to [], enforces allow_external_assets & suspended, and keeps /api/v1/operator unchanged",
+         %{conn: conn, signer: signer} do
+      # Unauthenticated -> 401
+      assert conn |> get("/api/v1/federation/asset-authorities") |> json_response(401)
+
+      # Default empty list when no peer allows external assets
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{"authorities" => []}
+
+      # Register peer with asset_authority but allow_external_assets defaults to false
+      {:ok, peer} =
+        Federation.upsert_peer(%{
+          operator_id: @op_b,
+          display_name: "Mori Town",
+          exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
+          entry_endpoint: "https://mori.example",
+          asset_authority: "Assets.Mori.EXAMPLE"
+        })
+
+      assert peer.asset_authority == "assets.mori.example"
+      assert peer.allow_external_assets == false
+
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{"authorities" => []}
+
+      # Enable allow_external_assets -> distributed with canonical lowercase + scheme: "https"
+      {:ok, _} = Federation.set_flags(@op_b, %{allow_external_assets: true})
+
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{
+               "authorities" => [
+                 %{
+                   "authority" => "assets.mori.example",
+                   "scheme" => "https",
+                   "operator_id" => @op_b
+                 }
+               ]
+             }
+
+      # Unauthenticated GET /api/v1/operator keeps strict 4-field s-966 contract (no federation leak)
+      op_body = build_conn() |> get("/api/v1/operator") |> json_response(200)
+
+      assert MapSet.new(Map.keys(op_body)) ==
+               MapSet.new(["operator_id", "display_name", "handle_domain", "schema_version"])
+
+      # Suspend peer -> immediately removed from allowlist
+      {:ok, _} = Federation.suspend_peer(@op_b)
+
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{"authorities" => []}
+    end
+
+    test "rejects private networks, IP literals, ports, and reserved TLDs on registration and distribution",
+         %{signer: signer} do
+      bad_authorities = [
+        "127.0.0.1",
+        "192.168.1.10",
+        "10.0.0.1",
+        "[::1]",
+        "::1",
+        "localhost",
+        "assets.localhost",
+        "assets.local",
+        "assets.internal",
+        "nas.lan",
+        "box.home",
+        "1.0.0.127.in-addr.arpa",
+        "assets.mori.example:443",
+        "https://assets.mori.example",
+        "user@assets.mori.example",
+        "intranet",
+        "assets.mori.example."
+      ]
+
+      for bad <- bad_authorities do
+        assert {:error, changeset} =
+                 Federation.upsert_peer(%{
+                   operator_id: @op_b,
+                   display_name: "Mori Town",
+                   exhibit_endpoint:
+                     "https://world.mori.example/api/v1/federation/export/exhibits",
+                   entry_endpoint: "https://mori.example",
+                   asset_authority: bad,
+                   allow_external_assets: true
+                 }),
+               "expected reject for asset_authority=#{inspect(bad)}"
+
+        assert Keyword.has_key?(changeset.errors, :asset_authority)
+      end
+
+      # Even if a malformed/private authority is written directly to DB out-of-band,
+      # distribution re-validates and filters it out fail-closed.
+      {:ok, _} =
+        Federation.upsert_peer(%{
+          operator_id: @op_b,
+          display_name: "Mori Town",
+          exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
+          entry_endpoint: "https://mori.example",
+          asset_authority: "assets.mori.example",
+          allow_external_assets: true
+        })
+
+      World.Repo.query!(
+        "UPDATE federation_peers SET asset_authority = ?1 WHERE operator_id = ?2",
+        ["127.0.0.1", @op_b]
+      )
+
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{"authorities" => []}
+
+      # allow_external_assets: true with asset_authority: nil is also safely omitted.
+      {:ok, _} =
+        Federation.upsert_peer(%{
+          operator_id: "33333333-3333-4333-8333-333333333333",
+          display_name: "No Assets Peer",
+          exhibit_endpoint: "https://world.noassets.example/api/v1/federation/export/exhibits",
+          entry_endpoint: "https://noassets.example",
+          asset_authority: nil,
+          allow_external_assets: true
+        })
+
+      assert build_conn()
+             |> auth_conn(signer, "user-a")
+             |> get("/api/v1/federation/asset-authorities")
+             |> json_response(200) == %{"authorities" => []}
+    end
+  end
 end

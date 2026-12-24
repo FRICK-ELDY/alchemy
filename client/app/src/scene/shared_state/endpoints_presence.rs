@@ -102,6 +102,7 @@ impl SharedState {
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
         *self.zenoh_connect.lock().unwrap_or_else(|p| p.into_inner()) = ep.zenoh_connect.clone();
         self.clear_pending_textures_for_endpoint_switch();
+        self.clear_federated_asset_authorities();
         self.bump_avatar_rig_clear_epoch();
         self.set_local_xr_avatar_anchors(None);
         std::env::set_var("AUTH_URL", &ep.auth_url);
@@ -139,6 +140,35 @@ impl SharedState {
         assets_url: &str,
     ) -> Result<(), crate::api::operator::AssetsBearerBlocked> {
         self.assets_operator_gate.check_bearer_send(assets_url)
+    }
+
+    /// Snapshot of operator-approved external Assets authorities for the active site (s-1116).
+    pub fn get_federated_asset_authorities(
+        &self,
+    ) -> Vec<crate::api::federation::AllowedAssetAuthority> {
+        self.federated_asset_authorities
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Replace the active site's approved external Assets authorities (s-1116).
+    pub fn set_federated_asset_authorities(
+        &self,
+        authorities: Vec<crate::api::federation::AllowedAssetAuthority>,
+    ) {
+        *self
+            .federated_asset_authorities
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = authorities;
+    }
+
+    /// Immediately clear approved external Assets authorities (endpoint switch / logout · s-1116).
+    pub fn clear_federated_asset_authorities(&self) {
+        self.federated_asset_authorities
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     /// Zero shared locomotion / Grab (x0053 present handoff). Call only on ownership edges.
@@ -463,5 +493,45 @@ mod tests {
         let _ = done_tx.send(());
         let _ = server.join();
         Ok(())
+    }
+
+    #[test]
+    fn s1116_apply_endpoints_clears_stale_federated_asset_authorities() {
+        let _env_lock = crate::prefs::operator::prefs_env_lock_for_tests();
+        let _env_restore = EnvRestoreGuard::capture();
+
+        let shared = SharedState::new_for_test();
+        shared.set_federated_asset_authorities(vec![
+            crate::api::federation::AllowedAssetAuthority {
+                authority: "assets.mori.example".into(),
+                scheme: "https".into(),
+                operator_id: Some("22222222-2222-4222-8222-222222222222".into()),
+            },
+        ]);
+        assert_eq!(shared.get_federated_asset_authorities().len(), 1);
+
+        // Switching operator endpoints must immediately drop the previous site's allowlist.
+        let ep_next = crate::prefs::operator::Endpoints {
+            auth_url: "https://auth.site-b.example".into(),
+            world_url: "https://world.site-b.example".into(),
+            assets_url: "https://assets.site-b.example".into(),
+            zenoh_connect: "tls/relay.site-b.example:7447".into(),
+        };
+        shared.apply_endpoints(&ep_next);
+        assert!(
+            shared.get_federated_asset_authorities().is_empty(),
+            "stale external asset authorities must be cleared on endpoint switch"
+        );
+
+        let uri = "alch://assets.mori.example/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
+        assert!(
+            crate::api::assets_fetch::resolve_asset_uri_target(
+                uri,
+                &shared.get_assets_url(),
+                &shared.get_federated_asset_authorities(),
+            )
+            .is_err(),
+            "former site's external authority must fail closed after endpoint switch"
+        );
     }
 }

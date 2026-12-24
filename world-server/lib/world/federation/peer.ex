@@ -18,6 +18,7 @@ defmodule World.Federation.Peer do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias World.Federation.AssetAuthority
   alias World.Federation.Endpoint
   alias World.Rooms.CatalogPreview
 
@@ -28,8 +29,10 @@ defmodule World.Federation.Peer do
     field :display_name, :string
     field :exhibit_endpoint, :string
     field :entry_endpoint, :string
+    field :asset_authority, :string
     field :receive_exhibits, :boolean, default: false
     field :publish_exhibits, :boolean, default: false
+    field :allow_external_assets, :boolean, default: false
     field :suspended, :boolean, default: false
     field :outbound_token, :string
     field :inbound_token_hash, :string
@@ -42,8 +45,10 @@ defmodule World.Federation.Peer do
           display_name: String.t(),
           exhibit_endpoint: String.t(),
           entry_endpoint: String.t(),
+          asset_authority: String.t() | nil,
           receive_exhibits: boolean(),
           publish_exhibits: boolean(),
+          allow_external_assets: boolean(),
           suspended: boolean(),
           outbound_token: String.t() | nil,
           inbound_token_hash: String.t() | nil,
@@ -78,8 +83,10 @@ defmodule World.Federation.Peer do
       :display_name,
       :exhibit_endpoint,
       :entry_endpoint,
+      :asset_authority,
       :receive_exhibits,
       :publish_exhibits,
+      :allow_external_assets,
       :suspended,
       :outbound_token,
       :inbound_token_hash
@@ -89,6 +96,7 @@ defmodule World.Federation.Peer do
     |> validate_display_name()
     |> validate_endpoint(:exhibit_endpoint, allow_path: true)
     |> validate_endpoint(:entry_endpoint, allow_path: false)
+    |> validate_asset_authority()
     |> validate_outbound_token()
     |> validate_inbound_token_hash()
   end
@@ -160,6 +168,34 @@ defmodule World.Federation.Peer do
 
       _ ->
         changeset
+    end
+  end
+
+  defp validate_asset_authority(changeset) do
+    case get_field(changeset, :asset_authority) do
+      nil ->
+        changeset
+
+      "" ->
+        put_change(changeset, :asset_authority, nil)
+
+      raw when is_binary(raw) ->
+        trimmed = String.trim(raw)
+
+        if trimmed == "" do
+          put_change(changeset, :asset_authority, nil)
+        else
+          case AssetAuthority.validate(trimmed) do
+            {:ok, normalized} ->
+              put_change(changeset, :asset_authority, normalized)
+
+            {:error, :invalid_asset_authority} ->
+              add_error(changeset, :asset_authority, "must be a valid public DNS authority")
+          end
+        end
+
+      _ ->
+        add_error(changeset, :asset_authority, "must be a valid public DNS authority")
     end
   end
 

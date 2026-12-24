@@ -7,8 +7,8 @@ use std::thread;
 use anyhow::{Context, Result};
 
 use crate::api::assets_fetch::{
-    asset_uri_authority_allowed, load_auth_mesh_checked, load_auth_mesh_for_asset_uri_checked,
-    try_place_read_for_mesh, AuthMeshLoad,
+    load_auth_mesh_checked, load_auth_mesh_for_asset_uri_checked_with_allowlist,
+    resolve_asset_uri_target, try_place_read_for_mesh, AssetUriTarget, AuthMeshLoad,
 };
 use crate::mesh::placeholder_error_mesh;
 use crate::scene::{AssetStatusUpdate, MeshRemountJob, RemountedBlake3Update, SharedState};
@@ -179,82 +179,71 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<MeshRem
                     continue;
                 }
                 let assets_url = shared.get_assets_url();
+                let allowed_external = shared.get_federated_asset_authorities();
                 // Defense-in-depth authority gate BEFORE `try_place_read_for_mesh` so an
-                // external-authority URI never triggers even a PlaceRead request to world-server
-                // (`load_auth_mesh_for_asset_uri` repeats the same gate for standalone safety; s-814).
-                let parsed_authority = match alchemy_protocol::parse_asset_uri(&uri) {
-                    Ok(alchemy_protocol::AssetUriRef::Blob { authority, .. }) => authority,
-                    _ => {
+                // unapproved external-authority URI never triggers even a PlaceRead request
+                // to world-server (s-814 / s-1116).
+                let target = match resolve_asset_uri_target(&uri, &assets_url, &allowed_external) {
+                    Ok(t) => t,
+                    Err(reason) => {
+                        let status = format!("Asset URI rejected ({reason}) — placeholder");
+                        log::warn!("{status} (connected assets_url={assets_url})");
                         apply_mesh_remount_outcome(
                             &shared,
                             &blake3,
                             job_gen,
                             AuthMeshLoad::Placeholder {
                                 mesh: placeholder_error_mesh(),
-                                status: "Invalid StaticMesh Asset URI — placeholder".into(),
+                                status,
                             },
                         );
                         continue;
                     }
                 };
-                if !asset_uri_authority_allowed(parsed_authority, &assets_url) {
-                    let status = format!(
-                        "Asset URI authority `{}` is not permitted — placeholder",
-                        parsed_authority.unwrap_or_default()
-                    );
-                    log::warn!("{status} (connected assets_url={assets_url})");
-                    apply_mesh_remount_outcome(
-                        &shared,
-                        &blake3,
-                        job_gen,
-                        AuthMeshLoad::Placeholder {
-                            mesh: placeholder_error_mesh(),
-                            status,
-                        },
-                    );
-                    continue;
-                }
                 let access = shared
                     .auth
                     .lock()
                     .ok()
                     .and_then(|g| g.access_token.clone())
                     .unwrap_or_default();
-                if access.is_empty() {
-                    log::warn!(
-                        "static mesh remount: no access token; placeholder (sticky until Leave)"
-                    );
-                    if !shared.try_apply_world_remount(
-                        blake3.clone(),
-                        placeholder_error_mesh(),
-                        job_gen,
-                        RemountedBlake3Update::Unchanged,
-                        AssetStatusUpdate::Set("Mesh remount needs access token".into()),
-                    ) {
-                        log::debug!(
-                            "static mesh remount discard: left during no-token placeholder"
+                if matches!(target, AssetUriTarget::ConnectedAssets { .. }) {
+                    if access.is_empty() {
+                        log::warn!(
+                            "static mesh remount: no access token; placeholder (sticky until Leave)"
                         );
+                        if !shared.try_apply_world_remount(
+                            blake3.clone(),
+                            placeholder_error_mesh(),
+                            job_gen,
+                            RemountedBlake3Update::Unchanged,
+                            AssetStatusUpdate::Set("Mesh remount needs access token".into()),
+                        ) {
+                            log::debug!(
+                                "static mesh remount discard: left during no-token placeholder"
+                            );
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
-                    let status = format!("Asset download blocked — {blocked}");
-                    log::warn!("{status}");
-                    apply_mesh_remount_outcome(
-                        &shared,
-                        &blake3,
-                        job_gen,
-                        AuthMeshLoad::Placeholder {
-                            mesh: placeholder_error_mesh(),
-                            status,
-                        },
-                    );
-                    continue;
+                    if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
+                        let status = format!("Asset download blocked — {blocked}");
+                        log::warn!("{status}");
+                        apply_mesh_remount_outcome(
+                            &shared,
+                            &blake3,
+                            job_gen,
+                            AuthMeshLoad::Placeholder {
+                                mesh: placeholder_error_mesh(),
+                                status,
+                            },
+                        );
+                        continue;
+                    }
                 }
                 let place = try_place_read_for_mesh(&shared);
-                let outcome = load_auth_mesh_for_asset_uri_checked(
+                let outcome = load_auth_mesh_for_asset_uri_checked_with_allowlist(
                     &shared.assets_operator_gate,
                     &assets_url,
+                    &allowed_external,
                     &uri,
                     &access,
                     place.as_deref(),

@@ -116,6 +116,19 @@ defmodule Assets.Blobs do
           | {:error, :not_found | :forbidden | :presign_failed | :storage_unavailable}
   defdelegate fetch(blake3, auth_sub, opts \\ []), to: Fetch
 
+  @doc """
+  Resolve blob for an external federated HTTP GET without local User Bearer (s-1116).
+
+  See `Assets.Blobs.Fetch.fetch_federated/2`.
+  """
+  @spec fetch_federated(String.t()) ::
+          {:ok, binary(), CasObject.t()}
+          | {:error, :unauthorized | :forbidden | :not_found | :storage_unavailable}
+  @spec fetch_federated(String.t(), keyword()) ::
+          {:ok, binary(), CasObject.t()}
+          | {:error, :unauthorized | :forbidden | :not_found | :storage_unavailable}
+  defdelegate fetch_federated(blake3, opts \\ []), to: Fetch
+
   @doc "Return current quota usage for `owner_sub`. See `Assets.Blobs.Quota.quota/1`."
   @spec quota(String.t()) :: %{
           used_bytes: non_neg_integer(),

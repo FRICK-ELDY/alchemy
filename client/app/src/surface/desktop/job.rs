@@ -59,6 +59,8 @@ pub(super) enum AuthJobOutcome {
         mine_only: bool,
         /// s-1115: cached federated exhibits fetched alongside Participation catalog (empty on failure).
         federated_exhibits: Vec<crate::api::federation::FederatedExhibit>,
+        /// s-1116: operator-approved external Assets authorities fetched from connected `world-server`.
+        allowed_asset_authorities: Vec<crate::api::federation::AllowedAssetAuthority>,
     },
     /// Mid-flight paced inventory spawn (does not clear `auth_job`).
     InventoryTakeOutProgress {
@@ -219,6 +221,7 @@ mod tests {
             result: Ok(vec![]),
             mine_only: false,
             federated_exhibits: Vec::new(),
+            allowed_asset_authorities: Vec::new(),
         }
         .is_mid_flight_progress());
         assert!(!AuthJobOutcome::LoginFailed("x".into()).is_mid_flight_progress());

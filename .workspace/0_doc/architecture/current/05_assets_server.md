@@ -113,3 +113,9 @@ flowchart TB
 
 **置いてあるもの**: ヘッダ検疫 Behaviour・CAS・Spatial VCS・SpawnTicket。  
 **置いていないもの**（ライセンス境界）: pgvector / 知覚ハッシュ閾値（別リポ Proprietary）。
+
+**s-1116（外部読取の所有権境界）**:
+- `GET /api/v1/blobs/:blake3` は `AssetsWeb.Plugs.AuthenticateBlobRead` を経由する。`Authorization` ヘッダが存在する場合は既存 `AuthenticateUser` を厳格実行（不正 Bearer は即 `401` で外部経路へフォールバックしない）。`Authorization` 非送信時は `Blobs.fetch_federated/2` が最小読取境界のみを評価する:
+  1. 明示公開 blob: `Assets.Blobs.PublicRead`（`:public_read_blake3s`・既定 `[]`・`cas_objects` へ `access` 列を追加しない）に明示登録された `blake3` は `X-Alchemy-Place-Read` の有無・発行元に関わらずローカルバイト直返し（`200`；`:s3` バックエンド時は 302 非発行で `403 forbidden`）。
+  2. 非公開 blob + `X-Alchemy-Place-Read` 付き要求: `Assets.World.FederatedWorlds`（運営者明示登録台帳・既定 `[]`・HTTPS＋公開 DNS 検証・`redirect: false`）で外部 World の `iss` と JWKS を検証し、`Assets.PlaceHashCache.resolve_federated/4`（issuer 分離キー・`redirect: false`）でシーン含有を確認した場合のみローカルバイト直返し（`200 application/octet-stream` + `nosniff`、302 非発行；`:s3` バックエンド時は外部リダイレクトを発行せず `403 forbidden`）。未登録 World や自拠点 issuer は `401`、シーン外 `blake3` は `403` で fail-closed 拒否。
+  3. 非公開 blob + `X-Alchemy-Place-Read` なし要求: `401 missing_auth_token`。
