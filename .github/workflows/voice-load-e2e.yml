@@ -1,11 +1,11 @@
-# x0154 Phase 2c — Compose voice load / latency (recording only; never a PR gate).
+# x0154 Phase 2c + s-1114 — Compose voice load / latency / loss (recording only; never a PR gate).
 name: Voice load E2E (x0154 Phase 2c)
 
 on:
   workflow_dispatch:
     inputs:
       condition:
-        description: "baseline | loss | congested | all"
+        description: "baseline | loss | congested | synthetic | all"
         required: true
         default: "all"
         type: choice
@@ -14,6 +14,50 @@ on:
           - baseline
           - loss
           - congested
+          - synthetic
+      profile:
+        description: "Build profile for voice-e2e-probe (release | dev)"
+        required: false
+        default: "release"
+        type: choice
+        options:
+          - release
+          - dev
+      loss_pct:
+        description: "Deterministic app-boundary packet loss % (0..100)"
+        required: false
+        default: "0"
+        type: string
+      jitter_ms:
+        description: "Deterministic app-boundary jitter width in ms (0..5000)"
+        required: false
+        default: "0"
+        type: string
+      seed:
+        description: "Deterministic PRNG seed for loss/jitter injection"
+        required: false
+        default: "1114"
+        type: string
+      frame_hz:
+        description: "Concurrent spatial Frame traffic Hz (0 = off, 30 = co-schedule)"
+        required: false
+        default: "0"
+        type: string
+      participants:
+        description: "Number of participants (2..30)"
+        required: false
+        default: "30"
+        type: string
+      speakers:
+        description: "Number of simultaneous speakers (1..participants)"
+        required: false
+        default: "5"
+        type: string
+      measure_secs:
+        description: "Measurement window duration in seconds"
+        required: false
+        default: "20"
+        type: string
   schedule:
     # Nightly 15:00 UTC — shared runners; numbers are indicative only.
     - cron: "0 15 * * *"
@@ -49,7 +93,16 @@ jobs:
           E2E_TIMEOUT_SECS: "180"
           COMPOSE_DOWN: "1"
           VOICE_LOAD_RESULTS_FILE: ${{ github.workspace }}/voice-load-results.json
+          VOICE_LOAD_CSV_OUT: ${{ github.workspace }}/voice-load-results.csv
           VOICE_LOAD_ONLY_CONDITION: ${{ github.event.inputs.condition || 'all' }}
+          VOICE_LOAD_PROFILE: ${{ github.event.inputs.profile || 'release' }}
+          VOICE_LOAD_LOSS_PCT: ${{ github.event.inputs.loss_pct || '0' }}
+          VOICE_LOAD_JITTER_MS: ${{ github.event.inputs.jitter_ms || '0' }}
+          VOICE_LOAD_SEED: ${{ github.event.inputs.seed || '1114' }}
+          VOICE_LOAD_FRAME_HZ: ${{ github.event.inputs.frame_hz || '0' }}
+          VOICE_LOAD_PARTICIPANTS: ${{ github.event.inputs.participants || '30' }}
+          VOICE_LOAD_SPEAKERS: ${{ github.event.inputs.speakers || '5' }}
+          VOICE_LOAD_MEASURE_SECS: ${{ github.event.inputs.measure_secs || '20' }}
         run: bash .scripts/smoke-compose-voice-load-e2e.sh
 
       - name: Upload results
@@ -57,7 +110,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: voice-load-results
-          path: voice-load-results.json
+          path: |
+            voice-load-results.json
+            voice-load-results.csv
           if-no-files-found: ignore
 
       - name: Compose logs on failure

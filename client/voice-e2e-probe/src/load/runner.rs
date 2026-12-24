@@ -1,21 +1,29 @@
-//! Load scenario driver: 30-peer join (with 429 retry), warmup, measurement window, and JSON
-//! report emission.
+//! Load scenario driver: N-peer join (with 429 retry), optional deterministic loss/jitter
+//! injection and 30 Hz Frame co-runner, warmup, measurement window, and JSON/CSV report emission.
 
+use std::env;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use alchemy_audio_io::null::NullAudioBackend;
-use alchemy_voice_bus::audio::spawn_audio_bus_with;
+use alchemy_voice_bus::audio::{spawn_audio_bus_with, spawn_audio_bus_with_tx_hook, TxAction};
 use alchemy_voice_bus::test_support::{shared_device_factory, speech};
 use anyhow::{bail, ensure, Context, Result};
+use zenoh::Wait;
 
-use crate::http::{create_room, env_or, login, Config};
+use crate::http::{create_room, env_or, login, unique_suffix, Config};
 use crate::participant::Participant;
 
-use super::env::{print_report, reset_metrics, summarize, LoadEnv, PARTICIPANTS};
+use super::env::{
+    reset_metrics, summarize, LoadEnv, SummaryParams, DEFAULT_PARTICIPANTS, MAX_PARTICIPANTS,
+};
+use super::fault::{FaultConfig, FaultInjector, DEFAULT_FAULT_SEED};
+use super::frame_bg::{FrameCoConfig, FrameCoRunner, FrameCoStats, DEFAULT_FRAME_BYTES};
+use super::report::{build_profile, sanitize_label};
 
-const SPEAKERS: usize = 5;
+const DEFAULT_SPEAKERS: usize = 5;
 const TICK: Duration = Duration::from_millis(20);
 const DEFAULT_WARMUP_SECS: u64 = 3;
 const DEFAULT_MEASURE_SECS: u64 = 20;
@@ -40,29 +48,114 @@ fn feed_speakers(devices: &[Arc<Mutex<NullAudioBackend>>], for_how_long: Duratio
     Ok(())
 }
 
+struct LoadOptions {
+    participants: usize,
+    speakers: usize,
+    warmup_secs: u64,
+    measure_secs: u64,
+    condition: String,
+    run_id: String,
+    fault: FaultConfig,
+    frame: FrameCoConfig,
+    json_out: Option<PathBuf>,
+    csv_out: Option<PathBuf>,
+}
+
+impl LoadOptions {
+    fn from_env() -> Result<Self> {
+        let participants: usize =
+            env_or("VOICE_LOAD_PARTICIPANTS", &DEFAULT_PARTICIPANTS.to_string())
+                .parse()
+                .context("VOICE_LOAD_PARTICIPANTS")?;
+        ensure!(
+            (2..=MAX_PARTICIPANTS).contains(&participants),
+            "VOICE_LOAD_PARTICIPANTS must be within 2..={MAX_PARTICIPANTS} (got {participants})"
+        );
+        let speakers: usize = env_or("VOICE_LOAD_SPEAKERS", &DEFAULT_SPEAKERS.to_string())
+            .parse()
+            .context("VOICE_LOAD_SPEAKERS")?;
+        ensure!(
+            (1..=participants).contains(&speakers),
+            "VOICE_LOAD_SPEAKERS must be within 1..={participants} (got {speakers})"
+        );
+        let warmup_secs: u64 = env_or("VOICE_LOAD_WARMUP_SECS", &DEFAULT_WARMUP_SECS.to_string())
+            .parse()
+            .context("VOICE_LOAD_WARMUP_SECS")?;
+        let measure_secs: u64 =
+            env_or("VOICE_LOAD_MEASURE_SECS", &DEFAULT_MEASURE_SECS.to_string())
+                .parse()
+                .context("VOICE_LOAD_MEASURE_SECS")?;
+        ensure!(measure_secs > 0, "VOICE_LOAD_MEASURE_SECS must be > 0");
+
+        let raw_cond = env_or("VOICE_LOAD_CONDITION", "baseline");
+        let condition = validate_condition(&raw_cond)?;
+        let raw_run_id = env::var("VOICE_LOAD_RUN_ID")
+            .unwrap_or_else(|_| format!("vl-{}-{}", build_profile(), unique_suffix()));
+        let run_id = sanitize_label(&raw_run_id, "vl-run");
+
+        let seed: u64 = env_or("VOICE_LOAD_SEED", &DEFAULT_FAULT_SEED.to_string())
+            .parse()
+            .context("VOICE_LOAD_SEED")?;
+        let loss_pct: f64 = env_or("VOICE_LOAD_LOSS_PCT", "0")
+            .parse()
+            .context("VOICE_LOAD_LOSS_PCT")?;
+        let jitter_ms: u32 = env_or("VOICE_LOAD_JITTER_MS", "0")
+            .parse()
+            .context("VOICE_LOAD_JITTER_MS")?;
+        let fault = FaultConfig::new(seed, loss_pct, jitter_ms)?;
+
+        let frame_hz: u32 = env_or("VOICE_LOAD_FRAME_HZ", "0")
+            .parse()
+            .context("VOICE_LOAD_FRAME_HZ")?;
+        let frame_bytes: usize = env_or("VOICE_LOAD_FRAME_BYTES", &DEFAULT_FRAME_BYTES.to_string())
+            .parse()
+            .context("VOICE_LOAD_FRAME_BYTES")?;
+        let frame = FrameCoConfig::new(frame_hz, frame_bytes)?;
+
+        let json_out = env::var_os("VOICE_LOAD_JSON_OUT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let csv_out = env::var_os("VOICE_LOAD_CSV_OUT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+
+        Ok(Self {
+            participants,
+            speakers,
+            warmup_secs,
+            measure_secs,
+            condition,
+            run_id,
+            fault,
+            frame,
+            json_out,
+            csv_out,
+        })
+    }
+}
+
 pub(crate) fn run() -> Result<()> {
     let mut cfg = Config::from_env()?;
     // Prefer a dedicated room so functional wanv state cannot collide.
-    if std::env::var_os("VOICE_ROOM_ID").is_none() {
+    if env::var_os("VOICE_ROOM_ID").is_none() {
         cfg.room_id = DEFAULT_LOAD_ROOM.to_owned();
     }
-    let warmup = Duration::from_secs(
-        env_or("VOICE_LOAD_WARMUP_SECS", &DEFAULT_WARMUP_SECS.to_string())
-            .parse()
-            .context("VOICE_LOAD_WARMUP_SECS")?,
-    );
-    let measure = Duration::from_secs(
-        env_or("VOICE_LOAD_MEASURE_SECS", &DEFAULT_MEASURE_SECS.to_string())
-            .parse()
-            .context("VOICE_LOAD_MEASURE_SECS")?,
-    );
-    let condition = env_or("VOICE_LOAD_CONDITION", "baseline");
-    ensure!(PARTICIPANTS >= SPEAKERS, "PARTICIPANTS must be ≥ SPEAKERS");
+    let opts = LoadOptions::from_env()?;
+    let warmup = Duration::from_secs(opts.warmup_secs);
+    let measure = Duration::from_secs(opts.measure_secs);
 
     log::info!(
-        "voice-e2e-probe load (x0154 2c): zenoh={} room={} peers={PARTICIPANTS} speakers={SPEAKERS} condition={condition}",
+        "voice-e2e-probe load (s-1114): profile={} zenoh={} peers={} speakers={} \
+         condition={} loss_pct={} jitter_ms={} seed={} frame_hz={}",
+        build_profile(),
         cfg.zenoh_connect,
-        cfg.room_id
+        opts.participants,
+        opts.speakers,
+        opts.condition,
+        opts.fault.loss_pct,
+        opts.fault.jitter_ms,
+        opts.fault.seed,
+        opts.frame.hz,
     );
 
     // Room must exist before Room Token mint. voice01 logs in once to create, then every
@@ -73,11 +166,9 @@ pub(crate) fn run() -> Result<()> {
         .with_context(|| format!("login {owner_name} (is seeds voice01..voice30 present?)"))?;
     create_room_with_retry(&cfg.world_url, &owner_access, &cfg.room_id)?;
 
-    let mut participants = Vec::with_capacity(PARTICIPANTS);
-    for n in 1..=PARTICIPANTS {
+    let mut participants = Vec::with_capacity(opts.participants);
+    for n in 1..=opts.participants {
         let name = load_user(n);
-        // Pace past short-window IP limits if overlay is missing; with overlay (60/10s)
-        // this stays polite and reduces login burn on join retries.
         if n > 1 {
             thread::sleep(Duration::from_millis(350));
         }
@@ -94,9 +185,9 @@ pub(crate) fn run() -> Result<()> {
         );
     }
 
-    let mut sessions = Vec::with_capacity(PARTICIPANTS);
-    let mut envs = Vec::with_capacity(PARTICIPANTS);
-    let mut devices = Vec::with_capacity(PARTICIPANTS);
+    let mut sessions = Vec::with_capacity(opts.participants);
+    let mut envs = Vec::with_capacity(opts.participants);
+    let mut devices = Vec::with_capacity(opts.participants);
     for p in &participants {
         sessions.push(p.open_zenoh(&cfg.zenoh_connect)?);
         envs.push(LoadEnv::new(p)?);
@@ -109,99 +200,150 @@ pub(crate) fn run() -> Result<()> {
             }
         }
     }
-    for i in 0..PARTICIPANTS {
-        spawn_audio_bus_with(
-            sessions[i].clone(),
-            Arc::clone(&envs[i]),
-            shared_device_factory(Arc::clone(&devices[i])),
-        )
-        .with_context(|| format!("{} voice bus", participants[i].name))?;
+
+    for i in 0..opts.participants {
+        let factory = shared_device_factory(Arc::clone(&devices[i]));
+        if i < opts.speakers && !opts.fault.is_noop() {
+            let mut injector = FaultInjector::for_stream(opts.fault, i as u64);
+            let env_for_hook = Arc::clone(&envs[i]);
+            let hook = Box::new(move |_envelope: &[u8]| {
+                let action = injector.next_action();
+                if matches!(action, TxAction::Drop) {
+                    env_for_hook.record_injected_tx_drop();
+                }
+                action
+            });
+            spawn_audio_bus_with_tx_hook(sessions[i].clone(), Arc::clone(&envs[i]), factory, hook)
+                .with_context(|| format!("{} voice bus (fault hook)", participants[i].name))?;
+        } else {
+            spawn_audio_bus_with(sessions[i].clone(), Arc::clone(&envs[i]), factory)
+                .with_context(|| format!("{} voice bus", participants[i].name))?;
+        }
     }
-    for env in envs.iter().take(SPEAKERS) {
+
+    let frame_runner = if opts.frame.is_enabled() {
+        let host_participant = join_host_with_retry(&cfg, &owner_name)
+            .context("join owner as host for Frame co-runner")?;
+        let host_session = host_participant.open_zenoh(&cfg.zenoh_connect)?;
+        Some(FrameCoRunner::start(
+            host_session,
+            &sessions,
+            &participants[0].room_id,
+            &participants[0].wire_cap,
+            participants[0].room_key,
+            participants[0].epoch,
+            opts.frame,
+        )?)
+    } else {
+        None
+    };
+
+    for env in envs.iter().take(opts.speakers) {
         env.voice.control.set_mic_muted(false);
         env.voice.control.request_transmit_approval();
     }
 
-    let speaker_devs: Vec<_> = devices.iter().take(SPEAKERS).cloned().collect();
+    let speaker_devs: Vec<_> = devices.iter().take(opts.speakers).cloned().collect();
     log::info!("load warmup {warmup:?} …");
     feed_speakers(&speaker_devs, warmup)?;
     // Flush the last GATE_LOG_INTERVAL into on_rx_stats, then discard so measure counters
     // do not inherit warmup played / bytes / verify.
     thread::sleep(alchemy_voice_bus::GATE_LOG_INTERVAL + Duration::from_millis(800));
     reset_metrics(&envs);
+    if let Some(ref fr) = frame_runner {
+        fr.reset();
+    }
 
-    log::info!("load measure {measure:?} (condition={condition}) …");
+    log::info!("load measure {measure:?} (condition={}) …", opts.condition);
     for env in &envs {
         env.set_collecting(true);
+    }
+    if let Some(ref fr) = frame_runner {
+        fr.set_collecting(true);
     }
     feed_speakers(&speaker_devs, measure)?;
     // Close the sample window before mute/drain so tail frames do not inflate p95.
     for env in &envs {
         env.set_collecting(false);
     }
-    for env in envs.iter().take(SPEAKERS) {
+    if let Some(ref fr) = frame_runner {
+        fr.set_collecting(false);
+    }
+    for env in envs.iter().take(opts.speakers) {
         env.voice.control.set_mic_muted(true);
     }
     // Drain only for the last on_rx_stats interval — not part of rate denominators.
     thread::sleep(alchemy_voice_bus::GATE_LOG_INTERVAL + Duration::from_millis(800));
 
-    let report = summarize(condition_name(&condition)?, &envs, measure);
+    let frame_stats = match frame_runner {
+        Some(fr) => {
+            let stats = fr.stats();
+            fr.stop();
+            stats
+        }
+        None => FrameCoStats::default(),
+    };
+
+    let report = summarize(
+        SummaryParams {
+            run_id: opts.run_id,
+            condition: opts.condition,
+            participants: opts.participants,
+            speakers: opts.speakers,
+            warmup_secs: opts.warmup_secs,
+            measure,
+            fault: opts.fault,
+            frame: opts.frame,
+            frame_stats,
+        },
+        &envs,
+    );
+
+    for env in &envs {
+        env.voice.on_room_left();
+    }
+    for s in sessions {
+        let _ = s.close().wait();
+    }
+
     ensure!(
-        report.samples > 0,
+        report.samples > 0 || opts.fault.loss_pct >= 100.0,
         "load: no latency samples (played={}); is Relay delivering audio?",
         report.played
     );
     ensure!(
-        report.played > 0,
+        report.played > 0 || opts.fault.loss_pct >= 100.0,
         "load: played=0 under condition {}",
-        report.name
+        report.condition
     );
-    print_report(&report);
+
+    report.print_summary();
+    let json_line = report.to_json_line()?;
+    if let Some(ref path) = opts.json_out {
+        report.write_json_file(path)?;
+    }
+    if let Some(ref path) = opts.csv_out {
+        report.append_csv_file(path)?;
+    }
     // Machine-readable one-liner for the smoke script / CI artifact.
-    let per = PARTICIPANTS as f64;
-    let recv_kib_s_per_rx = if report.measure_secs > 0.0 {
-        (report.bytes_opened as f64 / 1024.0) / report.measure_secs / per
-    } else {
-        0.0
-    };
-    let verify_cpu_pct_per_rx = if report.measure_secs > 0.0 {
-        (report.verify_ns as f64 / 1_000_000_000.0) / report.measure_secs * 100.0 / per
-    } else {
-        0.0
-    };
-    println!(
-        "VOICE_LOAD_JSON={{\"condition\":\"{}\",\"participants\":{PARTICIPANTS},\"speakers\":{SPEAKERS},\
-         \"samples\":{},\"p50_ms\":{},\"p95_ms\":{},\"played\":{},\"jitter_drops\":{},\
-         \"bytes_opened_sum\":{},\"recv_kib_s_per_rx\":{recv_kib_s_per_rx:.3},\
-         \"verify_ns_sum\":{},\"verify_cpu_pct_per_rx\":{verify_cpu_pct_per_rx:.3},\
-         \"verify_count_sum\":{},\"measure_secs\":{:.3}}}",
-        report.name,
-        report.samples,
-        report.p50_ms,
-        report.p95_ms,
-        report.played,
-        report.dropout,
-        report.bytes_opened,
-        report.verify_ns,
-        report.verify_count,
-        report.measure_secs
-    );
+    println!("VOICE_LOAD_JSON={json_line}");
     log::info!(
-        "load ok: condition={} p50={}ms p95={}ms samples={}",
-        report.name,
+        "load ok: condition={} profile={} p50={}ms p95={}ms p99={}ms max={}ms samples={}",
+        report.condition,
+        report.build_profile,
         report.p50_ms,
         report.p95_ms,
+        report.p99_ms,
+        report.max_ms,
         report.samples
     );
     Ok(())
 }
 
-fn condition_name(raw: &str) -> Result<&'static str> {
+fn validate_condition(raw: &str) -> Result<String> {
     match raw {
-        "baseline" => Ok("baseline"),
-        "loss" => Ok("loss"),
-        "congested" => Ok("congested"),
-        other => bail!("VOICE_LOAD_CONDITION unknown: {other} (baseline|loss|congested)"),
+        "baseline" | "loss" | "congested" | "synthetic" => Ok(raw.to_owned()),
+        other => bail!("VOICE_LOAD_CONDITION unknown: {other} (baseline|loss|congested|synthetic)"),
     }
 }
 
@@ -260,7 +402,6 @@ fn create_room_with_retry(world_url: &str, access: &str, room_id: &str) -> Resul
 }
 
 /// [`Participant::join`] with backoff on login / room-token 429.
-/// Retries the whole join (login + token); join pacing above keeps login burn low.
 fn join_with_retry(cfg: &Config, name: &str) -> Result<Participant> {
     const ATTEMPTS: u32 = 8;
     let mut last_429 = None;
@@ -281,5 +422,29 @@ fn join_with_retry(cfg: &Config, name: &str) -> Result<Participant> {
     match last_429 {
         Some(err) => Err(err).context(format!("join {name}: exhausted 429 retries")),
         None => bail!("join {name}: exhausted retries without error"),
+    }
+}
+
+/// [`Participant::join_as_host`] with backoff on login / room-token 429.
+fn join_host_with_retry(cfg: &Config, name: &str) -> Result<Participant> {
+    const ATTEMPTS: u32 = 8;
+    let mut last_429 = None;
+    for attempt in 1..=ATTEMPTS {
+        match Participant::join_as_host(cfg, name) {
+            Ok(p) => return Ok(p),
+            Err(err) if is_rate_limited(&err) => {
+                last_429 = Some(err);
+                if attempt < ATTEMPTS {
+                    let wait = Duration::from_millis(750 * u64::from(attempt));
+                    log::warn!("join host {name}: 429, retry {attempt}/{ATTEMPTS} after {wait:?}");
+                    thread::sleep(wait);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    match last_429 {
+        Some(err) => Err(err).context(format!("join host {name}: exhausted 429 retries")),
+        None => bail!("join host {name}: exhausted retries without error"),
     }
 }
