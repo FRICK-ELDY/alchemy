@@ -457,6 +457,8 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
             prev_pulse: 4,
             prev_button_pulse: Some(9),
             prev_grabbed: true,
+            prev_contact: true,
+            prev_gaze: false,
             timer_accum_sec: 0.35,
             initialized: true,
             last_applied_value: Some(FormulaValue::Vec3([1.0, 2.0, 3.0])),
@@ -470,6 +472,8 @@ fn s910_planned_handover_roundtrips_typed_formula_states_and_rejects_non_finite(
             prev_pulse: 0,
             prev_button_pulse: None,
             prev_grabbed: false,
+            prev_contact: false,
+            prev_gaze: true,
             timer_accum_sec: 0.0,
             initialized: true,
             last_applied_value: Some(FormulaValue::EntityRef(10)),
@@ -732,5 +736,187 @@ fn apply_best_crash_scene_promotion_wires_select_and_rejects_all_bad_p1_4() {
         )
         .unwrap(),
         None
+    );
+}
+
+#[test]
+fn planned_handover_prev_contact_and_gaze_suppresses_spurious_refire() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ComponentKind, CrdtOp, DualAstKernel, FormulaOp, FormulaTriggerInputs, FormulaValueType,
+        OpTimestamp, PropValue,
+    };
+
+    let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
+    assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Sensor".into()));
+    assert!(outgoing_led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "Door".into()));
+    let mut lamport = 10u64;
+    let mut ts = || {
+        lamport += 1;
+        OpTimestamp::new(lamport, 1)
+    };
+    let s = outgoing_led.store_mut();
+    assert!(s
+        .apply(CrdtOp::SpawnNode {
+            node: 100,
+            parent: None,
+            ts: ts()
+        })
+        .is_success());
+    assert!(s
+        .apply(CrdtOp::AttachComponent {
+            owner: 100,
+            component_id: 1000,
+            kind: ComponentKind::FormulaRoot,
+            ts: ts(),
+        })
+        .is_success());
+    for (slot, cid, op) in [
+        (101, 1001, FormulaOp::Const),
+        (102, 1002, FormulaOp::OnContactEnter),
+        (103, 1003, FormulaOp::SetNodeActive),
+        (104, 1004, FormulaOp::OnGazeEnter),
+        (105, 1005, FormulaOp::SetNodeActive),
+    ] {
+        assert!(s
+            .apply(CrdtOp::SpawnNode {
+                node: slot,
+                parent: Some(100),
+                ts: ts()
+            })
+            .is_success());
+        assert!(s
+            .apply(CrdtOp::AttachComponent {
+                owner: slot,
+                component_id: cid,
+                kind: ComponentKind::FormulaNode,
+                ts: ts(),
+            })
+            .is_success());
+        assert!(s
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_OP,
+                value: PropValue::U32(op as u32),
+                ts: ts(),
+            })
+            .is_success());
+        assert!(s
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_VALUE_TYPE,
+                value: PropValue::U32(FormulaValueType::Bool as u32),
+                ts: ts(),
+            })
+            .is_success());
+    }
+    for (cid, key, val) in [
+        (
+            1001,
+            edit_field_id::FORMULA_NODE_CONST_U32,
+            PropValue::U32(1),
+        ),
+        (
+            1002,
+            edit_field_id::FORMULA_NODE_SOURCE_ENTITY,
+            PropValue::EntityRef(10),
+        ),
+        (
+            1003,
+            edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            PropValue::ComponentRef(1002),
+        ),
+        (
+            1003,
+            edit_field_id::FORMULA_NODE_IN_A,
+            PropValue::ComponentRef(1001),
+        ),
+        (
+            1003,
+            edit_field_id::FORMULA_NODE_TARGET_ENTITY,
+            PropValue::EntityRef(20),
+        ),
+        (
+            1004,
+            edit_field_id::FORMULA_NODE_SOURCE_ENTITY,
+            PropValue::EntityRef(10),
+        ),
+        (
+            1005,
+            edit_field_id::FORMULA_NODE_IMPULSE_IN,
+            PropValue::ComponentRef(1004),
+        ),
+        (
+            1005,
+            edit_field_id::FORMULA_NODE_IN_A,
+            PropValue::ComponentRef(1001),
+        ),
+        (
+            1005,
+            edit_field_id::FORMULA_NODE_TARGET_ENTITY,
+            PropValue::EntityRef(20),
+        ),
+    ] {
+        assert!(s
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: key,
+                value: val,
+                ts: ts(),
+            })
+            .is_success());
+    }
+
+    // Outgoing host establishes baseline (contact=false, gaze=false), then enters both -> fires once.
+    let mut outgoing_ast = DualAstKernel::new();
+    let _ = outgoing_ast.step_split_with_triggers(
+        outgoing_led.store(),
+        1.0 / 60.0,
+        FormulaTriggerInputs::default(),
+    );
+    let active = FormulaTriggerInputs {
+        grabbed_entities: &[],
+        contacted_entities: &[10],
+        gazed_entities: &[10],
+    };
+    let entered = outgoing_ast.step_split_with_triggers(outgoing_led.store(), 1.0 / 60.0, active);
+    assert_eq!(entered.ring1.len(), 2);
+
+    // Export wire SimState, verify decode_limits, and restore into incoming host.
+    let mut e10 = entity(10, 1.0, 0.0);
+    e10.flags = 1;
+    let mut e20 = entity(20, 2.0, 0.0);
+    e20.flags = 1;
+    let sim_state = SimState {
+        protocol_pin: "pin".into(),
+        room_id: "local".into(),
+        entities: vec![e10, e20],
+        ..Default::default()
+    };
+    let wire_sim = export_planned_handover_bundle(sim_state, &outgoing_led, &outgoing_ast)
+        .into_sim_state_wire();
+    assert!(alchemy_protocol::decode_limits::check_sim_state(&wire_sim).is_ok());
+    let Some(decoded) = PlannedHandoverBundle::from_sim_state_wire(wire_sim) else {
+        panic!("wire SimState must decode into PlannedHandoverBundle");
+    };
+
+    let mut incoming_led = crate::live_edit::LiveEditLedger::default();
+    let mut incoming_ast = DualAstKernel::new();
+    let canonical = std::collections::HashSet::from([10u32, 20u32]);
+    let res = apply_planned_handover_bundle(
+        decoded,
+        Some(outgoing_led.op_chain_hash),
+        &mut incoming_led,
+        &mut incoming_ast,
+        &canonical,
+    );
+    assert!(res.is_ok(), "handover apply failed: {res:?}");
+
+    // Incoming host continues with same active contact+gaze -> MUST NOT re-fire OnContactEnter / OnGazeEnter.
+    let after = incoming_ast.step_split_with_triggers(incoming_led.store(), 1.0 / 60.0, active);
+    assert!(
+        after.ring1.is_empty(),
+        "handover must preserve prev_contact/prev_gaze and suppress spurious refire, got {:?}",
+        after.ring1
     );
 }

@@ -9,12 +9,11 @@
 
 #![forbid(unsafe_code)]
 
-use super::super::super::formula_types::{FormulaFieldChannel, FormulaValueType};
+use super::super::super::formula_types::FormulaValueType;
 use super::super::error::{FormulaDslError, FormulaDslErrorKind, FormulaDslSpan};
-use super::super::fields::parse_channel_suffix;
 use super::super::lexer::{Token, TokenKind};
 use super::super::syntax::{
-    ParsedBindTarget, ParsedCompRef, ParsedEntityRef, ParsedFieldSpec, ParsedItem, ParsedProgram,
+    ParsedBindTarget, ParsedCompRef, ParsedEntityRef, ParsedItem, ParsedProgram,
 };
 
 /// True iff `ident` is a reserved DSL keyword or built-in name that cannot be declared as a symbol.
@@ -75,6 +74,10 @@ pub(crate) fn is_reserved_identifier(ident: &str) -> bool {
             | "timer"
             | "grab_start"
             | "grab_end"
+            | "contact_enter"
+            | "contact_exit"
+            | "gaze_enter"
+            | "gaze_exit"
             | "transform_delta"
     )
 }
@@ -466,35 +469,5 @@ impl<'a> Parser<'a> {
             delta_pos_y,
             delta_yaw,
         })
-    }
-
-    pub(super) fn parse_field_and_channel(
-        &mut self,
-    ) -> Result<(ParsedFieldSpec, FormulaFieldChannel), FormulaDslError> {
-        let (name, span) = self.expect_ident("field name or 'field(id)'")?;
-        let field = if name == "field" && matches!(self.peek_kind(), TokenKind::LParen) {
-            self.advance();
-            let id = self.expect_nonzero_u32("non-zero field id")?;
-            self.expect(&TokenKind::RParen, "')'")?;
-            ParsedFieldSpec::Numeric(id, span)
-        } else {
-            ParsedFieldSpec::Name(name, span)
-        };
-        let channel = if matches!(self.peek_kind(), TokenKind::Dot) {
-            self.advance();
-            let (ch_str, ch_span) = self.expect_ident("channel ('x', 'y', 'z', 'w')")?;
-            parse_channel_suffix(&ch_str).ok_or_else(|| {
-                FormulaDslError::new(
-                    ch_span,
-                    FormulaDslErrorKind::UnexpectedToken {
-                        expected: "channel ('x', 'y', 'z', 'w')",
-                        found: format!("identifier '{ch_str}'"),
-                    },
-                )
-            })?
-        } else {
-            FormulaFieldChannel::Whole
-        };
-        Ok((field, channel))
     }
 }

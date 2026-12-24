@@ -1,7 +1,7 @@
 ---
 id: s-1112
 slug: formula-contact-and-gaze-triggers
-status: planned
+status: done
 area: [shared-sim, host-server, protocol, app]
 surface: [desktop, vr]
 ---
@@ -18,7 +18,7 @@ surface: [desktop, vr]
 | 保証する | 保証しない |
 |:---|:---|
 | `FormulaOp` に `OnContactEnter = 55`, `OnContactExit = 56`, `OnGazeEnter = 57`, `OnGazeExit = 58` を追加し、`formula_ir` / `formula_impulse` / `formula_dsl` / `formula_connect` / `node_catalog`（全 59 種 1:1 網羅）/ `dual_editor` を一貫更新する | クライアント自己申告の「接触した／見た」イベントパケット新設（サーバー側権威のみを採用） |
-| `host-server` 60Hz tick で物理接触ペア（`spatial/`・AVBD 接触結果）およびサーバー側保持の参加者頭部ポーズからの OBB レイ交差判定（最大距離クランプ・評価上限付き）を評価し、再利用スクラッチ経由で定常ゼロアロケーションにエッジ供給する | 厳密な眼球トラッキング（Eye Gaze）の生体データ配信や、複雑な凹メッシュへの毎 tick ポリゴン単位レイキャスト |
+| `host-server` 60Hz tick で物理接触ペア（`spatial/`・AVBD 接触結果）およびサーバー側保持の参加者頭部ポーズからの OBB レイ交差判定（最大距離クランプ・評価上限付き）を評価し、再利用スクラッチ経由で定常ゼロアロケーションにエッジ供給する | 厳密な眼球トラッキング（Eye Gaze）の生体データ配信、`InputEvent` 経由のリアルタイム頭部回転ストリーム新設（サーバー側保持の `user_root` ワールド姿勢 `-Z` を評価）、および複雑な凹メッシュへの毎 tick ポリゴン単位レイキャスト |
 | 初回 tick のベースライン初期化によりルーム入室・コンパイル直後の誤発火を防ぎ、`sim_state.proto` の後方互換フィールド（`PROTOCOL_PIN` 非変更・`decode_limits` 検疫付き）で `prev_contact` / `prev_gaze` を handover 引き継ぎする | 既存 `FormulaOp` `0..=54` の識別子変更や、新規外部クレート追加 |
 
 ## 完了条件

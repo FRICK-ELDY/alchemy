@@ -109,6 +109,18 @@ pub(super) enum ParsedTrigger {
     GrabEnd {
         target: ParsedEntityRef,
     },
+    ContactEnter {
+        target: ParsedEntityRef,
+    },
+    ContactExit {
+        target: ParsedEntityRef,
+    },
+    GazeEnter {
+        target: ParsedEntityRef,
+    },
+    GazeExit {
+        target: ParsedEntityRef,
+    },
 }
 
 #[derive(Clone, Debug)]

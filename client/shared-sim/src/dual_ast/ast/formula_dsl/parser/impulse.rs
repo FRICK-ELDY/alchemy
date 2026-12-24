@@ -25,8 +25,9 @@ use super::items::Parser;
 impl<'a> Parser<'a> {
     pub(super) fn parse_on_block(&mut self) -> Result<ParsedItem, FormulaDslError> {
         let span = self.expect(&TokenKind::On, "'on'")?;
-        let (trig_name, trig_span) =
-            self.expect_ident("'button', 'pulse', 'timer', 'grab_start', or 'grab_end'")?;
+        let (trig_name, trig_span) = self.expect_ident(
+            "'button', 'pulse', 'timer', 'grab_start', 'grab_end', 'contact_enter', 'contact_exit', 'gaze_enter', or 'gaze_exit'",
+        )?;
         self.expect(&TokenKind::LParen, "'('")?;
         let trigger = match trig_name.as_str() {
             "button" => ParsedTrigger::Button {
@@ -63,11 +64,23 @@ impl<'a> Parser<'a> {
             "grab_end" => ParsedTrigger::GrabEnd {
                 target: self.parse_entity_ref()?,
             },
+            "contact_enter" => ParsedTrigger::ContactEnter {
+                target: self.parse_entity_ref()?,
+            },
+            "contact_exit" => ParsedTrigger::ContactExit {
+                target: self.parse_entity_ref()?,
+            },
+            "gaze_enter" => ParsedTrigger::GazeEnter {
+                target: self.parse_entity_ref()?,
+            },
+            "gaze_exit" => ParsedTrigger::GazeExit {
+                target: self.parse_entity_ref()?,
+            },
             _ => {
                 return Err(FormulaDslError::new(
                     trig_span,
                     FormulaDslErrorKind::UnexpectedToken {
-                        expected: "'button', 'pulse', 'timer', 'grab_start', or 'grab_end'",
+                        expected: "'button', 'pulse', 'timer', 'grab_start', 'grab_end', 'contact_enter', 'contact_exit', 'gaze_enter', or 'gaze_exit'",
                         found: format!("identifier '{trig_name}'"),
                     },
                 ));
@@ -266,6 +279,36 @@ impl<'a> Parser<'a> {
         } else {
             Ok(ParsedEntityRef::Ident(name, span))
         }
+    }
+
+    pub(super) fn parse_field_and_channel(
+        &mut self,
+    ) -> Result<(ParsedFieldSpec, crate::dual_ast::FormulaFieldChannel), FormulaDslError> {
+        let (name, span) = self.expect_ident("field name or 'field(id)'")?;
+        let field = if name == "field" && matches!(self.peek_kind(), TokenKind::LParen) {
+            self.advance();
+            let id = self.expect_nonzero_u32("non-zero field id")?;
+            self.expect(&TokenKind::RParen, "')'")?;
+            ParsedFieldSpec::Numeric(id, span)
+        } else {
+            ParsedFieldSpec::Name(name, span)
+        };
+        let channel = if matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (ch_str, ch_span) = self.expect_ident("channel ('x', 'y', 'z', 'w')")?;
+            super::super::fields::parse_channel_suffix(&ch_str).ok_or_else(|| {
+                FormulaDslError::new(
+                    ch_span,
+                    FormulaDslErrorKind::UnexpectedToken {
+                        expected: "channel ('x', 'y', 'z', 'w')",
+                        found: format!("identifier '{ch_str}'"),
+                    },
+                )
+            })?
+        } else {
+            crate::dual_ast::FormulaFieldChannel::Whole
+        };
+        Ok((field, channel))
     }
 }
 

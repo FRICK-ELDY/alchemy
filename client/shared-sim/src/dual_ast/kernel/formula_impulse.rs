@@ -4,7 +4,8 @@
 //! - Zero heap allocation on steady 60Hz ticks (reuses `CompiledFormulaProgram::impulse_queue`
 //!   and caller-owned Ring 1 scratch buffers).
 //! - Deterministic trigger edge detection (`OnButtonPress`, `OnTimer`, `OnGrabStart`,
-//!   `OnGrabEnd`, `OnPulse`) with baseline initialization on first tick (no spurious startup fire).
+//!   `OnGrabEnd`, `OnPulse`, `OnContactEnter`, `OnContactExit`, `OnGazeEnter`, `OnGazeExit`)
+//!   with baseline initialization on first tick (no spurious startup fire).
 //! - Strictly bounded by [`MAX_IMPULSE_STEPS_PER_TICK`] and [`MAX_LOGIC_EFFECTS_PER_TICK`].
 //! - `SetVar` updates `StateVar` in-place (type-checked & finite-checked) so chained downstream
 //!   Impulse sinks observe the updated value while Dataflow lane saw pre-Impulse state.
@@ -20,7 +21,7 @@ use super::super::ast::{FormulaOp, FormulaValue};
 use super::effects::{
     Ring1DiscreteEffect, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
     MAX_LOGIC_EFFECTS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE, MAX_PENDING_DELAYS_TOTAL,
-    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT, MAX_TRIGGER_ENTITIES_PER_TICK,
 };
 use super::formula_eval::{read_port, FormulaEvalContext};
 use super::formula_ir::{CompiledFormulaProgram, NO_NODE};
@@ -72,8 +73,26 @@ pub(super) fn eval_impulse_lane(
         let fired = match prog.ops[idx] {
             FormulaOp::OnButtonPress => eval_trigger_button(prog, idx, ctx.store),
             FormulaOp::OnTimer => eval_trigger_timer(prog, idx, ctx.dt),
-            FormulaOp::OnGrabStart => eval_trigger_grab(prog, idx, ctx.grabbed_entities, true),
-            FormulaOp::OnGrabEnd => eval_trigger_grab(prog, idx, ctx.grabbed_entities, false),
+            FormulaOp::OnGrabStart
+            | FormulaOp::OnGrabEnd
+            | FormulaOp::OnContactEnter
+            | FormulaOp::OnContactExit
+            | FormulaOp::OnGazeEnter
+            | FormulaOp::OnGazeExit => {
+                let (active, kind, rising) = match prog.ops[idx] {
+                    FormulaOp::OnGrabStart => (ctx.grabbed_entities, EntityEdgeKind::Grab, true),
+                    FormulaOp::OnGrabEnd => (ctx.grabbed_entities, EntityEdgeKind::Grab, false),
+                    FormulaOp::OnContactEnter => {
+                        (ctx.contacted_entities, EntityEdgeKind::Contact, true)
+                    }
+                    FormulaOp::OnContactExit => {
+                        (ctx.contacted_entities, EntityEdgeKind::Contact, false)
+                    }
+                    FormulaOp::OnGazeEnter => (ctx.gazed_entities, EntityEdgeKind::Gaze, true),
+                    _ => (ctx.gazed_entities, EntityEdgeKind::Gaze, false),
+                };
+                eval_trigger_entity_edge(prog, idx, ctx.store, active, kind, rising)
+            }
             FormulaOp::OnPulse => eval_trigger_pulse(prog, idx, ctx.store),
             _ => false,
         };
@@ -282,24 +301,43 @@ fn eval_trigger_timer(prog: &mut CompiledFormulaProgram, idx: usize, dt: f32) ->
     }
 }
 
-fn eval_trigger_grab(
+#[derive(Clone, Copy)]
+enum EntityEdgeKind {
+    Grab,
+    Contact,
+    Gaze,
+}
+
+fn eval_trigger_entity_edge(
     prog: &mut CompiledFormulaProgram,
     idx: usize,
-    grabbed_entities: &[EntityId],
+    store: &SceneStore,
+    active_entities: &[EntityId],
+    kind: EntityEdgeKind,
     rising_edge: bool,
 ) -> bool {
     let target_e = prog.source_entities[idx];
     if target_e == 0 {
         return false;
     }
-    let curr = grabbed_entities.contains(&target_e);
+    let prev_slot = match kind {
+        EntityEdgeKind::Grab => &mut prog.prev_grabbed[idx],
+        EntityEdgeKind::Contact => &mut prog.prev_contact[idx],
+        EntityEdgeKind::Gaze => &mut prog.prev_gaze[idx],
+    };
+    if !store.is_live(target_e) {
+        *prev_slot = false;
+        return false;
+    }
+    let bounded = &active_entities[..active_entities.len().min(MAX_TRIGGER_ENTITIES_PER_TICK)];
+    let curr = bounded.contains(&target_e);
     if !prog.initialized[idx] {
-        prog.prev_grabbed[idx] = curr;
+        *prev_slot = curr;
         prog.initialized[idx] = true;
         return false;
     }
-    let prev = prog.prev_grabbed[idx];
-    prog.prev_grabbed[idx] = curr;
+    let prev = *prev_slot;
+    *prev_slot = curr;
     if rising_edge {
         !prev && curr
     } else {

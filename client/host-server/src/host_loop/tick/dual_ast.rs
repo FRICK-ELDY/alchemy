@@ -3,8 +3,8 @@
 use super::super::HostLoop;
 
 impl HostLoop {
-    /// Evaluate sandboxed Dual-AST reactive Logic & Formula graphs and apply Ring 1 / Ring 2 effects (S15/S24/s-910).
-    pub(super) fn step_dual_ast(&mut self) {
+    /// Evaluate sandboxed Dual-AST reactive Logic & Formula graphs and apply Ring 1 / Ring 2 effects (S15/S24/s-910/s-1112).
+    pub(super) fn step_dual_ast(&mut self, occupied: &[Option<String>], slot_count: usize) {
         self.grabbed_entities_scratch.clear();
         for slot in 0..self.slot_grab_leases.len() {
             if let Some(eid) = self.physics.grab_entity_id(slot) {
@@ -26,10 +26,31 @@ impl HostLoop {
                     std::process::exit(78);
                 }
             };
-            let split = self.dual_ast.step_split_with_grabbed(
+            self.dual_ast.collect_active_trigger_targets(
+                led.store(),
+                &mut self.contact_targets_scratch,
+                &mut self.gaze_targets_scratch,
+            );
+            self.physics.collect_contacted_entities_into(
+                occupied,
+                slot_count,
+                &self.contact_targets_scratch,
+                &mut self.contacted_entities_scratch,
+            );
+            self.physics.collect_gazed_entities_into(
+                occupied,
+                slot_count,
+                &self.gaze_targets_scratch,
+                &mut self.gazed_entities_scratch,
+            );
+            let split = self.dual_ast.step_split_with_triggers(
                 led.store(),
                 self.dt,
-                &self.grabbed_entities_scratch,
+                alchemy_shared_sim::FormulaTriggerInputs {
+                    grabbed_entities: &self.grabbed_entities_scratch,
+                    contacted_entities: &self.contacted_entities_scratch,
+                    gazed_entities: &self.gazed_entities_scratch,
+                },
             );
             for eff in split.ring2 {
                 match eff {

@@ -75,6 +75,10 @@ fn format_trigger_header(
         }
         FormulaOp::OnGrabStart => format!("grab_start(entity({}))", node.source_entity),
         FormulaOp::OnGrabEnd => format!("grab_end(entity({}))", node.source_entity),
+        FormulaOp::OnContactEnter => format!("contact_enter(entity({}))", node.source_entity),
+        FormulaOp::OnContactExit => format!("contact_exit(entity({}))", node.source_entity),
+        FormulaOp::OnGazeEnter => format!("gaze_enter(entity({}))", node.source_entity),
+        FormulaOp::OnGazeExit => format!("gaze_exit(entity({}))", node.source_entity),
         FormulaOp::OnPulse => match node.const_value {
             FormulaValue::I32(v) if v != 0 => format!("pulse({})", v as u32),
             _ => "pulse()".to_owned(),
