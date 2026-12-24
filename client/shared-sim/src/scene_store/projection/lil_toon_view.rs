@@ -1,17 +1,21 @@
-//! Projection helper for [`ComponentKind::LilToonMaterial`] into [`LilToonMaterialView`] (s-1043 / s-1044 / s-1045).
+//! Projection helper for [`ComponentKind::LilToonMaterial`] into [`LilToonMaterialView`] (s-1043 / s-1044 / s-1045 / s-1046).
 
 use alchemy_protocol::edit_field_id;
 
 use super::super::op::PropValue;
 use super::super::registry::{
-    ComponentKind, LilToonMaterialView, MatCapBlendMode, LILTOON_DEFAULT_AMBIENT_STRENGTH,
-    LILTOON_DEFAULT_AS_UNLIT, LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA,
+    ComponentKind, LilToonCullMode, LilToonMaterialView, LilToonRenderMode, MatCapBlendMode,
+    LILTOON_DEFAULT_ALPHA_CUTOFF, LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT,
+    LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_CULL_MODE, LILTOON_DEFAULT_EMISSIVE_RGBA,
     LILTOON_DEFAULT_LIGHT_MAX_LIMIT, LILTOON_DEFAULT_LIGHT_MIN_LIMIT,
     LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET, LILTOON_DEFAULT_MATCAP_BLEND_MODE,
     LILTOON_DEFAULT_MATCAP_COLOR, LILTOON_DEFAULT_MATCAP_MASK_STRENGTH,
-    LILTOON_DEFAULT_MATCAP_STRENGTH, LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_RIM_BLUR,
-    LILTOON_DEFAULT_RIM_BORDER, LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK,
-    LILTOON_DEFAULT_RIM_POWER, LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
+    LILTOON_DEFAULT_MATCAP_STRENGTH, LILTOON_DEFAULT_NORMAL_SCALE,
+    LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX, LILTOON_DEFAULT_OUTLINE_COLOR,
+    LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE, LILTOON_DEFAULT_OUTLINE_WIDTH,
+    LILTOON_DEFAULT_RENDER_MODE, LILTOON_DEFAULT_RIM_BLUR, LILTOON_DEFAULT_RIM_BORDER,
+    LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK, LILTOON_DEFAULT_RIM_POWER,
+    LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
     LILTOON_DEFAULT_SHADOW_2ND_BLUR, LILTOON_DEFAULT_SHADOW_2ND_BORDER,
     LILTOON_DEFAULT_SHADOW_2ND_COLOR, LILTOON_DEFAULT_SHADOW_2ND_STRENGTH,
     LILTOON_DEFAULT_SHADOW_BLUR, LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
@@ -225,6 +229,37 @@ pub fn lil_toon_material_view(
         specular_metallic: f32_or_default(
             store.component_property(component_id, edit_field_id::LILTOON_SPECULAR_METALLIC),
             LILTOON_DEFAULT_SPECULAR_METALLIC,
+        )?,
+        render_mode: LilToonRenderMode::from_u32(u32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_RENDER_MODE),
+            LILTOON_DEFAULT_RENDER_MODE,
+        )?)?,
+        cull_mode: LilToonCullMode::from_u32(u32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_CULL_MODE),
+            LILTOON_DEFAULT_CULL_MODE,
+        )?)?,
+        alpha_cutoff: f32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_ALPHA_CUTOFF),
+            LILTOON_DEFAULT_ALPHA_CUTOFF,
+        )?,
+        outline_color: f32x4_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_OUTLINE_COLOR),
+            LILTOON_DEFAULT_OUTLINE_COLOR,
+        )?,
+        outline_width: f32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_OUTLINE_WIDTH),
+            LILTOON_DEFAULT_OUTLINE_WIDTH,
+        )?,
+        outline_distance_scale: f32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE),
+            LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE,
+        )?,
+        outline_base_color_mix: f32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX),
+            LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX,
+        )?,
+        outline_width_mask_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX),
         )?,
     };
     view.is_valid().then_some(view)

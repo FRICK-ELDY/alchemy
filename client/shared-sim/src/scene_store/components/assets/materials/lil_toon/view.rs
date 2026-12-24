@@ -1,6 +1,6 @@
-//! Value-type view, bounds constants, and MatCap blend enum for `LilToonMaterial` (s-1043 / s-1044 / s-1045).
+//! Value-type view, bounds constants, and wire enums for `LilToonMaterial` (s-1043 / s-1044 / s-1045 / s-1046).
 
-use alchemy_protocol::matcap_blend_mode;
+use alchemy_protocol::{liltoon_cull_mode, liltoon_render_mode, matcap_blend_mode};
 
 use crate::scene_store::PropValue;
 
@@ -31,11 +31,26 @@ pub const LILTOON_MAX_MATCAP_STRENGTH: f32 = 2.0;
 /// Maximum Toon Specular intensity (`LILTOON_SPECULAR_STRENGTH` · s-1045).
 pub const LILTOON_MAX_SPECULAR_STRENGTH: f32 = 4.0;
 
+/// Maximum world-space outline extrusion width in meters (`LILTOON_OUTLINE_WIDTH` · s-1046).
+pub const LILTOON_MAX_OUTLINE_WIDTH: f32 = 0.25;
+
 /// Inspector labels for [`alchemy_protocol::edit_field_id::LILTOON_MATCAP_BLEND_MODE`] (s-1045).
 pub static LILTOON_MATCAP_BLEND_MODE_LABELS: &[&str] = &["Add", "Multiply", "Screen"];
 
 /// Default wire value for [`alchemy_protocol::edit_field_id::LILTOON_MATCAP_BLEND_MODE`] (`Add`).
 pub const LILTOON_DEFAULT_MATCAP_BLEND_MODE: u32 = matcap_blend_mode::ADD;
+
+/// Inspector labels for [`alchemy_protocol::edit_field_id::LILTOON_RENDER_MODE`] (s-1046).
+pub static LILTOON_RENDER_MODE_LABELS: &[&str] = &["Opaque", "Cutout", "Transparent"];
+
+/// Default wire value for [`alchemy_protocol::edit_field_id::LILTOON_RENDER_MODE`] (`Opaque`).
+pub const LILTOON_DEFAULT_RENDER_MODE: u32 = liltoon_render_mode::OPAQUE;
+
+/// Inspector labels for [`alchemy_protocol::edit_field_id::LILTOON_CULL_MODE`] (s-1046).
+pub static LILTOON_CULL_MODE_LABELS: &[&str] = &["Back", "Front", "Off"];
+
+/// Default wire value for [`alchemy_protocol::edit_field_id::LILTOON_CULL_MODE`] (`Back`).
+pub const LILTOON_DEFAULT_CULL_MODE: u32 = liltoon_cull_mode::BACK;
 
 /// MatCap blend mode for [`crate::scene_store::ComponentKind::LilToonMaterial`] (s-1045).
 #[repr(u32)]
@@ -58,6 +73,70 @@ impl MatCapBlendMode {
             matcap_blend_mode::ADD => Some(Self::Add),
             matcap_blend_mode::MULTIPLY => Some(Self::Multiply),
             matcap_blend_mode::SCREEN => Some(Self::Screen),
+            _ => None,
+        }
+    }
+
+    /// Convert to wire `u32` discriminant.
+    #[inline]
+    pub const fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Render mode for [`crate::scene_store::ComponentKind::LilToonMaterial`] (s-1046).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LilToonRenderMode {
+    /// Opaque pass (depth write ON, `REPLACE` blend).
+    #[default]
+    Opaque = liltoon_render_mode::OPAQUE,
+    /// Alpha-tested cutout pass (depth write ON, `alpha < cutoff` discard).
+    Cutout = liltoon_render_mode::CUTOUT,
+    /// Alpha-blended transparent pass (depth write OFF, back-to-front sorted, `ALPHA_BLENDING`).
+    Transparent = liltoon_render_mode::TRANSPARENT,
+}
+
+impl LilToonRenderMode {
+    /// Parse from wire `u32` discriminant (unknown values fail closed to `None`).
+    #[inline]
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            liltoon_render_mode::OPAQUE => Some(Self::Opaque),
+            liltoon_render_mode::CUTOUT => Some(Self::Cutout),
+            liltoon_render_mode::TRANSPARENT => Some(Self::Transparent),
+            _ => None,
+        }
+    }
+
+    /// Convert to wire `u32` discriminant.
+    #[inline]
+    pub const fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Face culling mode for [`crate::scene_store::ComponentKind::LilToonMaterial`] (s-1046).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LilToonCullMode {
+    /// Cull back faces (`wgpu::Face::Back`).
+    #[default]
+    Back = liltoon_cull_mode::BACK,
+    /// Cull front faces (`wgpu::Face::Front`).
+    Front = liltoon_cull_mode::FRONT,
+    /// Disable face culling (double-sided).
+    Off = liltoon_cull_mode::OFF,
+}
+
+impl LilToonCullMode {
+    /// Parse from wire `u32` discriminant (unknown values fail closed to `None`).
+    #[inline]
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            liltoon_cull_mode::BACK => Some(Self::Back),
+            liltoon_cull_mode::FRONT => Some(Self::Front),
+            liltoon_cull_mode::OFF => Some(Self::Off),
             _ => None,
         }
     }
@@ -101,9 +180,14 @@ pub const LILTOON_DEFAULT_SPECULAR_STRENGTH: f32 = 0.0;
 pub const LILTOON_DEFAULT_SPECULAR_BORDER: f32 = 0.5;
 pub const LILTOON_DEFAULT_SPECULAR_BLUR: f32 = 0.1;
 pub const LILTOON_DEFAULT_SPECULAR_METALLIC: f32 = 0.0;
+pub const LILTOON_DEFAULT_ALPHA_CUTOFF: f32 = 0.5;
+pub const LILTOON_DEFAULT_OUTLINE_COLOR: [f32; 4] = [0.08, 0.06, 0.09, 1.0];
+pub const LILTOON_DEFAULT_OUTLINE_WIDTH: f32 = 0.005;
+pub const LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE: f32 = 0.0;
+pub const LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX: f32 = 0.0;
 
 /// Ring 1 value-type view over a live, enabled [`crate::scene_store::ComponentKind::LilToonMaterial`]
-/// component (s-1043 / s-1044 / s-1045).
+/// component (s-1043 / s-1044 / s-1045 / s-1046).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LilToonMaterialView {
     pub base_color: [f32; 4],
@@ -146,6 +230,14 @@ pub struct LilToonMaterialView {
     pub specular_border: f32,
     pub specular_blur: f32,
     pub specular_metallic: f32,
+    pub render_mode: LilToonRenderMode,
+    pub cull_mode: LilToonCullMode,
+    pub alpha_cutoff: f32,
+    pub outline_color: [f32; 4],
+    pub outline_width: f32,
+    pub outline_distance_scale: f32,
+    pub outline_base_color_mix: f32,
+    pub outline_width_mask_tex: u64,
 }
 
 impl Default for LilToonMaterialView {
@@ -191,6 +283,14 @@ impl Default for LilToonMaterialView {
             specular_border: LILTOON_DEFAULT_SPECULAR_BORDER,
             specular_blur: LILTOON_DEFAULT_SPECULAR_BLUR,
             specular_metallic: LILTOON_DEFAULT_SPECULAR_METALLIC,
+            render_mode: LilToonRenderMode::Opaque,
+            cull_mode: LilToonCullMode::Back,
+            alpha_cutoff: LILTOON_DEFAULT_ALPHA_CUTOFF,
+            outline_color: LILTOON_DEFAULT_OUTLINE_COLOR,
+            outline_width: LILTOON_DEFAULT_OUTLINE_WIDTH,
+            outline_distance_scale: LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE,
+            outline_base_color_mix: LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX,
+            outline_width_mask_tex: 0,
         }
     }
 }
@@ -247,6 +347,11 @@ impl LilToonMaterialView {
             && is_in_range(self.specular_border, 0.0, 1.0)
             && is_in_range(self.specular_blur, LILTOON_MIN_SHADOW_BLUR, 1.0)
             && is_in_range(self.specular_metallic, 0.0, 1.0)
+            && is_in_range(self.alpha_cutoff, 0.0, 1.0)
+            && is_unit_rgba(self.outline_color)
+            && is_in_range(self.outline_width, 0.0, LILTOON_MAX_OUTLINE_WIDTH)
+            && is_in_range(self.outline_distance_scale, 0.0, 1.0)
+            && is_in_range(self.outline_base_color_mix, 0.0, 1.0)
     }
 }
 
@@ -296,4 +401,16 @@ pub(super) fn validate_matcap_blend_mode(v: &PropValue) -> bool {
 
 pub(super) fn validate_specular_strength(v: &PropValue) -> bool {
     matches!(v, PropValue::F32(f) if is_in_range(*f, 0.0, LILTOON_MAX_SPECULAR_STRENGTH))
+}
+
+pub(super) fn validate_render_mode(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(raw) if liltoon_render_mode::is_valid(*raw))
+}
+
+pub(super) fn validate_cull_mode(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(raw) if liltoon_cull_mode::is_valid(*raw))
+}
+
+pub(super) fn validate_outline_width(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(f) if is_in_range(*f, 0.0, LILTOON_MAX_OUTLINE_WIDTH))
 }

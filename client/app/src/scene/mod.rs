@@ -60,4 +60,6 @@ mod cone_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod toon_alpha_outline_tests;
+#[cfg(test)]
 mod toon_texture_tests;

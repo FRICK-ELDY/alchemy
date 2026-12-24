@@ -1,13 +1,21 @@
 //! Phase-2 world render pass command encoding (`SceneGpu::draw_world`).
 //!
-//! Guarantees: issues PBS, Toon, Outline, StaticMesh, procedural primitive, and remote-avatar
-//! indexed draws against the single dynamic-offset uniform bind group prepared in `draw_prepare`.
+//! Guarantees:
+//! - Issues all Opaque / Cutout draws (depth write ON) before Transparent Toon draws
+//!   (depth write OFF, back-to-front camera-distance sorted, `ALPHA_BLENDING` · s-1046).
+//! - Selects pre-built static `(RenderMode, CullMode)` Toon pipeline variants with zero
+//!   per-frame pipeline recreation.
+//! - Skips Outline draw calls completely when `outline_width <= 0.0` and co-editing presence
+//!   is inactive (`draw.draw_outline == false`).
+//!
 //! Non-guarantees: Epoch compute sync (callers must run `sync_epoch_gpu` once per frame first).
 
 use glam::{Mat4, Vec3};
 
 use super::init::SceneGpu;
 use super::primitives::PrimitiveMeshSlot;
+use super::toon_pipeline::toon_pipeline_variant_index;
+use super::uniform_pool::TransparentDrawGeometry;
 
 impl SceneGpu {
     /// Render the world into `color_view` / `depth_view`.
@@ -63,6 +71,7 @@ impl SceneGpu {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
+        // --- Pass A: Opaque / Cutout (depth write ON) ---
         if !self.empty_shell {
             for draw in &self.draw_cache.mesh_draws {
                 let (_, ref blake3, _) = self.draw_cache.mesh_poses[draw.pose_idx];
@@ -70,17 +79,22 @@ impl SceneGpu {
                     continue;
                 };
                 pass.set_pipeline(if draw.entity_is_toon {
-                    &self.toon_pipeline
+                    &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
                 } else {
                     &self.pipeline
                 });
                 pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                let toon_bg = if draw.entity_is_toon {
+                    draw.toon_bg_key
+                        .and_then(|k| self.toon_bg_cache.get(&k))
+                        .unwrap_or(&self.toon_default_bg)
+                } else {
+                    &self.toon_default_bg
+                };
                 pass.set_bind_group(
                     1,
                     if draw.entity_is_toon {
-                        draw.toon_bg_key
-                            .and_then(|k| self.toon_bg_cache.get(&k))
-                            .unwrap_or(&self.toon_default_bg)
+                        toon_bg
                     } else if draw.use_proxy_box {
                         &self.default_white_bg
                     } else {
@@ -107,13 +121,13 @@ impl SceneGpu {
                     gpu_mesh.index_count
                 };
                 pass.draw_indexed(0..draw_index_count, 0, 0..1);
-                if draw.entity_is_toon || draw.presence_mode > 0.5 {
+                if draw.draw_outline {
                     let outline_offset = if draw.entity_is_toon {
                         draw.mat_offset
                     } else {
                         0
                     };
-                    pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
+                    pass.set_bind_group(1, toon_bg, &[outline_offset]);
                     pass.set_pipeline(&self.toon_outline_pipeline);
                     pass.draw_indexed(0..draw_index_count, 0, 0..1);
                 }
@@ -130,17 +144,22 @@ impl SceneGpu {
                 .filter(|m| m.index_count > 0);
             let use_box = gpu_mesh.is_none();
             pass.set_pipeline(if draw.entity_is_toon {
-                &self.toon_pipeline
+                &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
             } else {
                 &self.pipeline
             });
             pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+            let toon_bg = if draw.entity_is_toon {
+                draw.toon_bg_key
+                    .and_then(|k| self.toon_bg_cache.get(&k))
+                    .unwrap_or(&self.toon_default_bg)
+            } else {
+                &self.toon_default_bg
+            };
             pass.set_bind_group(
                 1,
                 if draw.entity_is_toon {
-                    draw.toon_bg_key
-                        .and_then(|k| self.toon_bg_cache.get(&k))
-                        .unwrap_or(&self.toon_default_bg)
+                    toon_bg
                 } else if let Some(gm) = gpu_mesh {
                     gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
                 } else {
@@ -160,13 +179,13 @@ impl SceneGpu {
                 continue;
             };
             pass.draw_indexed(0..draw_index_count, 0, 0..1);
-            if draw.entity_is_toon || draw.presence_mode > 0.5 {
+            if draw.draw_outline {
                 let outline_offset = if draw.entity_is_toon {
                     draw.mat_offset
                 } else {
                     0
                 };
-                pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
+                pass.set_bind_group(1, toon_bg, &[outline_offset]);
                 pass.set_pipeline(&self.toon_outline_pipeline);
                 pass.draw_indexed(0..draw_index_count, 0, 0..1);
             }
@@ -244,8 +263,13 @@ impl SceneGpu {
             }
         }
         if !self.draw_cache.toon_box_draws.is_empty() {
-            pass.set_pipeline(&self.toon_pipeline);
+            let mut last_variant_idx: Option<usize> = None;
             for draw in &self.draw_cache.toon_box_draws {
+                let variant_idx = toon_pipeline_variant_index(draw.toon_variant);
+                if last_variant_idx != Some(variant_idx) {
+                    pass.set_pipeline(&self.toon_pipelines[variant_idx]);
+                    last_variant_idx = Some(variant_idx);
+                }
                 let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
                 let bg = draw
                     .toon_bg_key
@@ -255,11 +279,22 @@ impl SceneGpu {
                 pass.set_bind_group(1, bg, &[draw.mat_offset]);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
-            pass.set_pipeline(&self.toon_outline_pipeline);
+            let mut outline_bound = false;
             for draw in &self.draw_cache.toon_box_draws {
+                if !draw.draw_outline {
+                    continue;
+                }
+                if !outline_bound {
+                    pass.set_pipeline(&self.toon_outline_pipeline);
+                    outline_bound = true;
+                }
                 let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
+                let bg = draw
+                    .toon_bg_key
+                    .and_then(|k| self.toon_bg_cache.get(&k))
+                    .unwrap_or(&self.toon_default_bg);
                 pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
-                pass.set_bind_group(1, &self.toon_default_bg, &[draw.mat_offset]);
+                pass.set_bind_group(1, bg, &[draw.mat_offset]);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
         }
@@ -272,6 +307,80 @@ impl SceneGpu {
                 pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
+        }
+
+        // --- Pass B: Transparent Toon (depth write OFF, back-to-front sorted, ALPHA_BLENDING · s-1046) ---
+        for draw in &self.draw_cache.transparent_draws {
+            let index_count = match draw.geometry {
+                TransparentDrawGeometry::WorldMesh {
+                    pose_idx,
+                    use_proxy_box,
+                } => {
+                    if self.empty_shell {
+                        continue;
+                    }
+                    let (_, ref blake3, _) = self.draw_cache.mesh_poses[pose_idx];
+                    let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
+                        continue;
+                    };
+                    bound_primitive = None;
+                    if use_proxy_box {
+                        pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.box_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        self.box_index_count
+                    } else {
+                        pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            gpu_mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        gpu_mesh.index_count
+                    }
+                }
+                TransparentDrawGeometry::StaticMesh {
+                    pose_idx,
+                    use_proxy_box,
+                } => {
+                    let (_, ref blake3, _) = self.draw_cache.static_mesh_poses[pose_idx];
+                    let gpu_mesh = (!self.empty_shell && !use_proxy_box)
+                        .then(|| self.world_meshes.get(blake3.as_ref()))
+                        .flatten()
+                        .filter(|m| m.index_count > 0);
+                    bound_primitive = None;
+                    if let Some(gm) = gpu_mesh {
+                        pass.set_vertex_buffer(0, gm.vertex_buffer.slice(..));
+                        pass.set_index_buffer(gm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        gm.index_count
+                    } else {
+                        pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.box_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        self.box_index_count
+                    }
+                }
+                TransparentDrawGeometry::Primitive(slot) => {
+                    bind_primitive(&mut pass, &mut bound_primitive, slot)
+                }
+            };
+            let bg = draw
+                .toon_bg_key
+                .and_then(|k| self.toon_bg_cache.get(&k))
+                .unwrap_or(&self.toon_default_bg);
+            pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+            pass.set_bind_group(1, bg, &[draw.mat_offset]);
+            // Transparent pass disables depth writes, so draw back-face outline BEFORE body
+            // to prevent the outline from alpha-blending on top of the front-facing surface.
+            if draw.draw_outline {
+                pass.set_pipeline(&self.toon_outline_transparent_pipeline);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+            pass.set_pipeline(&self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]);
+            pass.draw_indexed(0..index_count, 0, 0..1);
         }
     }
 }

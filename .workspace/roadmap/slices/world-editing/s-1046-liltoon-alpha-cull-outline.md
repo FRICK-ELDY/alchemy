@@ -1,7 +1,7 @@
 ---
 id: s-1046
 slug: liltoon-alpha-cull-outline
-status: planned
+status: done
 area: [protocol, shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1045]
@@ -27,11 +27,11 @@ depends_on: [s-1045]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`known.rs` に `RenderMode` / `CullMode` / `AlphaCutoff` / アウトライン拡張フィールドが追加され、fail-closed 検証テストが緑
-- [ ] `toon_pipeline.rs` が `(RenderMode, CullMode)` バリアント（Opaque / Cutout / Transparent × Back / Front / Off）を構築し、`draw_prepare.rs` / `draw_pass.rs` で不透明→透過の距離降順描画順テストが緑
-- [ ] アウトライン幅 0 かつ presence 非アクティブ時のアウトラインドローコールスキップ、距離補正クランプ（最大幅 `MAX_OUTLINE_WIDTH` 遵守）、`AlphaCutoff` の境界テストが緑
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`known.rs` に `RenderMode` / `CullMode` / `AlphaCutoff` / アウトライン拡張フィールドが追加され、fail-closed 検証テストが緑
+- [x] `toon_pipeline.rs` が `(RenderMode, CullMode)` バリアント（Opaque / Cutout / Transparent × Back / Front / Off）を構築し、`draw_prepare.rs` / `draw_pass.rs` で不透明→透過の距離降順描画順テストが緑
+- [x] アウトライン幅 0 かつ presence 非アクティブ時のアウトラインドローコールスキップ、距離補正クランプ（最大幅 `MAX_OUTLINE_WIDTH` 遵守）、`AlphaCutoff` の境界テストが緑
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

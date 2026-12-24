@@ -80,3 +80,27 @@ pub mod matcap_blend_mode {
         matches!(v, ADD | MULTIPLY | SCREEN)
     }
 }
+
+/// `edit_field_id::LILTOON_RENDER_MODE` values (s-1046).
+pub mod liltoon_render_mode {
+    pub const OPAQUE: u32 = 0;
+    pub const CUTOUT: u32 = 1;
+    pub const TRANSPARENT: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, OPAQUE | CUTOUT | TRANSPARENT)
+    }
+}
+
+/// `edit_field_id::LILTOON_CULL_MODE` values (s-1046).
+pub mod liltoon_cull_mode {
+    pub const BACK: u32 = 0;
+    pub const FRONT: u32 = 1;
+    pub const OFF: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, BACK | FRONT | OFF)
+    }
+}

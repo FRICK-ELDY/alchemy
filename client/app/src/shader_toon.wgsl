@@ -49,6 +49,8 @@ struct MaterialToonUniform {
     specular_color: vec4<f32>,
     // x = specular_border [0, 1], y = specular_blur [0.001, 1], z = specular_metallic [0, 1], w = matcap_mask_strength [0, 1] (s-1045).
     specular_params: vec4<f32>,
+    // x = alpha_cutoff [0, 1], y = render_mode (0=Opaque, 1=Cutout, 2=Transparent), z = outline_distance_scale [0, 1], w = outline_base_color_mix [0, 1] (s-1046).
+    alpha_outline_params: vec4<f32>,
 }
 
 struct WorldLightsUniform {
@@ -77,6 +79,7 @@ struct PunctualLight {
 @group(1) @binding(5) var shadow_mask_tex: texture_2d<f32>;
 @group(1) @binding(6) var emission_tex: texture_2d<f32>;
 @group(1) @binding(7) var alpha_mask_tex: texture_2d<f32>;
+@group(1) @binding(8) var outline_width_mask_tex: texture_2d<f32>;
 @group(2) @binding(0) var<uniform> world_lights: WorldLightsUniform;
 @group(2) @binding(1) var<storage, read> punctual_lights: array<PunctualLight>;
 
@@ -244,7 +247,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
-// Backface-extruded Outline vertex stage (rendered with Front face culling).
+const MAX_OUTLINE_WIDTH: f32 = 0.25;
+
+// Backface-extruded Outline vertex stage (rendered with Front face culling · s-1046).
 @vertex
 fn vs_outline(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -253,11 +258,22 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     let n_mat = normal_matrix_3x3(model);
     let det_sign = select(1.0, -1.0, dot(model[0].xyz, cross(model[1].xyz, model[2].xyz)) < 0.0);
     let world_n = safe_normalize(n_mat * in.normal) * det_sign;
-    let base_width = clamp(material_toon.outline_color.w, 0.0, 0.25);
+    let uv = in.uv0 * material_toon.main_uv_st.xy + material_toon.main_uv_st.zw;
+    let width_mask = clamp(
+        textureSampleLevel(outline_width_mask_tex, base_color_sampler, uv, 0.0).r,
+        0.0,
+        1.0,
+    );
+    let base_width = clamp(material_toon.outline_color.w, 0.0, MAX_OUTLINE_WIDTH);
+    let cam_dist = length(uniforms.camera_pos.xyz - world_p.xyz);
+    let dist_scale = clamp(material_toon.alpha_outline_params.z, 0.0, 1.0);
+    let dist_factor = mix(1.0, max(cam_dist, 0.1), dist_scale);
+    let material_width = clamp(base_width * width_mask * dist_factor, 0.0, MAX_OUTLINE_WIDTH);
     let presence_mode = uniforms.opacity.z;
+    let presence_width = select(0.025, 0.032, presence_mode > 1.5);
     let width = select(
-        base_width,
-        max(base_width, select(0.025, 0.032, presence_mode > 1.5)),
+        material_width,
+        max(material_width, presence_width),
         presence_mode > 0.5,
     );
     let extruded = world_p.xyz + world_n * width;
@@ -521,6 +537,17 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
         }
     }
 
+    let out_alpha = clamp(
+        uniforms.color.a * material_toon.base_color_factor.a * base_sample.a * alpha_mask_sample,
+        0.0,
+        1.0,
+    );
+    let render_mode = material_toon.alpha_outline_params.y;
+    let alpha_cutoff = clamp(material_toon.alpha_outline_params.x, 0.0, 1.0);
+    if (render_mode > 0.5 && render_mode < 1.5 && out_alpha < alpha_cutoff) {
+        discard;
+    }
+
     var surface: SurfaceToon;
     surface.base_color = uniforms.color.rgb * material_toon.base_color_factor.rgb * base_sample.rgb;
     surface.shade_tint = clamp(material_toon.shade_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -559,16 +586,17 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     if (uniforms.opacity.y > 0.5) {
         out_rgb = linear_to_srgb(out_rgb);
     }
-    let out_alpha = clamp(
-        uniforms.color.a * material_toon.base_color_factor.a * base_sample.a * alpha_mask_sample,
-        0.0,
-        1.0,
-    );
-    return vec4<f32>(out_rgb, out_alpha);
+    let final_alpha = select(1.0, out_alpha, render_mode >= 1.5);
+    return vec4<f32>(out_rgb, final_alpha);
 }
 
 @fragment
 fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Sample textures in uniform control flow BEFORE any discard (s-1046).
+    let uv = in.uv0 * material_toon.main_uv_st.xy + material_toon.main_uv_st.zw;
+    let base_sample = textureSample(base_color_tex, base_color_sampler, uv);
+    let alpha_mask_sample = clamp(textureSample(alpha_mask_tex, base_color_sampler, uv).r, 0.0, 1.0);
+
     let presence_mode = uniforms.opacity.z;
     if (presence_mode <= 0.5 && material_toon.outline_color.w <= 0.0) {
         discard;
@@ -580,8 +608,22 @@ fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    let out_alpha = clamp(
+        uniforms.color.a * material_toon.base_color_factor.a * base_sample.a * alpha_mask_sample,
+        0.0,
+        1.0,
+    );
+    let render_mode = material_toon.alpha_outline_params.y;
+    let alpha_cutoff = clamp(material_toon.alpha_outline_params.x, 0.0, 1.0);
+    if (presence_mode <= 0.5 && render_mode > 0.5 && render_mode < 1.5 && out_alpha < alpha_cutoff) {
+        discard;
+    }
+
     // Co-editing presence outline colors (S10): 1.0 = SelfEditing (cyan), 2.0 = PeerEditing (amber).
-    let base_rgb = max(material_toon.outline_color.rgb, vec3<f32>(0.0));
+    let surface_base = uniforms.color.rgb * material_toon.base_color_factor.rgb * base_sample.rgb;
+    let outline_rgb = max(material_toon.outline_color.rgb, vec3<f32>(0.0));
+    let base_mix = clamp(material_toon.alpha_outline_params.w, 0.0, 1.0);
+    let base_rgb = mix(outline_rgb, outline_rgb * surface_base, base_mix);
     let presence_rgb = select(
         vec3<f32>(0.10, 0.72, 1.0),
         vec3<f32>(1.0, 0.55, 0.08),
@@ -592,5 +634,6 @@ fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
     if (uniforms.opacity.y > 0.5) {
         out_rgb = linear_to_srgb(out_rgb);
     }
-    return vec4<f32>(out_rgb, uniforms.color.a);
+    let final_alpha = select(1.0, out_alpha, render_mode >= 1.5 && presence_mode <= 0.5);
+    return vec4<f32>(out_rgb, final_alpha);
 }

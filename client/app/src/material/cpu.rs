@@ -33,6 +33,7 @@
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 
 use super::lil_toon::LilToonTextureSlots;
+use super::sync_key::{MaterialSyncKey, ToonPipelineVariant};
 
 /// Maximum per-entity material slots per shader kind (slot 0 = default material · S18).
 pub const MAX_MATERIAL_SLOTS: usize = 256;
@@ -52,95 +53,13 @@ impl Default for EntityMaterialSlot {
     }
 }
 
-/// Snapshot key used to skip material table rebuild & GPU upload when nothing changed (S18).
-///
-/// Tracks `(scene_ptr, mutation_rev)` for the frozen `Arc<SceneStore>` snapshot alongside
-/// `pending_rev`, the active draft, and `volatile_rev`. Because `SceneStoreSnapshot` holds
-/// the live `Arc<SceneStore>` across steady frames, pointer equality + `mutation_rev` detects
-/// both in-place mutations and full snapshot replacements without hashing the store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MaterialSyncKey {
-    scene_ptr: usize,
-    mutation_rev: u64,
-    pending_rev: u64,
-    draft_entity: u32,
-    draft_comp: u64,
-    draft_field: u32,
-    draft_value_bits: [u32; 4],
-    volatile_rev: u64,
-}
-
-impl MaterialSyncKey {
-    fn from_inputs(
-        scene: &alchemy_shared_sim::SceneStore,
-        pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
-        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
-        volatile_rev: u64,
-    ) -> Self {
-        use crate::spatial_lens::frame_view::InspectorDraft;
-        let (draft_entity, draft_comp, draft_field, draft_value_bits) = match draft {
-            Some(InspectorDraft::Scalar {
-                entity_id,
-                component_id: Some(cid),
-                field_id,
-                current_value,
-                ..
-            }) => (
-                *entity_id,
-                *cid,
-                *field_id,
-                [current_value.to_bits(), 0, 0, 0],
-            ),
-            Some(InspectorDraft::U32Scalar {
-                entity_id,
-                component_id,
-                field_id,
-                current_value,
-                ..
-            }) => (
-                *entity_id,
-                *component_id,
-                *field_id,
-                [*current_value, 0, 0, 0],
-            ),
-            Some(InspectorDraft::F32x4Element {
-                entity_id,
-                component_id,
-                field_id,
-                current_vec,
-                ..
-            }) => (
-                *entity_id,
-                *component_id,
-                *field_id,
-                [
-                    current_vec[0].to_bits(),
-                    current_vec[1].to_bits(),
-                    current_vec[2].to_bits(),
-                    current_vec[3].to_bits(),
-                ],
-            ),
-            _ => (0, 0, 0, [0; 4]),
-        };
-        Self {
-            scene_ptr: scene as *const _ as usize,
-            mutation_rev: scene.mutation_rev(),
-            pending_rev: pending.map_or(0, |p| p.revision()),
-            draft_entity,
-            draft_comp,
-            draft_field,
-            draft_value_bits,
-            volatile_rev,
-        }
-    }
-}
-
-/// CPU-side per-entity material table (PBS + Toon · S18 / s-1040).
+/// CPU-side per-entity material table (PBS + Toon · S18 / s-1040 / s-1046).
 pub struct MaterialTableCpu {
     last_key: Option<MaterialSyncKey>,
     pbs_slots: Vec<MaterialPbsUniform>,
     toon_slots: Vec<MaterialToonUniform>,
     toon_texture_slots: Vec<LilToonTextureSlots>,
+    toon_pipeline_variants: Vec<ToonPipelineVariant>,
     entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
     /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040).
     /// Maps draw target `entity_id -> (material_owner_entity_id, material_component_id)`.
@@ -160,6 +79,7 @@ impl Default for MaterialTableCpu {
             pbs_slots: vec![MaterialPbsUniform::default()],
             toon_slots: vec![MaterialToonUniform::default()],
             toon_texture_slots: vec![LilToonTextureSlots::default()],
+            toon_pipeline_variants: vec![ToonPipelineVariant::default()],
             entity_slots: std::collections::HashMap::new(),
             scratch_winning: std::collections::HashMap::new(),
             scratch_renderer_seen: std::collections::HashSet::new(),
@@ -199,6 +119,31 @@ impl MaterialTableCpu {
                 .copied()
                 .unwrap_or_default(),
             EntityMaterialSlot::Pbs(_) => LilToonTextureSlots::default(),
+        }
+    }
+
+    /// Resolve the `(RenderMode, CullMode)` pipeline variant for `entity_id` (s-1046).
+    #[inline]
+    pub fn resolve_entity_toon_variant(&self, entity_id: u32) -> ToonPipelineVariant {
+        match self.resolve_entity(entity_id) {
+            EntityMaterialSlot::Toon(slot) => self
+                .toon_pipeline_variants
+                .get(slot as usize)
+                .copied()
+                .unwrap_or_default(),
+            EntityMaterialSlot::Pbs(_) => ToonPipelineVariant::default(),
+        }
+    }
+
+    /// Resolve the sanitized world-space outline extrusion width (meters) for `entity_id` (s-1046).
+    #[inline]
+    pub fn resolve_entity_toon_outline_width(&self, entity_id: u32) -> f32 {
+        match self.resolve_entity(entity_id) {
+            EntityMaterialSlot::Toon(slot) => self
+                .toon_slots
+                .get(slot as usize)
+                .map_or(0.0, |u| u.outline_color[3]),
+            EntityMaterialSlot::Pbs(_) => 0.0,
         }
     }
 
@@ -251,6 +196,9 @@ impl MaterialTableCpu {
         self.toon_slots.push(MaterialToonUniform::default());
         self.toon_texture_slots.clear();
         self.toon_texture_slots.push(LilToonTextureSlots::default());
+        self.toon_pipeline_variants.clear();
+        self.toon_pipeline_variants
+            .push(ToonPipelineVariant::default());
         self.entity_slots.clear();
 
         let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
@@ -339,7 +287,7 @@ impl MaterialTableCpu {
                 .component(mat_cid)
                 .is_some_and(|rec| rec.kind == ComponentKind::LilToonMaterial)
             {
-                let (resolved, tex_slots) = super::lil_toon::resolve_lil_toon_slot(
+                let (resolved, tex_slots, variant) = super::lil_toon::resolve_lil_toon_slot(
                     scene,
                     pending_ref,
                     draft,
@@ -354,6 +302,7 @@ impl MaterialTableCpu {
                             let slot = self.toon_slots.len() as u32;
                             self.toon_slots.push(toon);
                             self.toon_texture_slots.push(tex_slots);
+                            self.toon_pipeline_variants.push(variant);
                             self.entity_slots
                                 .insert(entity_id, EntityMaterialSlot::Toon(slot));
                         } else {
@@ -463,6 +412,8 @@ impl MaterialTableCpu {
                     .sanitized();
                     self.toon_slots.push(toon);
                     self.toon_texture_slots.push(LilToonTextureSlots::default());
+                    self.toon_pipeline_variants
+                        .push(ToonPipelineVariant::legacy_default());
                     self.entity_slots
                         .insert(entity_id, EntityMaterialSlot::Toon(slot));
                 } else {

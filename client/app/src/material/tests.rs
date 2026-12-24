@@ -42,7 +42,7 @@ fn material_pbs_sanitizes_zero_roughness_and_non_finite() {
 
 #[test]
 fn material_toon_uniform_matches_wgsl_alignment_and_size() {
-    assert_eq!(std::mem::size_of::<MaterialToonUniform>(), 224);
+    assert_eq!(std::mem::size_of::<MaterialToonUniform>(), 240);
     assert_eq!(std::mem::size_of::<MaterialToonUniform>() % 16, 0);
     assert_eq!(
         std::mem::offset_of!(MaterialToonUniform, base_color_factor),
@@ -79,6 +79,10 @@ fn material_toon_uniform_matches_wgsl_alignment_and_size() {
         std::mem::offset_of!(MaterialToonUniform, specular_params),
         208
     );
+    assert_eq!(
+        std::mem::offset_of!(MaterialToonUniform, alpha_outline_params),
+        224
+    );
 }
 
 #[test]
@@ -98,6 +102,7 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
         rim_params: [-0.5, 0.0, 2.5, -1.0],
         specular_color: [-1.0, 2.0, f32::NAN, 99.0],
         specular_params: [2.0, 0.0, -0.5, 3.0],
+        alpha_outline_params: [1.5, 9.0, -0.5, 2.0],
     };
     let clean = dirty.sanitized();
 
@@ -118,6 +123,10 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
     assert_eq!(clean.rim_params, [0.0, MIN_SHADE_BLUR, 1.0, 0.0]);
     assert_eq!(clean.specular_color, [0.0, 1.0, 1.0, MAX_SPECULAR_STRENGTH]);
     assert_eq!(clean.specular_params, [1.0, MIN_SHADE_BLUR, 0.0, 1.0]);
+    assert_eq!(
+        clean.alpha_outline_params,
+        [1.0, TOON_RENDER_MODE_OPAQUE, 0.0, 1.0]
+    );
 
     // Valid MatCap blend modes (0=Add, 1=Multiply, 2=Screen) are preserved; unknown/NaN fail closed to Add.
     for (raw, expected) in [
@@ -138,7 +147,26 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
         assert_eq!(u.matcap_color[3], expected, "matcap_blend raw={raw}");
     }
 
-    // Non-finite fallbacks for all w / toon_params / s-1043 / s-1044 / s-1045 channels.
+    // Valid render modes (0=Opaque, 1=Cutout, 2=Transparent) are preserved; unknown/NaN fail closed to Opaque (s-1046).
+    for (raw, expected) in [
+        (TOON_RENDER_MODE_OPAQUE, TOON_RENDER_MODE_OPAQUE),
+        (TOON_RENDER_MODE_CUTOUT, TOON_RENDER_MODE_CUTOUT),
+        (TOON_RENDER_MODE_TRANSPARENT, TOON_RENDER_MODE_TRANSPARENT),
+        (-1.0, TOON_RENDER_MODE_OPAQUE),
+        (1.5, TOON_RENDER_MODE_OPAQUE),
+        (3.0, TOON_RENDER_MODE_OPAQUE),
+        (f32::NAN, TOON_RENDER_MODE_OPAQUE),
+        (f32::INFINITY, TOON_RENDER_MODE_OPAQUE),
+    ] {
+        let u = MaterialToonUniform {
+            alpha_outline_params: [0.5, raw, 0.0, 0.0],
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(u.alpha_outline_params[1], expected, "render_mode raw={raw}");
+    }
+
+    // Non-finite fallbacks for all w / toon_params / s-1043 / s-1044 / s-1045 / s-1046 channels.
     let nan_toon = MaterialToonUniform {
         base_color_factor: [1.0, 1.0, 1.0, f32::NAN],
         shade_color: [0.5, 0.5, 0.5, f32::INFINITY],
@@ -152,6 +180,7 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
         rim_params: [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, f32::NAN],
         specular_color: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
         specular_params: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
+        alpha_outline_params: [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
         ..Default::default()
     }
     .sanitized();
@@ -167,6 +196,10 @@ fn material_toon_sanitizes_boundaries_and_non_finite() {
     assert_eq!(nan_toon.rim_params, [0.0, 1.0, 0.0, 0.0]);
     assert_eq!(nan_toon.specular_color, [1.0, 1.0, 1.0, 0.0]);
     assert_eq!(nan_toon.specular_params, [0.5, 0.1, 0.0, 1.0]);
+    assert_eq!(
+        nan_toon.alpha_outline_params,
+        [0.5, TOON_RENDER_MODE_OPAQUE, 0.0, 0.0]
+    );
 }
 
 #[test]

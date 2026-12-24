@@ -61,6 +61,7 @@ fn toon_shader_group1_bindings_match_all_texture_slots_and_validate() {
         (5, "texture_2d"),
         (6, "texture_2d"),
         (7, "texture_2d"),
+        (8, "texture_2d"),
     ]
     .into_iter()
     .map(|(k, v)| (k, v.to_string()))
@@ -68,7 +69,7 @@ fn toon_shader_group1_bindings_match_all_texture_slots_and_validate() {
 
     assert_eq!(
         group1, expected,
-        "shader_toon.wgsl @group(1) must match toon_pipeline.rs bindings 0..=7"
+        "shader_toon.wgsl @group(1) must match toon_pipeline.rs bindings 0..=8"
     );
 }
 

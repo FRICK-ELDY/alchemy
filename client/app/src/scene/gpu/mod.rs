@@ -24,4 +24,12 @@ pub(crate) use toon_bind_group_cache::{
     resolve_toon_bind_group_key, static_mesh_draw_base_color, ToonBindGroupCacheIndex,
 };
 #[cfg(test)]
-pub(crate) use uniform_pool::{align_uniform_stride, DrawUniformStaging};
+pub(crate) use toon_pipeline::{
+    toon_pipeline_variant_desc, toon_pipeline_variant_index, ALL_CULL_MODES, ALL_RENDER_MODES,
+    TOON_PIPELINE_VARIANT_COUNT,
+};
+#[cfg(test)]
+pub(crate) use uniform_pool::{
+    align_uniform_stride, should_draw_toon_outline, sort_back_to_front_by_dist_sq,
+    DrawUniformStaging,
+};

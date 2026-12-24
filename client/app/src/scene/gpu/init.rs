@@ -22,7 +22,7 @@ use super::primitives::{
     GpuPrimitiveMesh,
 };
 use super::toon_bind_group_cache::ToonBindGroupCache;
-use super::toon_pipeline::create_toon_pipelines;
+use super::toon_pipeline::{create_toon_pipelines, TOON_PIPELINE_VARIANT_COUNT};
 use super::uniform_pool::{DrawFrameCache, DrawUniformPool};
 
 pub struct SceneGpu {
@@ -69,10 +69,11 @@ pub struct SceneGpu {
     pub(super) default_white_bg: wgpu::BindGroup,
     /// Per-entity dynamic-offset PBS & Toon material uniform table (S18).
     pub(super) material_table: crate::material::MaterialTableGpu,
-    /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3 / s-1044).
-    /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
-    pub(super) toon_pipeline: wgpu::RenderPipeline,
+    /// Standard Toon (lilToon core) static `(RenderMode, CullMode)` pipeline table & Outline
+    /// pipelines (R1-3 / s-1044 / s-1046). Shares `@group(0)` and `@group(2)` with PBS `pipeline`.
+    pub(super) toon_pipelines: [wgpu::RenderPipeline; TOON_PIPELINE_VARIANT_COUNT],
     pub(super) toon_outline_pipeline: wgpu::RenderPipeline,
+    pub(super) toon_outline_transparent_pipeline: wgpu::RenderPipeline,
     pub(super) toon_material_bgl: wgpu::BindGroupLayout,
     /// Default Toon bind group (1x1 white / flat-normal defaults + dynamic Toon uniform buffer).
     pub(super) toon_default_bg: wgpu::BindGroup,
@@ -354,8 +355,9 @@ impl SceneGpu {
             base_color_sampler,
             default_white_bg,
             material_table,
-            toon_pipeline: toon.toon_pipeline,
+            toon_pipelines: toon.toon_pipelines,
             toon_outline_pipeline: toon.toon_outline_pipeline,
+            toon_outline_transparent_pipeline: toon.toon_outline_transparent_pipeline,
             toon_material_bgl: toon.toon_material_bgl,
             toon_default_bg: toon.toon_default_bg,
             texture_cache,

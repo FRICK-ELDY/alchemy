@@ -1,31 +1,38 @@
-//! `LilToonMaterial` field resolution into [`MaterialToonUniform`] / [`MaterialPbsUniform`]
-//! and [`LilToonTextureSlots`] (s-1043 / s-1044 / s-1045).
+//! `LilToonMaterial` field resolution into [`MaterialToonUniform`] / [`MaterialPbsUniform`],
+//! [`LilToonTextureSlots`], and [`ToonPipelineVariant`] (s-1043 / s-1044 / s-1045 / s-1046).
 //!
 //! Guarantees:
 //! - Resolves committed SceneStore values, `PendingEditOverlay`, `InspectorDraft`, and
 //!   Ring 2 volatile `emissive_overrides` against `(mat_owner, mat_cid)` without PSO rebuild.
-//! - Resolves all 6 `ComponentRole::Texture` slot refs (`BaseColorTex`, `NormalTex`,
-//!   `ShadowMaskTex`, `EmissionTex`, `AlphaMaskTex`, `MatCapTex`) fail-closed to `None`
-//!   (1×1 fallback) when unset, detached, disabled, non-live, wrong-role, or carrying an
-//!   invalid URI.
+//! - Resolves all 7 `ComponentRole::Texture` slot refs (`BaseColorTex`, `NormalTex`,
+//!   `ShadowMaskTex`, `EmissionTex`, `AlphaMaskTex`, `MatCapTex`, `OutlineWidthMaskTex`)
+//!   fail-closed to `None` (1×1 fallback) when unset, detached, disabled, non-live, wrong-role,
+//!   or carrying an invalid URI.
+//! - Resolves `(RenderMode, CullMode)` into a static [`ToonPipelineVariant`] key (unknown wire
+//!   discriminants fail closed to `(Opaque, Back)`).
 //! - Defaults to the Toon pipeline; honors an explicit valid `LILTOON_SHADER_REF` pointing to
 //!   a live `ShaderRoot` (`ShaderMode::Pbs` / `DualAst` fall back safely to PBS).
 
 use alchemy_client_core::material::{
     MaterialPbsUniform, MaterialToonUniform, MATCAP_BLEND_ADD, MATCAP_BLEND_MULTIPLY,
-    MATCAP_BLEND_SCREEN,
+    MATCAP_BLEND_SCREEN, TOON_RENDER_MODE_CUTOUT, TOON_RENDER_MODE_OPAQUE,
+    TOON_RENDER_MODE_TRANSPARENT,
 };
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{
     resolve_component_ref_by_role, texture_2d_asset_view, ComponentKind, ComponentRole, FieldSpec,
-    MatCapBlendMode, PropValue, ShaderMode, LILTOON_DEFAULT_AMBIENT_STRENGTH,
-    LILTOON_DEFAULT_AS_UNLIT, LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA,
+    LilToonCullMode, LilToonRenderMode, MatCapBlendMode, PropValue, ShaderMode,
+    LILTOON_DEFAULT_ALPHA_CUTOFF, LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT,
+    LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_CULL_MODE, LILTOON_DEFAULT_EMISSIVE_RGBA,
     LILTOON_DEFAULT_LIGHT_MAX_LIMIT, LILTOON_DEFAULT_LIGHT_MIN_LIMIT,
     LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET, LILTOON_DEFAULT_MATCAP_BLEND_MODE,
     LILTOON_DEFAULT_MATCAP_COLOR, LILTOON_DEFAULT_MATCAP_MASK_STRENGTH,
-    LILTOON_DEFAULT_MATCAP_STRENGTH, LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_RIM_BLUR,
-    LILTOON_DEFAULT_RIM_BORDER, LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK,
-    LILTOON_DEFAULT_RIM_POWER, LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
+    LILTOON_DEFAULT_MATCAP_STRENGTH, LILTOON_DEFAULT_NORMAL_SCALE,
+    LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX, LILTOON_DEFAULT_OUTLINE_COLOR,
+    LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE, LILTOON_DEFAULT_OUTLINE_WIDTH,
+    LILTOON_DEFAULT_RENDER_MODE, LILTOON_DEFAULT_RIM_BLUR, LILTOON_DEFAULT_RIM_BORDER,
+    LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK, LILTOON_DEFAULT_RIM_POWER,
+    LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
     LILTOON_DEFAULT_SHADOW_2ND_BLUR, LILTOON_DEFAULT_SHADOW_2ND_BORDER,
     LILTOON_DEFAULT_SHADOW_2ND_COLOR, LILTOON_DEFAULT_SHADOW_2ND_STRENGTH,
     LILTOON_DEFAULT_SHADOW_BLUR, LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
@@ -35,9 +42,10 @@ use alchemy_shared_sim::{
     LILTOON_MATERIAL_FIELD_SPECS, SHADER_ROOT_FIELD_SPECS, SHADER_ROOT_SCHEMA_VERSION_V1,
 };
 
+use super::sync_key::ToonPipelineVariant;
 use super::texture_cache::TextureCacheKey;
 
-/// Resolved `Texture2D` cache keys for the 6 lilToon texture slots (s-1044 / s-1045).
+/// Resolved `Texture2D` cache keys for the 7 lilToon texture slots (s-1044 / s-1045 / s-1046).
 ///
 /// `None` denotes an unset, disabled, detached, wrong-role, or invalid reference that
 /// falls back safely to the slot's 1×1 default texture.
@@ -49,6 +57,7 @@ pub struct LilToonTextureSlots {
     pub emission: Option<TextureCacheKey>,
     pub alpha_mask: Option<TextureCacheKey>,
     pub matcap: Option<TextureCacheKey>,
+    pub outline_width_mask: Option<TextureCacheKey>,
 }
 
 impl LilToonTextureSlots {
@@ -62,6 +71,7 @@ impl LilToonTextureSlots {
             && self.emission.is_none()
             && self.alpha_mask.is_none()
             && self.matcap.is_none()
+            && self.outline_width_mask.is_none()
     }
 }
 
@@ -99,7 +109,11 @@ pub(super) fn resolve_lil_toon_slot(
     entity_id: u32,
     mat_owner: u32,
     mat_cid: u64,
-) -> (ResolvedLilToonSlot, LilToonTextureSlots) {
+) -> (
+    ResolvedLilToonSlot,
+    LilToonTextureSlots,
+    ToonPipelineVariant,
+) {
     let read_lil_toon = |field_id: u32| -> Option<PropValue> {
         lil_toon_field_spec(field_id).map(|spec| {
             crate::spatial_lens::frame_view::resolve_component_field(
@@ -216,6 +230,7 @@ pub(super) fn resolve_lil_toon_slot(
                 .sanitized(),
             ),
             LilToonTextureSlots::default(),
+            ToonPipelineVariant::default(),
         );
     }
 
@@ -336,6 +351,41 @@ pub(super) fn resolve_lil_toon_slot(
         edit_field_id::LILTOON_SPECULAR_METALLIC,
         LILTOON_DEFAULT_SPECULAR_METALLIC,
     );
+    let render_mode = LilToonRenderMode::from_u32(read_u32(
+        edit_field_id::LILTOON_RENDER_MODE,
+        LILTOON_DEFAULT_RENDER_MODE,
+    ))
+    .unwrap_or(LilToonRenderMode::Opaque);
+    let cull_mode = LilToonCullMode::from_u32(read_u32(
+        edit_field_id::LILTOON_CULL_MODE,
+        LILTOON_DEFAULT_CULL_MODE,
+    ))
+    .unwrap_or(LilToonCullMode::Back);
+    let render_mode_f32 = match render_mode {
+        LilToonRenderMode::Opaque => TOON_RENDER_MODE_OPAQUE,
+        LilToonRenderMode::Cutout => TOON_RENDER_MODE_CUTOUT,
+        LilToonRenderMode::Transparent => TOON_RENDER_MODE_TRANSPARENT,
+    };
+    let alpha_cutoff = read_f32(
+        edit_field_id::LILTOON_ALPHA_CUTOFF,
+        LILTOON_DEFAULT_ALPHA_CUTOFF,
+    );
+    let outline_color = read_f32x4(
+        edit_field_id::LILTOON_OUTLINE_COLOR,
+        LILTOON_DEFAULT_OUTLINE_COLOR,
+    );
+    let outline_width = read_f32(
+        edit_field_id::LILTOON_OUTLINE_WIDTH,
+        LILTOON_DEFAULT_OUTLINE_WIDTH,
+    );
+    let outline_distance_scale = read_f32(
+        edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE,
+        LILTOON_DEFAULT_OUTLINE_DISTANCE_SCALE,
+    );
+    let outline_base_color_mix = read_f32(
+        edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX,
+        LILTOON_DEFAULT_OUTLINE_BASE_COLOR_MIX,
+    );
 
     let resolve_tex = |field_id: u32| -> Option<TextureCacheKey> {
         let tex_ref = match read_lil_toon(field_id) {
@@ -356,9 +406,9 @@ pub(super) fn resolve_lil_toon_slot(
         emission: resolve_tex(edit_field_id::LILTOON_EMISSION_TEX),
         alpha_mask: resolve_tex(edit_field_id::LILTOON_ALPHA_MASK_TEX),
         matcap: resolve_tex(edit_field_id::LILTOON_MATCAP_TEX),
+        outline_width_mask: resolve_tex(edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX),
     };
 
-    let default_toon = MaterialToonUniform::default();
     let toon = MaterialToonUniform {
         base_color_factor,
         shade_color: [
@@ -369,6 +419,12 @@ pub(super) fn resolve_lil_toon_slot(
         ],
         rim_color: [rim_color[0], rim_color[1], rim_color[2], rim_power],
         emissive_factor,
+        outline_color: [
+            outline_color[0],
+            outline_color[1],
+            outline_color[2],
+            outline_width,
+        ],
         toon_params: [shadow_border, shadow_blur, rim_strength, matcap_strength],
         matcap_color: [
             matcap_color[0],
@@ -408,9 +464,21 @@ pub(super) fn resolve_lil_toon_slot(
             specular_metallic,
             matcap_mask_strength,
         ],
-        ..default_toon
+        alpha_outline_params: [
+            alpha_cutoff,
+            render_mode_f32,
+            outline_distance_scale,
+            outline_base_color_mix,
+        ],
     }
     .sanitized();
 
-    (ResolvedLilToonSlot::Toon(toon), texture_slots)
+    (
+        ResolvedLilToonSlot::Toon(toon),
+        texture_slots,
+        ToonPipelineVariant {
+            render_mode,
+            cull_mode,
+        },
+    )
 }
