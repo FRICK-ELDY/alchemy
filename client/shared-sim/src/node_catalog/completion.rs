@@ -12,11 +12,11 @@
 //!
 //! Non-guarantees:
 //! - Cloud / LLM code generation or fuzzy edit-distance completion.
-//! - Shader DSL starter templates (populated in s-1063).
 
 #![forbid(unsafe_code)]
 
 use crate::dual_ast::FormulaOp;
+use crate::shader_ast::{builtin_liltoon_dsl, builtin_pbs_dsl, ShaderOp};
 
 use super::entry::{NodeCatalogEntry, NodeDomain, NodePayloadSpec, NodePortLane, NodePortType};
 use super::query::catalog_entries;
@@ -78,7 +78,23 @@ pub static FORMULA_DSL_TEMPLATES: &[DslTemplate] = &[
     },
 ];
 
-static SHADER_DSL_TEMPLATES: &[DslTemplate] = &[];
+/// Built-in Shader DSL starter templates (every body is verified against `parse_shader_dsl` · s-1063).
+pub static SHADER_DSL_TEMPLATES: &[DslTemplate] = &[
+    DslTemplate {
+        key: "shader.template.liltoon",
+        domain: NodeDomain::Shader,
+        title: "lilToon",
+        summary: "Standard lilToon core shading (ToonRamp + RimLight + MatCap)",
+        body: builtin_liltoon_dsl(),
+    },
+    DslTemplate {
+        key: "shader.template.pbs",
+        domain: NodeDomain::Shader,
+        title: "PBS",
+        summary: "Standard Metallic/Roughness PBR lighting shader",
+        body: builtin_pbs_dsl(),
+    },
+];
 
 /// Return all static starter templates registered for `domain`.
 #[inline]
@@ -127,6 +143,16 @@ pub fn format_node_signature(entry: &NodeCatalogEntry) -> String {
             _ => {}
         }
     }
+    if let NodePayloadSpec::Shader { op, .. } = entry.payload {
+        match op {
+            ShaderOp::ParamFloat => {
+                return "param name: float = 0.0 range(0.0, 1.0);".to_owned();
+            }
+            ShaderOp::ParamTexture => return "tex name;".to_owned(),
+            ShaderOp::SurfaceOut => return "surface { albedo: col, }".to_owned(),
+            _ => {}
+        }
+    }
     format_generic_signature(sym, entry)
 }
 
@@ -155,6 +181,16 @@ pub fn format_node_insert_text(entry: &NodeCatalogEntry) -> String {
             FormulaOp::OnGrabStart => return "grab_start(entity(1)) {\n    \n}".to_owned(),
             FormulaOp::OnGrabEnd => return "grab_end(entity(1)) {\n    \n}".to_owned(),
             FormulaOp::OnPulse => return "pulse() {\n    \n}".to_owned(),
+            _ => {}
+        }
+    }
+    if let NodePayloadSpec::Shader { op, .. } = entry.payload {
+        match op {
+            ShaderOp::ParamFloat => {
+                return "param name: float = 0.0 range(0.0, 1.0);".to_owned();
+            }
+            ShaderOp::ParamTexture => return "tex main_tex;".to_owned(),
+            ShaderOp::SurfaceOut => return "surface {\n    albedo: col,\n}".to_owned(),
             _ => {}
         }
     }
@@ -285,6 +321,7 @@ fn format_generic_signature(head: &str, entry: &NodeCatalogEntry) -> String {
 fn format_port_type(ty: NodePortType) -> &'static str {
     match ty {
         NodePortType::Formula(ft) => ft.as_str(),
+        NodePortType::Shader(st) => st.as_str(),
         NodePortType::AnyData => "Any",
         NodePortType::Impulse => "Impulse",
     }

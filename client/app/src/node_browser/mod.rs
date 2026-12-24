@@ -7,7 +7,7 @@
 //!   spatial prefab generation.
 //!
 //! Non-guarantees:
-//! - `Shader` node spawning (s-1063) or port auto-pull / wire cutting (s-1060).
+//! - Port auto-pull / wire cutting (see `dual_editor/interact/`).
 
 #![forbid(unsafe_code)]
 
@@ -20,13 +20,15 @@ mod state;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
+mod shader_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 pub use layout::{build_node_browser_view, hit_test_node_browser, NodeBrowserHitAction};
-#[cfg(test)]
-pub use prefab::build_formula_node_spawn_prefab;
 pub use prefab::NodeSpawnAuthContext;
+#[cfg(test)]
+pub use prefab::{build_formula_node_spawn_prefab, build_node_spawn_prefab};
 pub use runtime::{NodeBrowserClickOutcome, NodeBrowserController};
 #[cfg(test)]
 pub use spawn::{

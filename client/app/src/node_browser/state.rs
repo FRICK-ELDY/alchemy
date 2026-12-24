@@ -13,7 +13,7 @@
 
 use alchemy_shared_sim::{
     lookup_node_entry, node_category_children, search_node_catalog, FormulaValueType,
-    NodeCatalogEntry, NodeDomain, NodePortType,
+    NodeCatalogEntry, NodeDomain, NodePortType, ShaderValueType,
 };
 
 /// Visible contents of the `NodeBrowser` panel for the current domain, category path, and query.
@@ -254,5 +254,12 @@ pub const fn port_type_badge_color(port_type: NodePortType) -> [f32; 4] {
         NodePortType::Formula(FormulaValueType::Quat) => [0.76, 0.48, 0.96, 1.0],
         NodePortType::Formula(FormulaValueType::EntityRef) => [0.40, 0.85, 0.78, 1.0],
         NodePortType::Formula(FormulaValueType::ComponentRef) => [0.96, 0.52, 0.74, 1.0],
+        NodePortType::Shader(ShaderValueType::Float) => [0.28, 0.72, 0.95, 1.0],
+        NodePortType::Shader(ShaderValueType::Vec2) => [0.34, 0.84, 0.76, 1.0],
+        NodePortType::Shader(ShaderValueType::Vec3) => [0.55, 0.62, 0.98, 1.0],
+        NodePortType::Shader(ShaderValueType::Vec4) => [0.76, 0.48, 0.96, 1.0],
+        NodePortType::Shader(ShaderValueType::Color) => [0.98, 0.64, 0.30, 1.0],
+        NodePortType::Shader(ShaderValueType::Texture2D) => [0.96, 0.40, 0.68, 1.0],
+        NodePortType::Shader(ShaderValueType::SurfaceOutput) => [0.38, 0.90, 0.48, 1.0],
     }
 }

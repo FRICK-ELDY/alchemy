@@ -13,8 +13,7 @@
 //! - Provides one-click built-in standard lilToon / PBS Shader DSL template expansion.
 //!
 //! Non-guarantees:
-//! - Character-level text CRDT, 3D spatial Shader node wire editing (see s-1052),
-//!   or `NodeCatalog` Shader completion popup (see s-1063).
+//! - Character-level text CRDT or live GPU WGSL preview inside the text editor panel.
 
 #![forbid(unsafe_code)]
 
@@ -28,3 +27,5 @@ pub(crate) use ui::{pack_detached_shader_code_editor_panel, push_shader_text_sec
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_s1063;

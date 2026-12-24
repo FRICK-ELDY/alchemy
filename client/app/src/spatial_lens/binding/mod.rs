@@ -25,6 +25,14 @@
 
 #![forbid(unsafe_code)]
 
+mod dsl;
+pub use dsl::{
+    decode_formula_completion_index, decode_formula_diag_index, decode_formula_template_index,
+    decode_shader_completion_index, decode_shader_diag_index, decode_shader_template_index,
+    formula_completion_binding, formula_diag_binding, formula_template_binding,
+    shader_completion_binding, shader_diag_binding, shader_template_binding,
+};
+
 /// Inspector bit flag (bit 31).
 pub const INSPECTOR_BIT: u32 = 0x8000_0000;
 
@@ -235,124 +243,14 @@ pub const ACTION_SHADER_SCROLL_LEFT: u16 = 51;
 pub const ACTION_SHADER_SCROLL_RIGHT: u16 = 52;
 /// Shader code editor diagnostic row click jump (`sub_slot` = diagnostic index `0..16` · s-1051).
 pub const ACTION_SHADER_DIAG_JUMP: u16 = 53;
+/// Shader code editor inline completion trigger button (s-1063).
+pub const ACTION_SHADER_COMPLETION_TRIGGER: u16 = 54;
+/// Shader code editor completion candidate row click (`sub_slot` = candidate index `0..16` · s-1063).
+pub const ACTION_SHADER_COMPLETION_PICK: u16 = 55;
+/// Shader code editor starter template insert button (`sub_slot` = template index `0..16` · s-1063).
+pub const ACTION_SHADER_TEMPLATE_INSERT: u16 = 56;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
-
-/// Encode a clickable Formula diagnostic jump row (`diag_index` in `0..16` · s-1061).
-#[inline]
-pub const fn formula_diag_binding(diag_index: usize) -> u32 {
-    if diag_index >= 16 {
-        return 0;
-    }
-    encode_inspector_binding(
-        InspectorSection::ChromeAction,
-        0,
-        ACTION_FORMULA_DIAG_JUMP,
-        diag_index as u8,
-    )
-}
-
-/// Decode a clickable Formula diagnostic jump row binding -> diagnostic index `0..16` (s-1061).
-#[inline]
-pub const fn decode_formula_diag_index(binding: u32) -> Option<usize> {
-    let Some(dec) = decode_inspector_binding(binding) else {
-        return None;
-    };
-    if !matches!(dec.section, InspectorSection::ChromeAction)
-        || dec.comp_slot != 0
-        || dec.field_idx != ACTION_FORMULA_DIAG_JUMP
-    {
-        return None;
-    }
-    Some(dec.sub_slot as usize)
-}
-
-/// Encode a clickable Shader diagnostic jump row (`diag_index` in `0..16` · s-1051).
-#[inline]
-pub const fn shader_diag_binding(diag_index: usize) -> u32 {
-    if diag_index >= 16 {
-        return 0;
-    }
-    encode_inspector_binding(
-        InspectorSection::ChromeAction,
-        0,
-        ACTION_SHADER_DIAG_JUMP,
-        diag_index as u8,
-    )
-}
-
-/// Decode a clickable Shader diagnostic jump row binding -> diagnostic index `0..16` (s-1051).
-#[inline]
-pub const fn decode_shader_diag_index(binding: u32) -> Option<usize> {
-    let Some(dec) = decode_inspector_binding(binding) else {
-        return None;
-    };
-    if !matches!(dec.section, InspectorSection::ChromeAction)
-        || dec.comp_slot != 0
-        || dec.field_idx != ACTION_SHADER_DIAG_JUMP
-    {
-        return None;
-    }
-    Some(dec.sub_slot as usize)
-}
-
-/// Encode a clickable Formula completion candidate row (`index` in `0..16` · s-1062).
-#[inline]
-pub const fn formula_completion_binding(index: usize) -> u32 {
-    if index >= 16 {
-        return 0;
-    }
-    encode_inspector_binding(
-        InspectorSection::ChromeAction,
-        0,
-        ACTION_FORMULA_COMPLETION_PICK,
-        index as u8,
-    )
-}
-
-/// Decode a clickable Formula completion candidate binding -> candidate index `0..16` (s-1062).
-#[inline]
-pub const fn decode_formula_completion_index(binding: u32) -> Option<usize> {
-    let Some(dec) = decode_inspector_binding(binding) else {
-        return None;
-    };
-    if !matches!(dec.section, InspectorSection::ChromeAction)
-        || dec.comp_slot != 0
-        || dec.field_idx != ACTION_FORMULA_COMPLETION_PICK
-    {
-        return None;
-    }
-    Some(dec.sub_slot as usize)
-}
-
-/// Encode a clickable Formula starter template button (`index` in `0..16` · s-1062).
-#[inline]
-pub const fn formula_template_binding(index: usize) -> u32 {
-    if index >= 16 {
-        return 0;
-    }
-    encode_inspector_binding(
-        InspectorSection::ChromeAction,
-        0,
-        ACTION_FORMULA_TEMPLATE_INSERT,
-        index as u8,
-    )
-}
-
-/// Decode a clickable Formula starter template binding -> template index `0..16` (s-1062).
-#[inline]
-pub const fn decode_formula_template_index(binding: u32) -> Option<usize> {
-    let Some(dec) = decode_inspector_binding(binding) else {
-        return None;
-    };
-    if !matches!(dec.section, InspectorSection::ChromeAction)
-        || dec.comp_slot != 0
-        || dec.field_idx != ACTION_FORMULA_TEMPLATE_INSERT
-    {
-        return None;
-    }
-    Some(dec.sub_slot as usize)
-}
 
 /// Encode Attach-browser subcategory row (`listed_index` into current level's sorted direct
 /// child categories, max 16 via 4-bit `sub_slot` · s-771).

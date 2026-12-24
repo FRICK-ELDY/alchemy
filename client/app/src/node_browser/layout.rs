@@ -193,13 +193,9 @@ pub fn build_node_browser_view(
             entries,
         } => {
             if subcategories.is_empty() && entries.is_empty() {
-                let empty_msg = match state.domain() {
-                    NodeDomain::Shader => "No Shader nodes registered yet (s-1063)",
-                    NodeDomain::Formula => "No nodes in this category",
-                };
                 b.push_label(
                     Rect::new(24.0, y + 20.0, PANEL_W - 48.0, 28.0),
-                    empty_msg,
+                    "No nodes in this category",
                     TEXT_MUTED,
                     0.95,
                 );

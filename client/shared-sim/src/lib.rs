@@ -99,9 +99,10 @@ pub use node_catalog::{
     catalog_entries, complete_dsl_symbols, complete_dsl_symbols_from, dsl_templates,
     format_node_insert_text, format_node_signature, formula_catalog_entry, lookup_dsl_template,
     lookup_node_entry, node_category_children, node_category_children_from, search_node_catalog,
-    search_node_catalog_from, DslTemplate, NodeCatalogEntry, NodeCategoryChildren,
-    NodeCompletionCandidate, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
-    FORMULA_DSL_TEMPLATES, FORMULA_NODE_CATALOG,
+    search_node_catalog_from, shader_catalog_entry, DslTemplate, NodeCatalogEntry,
+    NodeCategoryChildren, NodeCompletionCandidate, NodeDomain, NodePayloadSpec, NodePortLane,
+    NodePortSpec, NodePortType, FORMULA_DSL_TEMPLATES, FORMULA_NODE_CATALOG, SHADER_DSL_TEMPLATES,
+    SHADER_NODE_CATALOG,
 };
 pub use scene_store::{
     actor_id_from_sub, apply_duplicate_plan, apply_duplicate_plan_sparse,

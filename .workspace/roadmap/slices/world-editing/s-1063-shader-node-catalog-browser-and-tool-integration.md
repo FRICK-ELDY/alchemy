@@ -1,7 +1,7 @@
 ---
 id: s-1063
 slug: shader-node-catalog-browser-and-tool-integration
-status: planned
+status: done
 area: [shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1060, s-1062, s-1047, s-1051, s-1052]
@@ -27,12 +27,12 @@ depends_on: [s-1060, s-1062, s-1047, s-1051, s-1052]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/node_catalog/` に全 `ShaderOp` が漏れなく登録され、`NodeDomain::Formula` と `NodeDomain::Shader` の分離検索・カテゴリ階層・補完クエリの単体テストが緑
-- [ ] `NodeBrowser` の `Shader` タブ → `FluxTool` スポーンで `ShaderRoot` 配下へ `ShaderNode` が生成され、`FormulaRoot` への誤混入（ドメイン不一致）が fail-closed 拒否されるテストが緑
-- [ ] `FluxTool` で `ShaderNode` 間のワイヤー切断・入力ポートからの `Const` 引き出し・`Texture2D` 参照グラブからの `ParamTexture` 生成が動作する単体テストが緑
-- [ ] 共通 `code_editor` で `ShaderRoot` の Shader DSL がハイライト・診断ジャンプ・補完付きで編集でき、3D Shader ノード追加／結線とテキスト面が相互一致する統合テストが緑
-- [ ] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/node_catalog/` に全 `ShaderOp` が漏れなく登録され、`NodeDomain::Formula` と `NodeDomain::Shader` の分離検索・カテゴリ階層・補完クエリの単体テストが緑
+- [x] `NodeBrowser` の `Shader` タブ → `FluxTool` スポーンで `ShaderRoot` 配下へ `ShaderNode` が生成され、`FormulaRoot` への誤混入（ドメイン不一致）が fail-closed 拒否されるテストが緑
+- [x] `FluxTool` で `ShaderNode` 間のワイヤー切断・入力ポートからの `Const` 引き出し・`Texture2D` 参照グラブからの `ParamTexture` 生成が動作する単体テストが緑
+- [x] 共通 `code_editor` で `ShaderRoot` の Shader DSL がハイライト・診断ジャンプ・補完付きで編集でき、3D Shader ノード追加／結線とテキスト面が相互一致する統合テストが緑
+- [x] `architecture/current/{10_client_app.md,12_shared_sim.md}` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

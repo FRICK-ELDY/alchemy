@@ -28,7 +28,7 @@ use super::layout::{
     build_node_browser_view, hit_test_node_browser, NodeBrowserHitAction, NodeBrowserHitRegion,
     PANEL_H, PANEL_W,
 };
-use super::prefab::{build_formula_node_spawn_prefab, NodeSpawnAuthContext};
+use super::prefab::{build_node_spawn_prefab, NodeSpawnAuthContext};
 use super::spawn::{
     find_live_node_browser_slot, NODE_BROWSER_DEFAULT_HEIGHT_M, NODE_BROWSER_DEFAULT_RES_X,
     NODE_BROWSER_DEFAULT_RES_Y, NODE_BROWSER_DEFAULT_WIDTH_M,
@@ -359,7 +359,7 @@ impl NodeBrowserController {
         auth: NodeSpawnAuthContext,
     ) -> Option<EditSpawnPrefab> {
         let entry = self.state.selected_entry()?;
-        build_formula_node_spawn_prefab(scene, entry, world_pos, packing_root_entity_id, auth)
+        build_node_spawn_prefab(scene, entry, world_pos, packing_root_entity_id, auth)
     }
 }
 

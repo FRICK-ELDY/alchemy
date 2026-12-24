@@ -8,7 +8,8 @@ use alchemy_shared_sim::dual_ast::{
     FormulaConnectPlan, FormulaConnectReject, FormulaGraph, FormulaInputPort, FormulaOutputPort,
 };
 use alchemy_shared_sim::shader_ast::{
-    can_connect_shader_port, ShaderConnectReject, ShaderInputPort, ShaderOutputPort,
+    can_connect_shader_port, infer_shader_input_value_type, ShaderConnectReject, ShaderInputPort,
+    ShaderOutputPort,
 };
 use alchemy_shared_sim::{ComponentId, PropValue, SceneStore};
 use glam::Vec3;
@@ -125,7 +126,15 @@ impl DualEditorInteraction {
                         .and_then(|gn| infer_data_input_value_type(&graph, gn, slot))
                         .map(DualValueType::Formula)
                         .unwrap_or(anchor_node.value_type),
-                    DualNodeDomain::Shader => anchor_node.value_type,
+                    DualNodeDomain::Shader => {
+                        shader_graph_for_root(store, anchor_node.root_entity_id)
+                            .and_then(|sg| {
+                                sg.find_node(anchor_node.component_id)
+                                    .and_then(|gn| infer_shader_input_value_type(&sg, gn, slot))
+                            })
+                            .map(DualValueType::Shader)
+                            .unwrap_or(anchor_node.value_type)
+                    }
                 };
                 (
                     data_input_port_local(slot, layout.data_inputs, anchor_node.pose.scale),
@@ -272,10 +281,17 @@ impl DualEditorInteraction {
         let graph = FormulaGraph::from_scene_store(store);
 
         let Some(hover) = drag.hover_target else {
-            if !allow_pull_spawn || drag.domain != DualNodeDomain::Formula {
+            if !allow_pull_spawn {
                 return None;
             }
-            return self.finish_empty_space_pull_spawn(store, &graph, drag, read_only);
+            return match drag.domain {
+                DualNodeDomain::Formula => {
+                    self.finish_empty_space_pull_spawn(store, &graph, drag, read_only)
+                }
+                DualNodeDomain::Shader => {
+                    self.finish_shader_empty_space_pull_spawn(store, drag, read_only)
+                }
+            };
         };
 
         let feedback_cid = match hover {

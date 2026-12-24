@@ -26,7 +26,7 @@ use crate::surface::desktop::hud_toast::{
 };
 use crate::tools::{
     compute_dev_tool_spawn_pose, compute_flux_tool_spawn_pose, publish_spawn_dev_tool,
-    publish_spawn_flux_tool, resolve_flux_pack_target, resolve_formula_root_for_entity,
+    publish_spawn_flux_tool, resolve_flux_pack_target, resolve_flux_root_for_entity,
     CommonToolKind, DevToolTipSelectResult, FluxToolSelectResult, ToolEquipOutcome, ToolEquipState,
 };
 use crate::world_hit::desktop_look_ray;
@@ -392,7 +392,7 @@ impl App {
                 .set_status("Selected entity is no longer live");
             return;
         }
-        let target = resolve_formula_root_for_entity(&scene, sel).unwrap_or(sel);
+        let target = resolve_flux_root_for_entity(&scene, sel).unwrap_or(sel);
         if self.tools.set_flux_packing_root(Some(target)) {
             self.context_radial
                 .set_status(format!("Packing Root set (#{target})"));

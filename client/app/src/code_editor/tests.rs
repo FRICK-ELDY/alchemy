@@ -346,11 +346,23 @@ fn completion_popup_open_filter_navigate_confirm_cancel_and_read_only() {
         .iter()
         .any(|c| c.label == "delta_time"));
 
-    // Shader language currently has empty catalog -> fails closed without opening popup
+    // Shader language queries NodeDomain::Shader catalog (s-1063)
     let mut shader_editor = CodeEditorState::new(CodeLanguage::Shader);
     shader_editor.begin_edit(false);
-    assert!(!shader_editor.trigger_completion(false));
-    assert!(!shader_editor.completion.open);
+    assert!(shader_editor.on_text_input("let r: Float = toon", false));
+    assert!(shader_editor.trigger_completion(false));
+    assert!(shader_editor.completion.open);
+    assert!(shader_editor
+        .completion
+        .candidates
+        .iter()
+        .any(|c| c.label == "toon_ramp"));
+    assert!(shader_editor.confirm_completion(false));
+    assert!(shader_editor.text().contains("toon_ramp("));
+    let mut shader_tpl_editor = CodeEditorState::new(CodeLanguage::Shader);
+    assert!(shader_tpl_editor.insert_template("shader.template.liltoon", false));
+    assert!(shader_tpl_editor.text().contains("toon_ramp"));
+    assert!(alchemy_shared_sim::parse_shader_dsl(shader_tpl_editor.text()).is_ok());
 }
 
 #[test]

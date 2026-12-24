@@ -15,9 +15,7 @@
 
 use super::entry::{NodeCatalogEntry, NodeDomain};
 use super::formula::FORMULA_NODE_CATALOG;
-
-/// Empty placeholder catalog for [`NodeDomain::Shader`] until s-1063 populates Shader nodes.
-static SHADER_NODE_CATALOG: &[NodeCatalogEntry] = &[];
+use super::shader::SHADER_NODE_CATALOG;
 
 /// Deterministic listing of direct child categories and direct node entries under a
 /// [`NodeCatalogEntry::category_path`] prefix.

@@ -9,8 +9,7 @@
 //! - Deterministic category hierarchy listing and ASCII case-insensitive substring search.
 //!
 //! Non-guarantees:
-//! - Spatial `NodeBrowser` UI or `FluxTool` prefab spawning (see s-1059).
-//! - `ShaderNode` catalog entries (see s-1063; [`NodeDomain::Shader`] currently yields empty).
+//! - Spatial `NodeBrowser` UI or `FluxTool` prefab spawning (see `client/app/src/node_browser/`).
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +20,9 @@ mod formula_core;
 mod formula_ext;
 mod formula_ports;
 mod query;
+mod shader;
+mod shader_ports;
+mod shader_surface;
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +30,7 @@ mod tests;
 pub use completion::{
     complete_dsl_symbols, complete_dsl_symbols_from, dsl_templates, format_node_insert_text,
     format_node_signature, lookup_dsl_template, DslTemplate, NodeCompletionCandidate,
-    FORMULA_DSL_TEMPLATES,
+    FORMULA_DSL_TEMPLATES, SHADER_DSL_TEMPLATES,
 };
 pub use entry::{
     NodeCatalogEntry, NodeDomain, NodePayloadSpec, NodePortLane, NodePortSpec, NodePortType,
@@ -38,3 +40,4 @@ pub use query::{
     catalog_entries, lookup_node_entry, node_category_children, node_category_children_from,
     search_node_catalog, search_node_catalog_from, NodeCategoryChildren,
 };
+pub use shader::{shader_catalog_entry, SHADER_NODE_CATALOG};

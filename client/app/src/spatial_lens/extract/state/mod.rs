@@ -11,6 +11,7 @@ mod model;
 mod ref_bind;
 mod scalar_scrub;
 mod selection;
+mod shader_text_click;
 mod text_edit;
 mod u32_scrub;
 

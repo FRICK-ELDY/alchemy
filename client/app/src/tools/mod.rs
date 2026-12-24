@@ -37,10 +37,12 @@ pub use dev_tool::{
 };
 pub use dev_tool::{compute_dev_tool_spawn_pose, publish_spawn_dev_tool};
 #[cfg(test)]
+pub use flux_tool::resolve_formula_root_for_entity;
+#[cfg(test)]
 pub use flux_tool::{build_flux_tool_prefab, FLUX_TOOL_SLOT_NAME};
 pub use flux_tool::{
     compute_flux_tool_spawn_pose, is_live_deletable_flux_node, publish_spawn_flux_tool,
-    resolve_flux_pack_target, resolve_formula_root_for_entity,
+    resolve_flux_pack_target, resolve_flux_root_for_entity,
 };
 pub use hands::PerHandToolEquipState;
 #[cfg(test)]

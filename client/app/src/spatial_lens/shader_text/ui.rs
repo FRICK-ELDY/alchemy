@@ -1,15 +1,16 @@
-//! Spatial Lens Shader DSL code editor UI emission: Inspector-embedded & Detached panel (s-1051).
+//! Spatial Lens Shader DSL code editor UI emission: Inspector-embedded & Detached panel (s-1051 / s-1063).
 //!
 //! Guarantees:
 //! - Renders scrollable, syntax-highlighted Shader DSL code editor with clickable diagnostic
-//!   jump rows and Apply / Revert / lilToon / PBS template / Pop Out (Dock) controls.
+//!   jump rows, `NodeCatalog` (`NodeDomain::Shader`) completion popup & template toolbar,
+//!   and Apply / Revert / lilToon / PBS template / Pop Out (Dock) controls.
 //! - Detached mode packs a side-by-side spatial code editor board right next to the Inspector
 //!   panel using the same `AdaptedViewBuilder` -> `pack_paint_to_gpu` -> `GpuPanelHeader` pipeline
 //!   so Desktop and OpenXR rendering & picking stay identical.
 //! - Respects `read_only` fail-closed on mutating buttons while allowing scrolling and viewing.
 //!
 //! Non-guarantees:
-//! - `NodeCatalog` Shader completion popup entries (populated in `s-1063`).
+//! - Live GPU WGSL shader preview inside the text editor panel.
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +20,8 @@ use super::commit::ShaderApplyPhase;
 use super::state::{ShaderEditorDisplayMode, ShaderTextSurfaceState};
 use crate::code_editor::{push_code_editor_view, CodeEditorBindings, CodeEditorLayoutParams};
 use crate::spatial_lens::binding::{
-    action_binding, shader_diag_binding, ACTION_SHADER_APPLY, ACTION_SHADER_REVERT,
+    action_binding, shader_completion_binding, shader_diag_binding, shader_template_binding,
+    ACTION_SHADER_APPLY, ACTION_SHADER_COMPLETION_TRIGGER, ACTION_SHADER_REVERT,
     ACTION_SHADER_SCROLL_DOWN, ACTION_SHADER_SCROLL_LEFT, ACTION_SHADER_SCROLL_RIGHT,
     ACTION_SHADER_SCROLL_UP, ACTION_SHADER_TEMPLATE_LILTOON, ACTION_SHADER_TEMPLATE_PBS,
     ACTION_SHADER_TEXT_FOCUS, ACTION_SHADER_TOGGLE_DETACH,
@@ -45,9 +47,12 @@ const INSPECT_ACTION_SHADER_SCROLL_UP: u32 = action_binding(ACTION_SHADER_SCROLL
 const INSPECT_ACTION_SHADER_SCROLL_DOWN: u32 = action_binding(ACTION_SHADER_SCROLL_DOWN);
 const INSPECT_ACTION_SHADER_SCROLL_LEFT: u32 = action_binding(ACTION_SHADER_SCROLL_LEFT);
 const INSPECT_ACTION_SHADER_SCROLL_RIGHT: u32 = action_binding(ACTION_SHADER_SCROLL_RIGHT);
+const INSPECT_ACTION_SHADER_COMPLETION_TRIGGER: u32 =
+    action_binding(ACTION_SHADER_COMPLETION_TRIGGER);
 
 const EMBEDDED_VISIBLE_LINES: usize = 10;
 const DETACHED_VISIBLE_LINES: usize = 18;
+const DETACHED_VISIBLE_LINES_WITH_POPUP: usize = 14;
 const BTN_ROW_H: f32 = 24.0;
 
 const DETACHED_CODE_PANEL_WIDTH_PX: f32 = 640.0;
@@ -66,10 +71,6 @@ fn label_scale(px: f32) -> f32 {
     (px / 12.0).max(0.5)
 }
 
-fn no_binding(_index: usize) -> u32 {
-    0
-}
-
 fn shader_editor_bindings() -> CodeEditorBindings {
     CodeEditorBindings {
         focus_binding: INSPECT_ACTION_SHADER_TEXT_FOCUS,
@@ -78,9 +79,9 @@ fn shader_editor_bindings() -> CodeEditorBindings {
         scroll_left_binding: INSPECT_ACTION_SHADER_SCROLL_LEFT,
         scroll_right_binding: INSPECT_ACTION_SHADER_SCROLL_RIGHT,
         diag_binding: shader_diag_binding,
-        trigger_completion_binding: 0,
-        completion_binding: no_binding,
-        template_binding: no_binding,
+        trigger_completion_binding: INSPECT_ACTION_SHADER_COMPLETION_TRIGGER,
+        completion_binding: shader_completion_binding,
+        template_binding: shader_template_binding,
     }
 }
 
@@ -414,6 +415,11 @@ pub(crate) fn pack_detached_shader_code_editor_panel(
 
         let body_y = title_y + title_h + 6.0;
         let content_w = w - 2.0 * pad;
+        let visible_lines = if state.shader_text.editor.completion.open {
+            DETACHED_VISIBLE_LINES_WITH_POPUP
+        } else {
+            DETACHED_VISIBLE_LINES
+        };
         let next_y = push_code_editor_view(
             &mut view,
             &mut state.shader_text.editor,
@@ -421,7 +427,7 @@ pub(crate) fn pack_detached_shader_code_editor_panel(
                 x: pad,
                 y: body_y,
                 width: content_w,
-                visible_lines: DETACHED_VISIBLE_LINES,
+                visible_lines,
                 clip_top: body_y,
                 clip_bottom: h - pad - BTN_ROW_H - 8.0,
                 hovered_binding: hovered,

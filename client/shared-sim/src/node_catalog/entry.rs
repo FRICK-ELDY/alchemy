@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 use crate::dual_ast::{FormulaOp, FormulaValueType};
+use crate::shader_ast::{ShaderOp, ShaderValueType};
 
 /// Node graph domain hosted by the shared [`super::NodeCatalogEntry`] registry.
 #[repr(u32)]
@@ -18,7 +19,7 @@ pub enum NodeDomain {
     /// Dual-AST reactive logic / Formula graph (`FormulaRoot` / `FormulaNode`).
     #[default]
     Formula = 0,
-    /// Dual-AST shader material graph (`ShaderRoot` / `ShaderNode`, populated in s-1063).
+    /// Dual-AST shader material graph (`ShaderRoot` / `ShaderNode`, s-1063).
     Shader = 1,
 }
 
@@ -59,6 +60,8 @@ pub enum NodePortLane {
 pub enum NodePortType {
     /// Concrete [`FormulaValueType`] port.
     Formula(FormulaValueType),
+    /// Concrete [`ShaderValueType`] port.
+    Shader(ShaderValueType),
     /// Polymorphic / type-preserving Dataflow port (e.g. `Add`, `Min`, `Select`, `Abs`).
     AnyData,
     /// Discrete Impulse flow port.
@@ -84,8 +87,11 @@ pub enum NodePayloadSpec {
         op: FormulaOp,
         default_value_type: FormulaValueType,
     },
-    /// Reserved for `ShaderNode` catalog entries (s-1063).
-    Shader { op_discriminant: u32 },
+    /// `ShaderNode` operation discriminant and default `value_type` (s-1063).
+    Shader {
+        op: ShaderOp,
+        default_value_type: ShaderValueType,
+    },
 }
 
 /// One static node definition in the shared Formula / Shader `NodeCatalog`.
