@@ -11,8 +11,7 @@
 use alchemy_ui_core::{NodeKey, PaintExtra, PaintKind, PaintPrim, PrimRange};
 
 use crate::spatial_lens::glass::{
-    card_payload, card_selected_payload, control_payload, select_ring_border_packed, shell_payload,
-    TEXT as GLASS_TEXT,
+    card_payload, control_payload, shell_payload, TEXT as GLASS_TEXT,
 };
 
 use super::super::super::layout::{Color, Rect, WidgetId};
@@ -238,17 +237,6 @@ impl<'a> DashLayerBuilder<'a> {
             color,
             Some(card_payload()),
             Some(shell_border_packed()),
-        );
-    }
-
-    /// G0 card with selection edge (cyan border · x0130).
-    #[allow(dead_code)]
-    pub(crate) fn push_card_selected(&mut self, rect: Rect, color: Color) {
-        self.push_rect_styled(
-            rect,
-            color,
-            Some(card_selected_payload()),
-            Some(select_ring_border_packed()),
         );
     }
 
