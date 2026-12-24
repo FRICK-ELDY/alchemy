@@ -44,6 +44,9 @@ config :world, World.RateLimit,
     },
     operator_info: %{
       ip: %{limit: 300, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
+    },
+    federation_export: %{
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 30, period_ms: 10_000}}
     }
   }
 

@@ -93,6 +93,17 @@ impl SystemUi {
         {
             return UiAction::None;
         }
+        // Federated exhibit visit confirmation modal blocks background clicks (s-1115).
+        if self.state.room.federation_visit_confirm.is_some()
+            && !matches!(
+                hit,
+                WidgetId::FederationVisitConfirm
+                    | WidgetId::FederationVisitCancel
+                    | WidgetId::FederationVisitBlocker
+            )
+        {
+            return UiAction::None;
+        }
         // The report dialog covers the page: a navigation press dismisses it rather than changing
         // the tab hidden behind it (a second press then navigates, Exit included), while other
         // background chrome (MicMode, Volume, Hearing, etc.) is blocked (s-979).

@@ -423,8 +423,9 @@ impl DashState {
         (body_h
             - self.worlds_resume_banner_h()
             - Self::WORLDS_CATALOG_HEADER_H
-            - Self::WORLDS_CATALOG_JOIN_RESERVE)
-            .max(72.0)
+            - Self::WORLDS_CATALOG_JOIN_RESERVE
+            - super::super::worlds::federated_section_reserve_h(self))
+        .max(72.0)
     }
 
     pub fn worlds_catalog_list_rect(&self) -> Rect {

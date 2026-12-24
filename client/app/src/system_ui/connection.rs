@@ -215,6 +215,41 @@ impl SystemUi {
         self.apply_settings_connection_profile()
     }
 
+    /// MainHub federated exhibit confirmation → switch operator endpoints (s-1115).
+    ///
+    /// Reuses [`Self::apply_settings_connection_profile`] so in-session Leave-first guard,
+    /// remote cleartext block, secret clearing, Step2Auth transition, and Desktop
+    /// `ApplyOperatorEndpoints` (`s-965` state isolation + `s-966`/`s-1101` pre-connect probe)
+    /// are all enforced identically with zero site-A credentials forwarded to site B.
+    pub(super) fn switch_to_federated_exhibit(
+        &mut self,
+        exhibit: crate::api::federation::FederatedExhibit,
+    ) -> UiAction {
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        let Some(endpoint) =
+            crate::api::federation::validate_entry_endpoint(&exhibit.entry_endpoint)
+        else {
+            self.state.room.worlds_status = "Invalid partner endpoint".into();
+            self.rebuild();
+            return UiAction::None;
+        };
+        let draft = self.state.connection_draft();
+        self.state.connection.operator = OperatorKind::Custom;
+        self.state.connection.custom_host = endpoint;
+        self.state.connection.custom_endpoints_manual = false;
+        self.state.connection.custom_advanced_open = false;
+        self.state.refresh_custom_endpoints_from_host();
+        let action = self.apply_settings_connection_profile();
+        if action == UiAction::None {
+            self.state.restore_connection_draft(draft);
+            self.mark_dash_form_dirty();
+            self.rebuild();
+        }
+        action
+    }
+
     /// Settings Switch → Recent profile (x0129).
     pub(super) fn settings_switch_recent_profile(&mut self, index: usize) -> UiAction {
         if !self.settings_connection_change_allowed() {

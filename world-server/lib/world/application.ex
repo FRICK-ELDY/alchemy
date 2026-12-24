@@ -3,6 +3,7 @@ defmodule World.Application do
 
   use Application
 
+  alias World.Federation.ExhibitCache
   alias World.HttpPop.Nonce
   alias World.Moderation.VerifySlots
   alias World.Rooms.RoomKeyGrace
@@ -16,6 +17,7 @@ defmodule World.Application do
     World.SpawnTicket.ensure_consume_table!()
     Nonce.ensure_table!()
     VerifySlots.ensure_table()
+    ExhibitCache.ensure_table!()
     # #323: cache openssl detect + warm CLI before first CSR-bearing /tokens.
     World.MtlsIssuer.warmup()
 
@@ -54,6 +56,8 @@ defmodule World.Application do
          end},
         # x0153: retention / stale-pending sweep for voice reports (clip first, then row)
         World.Moderation.VoiceReportPurger,
+        # s-1115: background exhibit federation fetcher (interval 0 in test)
+        World.Federation.Fetcher,
         # x007a: dedicated loopback Bandit — never on Endpoint
         World.Metrics.Server,
         WorldWeb.Endpoint

@@ -244,6 +244,9 @@ pub struct RoomSession {
     pub session_enter_seen_manifest: bool,
     /// Last enter-wait detail / heartbeat log.
     pub session_enter_last_detail_at: Option<std::time::Instant>,
+    /// s-1115: cached federated exhibits (separate from `worlds_rooms`) and visit confirm modal.
+    pub federated_exhibits: Vec<crate::api::federation::FederatedExhibit>,
+    pub federation_visit_confirm: Option<crate::api::federation::FederatedExhibit>,
 }
 
 impl Default for RoomSession {
@@ -288,6 +291,8 @@ impl Default for RoomSession {
             session_enter_first_frame_at: None,
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
+            federated_exhibits: Vec::new(),
+            federation_visit_confirm: None,
         }
     }
 }

@@ -335,6 +335,35 @@ impl SystemUi {
                 }
                 UiAction::None
             }
+            WidgetId::MainHubFedRow0
+            | WidgetId::MainHubFedRow1
+            | WidgetId::MainHubFedRow2
+            | WidgetId::MainHubFedRow3 => {
+                let idx = match hit {
+                    WidgetId::MainHubFedRow0 => 0,
+                    WidgetId::MainHubFedRow1 => 1,
+                    WidgetId::MainHubFedRow2 => 2,
+                    WidgetId::MainHubFedRow3 => 3,
+                    _ => 0,
+                };
+                if let Some(exhibit) = self.state.room.federated_exhibits.get(idx).cloned() {
+                    self.state.room.federation_visit_confirm = Some(exhibit);
+                    self.rebuild();
+                }
+                UiAction::None
+            }
+            WidgetId::FederationVisitCancel | WidgetId::FederationVisitBlocker => {
+                if self.state.room.federation_visit_confirm.take().is_some() {
+                    self.rebuild();
+                }
+                UiAction::None
+            }
+            WidgetId::FederationVisitConfirm => {
+                let Some(exhibit) = self.state.room.federation_visit_confirm.take() else {
+                    return Some(UiAction::None);
+                };
+                self.switch_to_federated_exhibit(exhibit)
+            }
             _ => return None,
         })
     }

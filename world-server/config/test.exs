@@ -48,6 +48,10 @@ config :world,
   connection_audit_purge_ms: 0,
   # x0153: no background sweep in ExUnit; isolated clip dir (never the dev dir).
   voice_report_purge_ms: 0,
+  # s-1115: no background federation fetch timer in ExUnit (tests invoke Fetcher directly).
+  federation_fetch_interval_ms: 0,
+  federation_allow_insecure_local_endpoints: false,
+  federation_seed_peers: [],
   voice_report_clip_dir:
     Path.expand(
       "../priv/data/test_voice_report_clips#{System.get_env("MIX_TEST_PARTITION")}",
@@ -93,6 +97,9 @@ config :world, World.RateLimit,
       user: %{limit: 10_000, period_ms: 60_000}
     },
     operator_info: %{
+      ip: %{limit: 10_000, period_ms: 60_000}
+    },
+    federation_export: %{
       ip: %{limit: 10_000, period_ms: 60_000}
     }
   }

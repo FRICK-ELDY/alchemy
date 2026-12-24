@@ -56,4 +56,4 @@ flowchart TB
 
 **保証（この図）**: 実装済みの音声送受信・通報・保管の経路と、host を経由しない点。
 
-**非保証**: 実際の遅延・損失・混雑下の挙動（[負荷・遅延計測](../../../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c)）、ダイレクト P2P、Relay の Zenoh ACL による送信者なりすましの防止。各検証の保証範囲は[信頼境界](../../trust-boundary.md)を参照。
+**非保証**: 実 WAN・実機での口→耳遅延や損失・混雑下の挙動（合成負荷の記録ハーネスは [x0154 Phase 2c](../../../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c) および [s-1114](../../../../roadmap/slices/voice-safety/s-1114-voice-load-release-and-loss-harness.md) を参照）、ダイレクト P2P、Relay の Zenoh ACL による送信者なりすましの防止。各検証の保証範囲は[信頼境界](../../trust-boundary.md)を参照。

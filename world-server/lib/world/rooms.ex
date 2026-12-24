@@ -120,6 +120,17 @@ defmodule World.Rooms do
              | storage_error()}
   defdelegate set_eligible_host_subs(room_id, owner_sub, subs), to: Access
 
+  @doc "See `World.Rooms.Access.set_allow_federated_exhibit/3`."
+  @spec set_allow_federated_exhibit(room_id(), owner_sub(), boolean()) ::
+          {:ok, boolean()}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_federated_exhibit
+             | storage_error()}
+  defdelegate set_allow_federated_exhibit(room_id, owner_sub, allow), to: Access
+
   @doc "See `World.Rooms.Access.denied_subs/1`."
   @spec denied_subs(Room.t() | term()) :: [owner_sub()]
   defdelegate denied_subs(room), to: Access
