@@ -33,7 +33,7 @@ flowchart TB
     subgraph dom["world/"]
         rooms["rooms/"]:::dom
         token["token/ · allocation_token · mtls_issuer"]:::dom
-        net["network/zenoh/"]:::dom
+        net["network/zenoh/ · relay/"]:::dom
         ver["verifier/"]:::guard
         seal["manifest_seal* · host_attestation"]:::dom
         auth["auth/ · assets/ · auth_access"]:::dom
@@ -73,6 +73,8 @@ flowchart TB
 - A 側 `World.Federation.Fetcher` はバックグラウンド定期取得（既定 60 秒間隔・3 秒タイムアウト・`redirect: false`・展開後 64 KiB 上限・相手ごと最大 20 件・`entry_endpoint` 承認済みオリジン一致検証・TTL ≤ 5 分・失敗時指数バックオフ）で独立 ETS `:world_federation_exhibit_cache` に保持し（`rooms` 行へ混入しない）、`GET /api/v1/federation/exhibits`（User Bearer 認証必須）は ETS のみを読むため相手拠点ダウン中も通常 `GET /api/v1/rooms` を一切待たせない。A 側 `suspended` / `receive_exhibits=false` で即時パージ、B 側同意解除／`publish_exhibits=false` で 403/除外により次回取得または TTL 経過後に確実消去。
 
 **s-1116（外部 Assets authority 許可リスト配布）**: `federation_peers` に `asset_authority`（nullable）・`allow_external_assets`（既定 `false`）と `World.Federation.AssetAuthority` を追加し、認証済み `GET /api/v1/federation/asset-authorities`（`FederationController.asset_authorities/2`、既定 `[]`、未認証 `GET /api/v1/operator` の 4 フィールド契約は非変更）で承認済み（`allow_external_assets == true` ∧ `suspended == false`）の正規化済み公開 DNS authority（`scheme: "https"`）のみを配布する。私設網・IP リテラル・ポート・単一ラベル・予約 TLD（`.local` / `.localhost` / `.internal` / `.lan` / `.home` / `.arpa` 等）は登録時・配布時の双方で fail-closed 拒否する。
+
+**s-1118（マルチリレー選択・死活フェイルオーバー）**: `World.Relay`（ファサード）＋ `World.Relay.{Node,Selector,HealthProbe,HealthMonitor}` を追加。運営者手動設定の複数リレー拠点（`WORLD_RELAYS_JSON` または単一リレー環境変数 `DEFAULT_RELAY_ID` / `RELAY_ALLOCATE_URL` / `RELAY_CONNECT_URL` 後方互換）をバックグラウンド `/health` 監視（タイムアウト 2 秒・リダイレクト禁止・4 KiB 上限・失敗時指数バックオフ・`429` + `Retry-After` 過負荷退避と回復時自動復帰）して ETS `:world_relay_health` に保持し、`RoomTokenIssuer` がロックフリーで健全リレーを選出して Allocation Token の `relay_id` クレームおよびレスポンスの `relay_id` / `relay_allocate_url` / `relay_connect_url` へ反映する。全リレー不可時は fail-closed（`503 relay_unavailable`）で鍵・トークンを返さない。
 
 ```mermaid
 flowchart TB
@@ -231,9 +233,11 @@ flowchart LR
     sealPool["ManifestSealHash Partitioner"]
     vrPool["VoiceReportPort Partitioner"]
     vrPurge["VoiceReportPurger"]
+    fedFetch["Federation.Fetcher"]
+    relayMon["Relay.HealthMonitor"]
     zenoh["Zenoh Adapter"]
     ep["WorldWeb.Endpoint"]
     metrics["Metrics.Server"]
 
-    repo & keys & authJ & assetsJ & placeH & rotator & sweeper & auditPurge & sealPool & vrPool & vrPurge & zenoh & metrics & ep
+    repo & keys & authJ & assetsJ & placeH & rotator & sweeper & auditPurge & sealPool & vrPool & vrPurge & fedFetch & relayMon & zenoh & metrics & ep
 ```

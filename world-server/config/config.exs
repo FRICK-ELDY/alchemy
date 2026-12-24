@@ -37,8 +37,14 @@ config :world,
   room_token_audience: "alchemy-room",
   # x004e: Relay Allocation Token (same keys / JWKS; different aud).
   allocation_token_audience: "alchemy-relay",
-  # Default relay id embedded in Allocation Token until multi-relay discovery.
+  # Default relay id embedded in Allocation Token (legacy single-relay fallback when :relays is nil).
   default_relay_id: "alchemy-official",
+  default_relay_allocate_url: nil,
+  default_relay_connect_url: nil,
+  # s-1118: multi-relay nodes (nil = legacy single-relay fallback; list = explicit nodes).
+  relays: nil,
+  relay_health_check_interval_ms: 10_000,
+  relay_health_timeout_ms: 2_000,
   # x0155: WebTransport ticket — `aud` / response `wt_endpoint` = Gateway URI (not a fixed aud).
   # Local single-stack default; prod/runtime: WORLD_WT_ENDPOINT. Ticket TTL ≈ Room Token;
   # renewable_until = now + wt_ticket_renewable_seconds (must be > TTL · design D12).

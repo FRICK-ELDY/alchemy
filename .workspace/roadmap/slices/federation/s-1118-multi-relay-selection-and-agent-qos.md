@@ -1,7 +1,7 @@
 ---
 id: s-1118
 slug: multi-relay-selection-and-agent-qos
-status: planned
+status: done
 area: [world, relay, ci]
 ---
 

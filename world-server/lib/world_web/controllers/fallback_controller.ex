@@ -150,7 +150,9 @@ defmodule WorldWeb.FallbackController do
     clip_store_unavailable: {:service_unavailable, "voice_clip_store_unavailable"},
     # x014c: connection audit log write failed on Token issue (fail-closed)
     audit_log_failed: {:service_unavailable, "audit_log_unavailable"},
-    auth_unavailable: {:service_unavailable, "auth_access_unavailable"}
+    auth_unavailable: {:service_unavailable, "auth_access_unavailable"},
+    # s-1118: all configured relays down / overloaded / disabled (fail-closed)
+    relay_unavailable: {:service_unavailable, "relay_unavailable"}
   }
 
   def call(conn, {:error, reason}) when is_map_key(@table, reason) do
