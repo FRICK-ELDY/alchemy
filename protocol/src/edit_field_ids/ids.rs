@@ -445,39 +445,16 @@ pub mod edit_field_id {
     /// Texture2D filter mode (`u32` LE enum: `0 = Linear`, `1 = Nearest`; default `0` · s-1042).
     pub const TEXTURE_2D_FILTER_MODE: u32 = 3803;
 
-    // --- LilToonMaterial (ComponentKind = 39 → band 3900..=3999; s-1043 core lighting 3900..=3915) ---
-    /// LilToon base color multiplier (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[1, 1, 1, 1]` · s-1043).
-    pub const LILTOON_BASE_COLOR: u32 = 3900;
-    /// LilToon shader `ComponentRef` (`u64` LE; `0` = unset / default lilToon pipeline, accepts `ComponentRole::Shader` · s-1043).
-    pub const LILTOON_SHADER_REF: u32 = 3901;
-    /// LilToon 1st shadow tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[0.65, 0.62, 0.72, 1.0]` · s-1043).
-    pub const LILTOON_SHADOW_COLOR: u32 = 3902;
-    /// LilToon 1st shadow strength (`f32` LE, `0.0..=1.0`; default `1.0` · s-1043).
-    pub const LILTOON_SHADOW_STRENGTH: u32 = 3903;
-    /// LilToon 1st shadow ramp border in signed `N·L` (`f32` LE, `-1.0..=1.0`; default `0.0` · s-1043).
-    pub const LILTOON_SHADOW_BORDER: u32 = 3904;
-    /// LilToon 1st shadow ramp blur width (`f32` LE, `0.001..=1.0`; default `0.08` · s-1043).
-    pub const LILTOON_SHADOW_BLUR: u32 = 3905;
-    /// LilToon 2nd shadow tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[0.42, 0.38, 0.52, 1.0]` · s-1043).
-    pub const LILTOON_SHADOW_2ND_COLOR: u32 = 3906;
-    /// LilToon 2nd shadow strength (`f32` LE, `0.0..=1.0`; default `0.0` · s-1043).
-    pub const LILTOON_SHADOW_2ND_STRENGTH: u32 = 3907;
-    /// LilToon 2nd shadow ramp border in signed `N·L` (`f32` LE, `-1.0..=1.0`; default `-0.25` · s-1043).
-    pub const LILTOON_SHADOW_2ND_BORDER: u32 = 3908;
-    /// LilToon 2nd shadow ramp blur width (`f32` LE, `0.001..=1.0`; default `0.1` · s-1043).
-    pub const LILTOON_SHADOW_2ND_BLUR: u32 = 3909;
-    /// LilToon unlit blend factor (`f32` LE, `0.0..=1.0`; `0` = lit, `1` = unlit; default `0.0` · s-1043).
-    pub const LILTOON_AS_UNLIT: u32 = 3910;
-    /// LilToon ambient / environment light contribution (`f32` LE, `0.0..=1.0`; default `1.0` · s-1043).
-    pub const LILTOON_AMBIENT_STRENGTH: u32 = 3911;
-    /// LilToon minimum light color clamp (`f32` LE, `0.0..=1.0`; default `0.05` · s-1043).
-    pub const LILTOON_LIGHT_MIN_LIMIT: u32 = 3912;
-    /// LilToon maximum light color clamp (`f32` LE, `0.0..=10.0`; default `1.0` · s-1043).
-    pub const LILTOON_LIGHT_MAX_LIMIT: u32 = 3913;
-    /// LilToon main directional light color contribution in shadow (`f32` LE, `0.0..=1.0`; `0` = luma only, `1` = full RGB; default `1.0` · s-1043).
-    pub const LILTOON_SHADOW_MAIN_STRENGTH: u32 = 3914;
-    /// LilToon emissive radiance (`4×f32` LE, non-negative Linear RGB + optional HDR intensity multiplier `w`; default `[0, 0, 0, 0]` · s-1043).
-    pub const LILTOON_EMISSIVE_RGBA: u32 = 3915;
+    // --- LilToonMaterial (ComponentKind = 39 → band 3900..=3999; s-1043 / s-1044) ---
+    pub use super::super::lil_toon_ids::{
+        LILTOON_ALPHA_MASK_TEX, LILTOON_AMBIENT_STRENGTH, LILTOON_AS_UNLIT, LILTOON_BASE_COLOR,
+        LILTOON_BASE_COLOR_TEX, LILTOON_EMISSION_TEX, LILTOON_EMISSIVE_RGBA,
+        LILTOON_LIGHT_MAX_LIMIT, LILTOON_LIGHT_MIN_LIMIT, LILTOON_MAIN_UV_SCALE_OFFSET,
+        LILTOON_NORMAL_SCALE, LILTOON_NORMAL_TEX, LILTOON_SHADER_REF, LILTOON_SHADOW_2ND_BLUR,
+        LILTOON_SHADOW_2ND_BORDER, LILTOON_SHADOW_2ND_COLOR, LILTOON_SHADOW_2ND_STRENGTH,
+        LILTOON_SHADOW_BLUR, LILTOON_SHADOW_BORDER, LILTOON_SHADOW_COLOR,
+        LILTOON_SHADOW_MAIN_STRENGTH, LILTOON_SHADOW_MASK_TEX, LILTOON_SHADOW_STRENGTH,
+    };
 
     // --- NodeBrowser (ComponentKind = 41 → band 4100..=4199; s-1059) ---
     /// NodeBrowser active catalog domain (`u32` LE enum: `0 = Formula`, `1 = Shader`; default `0`).

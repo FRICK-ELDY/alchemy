@@ -6,7 +6,8 @@ use super::super::op::PropValue;
 use super::super::registry::{
     ComponentKind, LilToonMaterialView, LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT,
     LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA, LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
-    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_SHADOW_2ND_BLUR,
+    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
+    LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_SHADOW_2ND_BLUR,
     LILTOON_DEFAULT_SHADOW_2ND_BORDER, LILTOON_DEFAULT_SHADOW_2ND_COLOR,
     LILTOON_DEFAULT_SHADOW_2ND_STRENGTH, LILTOON_DEFAULT_SHADOW_BLUR,
     LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
@@ -119,6 +120,29 @@ pub fn lil_toon_material_view(
         emissive_rgba: f32x4_or_default(
             store.component_property(component_id, edit_field_id::LILTOON_EMISSIVE_RGBA),
             LILTOON_DEFAULT_EMISSIVE_RGBA,
+        )?,
+        base_color_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_BASE_COLOR_TEX),
+        )?,
+        normal_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_NORMAL_TEX),
+        )?,
+        shadow_mask_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_SHADOW_MASK_TEX),
+        )?,
+        emission_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_EMISSION_TEX),
+        )?,
+        alpha_mask_tex: comp_ref_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_ALPHA_MASK_TEX),
+        )?,
+        normal_scale: f32_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_NORMAL_SCALE),
+            LILTOON_DEFAULT_NORMAL_SCALE,
+        )?,
+        main_uv_scale_offset: f32x4_or_default(
+            store.component_property(component_id, edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET),
+            LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
         )?,
     };
     view.is_valid().then_some(view)

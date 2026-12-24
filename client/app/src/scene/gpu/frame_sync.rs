@@ -11,7 +11,7 @@ use alchemy_shared_sim::demo::DEMO_MESH_ENTITY_ID as MESH_ENTITY_ID;
 use glam::{Mat4, Vec3};
 
 use crate::scene::{
-    create_srgb_texture_bind_group, desktop_camera_position, is_user_root_entity,
+    create_srgb_texture_and_bind_group, desktop_camera_position, is_user_root_entity,
     world_mesh_buffers, CameraLook, DesktopPov, EntityPose, GpuWorldMesh, PendingWorldMeshState,
     Uniforms, LOCAL_USER_ROOT_UNSET,
 };
@@ -30,14 +30,19 @@ impl SceneGpu {
         if state.empty_shell {
             self.world_meshes.clear();
             self.mesh_lod_state.entries.clear();
+            self.toon_bg_cache.invalidate_glb_meshes();
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
             return;
         }
         self.empty_shell = false;
         // Drop GPU entries no longer in the pending snapshot.
+        let before_len = self.world_meshes.len();
         self.world_meshes
             .retain(|blake3, _| state.meshes.contains_key(blake3));
+        if self.world_meshes.len() != before_len {
+            self.toon_bg_cache.invalidate_glb_meshes();
+        }
         if state.meshes.is_empty() {
             self.mesh_lod_state.entries.clear();
         }
@@ -54,8 +59,8 @@ impl SceneGpu {
                 }
             }
             let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
-            let base_color_bg = mesh.base_color.as_ref().and_then(|img| {
-                create_srgb_texture_bind_group(
+            let uploaded = mesh.base_color.as_ref().and_then(|img| {
+                create_srgb_texture_and_bind_group(
                     &self.device,
                     &self.queue,
                     &self.material_bgl,
@@ -67,6 +72,15 @@ impl SceneGpu {
                     "world-mesh-base-color",
                 )
             });
+            let (base_color_bg, base_color_view, base_color_tex_id) = match uploaded {
+                Some((bg, view)) => {
+                    let id = self.next_glb_tex_id;
+                    self.next_glb_tex_id = self.next_glb_tex_id.wrapping_add(1).max(1);
+                    (Some(bg), Some(view), id)
+                }
+                None => (None, None, 0),
+            };
+            self.toon_bg_cache.invalidate_glb_meshes();
             self.world_meshes.insert(
                 blake3.clone(),
                 GpuWorldMesh {
@@ -75,6 +89,8 @@ impl SceneGpu {
                     index_count,
                     radius: mesh.radius.max(1e-3),
                     base_color_bg,
+                    base_color_view,
+                    base_color_tex_id,
                     has_source_base_color: mesh.base_color.is_some(),
                 },
             );

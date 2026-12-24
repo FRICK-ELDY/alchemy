@@ -2,7 +2,7 @@
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`, `wasm32-unknown-unknown` compatible.
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (160 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (176 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`.
 //! - `sanitized()` clamps non-finite / out-of-range inputs so GPU shading never produces NaN.
 
@@ -24,6 +24,12 @@ pub const MAX_OUTLINE_WIDTH: f32 = 0.25;
 
 /// Maximum Toon light color clamp ceiling (`LILTOON_LIGHT_MAX_LIMIT` · s-1043).
 pub const MAX_LIGHT_LIMIT: f32 = 10.0;
+
+/// Maximum tangent-space normal perturbation scale (`LILTOON_NORMAL_SCALE` · s-1044).
+pub const MAX_NORMAL_SCALE: f32 = 2.0;
+
+/// Maximum absolute value for Toon main UV scale/offset channels (`LILTOON_MAIN_UV_SCALE_OFFSET` · s-1044).
+pub const MAX_UV_ST: f32 = 1000.0;
 
 /// Standard PBS (Cook-Torrance GGX + Lambert) material parameters (`@group(1) @binding(2)`).
 #[repr(C)]
@@ -130,8 +136,10 @@ pub struct MaterialToonUniform {
     /// `z` = `as_unlit` (`0..=1`), `w` = `ambient_strength` (`0..=1` · s-1043).
     pub shade_2nd_params: [f32; 4],
     /// `x` = `light_min_limit` (`0..=1`), `y` = `light_max_limit` (`light_min_limit..=MAX_LIGHT_LIMIT`),
-    /// `z` = `shadow_main_strength` (`0..=1`), `w` = unused (`0.0` · s-1043).
+    /// `z` = `shadow_main_strength` (`0..=1`), `w` = `normal_scale` (`0..=MAX_NORMAL_SCALE` · s-1043 / s-1044).
     pub lighting_params: [f32; 4],
+    /// Main UV scale & offset `[scale_x, scale_y, offset_x, offset_y]` (`-MAX_UV_ST..=MAX_UV_ST` · s-1044).
+    pub main_uv_st: [f32; 4],
 }
 
 impl Default for MaterialToonUniform {
@@ -146,7 +154,8 @@ impl Default for MaterialToonUniform {
             matcap_color: [1.0, 1.0, 1.0, 0.0],
             shade_2nd_color: [0.42, 0.38, 0.52, 0.0],
             shade_2nd_params: [-0.25, 0.1, 0.0, 1.0],
-            lighting_params: [0.05, 1.0, 1.0, 0.0],
+            lighting_params: [0.05, 1.0, 1.0, 1.0],
+            main_uv_st: [1.0, 1.0, 0.0, 0.0],
         }
     }
 }
@@ -295,7 +304,21 @@ impl MaterialToonUniform {
         } else {
             1.0
         };
-        self.lighting_params = [min_limit, max_limit, shadow_main, 0.0];
+        let normal_scale = if self.lighting_params[3].is_finite() {
+            self.lighting_params[3].clamp(0.0, MAX_NORMAL_SCALE)
+        } else {
+            1.0
+        };
+        self.lighting_params = [min_limit, max_limit, shadow_main, normal_scale];
+
+        let uv_defaults = [1.0, 1.0, 0.0, 0.0];
+        for (slot, default) in self.main_uv_st.iter_mut().zip(uv_defaults) {
+            *slot = if slot.is_finite() {
+                slot.clamp(-MAX_UV_ST, MAX_UV_ST)
+            } else {
+                default
+            };
+        }
 
         self
     }

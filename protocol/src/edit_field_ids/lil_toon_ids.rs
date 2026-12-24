@@ -1,0 +1,58 @@
+//! `LilToonMaterial` (`ComponentKind = 39` → band `3900..=3999`) wire field IDs (s-1043 / s-1044).
+//!
+//! Guarantees:
+//! - All constants belong strictly to band `3900..=3999` (`39 * 100 + local_idx`) and are
+//!   re-exported individually under [`crate::edit_field_id`].
+//!
+//! Non-guarantees:
+//! - Value encoding/decoding or range validation (see `alchemy-shared-sim` `LILTOON_MATERIAL_FIELD_SPECS`).
+
+// --- Core lighting (s-1043: 3900..=3915) ---
+/// LilToon base color multiplier (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[1, 1, 1, 1]` · s-1043).
+pub const LILTOON_BASE_COLOR: u32 = 3900;
+/// LilToon shader `ComponentRef` (`u64` LE; `0` = unset / default lilToon pipeline, accepts `ComponentRole::Shader` · s-1043).
+pub const LILTOON_SHADER_REF: u32 = 3901;
+/// LilToon 1st shadow tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[0.65, 0.62, 0.72, 1.0]` · s-1043).
+pub const LILTOON_SHADOW_COLOR: u32 = 3902;
+/// LilToon 1st shadow strength (`f32` LE, `0.0..=1.0`; default `1.0` · s-1043).
+pub const LILTOON_SHADOW_STRENGTH: u32 = 3903;
+/// LilToon 1st shadow ramp border in signed `N·L` (`f32` LE, `-1.0..=1.0`; default `0.0` · s-1043).
+pub const LILTOON_SHADOW_BORDER: u32 = 3904;
+/// LilToon 1st shadow ramp blur width (`f32` LE, `0.001..=1.0`; default `0.08` · s-1043).
+pub const LILTOON_SHADOW_BLUR: u32 = 3905;
+/// LilToon 2nd shadow tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[0.42, 0.38, 0.52, 1.0]` · s-1043).
+pub const LILTOON_SHADOW_2ND_COLOR: u32 = 3906;
+/// LilToon 2nd shadow strength (`f32` LE, `0.0..=1.0`; default `0.0` · s-1043).
+pub const LILTOON_SHADOW_2ND_STRENGTH: u32 = 3907;
+/// LilToon 2nd shadow ramp border in signed `N·L` (`f32` LE, `-1.0..=1.0`; default `-0.25` · s-1043).
+pub const LILTOON_SHADOW_2ND_BORDER: u32 = 3908;
+/// LilToon 2nd shadow ramp blur width (`f32` LE, `0.001..=1.0`; default `0.1` · s-1043).
+pub const LILTOON_SHADOW_2ND_BLUR: u32 = 3909;
+/// LilToon unlit blend factor (`f32` LE, `0.0..=1.0`; `0` = lit, `1` = unlit; default `0.0` · s-1043).
+pub const LILTOON_AS_UNLIT: u32 = 3910;
+/// LilToon ambient / environment light contribution (`f32` LE, `0.0..=1.0`; default `1.0` · s-1043).
+pub const LILTOON_AMBIENT_STRENGTH: u32 = 3911;
+/// LilToon minimum light color clamp (`f32` LE, `0.0..=1.0`; default `0.05` · s-1043).
+pub const LILTOON_LIGHT_MIN_LIMIT: u32 = 3912;
+/// LilToon maximum light color clamp (`f32` LE, `0.0..=10.0`; default `1.0` · s-1043).
+pub const LILTOON_LIGHT_MAX_LIMIT: u32 = 3913;
+/// LilToon main directional light color contribution in shadow (`f32` LE, `0.0..=1.0`; `0` = luma only, `1` = full RGB; default `1.0` · s-1043).
+pub const LILTOON_SHADOW_MAIN_STRENGTH: u32 = 3914;
+/// LilToon emissive radiance (`4×f32` LE, non-negative Linear RGB + optional HDR intensity multiplier `w`; default `[0, 0, 0, 0]` · s-1043).
+pub const LILTOON_EMISSIVE_RGBA: u32 = 3915;
+
+// --- Texture slots, normal scale, and main UV transform (s-1044: 3916..=3922) ---
+/// LilToon BaseColor `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / fallback, accepts `ComponentRole::Texture` · s-1044).
+pub const LILTOON_BASE_COLOR_TEX: u32 = 3916;
+/// LilToon tangent-space Normal `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / flat normal, accepts `ComponentRole::Texture` · s-1044).
+pub const LILTOON_NORMAL_TEX: u32 = 3917;
+/// LilToon ShadowMask `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / white, accepts `ComponentRole::Texture` · s-1044).
+pub const LILTOON_SHADOW_MASK_TEX: u32 = 3918;
+/// LilToon Emission `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / white, accepts `ComponentRole::Texture` · s-1044).
+pub const LILTOON_EMISSION_TEX: u32 = 3919;
+/// LilToon AlphaMask `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / white, accepts `ComponentRole::Texture` · s-1044).
+pub const LILTOON_ALPHA_MASK_TEX: u32 = 3920;
+/// LilToon tangent-space normal perturbation scale (`f32` LE, `0.0..=2.0`; default `1.0` · s-1044).
+pub const LILTOON_NORMAL_SCALE: u32 = 3921;
+/// LilToon main UV scale & offset `[scale_x, scale_y, offset_x, offset_y]` (`4×f32` LE, finite in `-1000.0..=1000.0`; default `[1, 1, 0, 0]` · s-1044).
+pub const LILTOON_MAIN_UV_SCALE_OFFSET: u32 = 3922;

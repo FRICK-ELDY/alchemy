@@ -243,6 +243,7 @@ pub fn hash_component_ref(component_id: u64) -> [u8; 32] {
 
 mod band_checks;
 mod known;
+mod lil_toon_band_checks;
 
 pub use known::{
     is_formula_field_id, is_lil_toon_field_id, is_logic_field_id, is_material_or_light_field_id,

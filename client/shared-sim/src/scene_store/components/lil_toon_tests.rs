@@ -7,7 +7,8 @@ use alchemy_protocol::edit_field_id;
 use super::{
     category_path_children, component_specs_with_role, lookup_field_spec, ComponentCategory,
     ComponentKind, ComponentRole, ComponentSpec, FieldValueKind, LilToonMaterialView,
-    MaterialAssetView, LILTOON_LIGHT_MAX_LIMIT_CEILING, LILTOON_MIN_SHADOW_BLUR,
+    MaterialAssetView, LILTOON_LIGHT_MAX_LIMIT_CEILING, LILTOON_MAX_NORMAL_SCALE,
+    LILTOON_MAX_UV_ST, LILTOON_MIN_SHADOW_BLUR,
 };
 use crate::scene_store::{
     entity_material_asset_view, entity_renderer_view, lil_toon_material_view, material_asset_view,
@@ -31,7 +32,7 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
     assert_eq!(spec.category, ComponentCategory::Assets);
     assert_eq!(spec.category_path, &["Assets", "Materials"]);
     assert_eq!(spec.arena_summary_bit, None);
-    assert_eq!(spec.fields.len(), 16);
+    assert_eq!(spec.fields.len(), 23);
 
     let mat_role_specs = component_specs_with_role(ComponentRole::Material);
     assert!(mat_role_specs
@@ -78,6 +79,25 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
             accepts: Some(ComponentRole::Shader),
         }
     );
+
+    // All 5 texture slot refs accept ComponentRole::Texture only (s-1044).
+    for tex_field in [
+        edit_field_id::LILTOON_BASE_COLOR_TEX,
+        edit_field_id::LILTOON_NORMAL_TEX,
+        edit_field_id::LILTOON_SHADOW_MASK_TEX,
+        edit_field_id::LILTOON_EMISSION_TEX,
+        edit_field_id::LILTOON_ALPHA_MASK_TEX,
+    ] {
+        let Some(tex_spec) = lookup_field_spec(tex_field) else {
+            panic!("missing texture slot spec {tex_field}");
+        };
+        assert_eq!(
+            tex_spec.kind,
+            FieldValueKind::ComponentRef {
+                accepts: Some(ComponentRole::Texture),
+            }
+        );
+    }
 }
 
 #[test]
@@ -156,6 +176,39 @@ fn lil_toon_field_boundary_validation_rejects_out_of_range_and_non_finite() {
         &[0.0, 0.5, 1.0],
         &[-0.1, 1.1, f32::NAN],
     );
+    check_f32(
+        edit_field_id::LILTOON_NORMAL_SCALE,
+        &[0.0, 1.0, LILTOON_MAX_NORMAL_SCALE],
+        &[
+            -0.1,
+            LILTOON_MAX_NORMAL_SCALE + 0.01,
+            f32::NAN,
+            f32::INFINITY,
+        ],
+    );
+
+    // Main UV scale/offset validates finite bounds in [-LILTOON_MAX_UV_ST, LILTOON_MAX_UV_ST].
+    let Some(uv_spec) = lookup_field_spec(edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET) else {
+        panic!("missing LILTOON_MAIN_UV_SCALE_OFFSET spec");
+    };
+    assert!((uv_spec.validate)(&PropValue::F32x4([
+        1.0,
+        2.0,
+        -LILTOON_MAX_UV_ST,
+        LILTOON_MAX_UV_ST,
+    ])));
+    assert!(!(uv_spec.validate)(&PropValue::F32x4([
+        LILTOON_MAX_UV_ST + 1.0,
+        1.0,
+        0.0,
+        0.0,
+    ])));
+    assert!(!(uv_spec.validate)(&PropValue::F32x4([
+        1.0,
+        f32::NAN,
+        0.0,
+        0.0,
+    ])));
 
     // ColorRgba fields reject <0, >1, and non-finite.
     for cid in [

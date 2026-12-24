@@ -6,8 +6,8 @@ use crate::live_edit::new_shared_live_edit;
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes, sign_edit_proposal};
 use alchemy_protocol::{
-    edit_field_id, edit_reject, encode_color_rgba, encode_f32, EditAttachComponent, EditOp,
-    EditProposal, EditSetField,
+    edit_field_id, edit_reject, encode_color_rgba, encode_component_ref, encode_f32,
+    EditAttachComponent, EditOp, EditProposal, EditSetField,
 };
 use alchemy_shared_sim::{
     lil_toon_material_view, ComponentKind, RoomSnapshot, LILTOON_DEFAULT_SHADOW_COLOR,
@@ -78,6 +78,21 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
             edit_field_id::LILTOON_BASE_COLOR,
             encode_color_rgba([-0.1, 1.0, 1.0, 1.0]).to_vec(),
         ),
+        (
+            7,
+            edit_field_id::LILTOON_NORMAL_SCALE,
+            encode_f32(2.5).to_vec(),
+        ),
+        (
+            8,
+            edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET,
+            encode_color_rgba([1001.0, 1.0, 0.0, 0.0]).to_vec(),
+        ),
+        (
+            9,
+            edit_field_id::LILTOON_BASE_COLOR_TEX,
+            vec![1, 2, 3], // invalid ComponentRef length (must be 8 bytes)
+        ),
     ] {
         let sf = EditSetField {
             entity_id: 1,
@@ -102,29 +117,49 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
         value: encode_f32(0.5).to_vec(),
         expected_value_hash: vec![],
     };
-    let p_wrong = make_proposal(7, Op::SetField(sf_wrong.clone()));
+    let p_wrong = make_proposal(10, Op::SetField(sf_wrong.clone()));
     let Ok((Some(c_wrong), None)) = apply_set_field(&p_wrong, sf_wrong, &live, actor) else {
         panic!("expected commit reply for wrong-kind field");
     };
     assert!(!c_wrong.accepted);
     assert_eq!(c_wrong.reject_reason, edit_reject::OP_UNSUPPORTED);
 
-    // 4) Accept valid 1st/2nd shadow, AsUnlit, lighting controls, and Emissive.
+    // 4) Accept valid 1st/2nd shadow, AsUnlit, lighting controls, Emissive, and s-1044 texture slots.
     for (op_id, field_id, value) in [
         (
-            8u64,
+            11u64,
             edit_field_id::LILTOON_SHADOW_2ND_STRENGTH,
             encode_f32(0.75).to_vec(),
         ),
         (
-            9,
+            12,
             edit_field_id::LILTOON_AS_UNLIT,
             encode_f32(0.25).to_vec(),
         ),
         (
-            10,
+            13,
             edit_field_id::LILTOON_EMISSIVE_RGBA,
             encode_color_rgba([0.4, 0.2, 0.8, 2.0]).to_vec(),
+        ),
+        (
+            14,
+            edit_field_id::LILTOON_BASE_COLOR_TEX,
+            encode_component_ref(501).to_vec(),
+        ),
+        (
+            15,
+            edit_field_id::LILTOON_NORMAL_TEX,
+            encode_component_ref(502).to_vec(),
+        ),
+        (
+            16,
+            edit_field_id::LILTOON_NORMAL_SCALE,
+            encode_f32(1.25).to_vec(),
+        ),
+        (
+            17,
+            edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET,
+            encode_color_rgba([2.0, 2.0, 0.5, -0.25]).to_vec(),
         ),
     ] {
         let sf = EditSetField {
@@ -156,6 +191,10 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
     assert!((view.shadow_2nd_strength - 0.75).abs() < 1e-6);
     assert!((view.as_unlit - 0.25).abs() < 1e-6);
     assert_eq!(view.emissive_rgba, [0.4, 0.2, 0.8, 2.0]);
+    assert_eq!(view.base_color_tex, 501);
+    assert_eq!(view.normal_tex, 502);
+    assert!((view.normal_scale - 1.25).abs() < 1e-6);
+    assert_eq!(view.main_uv_scale_offset, [2.0, 2.0, 0.5, -0.25]);
 }
 
 #[test]

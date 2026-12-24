@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::scene::{EntityPose, ProceduralDrawShape, Uniforms, MAX_DRAW_UNIFORM_CAPACITY};
 
 use super::primitives::PrimitiveMeshSlot;
+use super::toon_bind_group_cache::ToonBindGroupKey;
 
 /// Align `size` up to `alignment` (power of two, minimum 1).
 #[inline]
@@ -193,8 +194,16 @@ pub(super) struct PreparedMeshDraw {
     pub(super) uniform_offset: u32,
     pub(super) entity_is_toon: bool,
     pub(super) mat_offset: u32,
+    pub(super) toon_bg_key: Option<ToonBindGroupKey>,
     pub(super) use_proxy_box: bool,
     pub(super) presence_mode: f32,
+}
+
+pub(super) struct PreparedToonBoxDraw {
+    pub(super) uniform_offset: u32,
+    pub(super) mat_offset: u32,
+    pub(super) toon_bg_key: Option<ToonBindGroupKey>,
+    pub(super) mesh_slot: PrimitiveMeshSlot,
 }
 
 #[derive(Default)]
@@ -206,7 +215,7 @@ pub(super) struct DrawFrameCache {
     pub(super) mesh_draws: Vec<PreparedMeshDraw>,
     pub(super) static_mesh_draws: Vec<PreparedMeshDraw>,
     pub(super) pbs_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
-    pub(super) toon_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
+    pub(super) toon_box_draws: Vec<PreparedToonBoxDraw>,
     pub(super) remote_draws: Vec<u32>,
 }
 
