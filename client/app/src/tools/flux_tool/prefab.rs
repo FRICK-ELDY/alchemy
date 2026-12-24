@@ -214,6 +214,7 @@ pub fn build_flux_tool_prefab(pos: Vec3, rot: Quat) -> Option<EditSpawnPrefab> {
 
 /// Find the live `FormulaRoot` entity for `entity_id` (checking `entity_id` itself and its
 /// ancestors up to [`MAX_ANCESTOR_HOPS`]; fails closed with `None` if absent).
+#[cfg(test)]
 pub fn resolve_formula_root_for_entity(scene: &SceneStore, entity_id: u32) -> Option<u32> {
     let mut cur = Some(entity_id);
     for _ in 0..MAX_ANCESTOR_HOPS {
@@ -259,33 +260,61 @@ fn is_flux_entity_or_ancestor_locked(scene: &SceneStore, entity_id: u32) -> bool
 }
 
 /// Returns `true` iff `entity_id` is a live, unlocked spatial node carrying an
-/// attached `ComponentKind::FormulaNode` component (s-1058).
+/// attached `ComponentKind::FormulaNode` or `ComponentKind::ShaderNode` component (s-1058 / s-1063).
 ///
-/// Guarantees: non-FormulaNode world entities, dead entities, and locked nodes
-/// (or nodes under a locked `FormulaRoot` / ancestor) are rejected fail-closed.
+/// Guarantees: non-node world entities, dead entities, and locked nodes
+/// (or nodes under a locked `FormulaRoot` / `ShaderRoot` / ancestor) are rejected fail-closed.
 pub fn is_live_deletable_flux_node(scene: &SceneStore, entity_id: u32) -> bool {
     if entity_id == 0 || !scene.is_live(entity_id) {
         return false;
     }
-    let has_formula_node = scene
-        .entity_components(entity_id)
-        .any(|c| c.attached && c.kind == ComponentKind::FormulaNode);
-    has_formula_node && !is_flux_entity_or_ancestor_locked(scene, entity_id)
+    let has_flux_node = scene.entity_components(entity_id).any(|c| {
+        c.attached
+            && matches!(
+                c.kind,
+                ComponentKind::FormulaNode | ComponentKind::ShaderNode
+            )
+    });
+    has_flux_node && !is_flux_entity_or_ancestor_locked(scene, entity_id)
 }
 
-/// Resolve the active unlocked `FormulaRoot` target for Flux Tool `Pack / Unpack`:
-/// prefers `packing_root_entity_id`, falling back to `selected_node_id` (s-1058).
+/// Find the live `FormulaRoot` or `ShaderRoot` entity for `entity_id` (checking `entity_id`
+/// itself and its ancestors up to [`MAX_ANCESTOR_HOPS`]; fails closed with `None` if absent).
+pub fn resolve_flux_root_for_entity(scene: &SceneStore, entity_id: u32) -> Option<u32> {
+    let mut cur = Some(entity_id);
+    for _ in 0..MAX_ANCESTOR_HOPS {
+        let eid = cur?;
+        if eid == 0 || !scene.is_live(eid) {
+            return None;
+        }
+        let has_root = scene.entity_components(eid).any(|c| {
+            c.attached
+                && matches!(
+                    c.kind,
+                    ComponentKind::FormulaRoot | ComponentKind::ShaderRoot
+                )
+        });
+        if has_root {
+            return Some(eid);
+        }
+        cur = scene.parent(eid);
+    }
+    None
+}
+
+/// Resolve the active unlocked `FormulaRoot` / `ShaderRoot` target for Flux Tool `Pack / Unpack`:
+/// prefers `packing_root_entity_id`, falling back to `selected_node_id` (s-1058 / s-1063).
 pub fn resolve_flux_pack_target(scene: &SceneStore, tools: &ToolEquipState) -> Option<u32> {
     if let Some(root) = tools
         .flux_packing_root()
-        .and_then(|eid| resolve_formula_root_for_entity(scene, eid))
+        .and_then(|eid| resolve_flux_root_for_entity(scene, eid))
         .filter(|&root| !is_flux_entity_or_ancestor_locked(scene, root))
     {
         return Some(root);
     }
     tools
         .flux_selected_node()
-        .and_then(|eid| resolve_formula_root_for_entity(scene, eid))
+        .and_then(|eid| resolve_flux_root_for_entity(scene, eid))
         .filter(|&root| !is_flux_entity_or_ancestor_locked(scene, root))
 }
 

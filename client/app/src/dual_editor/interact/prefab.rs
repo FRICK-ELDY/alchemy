@@ -366,7 +366,7 @@ fn append_const_value_props(props: &mut Vec<PrefabSpawnProp>, val: FormulaValue)
     }
 }
 
-fn read_entity_pos(store: &SceneStore, entity_id: EntityId) -> Vec3 {
+pub(super) fn read_entity_pos(store: &SceneStore, entity_id: EntityId) -> Vec3 {
     let read_axis = |key: u32| match store.property(entity_id, key) {
         Some(PropValue::F32(v)) if v.is_finite() => *v,
         _ => 0.0,

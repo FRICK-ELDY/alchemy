@@ -17,9 +17,12 @@
 mod cycle;
 mod external_ref;
 mod port;
+mod spawn_plan;
 
 #[cfg(test)]
 mod edge_tests;
+#[cfg(test)]
+mod spawn_plan_tests;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +31,11 @@ pub use external_ref::can_bind_shader_external_ref;
 pub use port::{
     can_connect_shader_port, can_disconnect_shader_port, op_has_shader_data_out,
     op_shader_input_count, shader_input_field_id,
+};
+pub use spawn_plan::{
+    default_shader_const_f32x4, infer_shader_input_value_type, plan_shader_pull_input_const,
+    plan_shader_texture_ref_spawn, ShaderPullSpawnPlan, ShaderPullSpawnReject,
+    ShaderTextureRefSpawnSpec,
 };
 
 use super::types::ShaderValueType;

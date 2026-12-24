@@ -393,7 +393,11 @@ fn node_catalog_completion_signatures_and_templates_all_parse_cleanly() -> Resul
         "symbolic operators must not appear in identifier completion"
     );
     assert!(complete_dsl_symbols(NodeDomain::Formula, "sin", 0).is_empty());
-    assert!(complete_dsl_symbols(NodeDomain::Shader, "", 8).is_empty());
+    let shader_all = complete_dsl_symbols(NodeDomain::Shader, "", 8);
+    assert!(!shader_all.is_empty());
+    assert!(shader_all
+        .iter()
+        .all(|c| c.entry_key.starts_with("shader.")));
 
     // Flow / Display signatures & insert snippets
     assert_eq!(
@@ -421,7 +425,7 @@ fn node_catalog_completion_signatures_and_templates_all_parse_cleanly() -> Resul
     let templates = dsl_templates(NodeDomain::Formula);
     assert_eq!(templates.len(), FORMULA_DSL_TEMPLATES.len());
     assert!(templates.len() >= 3);
-    assert!(dsl_templates(NodeDomain::Shader).is_empty());
+    assert!(!dsl_templates(NodeDomain::Shader).is_empty());
     assert!(lookup_dsl_template("").is_none());
 
     for tpl in templates {

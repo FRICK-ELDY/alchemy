@@ -4,8 +4,8 @@ use alchemy_protocol::{sim_capability::EDIT_SCENE, EditSpawnPrefab, SCENE_FLAG_L
 use alchemy_shared_sim::{
     apply_duplicate_plan_sparse, extract_formula_root_graph, lookup_node_entry,
     remap_subtree_with_fixed_map, subtree_prefab_from_edit_spawn_prefab, ComponentKind,
-    ExternalRefPolicy, FormulaOp, FormulaValueType, NodeCatalogEntry, NodeDomain, NodePayloadSpec,
-    OpTimestamp, SceneStore,
+    ExternalRefPolicy, FormulaOp, FormulaValueType, NodeDomain, NodePayloadSpec, OpTimestamp,
+    SceneStore,
 };
 use glam::{Quat, Vec3};
 
@@ -70,7 +70,8 @@ fn category_navigation_search_domain_switch_and_selection_state() {
         NodeBrowserListing::Browse { .. } => panic!("expected Search listing"),
     }
 
-    // Switching to Shader resets navigation, search, and cross-domain selection.
+    // Switching to Shader resets navigation, search, and cross-domain selection,
+    // and exposes the registered ShaderNode catalog (s-1063).
     state.set_domain(NodeDomain::Shader);
     assert_eq!(state.domain(), NodeDomain::Shader);
     assert!(state.category_path().is_empty());
@@ -81,10 +82,10 @@ fn category_navigation_search_domain_switch_and_selection_state() {
             subcategories,
             entries,
         } => {
-            assert!(subcategories.is_empty());
+            assert!(!subcategories.is_empty());
             assert!(entries.is_empty());
         }
-        NodeBrowserListing::Search { .. } => panic!("expected empty Browse for Shader"),
+        NodeBrowserListing::Search { .. } => panic!("expected root Browse for Shader"),
     }
 
     // Open/close, navigate_to_depth, navigate_root, clear_search, clear_selection.
@@ -352,21 +353,11 @@ fn formula_node_spawn_prefab_existing_root_auto_root_and_fail_closed() {
     )
     .is_none());
 
-    let fake_shader_entry = NodeCatalogEntry {
-        key: "shader.test.stub",
-        domain: NodeDomain::Shader,
-        display_name: "Stub",
-        category_path: &["Test"],
-        inputs: &[],
-        outputs: &[],
-        aliases: &[],
-        dsl_symbol: None,
-        summary: "stub",
-        payload: NodePayloadSpec::Shader { op_discriminant: 0 },
+    let Some(shader_stub) = lookup_node_entry("shader.input.const") else {
+        panic!("shader.input.const must exist in catalog");
     };
     assert!(
-        build_formula_node_spawn_prefab(&scene, &fake_shader_entry, Vec3::ZERO, None, ok_auth,)
-            .is_none()
+        build_formula_node_spawn_prefab(&scene, shader_stub, Vec3::ZERO, None, ok_auth).is_none()
     );
 
     // Sanity check FormulaOp payload discriminant.

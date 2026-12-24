@@ -281,6 +281,21 @@ impl ShaderTextSurfaceState {
         self.root_entity_id.is_some() && self.editor.jump_to_diagnostic(index, read_only)
     }
 
+    /// Open or refresh the inline `NodeCatalog` Shader completion popup at the caret (s-1063).
+    pub fn trigger_completion(&mut self, read_only: bool) -> bool {
+        self.root_entity_id.is_some() && self.editor.trigger_completion(read_only)
+    }
+
+    /// Confirm the `index`-th Shader completion candidate via mouse/XR click (s-1063).
+    pub fn confirm_completion_at(&mut self, index: usize, read_only: bool) -> bool {
+        !read_only && self.mutate_buffer(|ed| ed.confirm_completion_at(Some(index), false))
+    }
+
+    /// Insert the `index`-th Shader starter template from the `NodeCatalog` toolbar (s-1063).
+    pub fn insert_template_by_index(&mut self, index: usize, read_only: bool) -> bool {
+        !read_only && self.mutate_buffer(|ed| ed.insert_template_by_index(index, false))
+    }
+
     fn mutate_buffer(&mut self, f: impl FnOnce(&mut CodeEditorState) -> bool) -> bool {
         if self.root_entity_id.is_none() {
             return false;

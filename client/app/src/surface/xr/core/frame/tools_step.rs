@@ -25,7 +25,7 @@ use crate::context_radial::{
 use crate::scene::SharedState;
 use crate::spatial_lens::{FrameViewPair, InspectorAction, SpatialLensCommand};
 use crate::tools::{
-    resolve_flux_pack_target, resolve_formula_root_for_entity, resolve_grabbed_common_tool,
+    resolve_flux_pack_target, resolve_flux_root_for_entity, resolve_grabbed_common_tool,
     CommonToolKind, DevToolTipSelectResult, FluxToolSelectResult,
 };
 use crate::world_hit::BoxHit;
@@ -228,7 +228,7 @@ impl XrFrameCore {
                 .set_status("Selected entity is no longer live");
             return;
         }
-        let target = resolve_formula_root_for_entity(scene, sel).unwrap_or(sel);
+        let target = resolve_flux_root_for_entity(scene, sel).unwrap_or(sel);
         if self
             .tools
             .hand_mut(owner)

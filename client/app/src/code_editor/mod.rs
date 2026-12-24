@@ -12,8 +12,7 @@
 //!
 //! Non-guarantees:
 //! - Real-time character-level text CRDT across peers (edits remain local until AST Diff Apply).
-//! - External LSP integration, debugger breakpoints, multi-cursor editing, or `Shader` DSL
-//!   completion entries (populated in s-1063).
+//! - External LSP integration, debugger breakpoints, or multi-cursor editing.
 
 #![forbid(unsafe_code)]
 

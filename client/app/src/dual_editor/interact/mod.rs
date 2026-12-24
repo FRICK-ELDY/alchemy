@@ -23,6 +23,7 @@ mod commands;
 mod node_move;
 mod prefab;
 mod ref_spawn;
+mod shader_prefab;
 mod wire;
 mod wire_cut;
 
@@ -30,6 +31,8 @@ mod wire_cut;
 mod s1060_spawn_tests;
 #[cfg(test)]
 mod s1060_tests;
+#[cfg(test)]
+mod s1063_shader_tests;
 #[cfg(test)]
 mod shader_edge_tests;
 #[cfg(test)]
@@ -48,7 +51,7 @@ use alchemy_shared_sim::dual_ast::{
     FormulaOutputPort, FormulaPullSpawnReject, FormulaRefSpawnReject,
 };
 use alchemy_shared_sim::shader_ast::{
-    ShaderConnectPlan, ShaderConnectReject, ShaderExternalRefReject,
+    ShaderConnectPlan, ShaderConnectReject, ShaderExternalRefReject, ShaderPullSpawnReject,
 };
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue};
 use glam::{Quat, Vec3};
@@ -116,6 +119,7 @@ pub enum DualEditorRejectReason {
     ExternalRef(FormulaExternalRefReject),
     ShaderExternalRef(ShaderExternalRefReject),
     PullSpawn(FormulaPullSpawnReject),
+    ShaderPullSpawn(ShaderPullSpawnReject),
     RefSpawn(FormulaRefSpawnReject),
 }
 

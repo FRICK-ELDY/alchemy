@@ -5,14 +5,24 @@
 
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::EditCommit;
-use alchemy_shared_sim::dual_ast::{plan_ref_node_spawn, FormulaExternalRef, FormulaRefSpawnMode};
-use alchemy_shared_sim::{EntityId, PropValue, SceneStore};
+use alchemy_shared_sim::dual_ast::{
+    plan_ref_node_spawn, FormulaExternalRef, FormulaInputPort, FormulaRefSpawnMode,
+};
+use alchemy_shared_sim::shader_ast::{
+    plan_shader_pull_input_const, plan_shader_texture_ref_spawn, ShaderExternalRef,
+    ShaderInputPort, ShaderPullSpawnReject,
+};
+use alchemy_shared_sim::{ComponentKind, EntityId, PropValue, SceneStore};
 
-use super::commands::is_entity_or_ancestor_locked;
+use super::commands::{is_entity_or_ancestor_locked, shader_graph_for_root};
 use super::prefab::build_ref_node_spawn_prefab;
+use super::shader_prefab::{
+    build_shader_param_texture_spawn_prefab, build_shader_pull_const_prefab,
+};
 use super::{
     DualEditorCommand, DualEditorFeedback, DualEditorInteraction, DualEditorRejectReason,
-    PendingPullWireConnect, DEFAULT_WIRE_PREVIEW_DIST_M, MAX_PENDING_PULL_WIRES,
+    PendingPullWireConnect, WireDrag, WireDragAnchor, DEFAULT_WIRE_PREVIEW_DIST_M,
+    MAX_PENDING_PULL_WIRES,
 };
 use crate::spatial_lens::extract::{GrabbedRefPayload, HeldRefGrab};
 use crate::world_hit::Ray;
@@ -151,6 +161,55 @@ impl DualEditorInteraction {
             }
         }
 
+        let is_shader_packing_root = packing_root_entity_id.is_some_and(|eid| {
+            eid != 0
+                && store.is_live(eid)
+                && store
+                    .entity_components(eid)
+                    .any(|c| c.attached && c.kind == ComponentKind::ShaderRoot)
+                && !store
+                    .entity_components(eid)
+                    .any(|c| c.attached && c.kind == ComponentKind::FormulaRoot)
+        });
+        if is_shader_packing_root {
+            let shader_ref = match held.payload {
+                GrabbedRefPayload::Entity { entity_id } => ShaderExternalRef::Entity(entity_id),
+                GrabbedRefPayload::Component {
+                    owner_entity_id,
+                    component_id,
+                    kind,
+                } => ShaderExternalRef::Component {
+                    owner_entity_id,
+                    component_id,
+                    kind,
+                },
+            };
+            return match plan_shader_texture_ref_spawn(store, shader_ref) {
+                Ok(spec) => {
+                    let prefab = build_shader_param_texture_spawn_prefab(
+                        store,
+                        &spec,
+                        spawn_pos,
+                        packing_root_entity_id,
+                        read_only,
+                    )?;
+                    self.last_feedback = None;
+                    Some(DualEditorCommand::SpawnFormulaNode {
+                        prefab,
+                        pending_wire: None,
+                    })
+                }
+                Err(reject) => {
+                    self.last_feedback = Some(DualEditorFeedback {
+                        reason: DualEditorRejectReason::ShaderExternalRef(reject),
+                        target_component_id: target_cid,
+                        world_pos: spawn_pos,
+                    });
+                    None
+                }
+            };
+        }
+
         let external_ref = match held.payload {
             GrabbedRefPayload::Entity { entity_id } => FormulaExternalRef::Entity(entity_id),
             GrabbedRefPayload::Component {
@@ -184,6 +243,88 @@ impl DualEditorInteraction {
                     reason: DualEditorRejectReason::RefSpawn(reject),
                     target_component_id: target_cid,
                     world_pos: spawn_pos,
+                });
+                None
+            }
+        }
+    }
+
+    pub(super) fn finish_shader_empty_space_pull_spawn(
+        &mut self,
+        store: &SceneStore,
+        drag: WireDrag,
+        read_only: bool,
+    ) -> Option<DualEditorCommand> {
+        if read_only {
+            self.last_feedback = Some(DualEditorFeedback {
+                reason: DualEditorRejectReason::ReadOnly,
+                target_component_id: Some(drag.anchor_component_id),
+                world_pos: drag.tip_world_pos,
+            });
+            return None;
+        }
+        if is_entity_or_ancestor_locked(store, drag.anchor_owner_entity_id)
+            || is_entity_or_ancestor_locked(store, drag.anchor_root_entity_id)
+        {
+            self.last_feedback = Some(DualEditorFeedback {
+                reason: DualEditorRejectReason::Locked,
+                target_component_id: Some(drag.anchor_component_id),
+                world_pos: drag.tip_world_pos,
+            });
+            return None;
+        }
+        let slot = match drag.anchor {
+            WireDragAnchor::Input(FormulaInputPort::DataIn(slot)) => slot,
+            WireDragAnchor::Input(FormulaInputPort::ImpulseIn) => {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::ShaderPullSpawn(
+                        ShaderPullSpawnReject::UnsupportedPort,
+                    ),
+                    target_component_id: Some(drag.anchor_component_id),
+                    world_pos: drag.tip_world_pos,
+                });
+                return None;
+            }
+            WireDragAnchor::Output(_) => {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::ShaderPullSpawn(
+                        ShaderPullSpawnReject::UnsupportedPort,
+                    ),
+                    target_component_id: Some(drag.anchor_component_id),
+                    world_pos: drag.tip_world_pos,
+                });
+                return None;
+            }
+        };
+        let Some(sgraph) = shader_graph_for_root(store, drag.anchor_root_entity_id) else {
+            self.last_feedback = Some(DualEditorFeedback {
+                reason: DualEditorRejectReason::ShaderPullSpawn(
+                    ShaderPullSpawnReject::NodeNotFound,
+                ),
+                target_component_id: Some(drag.anchor_component_id),
+                world_pos: drag.tip_world_pos,
+            });
+            return None;
+        };
+        match plan_shader_pull_input_const(
+            &sgraph,
+            drag.anchor_component_id,
+            ShaderInputPort::DataIn(slot),
+        ) {
+            Ok(plan) => {
+                let (prefab, pending) =
+                    build_shader_pull_const_prefab(store, &plan, drag.tip_world_pos, read_only)?;
+                self.last_feedback = None;
+                Some(DualEditorCommand::SpawnFormulaNode {
+                    prefab,
+                    pending_wire: Some(pending),
+                })
+            }
+            Err(reject) => {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::ShaderPullSpawn(reject),
+                    target_component_id: Some(drag.anchor_component_id),
+                    world_pos: drag.tip_world_pos,
                 });
                 None
             }

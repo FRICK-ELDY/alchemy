@@ -52,9 +52,11 @@ pub use budget::{
 };
 pub use connect::{
     can_bind_shader_external_ref, can_connect_shader_port, can_disconnect_shader_port,
-    op_has_shader_data_out, op_shader_input_count, shader_input_field_id,
-    would_create_shader_cycle, ShaderConnectPlan, ShaderConnectReject, ShaderExternalRef,
-    ShaderExternalRefPlan, ShaderExternalRefReject, ShaderInputPort, ShaderOutputPort,
+    default_shader_const_f32x4, infer_shader_input_value_type, op_has_shader_data_out,
+    op_shader_input_count, plan_shader_pull_input_const, plan_shader_texture_ref_spawn,
+    shader_input_field_id, would_create_shader_cycle, ShaderConnectPlan, ShaderConnectReject,
+    ShaderExternalRef, ShaderExternalRefPlan, ShaderExternalRefReject, ShaderInputPort,
+    ShaderOutputPort, ShaderPullSpawnPlan, ShaderPullSpawnReject, ShaderTextureRefSpawnSpec,
 };
 pub use diff::{
     extract_shader_root_graph, format_shader_root_dsl, plan_shader_create_new_root,
