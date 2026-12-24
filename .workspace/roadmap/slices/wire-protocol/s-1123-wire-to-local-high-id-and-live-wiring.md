@@ -1,7 +1,7 @@
 ---
 id: s-1123
 slug: wire-to-local-high-id-and-live-wiring
-status: planned
+status: done
 area: [shared-sim, host-server]
 ---
 

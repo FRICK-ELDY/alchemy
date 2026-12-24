@@ -1,41 +1,39 @@
-//! Three-layer IDs — `StableUuid` / `WireSlotId` / `LocalSlotId` + `wire_to_local` (x00e4).
+//! Three-layer IDs — `StableUuid` / `WireSlotId` / `LocalSlotId` + `WireToLocal` (x00e4 / S26 / s-1123).
 //!
-//! Guarantees: type aliases matching roadmap §6; [`WireToLocal`] O(1) lookup by
-//! dense `WireSlotId` index; Phase 1b [`crate::scene_store::EntityId`] coexistence
-//! helpers (identity / low-32 Stable embed); reserved [`ROOT_UUID`] /
-//! [`TRASH_UUID`] / [`TRASH_ENTITY_ID`] / [`SLOT_ABSENT`]; bind rejects reserved
-//! ids; forward/reverse inconsistency is never auto-repaired.
-//! Non-guarantees: PROTOCOL_PIN / EditProposal `entity_id: u32` rewrite; Save /
-//! Spatial VCS schema switch to StableUuid; SparseSet key migration off
-//! `EntityId`; host / SceneStore ownership of [`WireToLocal`] on the live path
-//! (skeleton only — wire when WireSlotId is distributed); freelist compaction;
-//! cross-host wire reuse policy.
+//! Guarantees:
+//! - Type aliases matching roadmap §6 (`StableUuid`, `WireSlotId`, `LocalSlotId`).
+//! - [`WireToLocal`] 3-tier O(1) lookup (`0..65536` dense `Vec`, `0x1000_0000..+256` dedicated
+//!   `user_root` band, sparse `HashMap` overflow for arbitrary high IDs) with a structural total
+//!   entry cap (`max_entries`, default [`WIRE_TO_LOCAL_DEFAULT_MAX_ENTRIES`]) enforced fail-closed
+//!   across all three tiers so high IDs or malicious floods cannot trigger dense OOM or unbounded
+//!   `HashMap` growth.
+//! - Phase 1b [`crate::scene_store::EntityId`] coexistence helpers (identity / low-32 Stable embed);
+//!   reserved [`ROOT_UUID`] / [`TRASH_UUID`] / [`TRASH_ENTITY_ID`] / [`SLOT_ABSENT`]; bind rejects
+//!   reserved IDs; forward/reverse inconsistency is never auto-repaired.
+//! - Live production wiring in `host-server` (`SimPatch` remapping and 30Hz dirty wire conversion).
 //!
-//! # Caller contract (id bounds)
-//!
-//! [`WireToLocal`] grows `by_wire` / `by_local` to `max(id)+1` (dense `Vec`; not
-//! hash-backed like [`crate::scene_store::SparseSet`]). Ids must be **host/quarantine-bounded**.
-//! Huge or near-[`SLOT_ABSENT`] ids can OOM via Vec grow — this module does not
-//! invent a numeric ceiling; the live gate must. Note (#504): user-root ids start at
-//! `0x1000_0000`, so wiring `bind_identity` on that band would hit the same ~1 GiB
-//! cost; revisit before the live path uses `WireToLocal`.
+//! Non-guarantees:
+//! - `PROTOCOL_PIN` / `EditProposal.entity_id: u32` breaking rewrite; Save / Spatial VCS schema
+//!   switch to `StableUuid`; SparseSet key migration off `EntityId`.
+//! - Cross-host `WireSlotId` persistence or mid-session freelist compaction.
 //!
 //! # Coexistence (1b `entity_id` ↔ 1c layers)
 //!
 //! | Layer | Role now | Role later |
 //! |:---|:---|:---|
 //! | [`crate::scene_store::EntityId`] | SparseSet / edit / Manifest key | retires as sparse key once StableUuid path lands |
-//! | [`WireSlotId`] | session 30Hz index (may equal entity id) | host-distributed; distinct from persist id |
-//! | [`LocalSlotId`] | Arena / SimPatch row index | may diverge from wire after remap |
+//! | [`WireSlotId`] | session 30Hz index (mapped via [`WireToLocal`] on host) | host-distributed; distinct from persist id |
+//! | [`LocalSlotId`] | Arena / SimPatch dense row index | may diverge from wire after remap |
 //! | [`StableUuid`] | persist / VCS / undo world id (skeleton) | SparseSet / CrdtOp node key |
-//!
-//! During this slice, live edit and PROTOCOL_PIN keep `entity_id: u32`. Bind
-//! tables via [`WireToLocal::bind_identity`] for 1b nodes; do not bump pin.
-//! Host/SceneStore do **not** hold a [`WireToLocal`] yet (additive skeleton).
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+mod wire_to_local;
+
+pub use wire_to_local::{
+    IdMapError, WireToLocal, USER_ROOT_BAND_LEN, USER_ROOT_BAND_START,
+    WIRE_TO_LOCAL_DEFAULT_MAX_ENTRIES, WIRE_TO_LOCAL_DENSE_LIMIT,
+};
 
 /// External / Scene Store / Spatial VCS / Undo world-stable id (roadmap §6).
 pub type StableUuid = u128;
@@ -125,7 +123,7 @@ pub const PEER_ENTITY_BAND_START: u32 = 0x0100_0000;
 /// - Because the peer partition is 12-bit (4096 buckets), callers in large rooms should still probe
 ///   against currently live `SceneStore` IDs before proposing (same contract as `alloc_component_id`).
 /// - IDs in this band exceed [`WIRE_TO_LOCAL_DENSE_LIMIT`] and route through [`WireToLocal`]'s sparse
-///   `HashMap` tier (O(1) lookup, zero dense `Vec` OOM risk).
+///   `HashMap` tier (O(1) lookup, zero dense `Vec` OOM risk, bounded by `max_entries`).
 ///
 /// **Production wiring (P2-2):** not used by the live `CreateNode` path. Clients must send
 /// `new_entity_id = 0`; the host assigns IDs in `prepare_create_node` / `alloc_next_entity_id`.
@@ -166,6 +164,7 @@ pub const fn local_from_entity_id(entity_id: u32) -> LocalSlotId {
     entity_id
 }
 
+/// Convert a [`WireSlotId`] back to an `EntityId`, rejecting reserved sentinels.
 #[inline]
 pub const fn entity_id_from_wire(wire: WireSlotId) -> Option<u32> {
     if wire == SLOT_ABSENT || wire == TRASH_ENTITY_ID {
@@ -176,293 +175,8 @@ pub const fn entity_id_from_wire(wire: WireSlotId) -> Option<u32> {
 }
 
 #[inline]
-const fn is_reserved_slot(id: u32) -> bool {
+pub(super) const fn is_reserved_slot(id: u32) -> bool {
     id == SLOT_ABSENT || id == TRASH_ENTITY_ID
-}
-
-/// Upper bound for dense O(1) `Vec` indexing in [`WireToLocal`] (S26).
-pub const WIRE_TO_LOCAL_DENSE_LIMIT: u32 = 65_536;
-/// Dedicated O(1) band for `user_root` entity IDs (`0x1000_0000..0x1000_0100`) so binding
-/// user roots never triggers a ~1 GiB dense `Vec` allocation (S26 / #504).
-pub const USER_ROOT_BAND_START: u32 = 0x1000_0000;
-pub const USER_ROOT_BAND_LEN: usize = 256;
-
-/// O(1) `WireSlotId → LocalSlotId` table with 3-tier storage:
-/// - dense `Vec` for `id < WIRE_TO_LOCAL_DENSE_LIMIT` (`0..65536`)
-/// - dedicated O(1) band for `user_root` IDs (`0x1000_0000..+256`)
-/// - sparse `HashMap` overflow for any other high IDs (zero OOM risk · S26).
-#[derive(Clone, Debug, Default)]
-pub struct WireToLocal {
-    /// Indexed by `WireSlotId as usize` for `id < WIRE_TO_LOCAL_DENSE_LIMIT`; [`SLOT_ABSENT`] = unbound.
-    by_wire: Vec<LocalSlotId>,
-    /// Indexed by `LocalSlotId as usize` for `id < WIRE_TO_LOCAL_DENSE_LIMIT`; [`SLOT_ABSENT`] = unbound.
-    by_local: Vec<WireSlotId>,
-    /// Dedicated O(1) band for `user_root` wire/local slots (`0x1000_0000..+256` · S26).
-    user_root_by_wire: Vec<LocalSlotId>,
-    user_root_by_local: Vec<WireSlotId>,
-    /// Sparse overflow for any other high IDs (`>= WIRE_TO_LOCAL_DENSE_LIMIT` outside user_root band).
-    sparse_by_wire: HashMap<WireSlotId, LocalSlotId>,
-    sparse_by_local: HashMap<LocalSlotId, WireSlotId>,
-    /// Persist / VCS prep — not on the 30Hz dirty path.
-    stable_to_wire: HashMap<StableUuid, WireSlotId>,
-    wire_to_stable: HashMap<WireSlotId, StableUuid>,
-}
-
-/// Bind / unbind errors for [`WireToLocal`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdMapError {
-    /// `wire` or `local` is [`SLOT_ABSENT`].
-    AbsentSentinel,
-    /// `wire` or `local` is [`TRASH_ENTITY_ID`] (virtual parent, not an Arena row).
-    ReservedId,
-    /// `wire` already mapped to a different local.
-    WireTaken,
-    /// `local` already mapped to a different wire.
-    LocalTaken,
-    /// `stable` already mapped to a different wire.
-    StableTaken,
-    /// `wire` already has a different StableUuid.
-    StableConflict,
-    /// Forward and reverse maps disagree (corrupt / partial state).
-    Inconsistent,
-}
-
-impl WireToLocal {
-    #[inline]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[inline]
-    fn user_root_offset(id: u32) -> Option<usize> {
-        let off = id.checked_sub(USER_ROOT_BAND_START)? as usize;
-        (off < USER_ROOT_BAND_LEN).then_some(off)
-    }
-
-    /// O(1) wire → local. Missing / unbound → `None`.
-    #[inline]
-    pub fn get(&self, wire: WireSlotId) -> Option<LocalSlotId> {
-        let slot = if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
-            self.by_wire.get(wire as usize).copied()?
-        } else if let Some(off) = Self::user_root_offset(wire) {
-            self.user_root_by_wire.get(off).copied()?
-        } else {
-            self.sparse_by_wire.get(&wire).copied()?
-        };
-        if slot == SLOT_ABSENT {
-            None
-        } else {
-            Some(slot)
-        }
-    }
-
-    /// O(1) local → wire (reverse).
-    #[inline]
-    pub fn wire_of(&self, local: LocalSlotId) -> Option<WireSlotId> {
-        let wire = if local < WIRE_TO_LOCAL_DENSE_LIMIT {
-            self.by_local.get(local as usize).copied()?
-        } else if let Some(off) = Self::user_root_offset(local) {
-            self.user_root_by_local.get(off).copied()?
-        } else {
-            self.sparse_by_local.get(&local).copied()?
-        };
-        if wire == SLOT_ABSENT {
-            None
-        } else {
-            Some(wire)
-        }
-    }
-
-    /// Persist-side lookup (HashMap; not the 30Hz hot path).
-    #[inline]
-    pub fn wire_of_stable(&self, stable: StableUuid) -> Option<WireSlotId> {
-        self.stable_to_wire.get(&stable).copied()
-    }
-
-    #[inline]
-    pub fn stable_of_wire(&self, wire: WireSlotId) -> Option<StableUuid> {
-        self.wire_to_stable.get(&wire).copied()
-    }
-
-    /// Resolve wire → local in one hop (API name from roadmap §3.1 / §6).
-    #[inline]
-    pub fn wire_to_local(&self, wire: WireSlotId) -> Option<LocalSlotId> {
-        self.get(wire)
-    }
-
-    /// Bind wire ↔ local. Idempotent when the same pair is already consistent.
-    ///
-    /// Never auto-repairs a broken reverse/forward half — returns
-    /// [`IdMapError::Inconsistent`] instead.
-    pub fn bind(&mut self, wire: WireSlotId, local: LocalSlotId) -> Result<(), IdMapError> {
-        Self::reject_reserved(wire, local)?;
-
-        let forward = self.get(wire);
-        let reverse = self.wire_of(local);
-
-        match (forward, reverse) {
-            (Some(existing_local), Some(existing_wire)) => {
-                if existing_local == local && existing_wire == wire {
-                    return Ok(());
-                }
-                if existing_local != local {
-                    return Err(IdMapError::WireTaken);
-                }
-                // forward matches requested local, reverse points elsewhere
-                Err(IdMapError::Inconsistent)
-            }
-            (Some(existing_local), None) => {
-                if existing_local != local {
-                    return Err(IdMapError::WireTaken);
-                }
-                // forward ok, reverse missing
-                Err(IdMapError::Inconsistent)
-            }
-            (None, Some(existing_wire)) => {
-                if existing_wire != wire {
-                    return Err(IdMapError::LocalTaken);
-                }
-                // reverse claims this wire, forward missing
-                Err(IdMapError::Inconsistent)
-            }
-            (None, None) => {
-                self.set_wire(wire, local);
-                self.set_local(local, wire);
-                Ok(())
-            }
-        }
-    }
-
-    /// 1b bridge: `wire == local == entity_id` (numeric identity).
-    pub fn bind_identity(&mut self, entity_id: u32) -> Result<(), IdMapError> {
-        self.bind(
-            wire_from_entity_id(entity_id),
-            local_from_entity_id(entity_id),
-        )
-    }
-
-    /// Bind wire ↔ local and attach a StableUuid (persist ledger prep).
-    ///
-    /// Rejects [`ROOT_UUID`] / [`TRASH_UUID`] — both are virtual (world root /
-    /// trash), not sparse/persist node identities.
-    pub fn bind_with_stable(
-        &mut self,
-        wire: WireSlotId,
-        local: LocalSlotId,
-        stable: StableUuid,
-    ) -> Result<(), IdMapError> {
-        Self::reject_reserved(wire, local)?;
-        if stable == ROOT_UUID || stable == TRASH_UUID {
-            return Err(IdMapError::ReservedId);
-        }
-        if let Some(existing) = self.wire_of_stable(stable) {
-            if existing != wire {
-                return Err(IdMapError::StableTaken);
-            }
-        }
-        if let Some(existing) = self.stable_of_wire(wire) {
-            if existing != stable {
-                return Err(IdMapError::StableConflict);
-            }
-        }
-        self.bind(wire, local)?;
-        self.stable_to_wire.insert(stable, wire);
-        self.wire_to_stable.insert(wire, stable);
-        Ok(())
-    }
-
-    /// Remove wire ↔ local (and any stable link on that wire).
-    pub fn unbind(&mut self, wire: WireSlotId) -> Option<LocalSlotId> {
-        let local = self.get(wire)?;
-        self.clear_wire(wire);
-        if self.wire_of(local) == Some(wire) {
-            self.clear_local(local);
-        }
-        if let Some(stable) = self.wire_to_stable.remove(&wire) {
-            self.stable_to_wire.remove(&stable);
-        }
-        Some(local)
-    }
-
-    #[inline]
-    pub fn len_wire_capacity(&self) -> usize {
-        self.by_wire.len()
-    }
-
-    #[inline]
-    fn reject_reserved(wire: WireSlotId, local: LocalSlotId) -> Result<(), IdMapError> {
-        if wire == SLOT_ABSENT || local == SLOT_ABSENT {
-            return Err(IdMapError::AbsentSentinel);
-        }
-        if is_reserved_slot(wire) || is_reserved_slot(local) {
-            return Err(IdMapError::ReservedId);
-        }
-        Ok(())
-    }
-
-    fn set_wire(&mut self, wire: WireSlotId, local: LocalSlotId) {
-        if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
-            let need = wire as usize + 1;
-            if self.by_wire.len() < need {
-                self.by_wire.resize(need, SLOT_ABSENT);
-            }
-            self.by_wire[wire as usize] = local;
-        } else if let Some(off) = Self::user_root_offset(wire) {
-            let need = off + 1;
-            if self.user_root_by_wire.len() < need {
-                self.user_root_by_wire.resize(need, SLOT_ABSENT);
-            }
-            self.user_root_by_wire[off] = local;
-        } else {
-            self.sparse_by_wire.insert(wire, local);
-        }
-    }
-
-    fn set_local(&mut self, local: LocalSlotId, wire: WireSlotId) {
-        if local < WIRE_TO_LOCAL_DENSE_LIMIT {
-            let need = local as usize + 1;
-            if self.by_local.len() < need {
-                self.by_local.resize(need, SLOT_ABSENT);
-            }
-            self.by_local[local as usize] = wire;
-        } else if let Some(off) = Self::user_root_offset(local) {
-            let need = off + 1;
-            if self.user_root_by_local.len() < need {
-                self.user_root_by_local.resize(need, SLOT_ABSENT);
-            }
-            self.user_root_by_local[off] = wire;
-        } else {
-            self.sparse_by_local.insert(local, wire);
-        }
-    }
-
-    fn clear_wire(&mut self, wire: WireSlotId) {
-        if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
-            if let Some(slot) = self.by_wire.get_mut(wire as usize) {
-                *slot = SLOT_ABSENT;
-            }
-        } else if let Some(off) = Self::user_root_offset(wire) {
-            if let Some(slot) = self.user_root_by_wire.get_mut(off) {
-                *slot = SLOT_ABSENT;
-            }
-        } else {
-            self.sparse_by_wire.remove(&wire);
-        }
-    }
-
-    fn clear_local(&mut self, local: LocalSlotId) {
-        if local < WIRE_TO_LOCAL_DENSE_LIMIT {
-            if let Some(slot) = self.by_local.get_mut(local as usize) {
-                *slot = SLOT_ABSENT;
-            }
-        } else if let Some(off) = Self::user_root_offset(local) {
-            if let Some(slot) = self.user_root_by_local.get_mut(off) {
-                *slot = SLOT_ABSENT;
-            }
-        } else {
-            self.sparse_by_local.remove(&local);
-        }
-    }
 }
 
 #[cfg(test)]

@@ -225,3 +225,161 @@ fn s28_peer_entity_ids_never_collide_and_stay_disjoint_from_reserved_bands() {
     assert_eq!(make_peer_entity_id(7, 4095) & 0x0FFF, 1);
     assert_ne!(make_peer_entity_id(7, 4095), make_peer_entity_id(7, 4096));
 }
+
+#[test]
+fn s1123_max_entries_caps_mixed_tiers_and_blocks_sparse_oom() -> Result<(), IdMapError> {
+    let mut map = WireToLocal::with_max_entries(4);
+    assert!(map.is_empty());
+    assert_eq!(map.len(), 0);
+    assert_eq!(map.max_entries(), 4);
+
+    // Mix low dense ID, user_root band ID (0x1000_0000), and high sparse IDs.
+    let dense_id = 12;
+    let user_root_id = USER_ROOT_BAND_START + 3;
+    let sparse_a = 0x2000_0001;
+    let sparse_b = 0x3000_0002;
+    let overflow_sparse = 0x4000_0003;
+    let overflow_user_root = USER_ROOT_BAND_START + 4;
+    let overflow_dense = 13;
+
+    map.bind(dense_id, 0)?;
+    map.bind(user_root_id, 1)?;
+    map.bind(sparse_a, 2)?;
+    map.bind(sparse_b, 3)?;
+    assert_eq!(map.len(), 4);
+    assert!(!map.is_empty());
+
+    // Idempotent re-bind of an existing consistent pair stays allowed at cap.
+    map.bind(user_root_id, 1)?;
+    assert_eq!(map.len(), 4);
+
+    // New inserts across all three tiers fail-closed without mutating existing mappings or sparse maps.
+    assert_eq!(
+        map.bind(overflow_sparse, 4),
+        Err(IdMapError::CapacityExceeded)
+    );
+    assert_eq!(
+        map.bind(overflow_user_root, 5),
+        Err(IdMapError::CapacityExceeded)
+    );
+    assert_eq!(
+        map.bind(overflow_dense, 6),
+        Err(IdMapError::CapacityExceeded)
+    );
+    assert_eq!(
+        map.bind_with_stable(overflow_sparse, 4, stable_from_entity_id(overflow_sparse)),
+        Err(IdMapError::CapacityExceeded)
+    );
+
+    assert_eq!(map.len(), 4);
+    assert_eq!(map.sparse_by_wire.len(), 2);
+    assert_eq!(map.sparse_by_local.len(), 0);
+    assert_eq!(map.len_wire_capacity(), dense_id as usize + 1);
+    assert_eq!(map.get(overflow_sparse), None);
+    assert_eq!(map.wire_of(4), None);
+    assert_eq!(
+        map.wire_of_stable(stable_from_entity_id(overflow_sparse)),
+        None
+    );
+    assert_eq!(map.get(dense_id), Some(0));
+    assert_eq!(map.get(user_root_id), Some(1));
+    assert_eq!(map.get(sparse_a), Some(2));
+    assert_eq!(map.get(sparse_b), Some(3));
+
+    // Zero-cap map rejects every new bind fail-closed.
+    let mut zero_cap = WireToLocal::with_max_entries(0);
+    assert_eq!(zero_cap.bind(1, 0), Err(IdMapError::CapacityExceeded));
+    assert_eq!(zero_cap.len(), 0);
+    assert_eq!(zero_cap.len_wire_capacity(), 0);
+
+    // Default cap matches WIRE_TO_LOCAL_DEFAULT_MAX_ENTRIES.
+    assert_eq!(
+        WireToLocal::new().max_entries(),
+        WIRE_TO_LOCAL_DEFAULT_MAX_ENTRIES
+    );
+    Ok(())
+}
+
+#[test]
+fn s1123_reserved_ids_rejected_without_polluting_existing_mappings() -> Result<(), IdMapError> {
+    let mut map = WireToLocal::with_max_entries(2);
+    map.bind(10, 0)?;
+    map.bind(USER_ROOT_BAND_START, 1)?;
+    assert_eq!(map.len(), 2);
+
+    // Reserved checks still run even when the table is at capacity.
+    assert_eq!(map.bind(SLOT_ABSENT, 2), Err(IdMapError::AbsentSentinel));
+    assert_eq!(map.bind(20, SLOT_ABSENT), Err(IdMapError::AbsentSentinel));
+    assert_eq!(map.bind(TRASH_ENTITY_ID, 2), Err(IdMapError::ReservedId));
+    assert_eq!(map.bind(20, TRASH_ENTITY_ID), Err(IdMapError::ReservedId));
+    assert_eq!(
+        map.bind_identity(SLOT_ABSENT),
+        Err(IdMapError::AbsentSentinel)
+    );
+    assert_eq!(
+        map.bind_identity(TRASH_ENTITY_ID),
+        Err(IdMapError::ReservedId)
+    );
+    assert_eq!(
+        map.bind_with_stable(SLOT_ABSENT, 2, 123),
+        Err(IdMapError::AbsentSentinel)
+    );
+    assert_eq!(
+        map.bind_with_stable(TRASH_ENTITY_ID, 2, 123),
+        Err(IdMapError::ReservedId)
+    );
+
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get(10), Some(0));
+    assert_eq!(map.wire_of(0), Some(10));
+    assert_eq!(map.get(USER_ROOT_BAND_START), Some(1));
+    assert_eq!(map.wire_of(1), Some(USER_ROOT_BAND_START));
+    assert_eq!(map.get(SLOT_ABSENT), None);
+    assert_eq!(map.get(TRASH_ENTITY_ID), None);
+    Ok(())
+}
+
+#[test]
+fn s1123_unbind_rebind_tracks_count_and_rejects_inconsistency() -> Result<(), IdMapError> {
+    let mut map = WireToLocal::with_max_entries(3);
+    let user_root = USER_ROOT_BAND_START + 7;
+    let sparse_id = 0x2200_0099;
+
+    map.bind(5, 0)?;
+    map.bind(user_root, 1)?;
+    map.bind(sparse_id, 2)?;
+    assert_eq!(map.len(), 3);
+
+    // Unbinding an absent key is a no-op and preserves entry_count.
+    assert_eq!(map.unbind(999), None);
+    assert_eq!(map.len(), 3);
+
+    // Unbind one entry frees capacity for re-binding another wire onto the same local row.
+    assert_eq!(map.unbind(sparse_id), Some(2));
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get(sparse_id), None);
+    assert_eq!(map.wire_of(2), None);
+    map.bind(0x2200_00AA, 2)?;
+    assert_eq!(map.len(), 3);
+    assert_eq!(map.get(0x2200_00AA), Some(2));
+    assert_eq!(map.wire_of(2), Some(0x2200_00AA));
+
+    // Unbind user_root and rebind same pair cleanly.
+    assert_eq!(map.unbind(user_root), Some(1));
+    assert_eq!(map.len(), 2);
+    map.bind(user_root, 1)?;
+    assert_eq!(map.len(), 3);
+
+    // Corrupt reverse map on sparse entry: bind must return Inconsistent and never auto-repair.
+    map.by_local[2] = SLOT_ABSENT;
+    assert_eq!(map.bind(0x2200_00AA, 2), Err(IdMapError::Inconsistent));
+    assert_eq!(map.wire_of(2), None);
+    assert_eq!(map.len(), 3);
+
+    // Corrupt reverse to point to a different wire while forward still matches.
+    map.by_local[0] = 999;
+    assert_eq!(map.bind(5, 0), Err(IdMapError::Inconsistent));
+    assert_eq!(map.wire_of(0), Some(999));
+    assert_eq!(map.len(), 3);
+    Ok(())
+}

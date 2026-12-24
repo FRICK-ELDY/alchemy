@@ -78,12 +78,15 @@ mod query;
 mod resume;
 mod triggers;
 mod triggers_geom;
+mod wire_map;
 #[cfg(test)]
 pub use triggers::{MAX_GAZE_DISTANCE_M, MAX_GAZE_EVAL_TARGETS};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod triggers_tests;
+#[cfg(test)]
+mod wire_to_local_tests;
 
 use epoch::{alloc_dynamic_sphere, entry_quat_xyzw, entry_scale_f32, user_root_slot_of, xf_at};
 
@@ -229,6 +232,9 @@ pub struct PhysicsWorld {
     frame_bridge: FrameBridge,
     snapshots: EpochSnapshotPair,
     entity_rows: HashMap<u32, NodeHandle>,
+    /// Authoritative 3-tier `WireSlotId ↔ LocalSlotId` table with total entry cap (s-1123).
+    /// Kept in lockstep with `entity_rows` for `SimPatch` remap and 30Hz dirty wire conversion.
+    wire_to_local: alchemy_shared_sim::WireToLocal,
     meshes: Vec<u32>,
     /// Empty / non-collider transform nodes created via `EditCreateNode` / `EditSpawnPrefab` (S13).
     empty_nodes: HashSet<u32>,

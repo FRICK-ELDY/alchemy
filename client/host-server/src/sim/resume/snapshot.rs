@@ -28,6 +28,8 @@ impl PhysicsWorld {
         ids.sort_unstable();
 
         for eid in ids {
+            self.can_bind_wire_entity(eid)
+                .map_err(|err| format!("wire_to_local reject for snapshot entity {eid}: {err}"))?;
             let e = by_id[&eid];
             let pos = [e.x, e.y, e.z];
             let rot = [e.qx, e.qy, e.qz, e.qw];
@@ -106,7 +108,9 @@ impl PhysicsWorld {
             self.colors.insert(eid, color.into());
             self.scene_flags.insert(eid, flags);
             self.scales.insert(eid, scale);
-            self.entity_rows.insert(eid, handle);
+            self.register_entity_row(eid, handle).map_err(|err| {
+                format!("wire_to_local bind failed for snapshot entity {eid}: {err:?}")
+            })?;
             self.ensure_topo_len();
             if row < self.local_transforms.len() {
                 self.local_transforms[row] = self.world.curr.world_transforms[row];
