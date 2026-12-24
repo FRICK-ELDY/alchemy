@@ -1,7 +1,7 @@
 ---
 id: s-1048
 slug: shader-dsl-parser-and-formatter
-status: planned
+status: done
 area: [shared-sim, docs]
 surface: [desktop, vr]
 depends_on: [s-1047, s-911]
@@ -27,12 +27,12 @@ depends_on: [s-1047, s-911]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/shader_ast/dsl/` に lexer / parser / typecheck / formatter / builtin_templates が 500 行以下モジュール分割で実装されている
-- [ ] `parse_shader_dsl(&format_shader_dsl(&graph)) == Ok(graph)` の往復テスト（算術・テクスチャサンプル・`ToonRamp` / `RimLight` / `MatCap` / `PbrLighting`・`param` / `tex` 宣言）が緑
-- [ ] 標準 lilToon / PBS ビルトインテンプレートのパース→型検証→正規化フォーマット往復テストが緑
-- [ ] 構文エラー・型不一致・未定義識別子・サイズ超過・ネスト超過・予算超過が構造化行/列エラーで fail-closed 拒否されるテストが緑
-- [ ] `architecture/current/12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/shader_ast/dsl/` に lexer / parser / typecheck / formatter / builtin_templates が 500 行以下モジュール分割で実装されている
+- [x] `parse_shader_dsl(&format_shader_dsl(&graph)) == Ok(graph)` の往復テスト（算術・テクスチャサンプル・`ToonRamp` / `RimLight` / `MatCap` / `PbrLighting`・`param` / `tex` 宣言）が緑
+- [x] 標準 lilToon / PBS ビルトインテンプレートのパース→型検証→正規化フォーマット往復テストが緑
+- [x] 構文エラー・型不一致・未定義識別子・サイズ超過・ネスト超過・予算超過が構造化行/列エラーで fail-closed 拒否されるテストが緑
+- [x] `architecture/current/12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
