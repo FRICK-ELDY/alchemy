@@ -19,10 +19,18 @@ deletes volumes or regenerates persisted site credentials/keys.
 # In that fresh PowerShell window, launch the native Desktop Client.
 .EXAMPLE
 .\.scripts\federation-lab.ps1 -Action Down -Site B
+.EXAMPLE
+# s-1115: Enable B -> A exhibit federation (uses dedicated S2S token stored under .run/federation-lab/)
+.\.scripts\federation-lab.ps1 -Action ExhibitEnable
+.EXAMPLE
+# s-1115: Verify unilateral stop (Site A immediate hide / Site B publish revoke / Site B down resilience)
+.\.scripts\federation-lab.ps1 -Action ExhibitDisable -Site A
+.\.scripts\federation-lab.ps1 -Action ExhibitDisable -Site B
+.\.scripts\federation-lab.ps1 -Action ExhibitVerify
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Up', 'Health', 'ClientEnv', 'Down')]
+    [ValidateSet('Check', 'Up', 'Health', 'ClientEnv', 'Down', 'ExhibitEnable', 'ExhibitDisable', 'ExhibitVerify')]
     [string]$Action = 'Check',
 
     [ValidateSet('A', 'B', 'Both')]
@@ -663,5 +671,104 @@ switch ($Action) {
             }
             Write-Host "STOPPED: $($siteDef.Label) ($($siteDef.Project)); volumes and site.env preserved."
         }
+    }
+
+    'ExhibitEnable' {
+        $cfgA = Get-EffectiveSiteConfig $siteCatalog['A']
+        $cfgB = Get-EffectiveSiteConfig $siteCatalog['B']
+        if (-not $cfgA.Persisted -or -not $cfgB.Persisted) {
+            throw 'Both Lab A and Lab B must be started once (-Action Up -Site Both) before ExhibitEnable.'
+        }
+        $tokenPath = Join-Path $stateRoot 'exhibit-s2s.token'
+        if (Test-Path -LiteralPath $tokenPath -PathType Leaf) {
+            $s2sToken = (Get-Content -LiteralPath $tokenPath -Raw -Encoding UTF8).Trim()
+        } else {
+            $s2sToken = New-RandomHex 32
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($tokenPath, $s2sToken, $utf8NoBom)
+        }
+        if ($s2sToken.Length -lt 32) {
+            throw "Invalid S2S token in $tokenPath"
+        }
+
+        $bExportUrl = "http://host.docker.internal:$($cfgB.WorldPort)/api/v1/federation/export/exhibits"
+        $bEntryUrl = "http://127.0.0.1:$($cfgB.AuthPort)"
+        $aExportUrl = "http://host.docker.internal:$($cfgA.WorldPort)/api/v1/federation/export/exhibits"
+        $aEntryUrl = "http://127.0.0.1:$($cfgA.AuthPort)"
+
+        # Site B: register Site A as an authorized S2S puller with publish_exhibits=true (receive stays OFF).
+        # Pass S2S secret via environment variable (-e) and --inbound-token-env so it never appears in mix CLI argv.
+        Invoke-ComposeForSite $cfgB.Project $cfgB.EnvFile @(
+            'exec', '-T', '-e', "ALCHEMY_FED_INBOUND_TOKEN=$s2sToken", 'world',
+            'mix', 'world.federation.peer', 'upsert',
+            '--operator-id', $cfgA.OperatorId,
+            '--display-name', $cfgA.DisplayName,
+            '--exhibit-endpoint', $aExportUrl,
+            '--entry-endpoint', $aEntryUrl,
+            '--inbound-token-env', 'ALCHEMY_FED_INBOUND_TOKEN',
+            '--publish'
+        )
+
+        # Site A: register Site B as a receive peer (publish stays OFF).
+        Invoke-ComposeForSite $cfgA.Project $cfgA.EnvFile @(
+            'exec', '-T', '-e', "ALCHEMY_FED_OUTBOUND_TOKEN=$s2sToken", 'world',
+            'mix', 'world.federation.peer', 'upsert',
+            '--operator-id', $cfgB.OperatorId,
+            '--display-name', $cfgB.DisplayName,
+            '--exhibit-endpoint', $bExportUrl,
+            '--entry-endpoint', $bEntryUrl,
+            '--outbound-token-env', 'ALCHEMY_FED_OUTBOUND_TOKEN',
+            '--receive'
+        )
+
+        Write-Host ("EXHIBIT FEDERATION ENABLED (B -> A): Site B ({0}) publishes exhibits to Site A ({1}). S2S token stored in {2} (not printed)." -f `
+            $cfgB.OperatorId, $cfgA.OperatorId, $tokenPath)
+        Write-Host 'Next: mark a public all_ages room on Site B with PUT /api/v1/rooms/:id/federated_exhibit {"allow_federated_exhibit":true}, then refresh Site A MainHub.'
+    }
+
+    'ExhibitDisable' {
+        $cfgA = Get-EffectiveSiteConfig $siteCatalog['A']
+        $cfgB = Get-EffectiveSiteConfig $siteCatalog['B']
+        if ($Site -eq 'A' -or $Site -eq 'Both') {
+            if ($cfgA.Persisted -and $cfgB.Persisted) {
+                Invoke-ComposeForSite $cfgA.Project $cfgA.EnvFile @(
+                    'exec', '-T', 'world', 'mix', 'world.federation.peer', 'suspend',
+                    '--operator-id', $cfgB.OperatorId
+                )
+                Write-Host "SITE A IMMEDIATE STOP: suspended peer $($cfgB.OperatorId) and purged local exhibit cache."
+            }
+        }
+        if ($Site -eq 'B' -or $Site -eq 'Both') {
+            if ($cfgA.Persisted -and $cfgB.Persisted) {
+                Invoke-ComposeForSite $cfgB.Project $cfgB.EnvFile @(
+                    'exec', '-T', 'world', 'mix', 'world.federation.peer', 'flags',
+                    '--operator-id', $cfgA.OperatorId,
+                    '--publish', 'false'
+                )
+                Write-Host "SITE B PUBLISH REVOKED: disabled publish_exhibits for peer $($cfgA.OperatorId) (B now returns 403; A purges on next poll or TTL expiry)."
+            }
+        }
+    }
+
+    'ExhibitVerify' {
+        $cfgA = Get-EffectiveSiteConfig $siteCatalog['A']
+        $cfgB = Get-EffectiveSiteConfig $siteCatalog['B']
+        Write-Host '=== s-1115 Exhibit Federation Verification Checklist ==='
+        Write-Host "1. Site A peer ledger (operator=$($cfgA.OperatorId)):"
+        if ($cfgA.Persisted) {
+            Invoke-ComposeForSite $cfgA.Project $cfgA.EnvFile @('exec', '-T', 'world', 'mix', 'world.federation.peer', 'list')
+        }
+        Write-Host "2. Site B peer ledger (operator=$($cfgB.OperatorId)):"
+        if ($cfgB.Persisted) {
+            Invoke-ComposeForSite $cfgB.Project $cfgB.EnvFile @('exec', '-T', 'world', 'mix', 'world.federation.peer', 'list')
+        }
+        Write-Host '3. Client connection switch note (lab custom ports):'
+        Write-Host '   - Production same-origin HTTPS (https://b.example) expands all 4 endpoints automatically.'
+        Write-Host ("   - Local lab Site B uses non-default ports (Auth={0}, World={1}, Assets={2}, Zenoh={3}); after confirming the modal, adjust Advanced fields or run -Action ClientEnv -Site B to sign in on Site B." -f `
+            $cfgB.AuthPort, $cfgB.WorldPort, $cfgB.AssetsPort, $cfgB.ZenohPort)
+        Write-Host '4. Unilateral stop & outage drills:'
+        Write-Host '   - Site A immediate stop:   .\.scripts\federation-lab.ps1 -Action ExhibitDisable -Site A'
+        Write-Host '   - Site B publish revoke:   .\.scripts\federation-lab.ps1 -Action ExhibitDisable -Site B'
+        Write-Host '   - Site B outage resilience: .\.scripts\federation-lab.ps1 -Action Down -Site B  (verify Site A GET /api/v1/rooms responds without delay)'
     }
 }

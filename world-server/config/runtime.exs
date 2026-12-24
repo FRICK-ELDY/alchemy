@@ -280,6 +280,49 @@ if config_env() != :test do
   if Enum.any?(operator_env, fn {_k, v} -> not is_nil(v) and v != "" end) do
     config :world, :operator, operator_env
   end
+
+  # s-1115: Exhibit Federation runtime config (test ignores shell env).
+  if config_env() == :dev and
+       System.get_env("WORLD_FEDERATION_ALLOW_LOCAL_HTTP") in ~w(true 1) do
+    config :world, federation_allow_insecure_local_endpoints: true
+  end
+
+  case System.get_env("WORLD_FEDERATION_ENTRY_ENDPOINT") do
+    url when is_binary(url) ->
+      trimmed = String.trim(url)
+      if trimmed != "", do: config(:world, federation_public_entry_endpoint: trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("WORLD_FEDERATION_FETCH_INTERVAL_MS") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Integer.parse(String.trim(raw)) do
+        {ms, ""} when ms >= 0 ->
+          config :world, federation_fetch_interval_ms: ms
+
+        _ ->
+          raise "WORLD_FEDERATION_FETCH_INTERVAL_MS must be an integer >= 0 (got: #{inspect(raw)})"
+      end
+  end
+
+  case System.get_env("WORLD_FEDERATION_PEERS_JSON") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Jason.decode(raw) do
+        {:ok, list} when is_list(list) ->
+          config :world, federation_seed_peers: list
+
+        _ ->
+          raise "WORLD_FEDERATION_PEERS_JSON must be a JSON array of peer objects."
+      end
+  end
 end
 
 if bin = System.get_env("MANIFEST_SEAL_HASH_BIN") do
@@ -646,6 +689,20 @@ if config_env() == :prod or (config_env() != :test and rate_limit_env_present?) 
             60_000,
             "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_LIMIT",
             "WORLD_RATE_LIMIT_OPERATOR_INFO_IP_SHORT_PERIOD_MS",
+            15,
+            10_000
+          )
+      },
+      # s-1115: B-side S2S federated exhibit export (IP only)
+      federation_export: %{
+        ip:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_FEDERATION_EXPORT_IP_LIMIT",
+            "WORLD_RATE_LIMIT_FEDERATION_EXPORT_IP_PERIOD_MS",
+            60,
+            60_000,
+            "WORLD_RATE_LIMIT_FEDERATION_EXPORT_IP_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_FEDERATION_EXPORT_IP_SHORT_PERIOD_MS",
             15,
             10_000
           )

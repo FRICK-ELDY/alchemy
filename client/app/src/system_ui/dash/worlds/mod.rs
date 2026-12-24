@@ -12,6 +12,7 @@ pub(super) use self::catalog_preview::{
     ORGANIZING_ROW_GAP, ORGANIZING_ROW_H, PUBLIC_ROW_GAP, PUBLIC_ROW_H,
 };
 pub(crate) use self::federation::build_federation_stub_view;
+pub(super) use self::federation::federated_section_reserve_h;
 pub(crate) use self::home_copy::active_resume_room;
 pub(super) use self::home_copy::RESUME_CARD_BLOCK_H;
 pub(crate) use self::main_hub::build_main_hub_view;

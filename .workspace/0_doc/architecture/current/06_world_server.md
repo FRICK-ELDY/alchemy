@@ -67,6 +67,11 @@ flowchart TB
 
 **s-692**: 専用の Windows 開発 Compose に限り `WorldWeb.Plugs.DevGuestLogin` が同一 Origin の固定 `POST /api/v1/auth/login` を実 Auth へ中継する。`dev` 設定でのみ有効。通常の Auth 認証と World `/tokens` のアクセス判定を使い、CSP・CORS・本番ルートは緩和しない。
 
+**s-1115（案内の連合・B→A 展示カタログ交換）**: `World.Federation`（`Ledger` / `Peer` / `Endpoint` / `ExhibitExport` / `ExhibitCache` / `Fetcher`）と `WorldWeb.Plugs.FederationS2S`・`FederationExportController`・`FederationController`・`mix world.federation.peer` を追加。
+- 運営者手動登録の連合台帳 `federation_peers`（`operator_id`・承認済み `exhibit_endpoint` / `entry_endpoint`・独立フラグ `receive_exhibits` / `publish_exhibits` / `suspended`、既定すべて OFF）と部屋側 `allow_federated_exhibit`（既定 `false`、`PUT /api/v1/rooms/:room_id/federated_exhibit`）。非 `public` または非 `all_ages` の部屋は同意 ON でもエクスポート対象から fail-closed 除外する。
+- B 側展示エクスポート `GET /api/v1/federation/export/exhibits` は専用 S2S 資格情報（`x-alchemy-federation-operator-id` / `x-alchemy-federation-token`、SHA-256 ハッシュ保管・定数時間比較・ログ非出力；既存 `/internal/*`・User Bearer 非流用）で保護し、最小 8 フィールド（`operator_id` / `operator_name` / `exhibit_id` / `title`［≤64文字サニタイズ］ / `entry_endpoint` / `content_rating="all_ages"` / `updated_at` / `expires_at`）のみ返す。
+- A 側 `World.Federation.Fetcher` はバックグラウンド定期取得（既定 60 秒間隔・3 秒タイムアウト・`redirect: false`・展開後 64 KiB 上限・相手ごと最大 20 件・`entry_endpoint` 承認済みオリジン一致検証・TTL ≤ 5 分・失敗時指数バックオフ）で独立 ETS `:world_federation_exhibit_cache` に保持し（`rooms` 行へ混入しない）、`GET /api/v1/federation/exhibits`（User Bearer 認証必須）は ETS のみを読むため相手拠点ダウン中も通常 `GET /api/v1/rooms` を一切待たせない。A 側 `suspended` / `receive_exhibits=false` で即時パージ、B 側同意解除／`publish_exhibits=false` で 403/除外により次回取得または TTL 経過後に確実消去。
+
 ```mermaid
 flowchart TB
     subgraph userJwt["Bearer User JWT"]

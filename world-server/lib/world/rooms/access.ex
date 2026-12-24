@@ -262,4 +262,41 @@ defmodule World.Rooms.Access do
       set_visibility_only(room, vis)
     end
   end
+
+  @doc """
+  s-1115: owner updates `allow_federated_exhibit` opt-in consent flag (boolean).
+
+  Setting `true` on a non-`public` or non-`all_ages` room is stored as owner intent,
+  but `World.Federation.ExhibitExport` still fail-closed excludes any room that is not
+  both `visibility == "public"` and `content_rating == "all_ages"`.
+  """
+  @spec set_allow_federated_exhibit(room_id(), owner_sub(), boolean()) ::
+          {:ok, boolean()}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_federated_exhibit
+             | storage_error()}
+  def set_allow_federated_exhibit(room_id, owner_sub, allow)
+      when is_binary(room_id) and is_binary(owner_sub) and is_boolean(allow) do
+    with :ok <- validate_room_id(room_id),
+         :ok <- ensure_owner(room_id, owner_sub) do
+      flag = if allow, do: 1, else: 0
+
+      sql = """
+      UPDATE rooms
+      SET allow_federated_exhibit = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ? AND owner_sub = ?
+      """
+
+      case World.Repo.query(sql, [flag, room_id, owner_sub]) do
+        {:ok, %{num_rows: 1}} -> {:ok, allow}
+        {:ok, %{num_rows: 0}} -> {:error, :not_found}
+        {:error, error} -> storage_error(error, :set_allow_federated_exhibit)
+      end
+    end
+  end
+
+  def set_allow_federated_exhibit(_, _, _), do: {:error, :invalid_federated_exhibit}
 end

@@ -75,6 +75,13 @@ defmodule World.Rooms.Room do
       public? true
     end
 
+    # s-1115: explicit owner opt-in for B->A federated exhibit export (default false).
+    attribute :allow_federated_exhibit, :boolean do
+      allow_nil? false
+      public? true
+      default false
+    end
+
     # x004e: Zenoh key segment secret (base64url-ish [A-Za-z0-9_-]+).
     attribute :wire_cap, :string do
       allow_nil? false
@@ -195,6 +202,7 @@ defmodule World.Rooms.Room do
         :display_name,
         :description,
         :thumbnail_uri,
+        :allow_federated_exhibit,
         :wire_cap,
         :room_key,
         :room_key_epoch,
