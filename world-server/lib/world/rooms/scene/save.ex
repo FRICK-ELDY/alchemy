@@ -262,10 +262,11 @@ defmodule World.Rooms.Scene.Save do
            ),
          {:ok, patched_entries} <-
            SavePatches.apply_save_patches(after_duplicates, parents, fields),
-         # s-1104: reject orphan components whose owner_entity_id does not exist after Save
-         # (including existing canonical components when `components` is omitted alongside despawns).
-         effective_components = components || Storage.scene_components(merged),
-         :ok <- verify_component_owners_exist(effective_components, patched_entries),
+         # s-1104: when `components` is explicitly supplied, fail-closed on any orphan
+         # owner_entity_id. When omitted alongside `despawns`, prune components whose owner
+         # was removed so canonical never retains orphan components.
+         {:ok, next_components} <-
+           resolve_next_components(components, merged, patched_entries),
          # s-1102: verify standalone asset_tickets (e.g. independent Texture2D PNG blobs) via
          # World.SpawnTicket before merging their hashes into allowed_room_blake3s.
          {:ok, claimed_asset_tickets} <- authorize_save_asset_tickets(asset_tickets, room_id),
@@ -279,7 +280,7 @@ defmodule World.Rooms.Scene.Save do
          next_scene =
            merged
            |> Map.put("entries", patched_entries)
-           |> maybe_put_components(components),
+           |> maybe_put_components(next_components),
          :ok <-
            room_id
            |> Storage.cas_set_scene_and_cleared_overlay(canon_exp, overlay_exp, next_scene)
@@ -289,7 +290,20 @@ defmodule World.Rooms.Scene.Save do
     end
   end
 
-  defp verify_component_owners_exist(components, entries)
+  defp resolve_next_components(nil, merged, entries) when is_list(entries) do
+    live_ids = MapSet.new(entries, &Storage.entry_entity_id/1)
+    existing = Storage.scene_components(merged)
+
+    pruned =
+      Enum.filter(existing, fn c ->
+        owner = Map.get(c, "owner_entity_id") || Map.get(c, :owner_entity_id)
+        MapSet.member?(live_ids, owner)
+      end)
+
+    if length(pruned) == length(existing), do: {:ok, nil}, else: {:ok, pruned}
+  end
+
+  defp resolve_next_components(components, _merged, entries)
        when is_list(components) and is_list(entries) do
     live_ids = MapSet.new(entries, &Storage.entry_entity_id/1)
 
@@ -299,7 +313,7 @@ defmodule World.Rooms.Scene.Save do
         MapSet.member?(live_ids, owner)
       end)
 
-    if all_exist?, do: :ok, else: {:error, :invalid_entry}
+    if all_exist?, do: {:ok, components}, else: {:error, :invalid_entry}
   end
 
   defp verify_fields_blake3_provenance(fields, allowed) when is_list(fields) do

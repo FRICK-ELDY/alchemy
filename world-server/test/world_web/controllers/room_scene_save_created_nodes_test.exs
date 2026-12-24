@@ -350,7 +350,7 @@ defmodule WorldWeb.RoomSceneSaveCreatedNodesTest do
       )
       |> json_response(200)
 
-    # Despawning entity 900 while omitting `components` would leave orphan component 9001 -> 422.
+    # Despawning entity 900 while explicitly passing component 9001 referencing it -> 422.
     assert %{"error" => "invalid_entry"} =
              build_conn()
              |> TestAuthHelpers.post_host_json(
@@ -359,10 +359,29 @@ defmodule WorldWeb.RoomSceneSaveCreatedNodesTest do
                "/api/v1/rooms/#{room}/scene/save",
                %{
                  expected_revision: saved1["revision"],
-                 despawns: [900]
+                 despawns: [900],
+                 components: [
+                   %{component_id: 9001, owner_entity_id: 900, kind: 10, enabled: true, props: []}
+                 ]
                }
              )
              |> json_response(422)
+
+    # Despawning entity 900 while omitting `components` automatically prunes orphan component 9001.
+    saved2 =
+      build_conn()
+      |> TestAuthHelpers.post_host_json(
+        host_token,
+        priv,
+        "/api/v1/rooms/#{room}/scene/save",
+        %{
+          expected_revision: saved1["revision"],
+          despawns: [900]
+        }
+      )
+      |> json_response(200)
+
+    refute Enum.any?(saved2["components"], &(&1["component_id"] == 9001))
 
     # SceneBudget max_entries overflow in created_nodes -> {:error, :scene_entries_exceeded}.
     too_many =
