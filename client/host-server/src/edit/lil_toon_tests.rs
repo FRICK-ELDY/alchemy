@@ -108,6 +108,26 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
             edit_field_id::LILTOON_SPECULAR_STRENGTH,
             encode_f32(5.0).to_vec(), // above MAX_SPECULAR_STRENGTH (4.0)
         ),
+        (
+            93,
+            edit_field_id::LILTOON_RENDER_MODE,
+            3u32.to_le_bytes().to_vec(), // unknown render mode
+        ),
+        (
+            94,
+            edit_field_id::LILTOON_CULL_MODE,
+            3u32.to_le_bytes().to_vec(), // unknown cull mode
+        ),
+        (
+            95,
+            edit_field_id::LILTOON_ALPHA_CUTOFF,
+            encode_f32(1.25).to_vec(), // above 1.0
+        ),
+        (
+            96,
+            edit_field_id::LILTOON_OUTLINE_WIDTH,
+            encode_f32(0.5).to_vec(), // above MAX_OUTLINE_WIDTH (0.25)
+        ),
     ] {
         let sf = EditSetField {
             entity_id: 1,
@@ -198,6 +218,50 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
             edit_field_id::LILTOON_SPECULAR_STRENGTH,
             encode_f32(1.5).to_vec(),
         ),
+        (
+            22,
+            edit_field_id::LILTOON_RENDER_MODE,
+            alchemy_protocol::liltoon_render_mode::TRANSPARENT
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        (
+            23,
+            edit_field_id::LILTOON_CULL_MODE,
+            alchemy_protocol::liltoon_cull_mode::OFF
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        (
+            24,
+            edit_field_id::LILTOON_ALPHA_CUTOFF,
+            encode_f32(0.35).to_vec(),
+        ),
+        (
+            25,
+            edit_field_id::LILTOON_OUTLINE_COLOR,
+            encode_color_rgba([0.2, 0.1, 0.3, 1.0]).to_vec(),
+        ),
+        (
+            26,
+            edit_field_id::LILTOON_OUTLINE_WIDTH,
+            encode_f32(0.02).to_vec(),
+        ),
+        (
+            27,
+            edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE,
+            encode_f32(0.6).to_vec(),
+        ),
+        (
+            28,
+            edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX,
+            encode_f32(0.5).to_vec(),
+        ),
+        (
+            29,
+            edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX,
+            encode_component_ref(507).to_vec(),
+        ),
     ] {
         let sf = EditSetField {
             entity_id: 1,
@@ -239,6 +303,17 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
         alchemy_shared_sim::MatCapBlendMode::Screen
     );
     assert!((view.specular_strength - 1.5).abs() < 1e-6);
+    assert_eq!(
+        view.render_mode,
+        alchemy_shared_sim::LilToonRenderMode::Transparent
+    );
+    assert_eq!(view.cull_mode, alchemy_shared_sim::LilToonCullMode::Off);
+    assert!((view.alpha_cutoff - 0.35).abs() < 1e-6);
+    assert_eq!(view.outline_color, [0.2, 0.1, 0.3, 1.0]);
+    assert!((view.outline_width - 0.02).abs() < 1e-6);
+    assert!((view.outline_distance_scale - 0.6).abs() < 1e-6);
+    assert!((view.outline_base_color_mix - 0.5).abs() < 1e-6);
+    assert_eq!(view.outline_width_mask_tex, 507);
 }
 
 #[test]

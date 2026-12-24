@@ -234,7 +234,7 @@ pub fn is_texture_2d_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a `LilToonMaterial` component property (band `3900..=3999` · s-1043 / s-1044 / s-1045).
+/// True when `field_id` is a `LilToonMaterial` component property (band `3900..=3999` · s-1043 / s-1044 / s-1045 / s-1046).
 #[inline]
 pub fn is_lil_toon_field_id(field_id: u32) -> bool {
     matches!(
@@ -279,6 +279,14 @@ pub fn is_lil_toon_field_id(field_id: u32) -> bool {
             | edit_field_id::LILTOON_SPECULAR_BORDER
             | edit_field_id::LILTOON_SPECULAR_BLUR
             | edit_field_id::LILTOON_SPECULAR_METALLIC
+            | edit_field_id::LILTOON_RENDER_MODE
+            | edit_field_id::LILTOON_CULL_MODE
+            | edit_field_id::LILTOON_ALPHA_CUTOFF
+            | edit_field_id::LILTOON_OUTLINE_COLOR
+            | edit_field_id::LILTOON_OUTLINE_WIDTH
+            | edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE
+            | edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX
+            | edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX
     )
 }
 

@@ -6,11 +6,12 @@ use alchemy_protocol::edit_field_id;
 
 use super::{
     category_path_children, component_specs_with_role, lookup_field_spec, ComponentCategory,
-    ComponentKind, ComponentRole, ComponentSpec, FieldValueKind, LilToonMaterialView,
-    MatCapBlendMode, MaterialAssetView, LILTOON_LIGHT_MAX_LIMIT_CEILING,
-    LILTOON_MAX_MATCAP_STRENGTH, LILTOON_MAX_NORMAL_SCALE, LILTOON_MAX_RIM_POWER,
-    LILTOON_MAX_RIM_STRENGTH, LILTOON_MAX_SPECULAR_STRENGTH, LILTOON_MAX_UV_ST,
-    LILTOON_MIN_RIM_POWER, LILTOON_MIN_SHADOW_BLUR,
+    ComponentKind, ComponentRole, ComponentSpec, FieldValueKind, LilToonCullMode,
+    LilToonMaterialView, LilToonRenderMode, MatCapBlendMode, MaterialAssetView,
+    LILTOON_LIGHT_MAX_LIMIT_CEILING, LILTOON_MAX_MATCAP_STRENGTH, LILTOON_MAX_NORMAL_SCALE,
+    LILTOON_MAX_OUTLINE_WIDTH, LILTOON_MAX_RIM_POWER, LILTOON_MAX_RIM_STRENGTH,
+    LILTOON_MAX_SPECULAR_STRENGTH, LILTOON_MAX_UV_ST, LILTOON_MIN_RIM_POWER,
+    LILTOON_MIN_SHADOW_BLUR,
 };
 use crate::scene_store::{
     entity_material_asset_view, entity_renderer_view, lil_toon_material_view, material_asset_view,
@@ -34,7 +35,7 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
     assert_eq!(spec.category, ComponentCategory::Assets);
     assert_eq!(spec.category_path, &["Assets", "Materials"]);
     assert_eq!(spec.arena_summary_bit, None);
-    assert_eq!(spec.fields.len(), 40);
+    assert_eq!(spec.fields.len(), 48);
 
     let mat_role_specs = component_specs_with_role(ComponentRole::Material);
     assert!(mat_role_specs
@@ -82,7 +83,7 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
         }
     );
 
-    // All 6 texture slot refs accept ComponentRole::Texture only (s-1044 / s-1045).
+    // All 7 texture slot refs accept ComponentRole::Texture only (s-1044 / s-1045 / s-1046).
     for tex_field in [
         edit_field_id::LILTOON_BASE_COLOR_TEX,
         edit_field_id::LILTOON_NORMAL_TEX,
@@ -90,6 +91,7 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
         edit_field_id::LILTOON_EMISSION_TEX,
         edit_field_id::LILTOON_ALPHA_MASK_TEX,
         edit_field_id::LILTOON_MATCAP_TEX,
+        edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX,
     ] {
         let Some(tex_spec) = lookup_field_spec(tex_field) else {
             panic!("missing texture slot spec {tex_field}");
@@ -263,6 +265,51 @@ fn lil_toon_field_boundary_validation_rejects_out_of_range_and_non_finite() {
     assert!(!(blend_spec.validate)(&PropValue::F32(0.0)));
     assert_eq!(MatCapBlendMode::from_u32(3), None);
 
+    // Render mode & Cull mode accept 0..=2 and reject unknown u32 values fail-closed (s-1046).
+    let Some(render_mode_spec) = lookup_field_spec(edit_field_id::LILTOON_RENDER_MODE) else {
+        panic!("missing LILTOON_RENDER_MODE spec");
+    };
+    for v in [0u32, 1, 2] {
+        assert!((render_mode_spec.validate)(&PropValue::U32(v)));
+        assert!(LilToonRenderMode::from_u32(v).is_some());
+    }
+    assert!(!(render_mode_spec.validate)(&PropValue::U32(3)));
+    assert!(!(render_mode_spec.validate)(&PropValue::U32(u32::MAX)));
+    assert_eq!(LilToonRenderMode::from_u32(3), None);
+
+    let Some(cull_mode_spec) = lookup_field_spec(edit_field_id::LILTOON_CULL_MODE) else {
+        panic!("missing LILTOON_CULL_MODE spec");
+    };
+    for v in [0u32, 1, 2] {
+        assert!((cull_mode_spec.validate)(&PropValue::U32(v)));
+        assert!(LilToonCullMode::from_u32(v).is_some());
+    }
+    assert!(!(cull_mode_spec.validate)(&PropValue::U32(3)));
+    assert!(!(cull_mode_spec.validate)(&PropValue::U32(u32::MAX)));
+    assert_eq!(LilToonCullMode::from_u32(3), None);
+
+    // Alpha cutoff & outline scalar bounds (s-1046).
+    check_f32(
+        edit_field_id::LILTOON_ALPHA_CUTOFF,
+        &[0.0, 0.5, 1.0],
+        &[-0.01, 1.01, f32::NAN, f32::INFINITY],
+    );
+    check_f32(
+        edit_field_id::LILTOON_OUTLINE_WIDTH,
+        &[0.0, 0.005, LILTOON_MAX_OUTLINE_WIDTH],
+        &[-0.001, LILTOON_MAX_OUTLINE_WIDTH + 0.01, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+
     // Main UV scale/offset validates finite bounds in [-LILTOON_MAX_UV_ST, LILTOON_MAX_UV_ST].
     let Some(uv_spec) = lookup_field_spec(edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET) else {
         panic!("missing LILTOON_MAIN_UV_SCALE_OFFSET spec");
@@ -294,6 +341,7 @@ fn lil_toon_field_boundary_validation_rejects_out_of_range_and_non_finite() {
         edit_field_id::LILTOON_RIM_COLOR,
         edit_field_id::LILTOON_MATCAP_COLOR,
         edit_field_id::LILTOON_SPECULAR_COLOR,
+        edit_field_id::LILTOON_OUTLINE_COLOR,
     ] {
         let Some(spec) = lookup_field_spec(cid) else {
             panic!("missing color spec {cid}");
@@ -331,44 +379,29 @@ fn lil_toon_material_asset_view_and_mesh_renderer_resolution() {
     let ts1 = OpTimestamp::new(1, 1);
 
     // Entity 1: draw target with BoxMesh + MeshRenderer -> LilToonMaterial(3901) on Entity 2
-    assert!(store
-        .apply(CrdtOp::SpawnNode {
-            node: 1,
-            parent: None,
-            ts: ts1,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::SpawnNode {
-            node: 2,
-            parent: None,
-            ts: ts1,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::AttachComponent {
-            owner: 1,
-            component_id: 100,
-            kind: ComponentKind::BoxMesh,
-            ts: ts1,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::AttachComponent {
-            owner: 1,
-            component_id: 101,
-            kind: ComponentKind::MeshRenderer,
-            ts: ts1,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::AttachComponent {
-            owner: 2,
-            component_id: 3901,
-            kind: ComponentKind::LilToonMaterial,
-            ts: ts1,
-        })
-        .is_success());
+    for node in [1, 2] {
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                node,
+                parent: None,
+                ts: ts1,
+            })
+            .is_success());
+    }
+    for (owner, component_id, kind) in [
+        (1, 100, ComponentKind::BoxMesh),
+        (1, 101, ComponentKind::MeshRenderer),
+        (2, 3901, ComponentKind::LilToonMaterial),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                owner,
+                component_id,
+                kind,
+                ts: ts1,
+            })
+            .is_success());
+    }
     assert!(store
         .apply(CrdtOp::SetComponentProperty {
             component_id: 101,
@@ -416,30 +449,26 @@ fn lil_toon_material_asset_view_and_mesh_renderer_resolution() {
 
     // Edit 2nd shadow + as_unlit + emissive and verify projection updates.
     let ts2 = OpTimestamp::new(2, 1);
-    assert!(store
-        .apply(CrdtOp::SetComponentProperty {
-            component_id: 3901,
-            prop_key: edit_field_id::LILTOON_SHADOW_2ND_STRENGTH,
-            value: PropValue::F32(0.8),
-            ts: ts2,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::SetComponentProperty {
-            component_id: 3901,
-            prop_key: edit_field_id::LILTOON_AS_UNLIT,
-            value: PropValue::F32(0.25),
-            ts: ts2,
-        })
-        .is_success());
-    assert!(store
-        .apply(CrdtOp::SetComponentProperty {
-            component_id: 3901,
-            prop_key: edit_field_id::LILTOON_EMISSIVE_RGBA,
-            value: PropValue::F32x4([0.5, 0.2, 1.0, 2.0]),
-            ts: ts2,
-        })
-        .is_success());
+    for (prop_key, value) in [
+        (
+            edit_field_id::LILTOON_SHADOW_2ND_STRENGTH,
+            PropValue::F32(0.8),
+        ),
+        (edit_field_id::LILTOON_AS_UNLIT, PropValue::F32(0.25)),
+        (
+            edit_field_id::LILTOON_EMISSIVE_RGBA,
+            PropValue::F32x4([0.5, 0.2, 1.0, 2.0]),
+        ),
+    ] {
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: 3901,
+                prop_key,
+                value,
+                ts: ts2,
+            })
+            .is_success());
+    }
 
     let Some(MaterialAssetView::LilToon(updated)) = material_asset_view(&store, 3901) else {
         panic!("expected MaterialAssetView::LilToon");

@@ -2,9 +2,9 @@
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`, `wasm32-unknown-unknown` compatible.
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (224 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (240 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`.
-//! - `sanitized()` clamps non-finite / out-of-range inputs and unknown MatCap blend modes
+//! - `sanitized()` clamps non-finite / out-of-range inputs and unknown MatCap / render modes
 //!   fail-closed so GPU shading never produces NaN.
 
 #![forbid(unsafe_code)]
@@ -56,6 +56,15 @@ pub const MATCAP_BLEND_MULTIPLY: f32 = 1.0;
 /// MatCap blend mode: Screen (`2.0` · s-1045).
 pub const MATCAP_BLEND_SCREEN: f32 = 2.0;
 
+/// Toon render mode: Opaque (`0.0` · s-1046).
+pub const TOON_RENDER_MODE_OPAQUE: f32 = 0.0;
+
+/// Toon render mode: Cutout (`1.0` · s-1046).
+pub const TOON_RENDER_MODE_CUTOUT: f32 = 1.0;
+
+/// Toon render mode: Transparent (`2.0` · s-1046).
+pub const TOON_RENDER_MODE_TRANSPARENT: f32 = 2.0;
+
 #[inline]
 fn sanitize_matcap_blend_mode(v: f32) -> f32 {
     if !v.is_finite() {
@@ -66,6 +75,19 @@ fn sanitize_matcap_blend_mode(v: f32) -> f32 {
         x if x == MATCAP_BLEND_MULTIPLY => MATCAP_BLEND_MULTIPLY,
         x if x == MATCAP_BLEND_SCREEN => MATCAP_BLEND_SCREEN,
         _ => MATCAP_BLEND_ADD,
+    }
+}
+
+#[inline]
+fn sanitize_toon_render_mode(v: f32) -> f32 {
+    if !v.is_finite() {
+        return TOON_RENDER_MODE_OPAQUE;
+    }
+    match v {
+        x if x == TOON_RENDER_MODE_OPAQUE => TOON_RENDER_MODE_OPAQUE,
+        x if x == TOON_RENDER_MODE_CUTOUT => TOON_RENDER_MODE_CUTOUT,
+        x if x == TOON_RENDER_MODE_TRANSPARENT => TOON_RENDER_MODE_TRANSPARENT,
+        _ => TOON_RENDER_MODE_OPAQUE,
     }
 }
 
@@ -186,6 +208,9 @@ pub struct MaterialToonUniform {
     /// `x` = `specular_border` (`0..=1`), `y` = `specular_blur` (`MIN_SHADE_BLUR..=1`),
     /// `z` = `specular_metallic` (`0..=1`), `w` = `matcap_mask_strength` (`0..=1` · s-1045).
     pub specular_params: [f32; 4],
+    /// `x` = `alpha_cutoff` (`0..=1`), `y` = `render_mode` (`0=Opaque / 1=Cutout / 2=Transparent`),
+    /// `z` = `outline_distance_scale` (`0..=1`), `w` = `outline_base_color_mix` (`0..=1` · s-1046).
+    pub alpha_outline_params: [f32; 4],
 }
 
 impl Default for MaterialToonUniform {
@@ -205,6 +230,7 @@ impl Default for MaterialToonUniform {
             rim_params: [0.0, 1.0, 0.0, 0.0],
             specular_color: [1.0, 1.0, 1.0, 0.0],
             specular_params: [0.5, 0.1, 0.0, 1.0],
+            alpha_outline_params: [0.5, TOON_RENDER_MODE_OPAQUE, 0.0, 0.0],
         }
     }
 }
@@ -425,6 +451,25 @@ impl MaterialToonUniform {
                 self.specular_params[3].clamp(0.0, 1.0)
             } else {
                 1.0
+            },
+        ];
+
+        self.alpha_outline_params = [
+            if self.alpha_outline_params[0].is_finite() {
+                self.alpha_outline_params[0].clamp(0.0, 1.0)
+            } else {
+                0.5
+            },
+            sanitize_toon_render_mode(self.alpha_outline_params[1]),
+            if self.alpha_outline_params[2].is_finite() {
+                self.alpha_outline_params[2].clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.alpha_outline_params[3].is_finite() {
+                self.alpha_outline_params[3].clamp(0.0, 1.0)
+            } else {
+                0.0
             },
         ];
 

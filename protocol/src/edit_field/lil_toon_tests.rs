@@ -45,6 +45,14 @@ fn lil_toon_field_ids_band_and_fail_closed() {
         (37, edit_field_id::LILTOON_SPECULAR_BORDER),
         (38, edit_field_id::LILTOON_SPECULAR_BLUR),
         (39, edit_field_id::LILTOON_SPECULAR_METALLIC),
+        (40, edit_field_id::LILTOON_RENDER_MODE),
+        (41, edit_field_id::LILTOON_CULL_MODE),
+        (42, edit_field_id::LILTOON_ALPHA_CUTOFF),
+        (43, edit_field_id::LILTOON_OUTLINE_COLOR),
+        (44, edit_field_id::LILTOON_OUTLINE_WIDTH),
+        (45, edit_field_id::LILTOON_OUTLINE_DISTANCE_SCALE),
+        (46, edit_field_id::LILTOON_OUTLINE_BASE_COLOR_MIX),
+        (47, edit_field_id::LILTOON_OUTLINE_WIDTH_MASK_TEX),
     ];
 
     let mut seen = std::collections::HashSet::new();
@@ -61,7 +69,7 @@ fn lil_toon_field_ids_band_and_fail_closed() {
     }
 
     // Unassigned offsets in band 3900..=3999 and adjacent reserved bands fail closed.
-    for unknown in [3899u32, 3940, 3950, 3999, 4000] {
+    for unknown in [3899u32, 3948, 3950, 3999, 4000] {
         assert!(
             !is_lil_toon_field_id(unknown),
             "unknown id {unknown} must not match is_lil_toon_field_id"
@@ -84,4 +92,30 @@ fn lil_toon_field_ids_band_and_fail_closed() {
     ));
     assert!(!crate::matcap_blend_mode::is_valid(3));
     assert!(!crate::matcap_blend_mode::is_valid(u32::MAX));
+
+    // Render mode wire enum validates 0..=2 and rejects unknown values fail-closed (s-1046).
+    assert!(crate::liltoon_render_mode::is_valid(
+        crate::liltoon_render_mode::OPAQUE
+    ));
+    assert!(crate::liltoon_render_mode::is_valid(
+        crate::liltoon_render_mode::CUTOUT
+    ));
+    assert!(crate::liltoon_render_mode::is_valid(
+        crate::liltoon_render_mode::TRANSPARENT
+    ));
+    assert!(!crate::liltoon_render_mode::is_valid(3));
+    assert!(!crate::liltoon_render_mode::is_valid(u32::MAX));
+
+    // Cull mode wire enum validates 0..=2 and rejects unknown values fail-closed (s-1046).
+    assert!(crate::liltoon_cull_mode::is_valid(
+        crate::liltoon_cull_mode::BACK
+    ));
+    assert!(crate::liltoon_cull_mode::is_valid(
+        crate::liltoon_cull_mode::FRONT
+    ));
+    assert!(crate::liltoon_cull_mode::is_valid(
+        crate::liltoon_cull_mode::OFF
+    ));
+    assert!(!crate::liltoon_cull_mode::is_valid(3));
+    assert!(!crate::liltoon_cull_mode::is_valid(u32::MAX));
 }

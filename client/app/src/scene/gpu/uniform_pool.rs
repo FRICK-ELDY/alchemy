@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::material::ToonPipelineVariant;
 use crate::scene::{EntityPose, ProceduralDrawShape, Uniforms, MAX_DRAW_UNIFORM_CAPACITY};
 
 use super::primitives::PrimitiveMeshSlot;
@@ -195,15 +196,43 @@ pub(super) struct PreparedMeshDraw {
     pub(super) entity_is_toon: bool,
     pub(super) mat_offset: u32,
     pub(super) toon_bg_key: Option<ToonBindGroupKey>,
+    pub(super) toon_variant: ToonPipelineVariant,
+    pub(super) draw_outline: bool,
     pub(super) use_proxy_box: bool,
-    pub(super) presence_mode: f32,
 }
 
 pub(super) struct PreparedToonBoxDraw {
     pub(super) uniform_offset: u32,
     pub(super) mat_offset: u32,
     pub(super) toon_bg_key: Option<ToonBindGroupKey>,
+    pub(super) toon_variant: ToonPipelineVariant,
+    pub(super) draw_outline: bool,
     pub(super) mesh_slot: PrimitiveMeshSlot,
+}
+
+/// Geometry source for a Transparent-pass Toon draw (s-1046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TransparentDrawGeometry {
+    WorldMesh {
+        pose_idx: usize,
+        use_proxy_box: bool,
+    },
+    StaticMesh {
+        pose_idx: usize,
+        use_proxy_box: bool,
+    },
+    Primitive(PrimitiveMeshSlot),
+}
+
+/// Transparent-pass Toon draw sorted back-to-front by squared camera distance (s-1046).
+pub(super) struct PreparedTransparentDraw {
+    pub(super) dist_sq: f32,
+    pub(super) uniform_offset: u32,
+    pub(super) mat_offset: u32,
+    pub(super) toon_bg_key: Option<ToonBindGroupKey>,
+    pub(super) toon_variant: ToonPipelineVariant,
+    pub(super) draw_outline: bool,
+    pub(super) geometry: TransparentDrawGeometry,
 }
 
 #[derive(Default)]
@@ -216,6 +245,7 @@ pub(super) struct DrawFrameCache {
     pub(super) static_mesh_draws: Vec<PreparedMeshDraw>,
     pub(super) pbs_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
     pub(super) toon_box_draws: Vec<PreparedToonBoxDraw>,
+    pub(super) transparent_draws: Vec<PreparedTransparentDraw>,
     pub(super) remote_draws: Vec<u32>,
 }
 
@@ -244,4 +274,28 @@ fn make_draw_bind_group(
             },
         ],
     })
+}
+
+/// True when an Outline draw call must be issued for a Toon entity (s-1046).
+///
+/// Skips the outline draw call completely when `outline_width <= 0.0` (or non-finite)
+/// AND co-editing presence is inactive (`presence_mode <= 0.5`).
+#[inline]
+#[must_use]
+pub(crate) fn should_draw_toon_outline(outline_width: f32, presence_mode: f32) -> bool {
+    (outline_width.is_finite() && outline_width > 0.0)
+        || (presence_mode.is_finite() && presence_mode > 0.5)
+}
+
+/// Sort transparent draws in descending camera squared distance (back-to-front · s-1046).
+///
+/// Non-finite distances fail closed to `-1.0` so ordering remains total and panic-free.
+pub(crate) fn sort_back_to_front_by_dist_sq<T>(items: &mut [T], dist_sq: impl Fn(&T) -> f32) {
+    items.sort_by(|a, b| {
+        let da = dist_sq(a);
+        let db = dist_sq(b);
+        let fa = if da.is_finite() { da } else { -1.0 };
+        let fb = if db.is_finite() { db } else { -1.0 };
+        fb.total_cmp(&fa)
+    });
 }

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use alchemy_shared_sim::LilToonRenderMode;
 use glam::{Mat4, Vec3};
 
 use crate::scene::{scale_mul_draw_safe, ProceduralDrawShape, REMOTE_ROOT_HALF_EXTENT};
@@ -13,7 +14,10 @@ use crate::scene::{scale_mul_draw_safe, ProceduralDrawShape, REMOTE_ROOT_HALF_EX
 use super::init::SceneGpu;
 use super::primitives::PrimitiveMeshSlot;
 use super::toon_bind_group_cache::static_mesh_draw_base_color;
-use super::uniform_pool::{PreparedMeshDraw, PreparedToonBoxDraw};
+use super::uniform_pool::{
+    should_draw_toon_outline, sort_back_to_front_by_dist_sq, PreparedMeshDraw, PreparedToonBoxDraw,
+    PreparedTransparentDraw, TransparentDrawGeometry,
+};
 
 #[derive(Default)]
 pub(super) struct MeshLodCache {
@@ -59,6 +63,7 @@ impl SceneGpu {
         self.draw_cache.static_mesh_draws.clear();
         self.draw_cache.pbs_box_draws.clear();
         self.draw_cache.toon_box_draws.clear();
+        self.draw_cache.transparent_draws.clear();
         self.draw_cache.remote_draws.clear();
 
         self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
@@ -123,6 +128,16 @@ impl SceneGpu {
                     break;
                 };
                 let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+                let toon_variant = self.material_table.cpu.resolve_entity_toon_variant(id);
+                let outline_width = self
+                    .material_table
+                    .cpu
+                    .resolve_entity_toon_outline_width(id);
+                let draw_outline = if entity_is_toon {
+                    should_draw_toon_outline(outline_width, presence_mode)
+                } else {
+                    presence_mode > 0.5
+                };
                 let toon_bg_key = if entity_is_toon {
                     let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
                     let glb_base_color = (!use_proxy_box)
@@ -145,15 +160,35 @@ impl SceneGpu {
                 } else {
                     None
                 };
-                self.draw_cache.mesh_draws.push(PreparedMeshDraw {
-                    pose_idx,
-                    uniform_offset,
-                    entity_is_toon,
-                    mat_offset,
-                    toon_bg_key,
-                    use_proxy_box,
-                    presence_mode,
-                });
+                if entity_is_toon && toon_variant.render_mode == LilToonRenderMode::Transparent {
+                    let dist_sq =
+                        Vec3::new(display.x, display.y, display.z).distance_squared(camera_pos);
+                    self.draw_cache
+                        .transparent_draws
+                        .push(PreparedTransparentDraw {
+                            dist_sq,
+                            uniform_offset,
+                            mat_offset,
+                            toon_bg_key,
+                            toon_variant,
+                            draw_outline,
+                            geometry: TransparentDrawGeometry::WorldMesh {
+                                pose_idx,
+                                use_proxy_box,
+                            },
+                        });
+                } else {
+                    self.draw_cache.mesh_draws.push(PreparedMeshDraw {
+                        pose_idx,
+                        uniform_offset,
+                        entity_is_toon,
+                        mat_offset,
+                        toon_bg_key,
+                        toon_variant,
+                        draw_outline,
+                        use_proxy_box,
+                    });
+                }
             }
         }
 
@@ -235,15 +270,45 @@ impl SceneGpu {
             let Some(uniform_offset) = self.draw_uniforms.push(&mesh_uniforms) else {
                 break;
             };
-            self.draw_cache.static_mesh_draws.push(PreparedMeshDraw {
-                pose_idx,
-                uniform_offset,
-                entity_is_toon,
-                mat_offset,
-                toon_bg_key,
-                use_proxy_box,
-                presence_mode,
-            });
+            let toon_variant = self.material_table.cpu.resolve_entity_toon_variant(id);
+            let outline_width = self
+                .material_table
+                .cpu
+                .resolve_entity_toon_outline_width(id);
+            let draw_outline = if entity_is_toon {
+                should_draw_toon_outline(outline_width, presence_mode)
+            } else {
+                presence_mode > 0.5
+            };
+            if entity_is_toon && toon_variant.render_mode == LilToonRenderMode::Transparent {
+                let dist_sq =
+                    Vec3::new(display.x, display.y, display.z).distance_squared(camera_pos);
+                self.draw_cache
+                    .transparent_draws
+                    .push(PreparedTransparentDraw {
+                        dist_sq,
+                        uniform_offset,
+                        mat_offset,
+                        toon_bg_key,
+                        toon_variant,
+                        draw_outline,
+                        geometry: TransparentDrawGeometry::StaticMesh {
+                            pose_idx,
+                            use_proxy_box,
+                        },
+                    });
+            } else {
+                self.draw_cache.static_mesh_draws.push(PreparedMeshDraw {
+                    pose_idx,
+                    uniform_offset,
+                    entity_is_toon,
+                    mat_offset,
+                    toon_bg_key,
+                    toon_variant,
+                    draw_outline,
+                    use_proxy_box,
+                });
+            }
         }
         self.mesh_lod_state
             .entries
@@ -324,6 +389,12 @@ impl SceneGpu {
             let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
             if entity_is_toon {
                 let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
+                let toon_variant = self.material_table.cpu.resolve_entity_toon_variant(id);
+                let outline_width = self
+                    .material_table
+                    .cpu
+                    .resolve_entity_toon_outline_width(id);
+                let draw_outline = should_draw_toon_outline(outline_width, presence_mode);
                 let toon_bg_key = self.toon_bg_cache.ensure_bind_group(
                     &self.device,
                     &self.toon_material_bgl,
@@ -333,12 +404,30 @@ impl SceneGpu {
                     slots,
                     None,
                 );
-                self.draw_cache.toon_box_draws.push(PreparedToonBoxDraw {
-                    uniform_offset,
-                    mat_offset,
-                    toon_bg_key,
-                    mesh_slot,
-                });
+                if toon_variant.render_mode == LilToonRenderMode::Transparent {
+                    let dist_sq =
+                        Vec3::new(display.x, display.y, display.z).distance_squared(camera_pos);
+                    self.draw_cache
+                        .transparent_draws
+                        .push(PreparedTransparentDraw {
+                            dist_sq,
+                            uniform_offset,
+                            mat_offset,
+                            toon_bg_key,
+                            toon_variant,
+                            draw_outline,
+                            geometry: TransparentDrawGeometry::Primitive(mesh_slot),
+                        });
+                } else {
+                    self.draw_cache.toon_box_draws.push(PreparedToonBoxDraw {
+                        uniform_offset,
+                        mat_offset,
+                        toon_bg_key,
+                        toon_variant,
+                        draw_outline,
+                        mesh_slot,
+                    });
+                }
             } else {
                 self.draw_cache.pbs_box_draws.push((
                     uniform_offset,
@@ -380,6 +469,9 @@ impl SceneGpu {
             };
             self.draw_cache.remote_draws.push(uniform_offset);
         }
+
+        // Sort Transparent-pass Toon draws back-to-front by squared camera distance (s-1046).
+        sort_back_to_front_by_dist_sq(&mut self.draw_cache.transparent_draws, |d| d.dist_sq);
 
         // Single batched upload (auto-growing GPU buffer when slot_count > capacity).
         self.draw_uniforms.upload(

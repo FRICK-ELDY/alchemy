@@ -30,13 +30,13 @@ pub(crate) struct ToonBindGroupKey {
     pub glb_base_color_id: u64,
     /// `GpuTextureCache::generation()` at bind group creation time.
     pub texture_cache_gen: u64,
-    /// Resident `Texture2D` keys for the 5 lilToon slots (`None` = 1×1 default fallback).
+    /// Resident `Texture2D` keys for the 7 lilToon slots (`None` = 1×1 default fallback).
     pub slots: LilToonTextureSlots,
 }
 
 /// Resolve a [`ToonBindGroupKey`] from `slots` and optional GLB `baseColorTexture` ID.
 ///
-/// Returns `None` when all 5 slots fall back to built-in 1×1 defaults and no GLB baseColor
+/// Returns `None` when all 7 slots fall back to built-in 1×1 defaults and no GLB baseColor
 /// texture applies (caller should bind `toon_default_bg` directly with zero cache lookup).
 #[inline]
 #[must_use]
@@ -57,6 +57,7 @@ where
         emission: filter(slots.emission),
         alpha_mask: filter(slots.alpha_mask),
         matcap: filter(slots.matcap),
+        outline_width_mask: filter(slots.outline_width_mask),
     };
     let effective_glb_id = if resolved.base_color.is_some() {
         0
@@ -224,6 +225,10 @@ impl ToonBindGroupCache {
                     .view_or_default(key.slots.emission, DefaultTextureKind::WhiteSrgb),
                 alpha_mask: texture_cache
                     .view_or_default(key.slots.alpha_mask, DefaultTextureKind::WhiteLinear),
+                outline_width_mask: texture_cache.view_or_default(
+                    key.slots.outline_width_mask,
+                    DefaultTextureKind::WhiteLinear,
+                ),
             };
             create_toon_material_bind_group(
                 device,

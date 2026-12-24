@@ -1,4 +1,4 @@
-//! `LilToonMaterial` (`ComponentKind = 39` → band `3900..=3999`) wire field IDs (s-1043 / s-1044 / s-1045).
+//! `LilToonMaterial` (`ComponentKind = 39` → band `3900..=3999`) wire field IDs (s-1043 / s-1044 / s-1045 / s-1046).
 //!
 //! Guarantees:
 //! - All constants belong strictly to band `3900..=3999` (`39 * 100 + local_idx`) and are
@@ -92,3 +92,21 @@ pub const LILTOON_SPECULAR_BORDER: u32 = 3937;
 pub const LILTOON_SPECULAR_BLUR: u32 = 3938;
 /// LilToon Toon Specular metallic tint contribution (`f32` LE, `0.0..=1.0`; default `0.0` · s-1045).
 pub const LILTOON_SPECULAR_METALLIC: u32 = 3939;
+
+// --- Render mode, culling, alpha cutoff, and outline extensions (s-1046: 3940..=3947) ---
+/// LilToon render mode (`u32` LE enum: `0 = Opaque`, `1 = Cutout`, `2 = Transparent`; default `0` · s-1046).
+pub const LILTOON_RENDER_MODE: u32 = 3940;
+/// LilToon face culling mode (`u32` LE enum: `0 = Back`, `1 = Front`, `2 = Off`; default `0` · s-1046).
+pub const LILTOON_CULL_MODE: u32 = 3941;
+/// LilToon Cutout alpha threshold (`f32` LE, `0.0..=1.0`; default `0.5` · s-1046).
+pub const LILTOON_ALPHA_CUTOFF: u32 = 3942;
+/// LilToon outline tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[0.08, 0.06, 0.09, 1.0]` · s-1046).
+pub const LILTOON_OUTLINE_COLOR: u32 = 3943;
+/// LilToon world-space outline extrusion width in meters (`f32` LE, `0.0..=0.25`; default `0.005` · s-1046).
+pub const LILTOON_OUTLINE_WIDTH: u32 = 3944;
+/// LilToon camera-distance outline width scaling factor (`f32` LE, `0.0..=1.0`; default `0.0` · s-1046).
+pub const LILTOON_OUTLINE_DISTANCE_SCALE: u32 = 3945;
+/// LilToon outline base-color multiplication mix factor (`f32` LE, `0.0..=1.0`; default `0.0` · s-1046).
+pub const LILTOON_OUTLINE_BASE_COLOR_MIX: u32 = 3946;
+/// LilToon outline width mask `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / white fallback, accepts `ComponentRole::Texture` · s-1046).
+pub const LILTOON_OUTLINE_WIDTH_MASK_TEX: u32 = 3947;

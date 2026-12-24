@@ -1,25 +1,92 @@
-//! Standard Toon (lilToon core) and backface-extruded Outline render pipeline setup (R1-3 / s-1044).
+//! Standard Toon (lilToon core) static `(RenderMode, CullMode)` pipeline table and
+//! backface-extruded Outline pipelines (R1-3 / s-1044 / s-1046).
 //!
 //! Guarantees:
 //! - Pipelines share `@group(0)` (Uniforms + epoch_out) and `@group(2)` (FrameLights) with PBS.
-//! - `@group(1)` BindGroupLayout exposes all 6 lilToon texture bindings (`0=base_color`,
-//!   `3=matcap`, `4=normal`, `5=shadow_mask`, `6=emission`, `7=alpha_mask`), shared filtering
-//!   sampler (`1`), and dynamic `MaterialToonUniform` buffer (`2`).
+//! - `@group(1)` BindGroupLayout exposes all 7 lilToon texture bindings (`0=base_color`,
+//!   `3=matcap`, `4=normal`, `5=shadow_mask`, `6=emission`, `7=alpha_mask`,
+//!   `8=outline_width_mask`), shared filtering sampler (`1`), and dynamic `MaterialToonUniform`
+//!   buffer (`2`).
+//! - Pre-builds all 9 static `(RenderMode, CullMode)` Toon variants (`Opaque`/`Cutout`/`Transparent`
+//!   × `Back`/`Front`/`Off`) plus opaque and transparent Outline pipelines at startup (zero
+//!   per-frame pipeline recreation).
 //! - Pre-allocated `toon_default_bg` binds 1×1 white / flat-normal fallbacks from [`GpuTextureCache`].
 //!
 //! Non-guarantees: material uniform updates, bind group cache eviction, or per-frame draw ordering.
 
-use crate::material::{DefaultTextureKind, GpuTextureCache};
+use alchemy_shared_sim::{LilToonCullMode, LilToonRenderMode};
+
+use crate::material::{DefaultTextureKind, GpuTextureCache, ToonPipelineVariant};
 use crate::scene::MeshVertex;
 
+/// Total static Toon pipeline variants: `3 RenderMode × 3 CullMode = 9` (s-1046).
+pub(crate) const TOON_PIPELINE_VARIANT_COUNT: usize = 9;
+
+/// All 3 `LilToonRenderMode` values in canonical variant table order.
+pub(crate) const ALL_RENDER_MODES: [LilToonRenderMode; 3] = [
+    LilToonRenderMode::Opaque,
+    LilToonRenderMode::Cutout,
+    LilToonRenderMode::Transparent,
+];
+
+/// All 3 `LilToonCullMode` values in canonical variant table order.
+pub(crate) const ALL_CULL_MODES: [LilToonCullMode; 3] = [
+    LilToonCullMode::Back,
+    LilToonCullMode::Front,
+    LilToonCullMode::Off,
+];
+
+/// GPU-independent descriptor for one `(RenderMode, CullMode)` Toon pipeline variant (s-1046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ToonPipelineVariantDesc {
+    pub render_mode: LilToonRenderMode,
+    pub cull_mode: LilToonCullMode,
+    pub blend: wgpu::BlendState,
+    pub depth_write_enabled: bool,
+    pub wgpu_cull_mode: Option<wgpu::Face>,
+}
+
+/// Map `(RenderMode, CullMode)` into its deterministic `0..9` static pipeline table index (s-1046).
+#[inline]
+#[must_use]
+pub(crate) const fn toon_pipeline_variant_index(variant: ToonPipelineVariant) -> usize {
+    (variant.render_mode.as_u32() as usize) * 3 + (variant.cull_mode.as_u32() as usize)
+}
+
+/// Build the GPU-independent wgpu state spec for `(render_mode, cull_mode)` (s-1046).
+#[inline]
+#[must_use]
+pub(crate) const fn toon_pipeline_variant_desc(
+    render_mode: LilToonRenderMode,
+    cull_mode: LilToonCullMode,
+) -> ToonPipelineVariantDesc {
+    let (blend, depth_write_enabled) = match render_mode {
+        LilToonRenderMode::Opaque | LilToonRenderMode::Cutout => (wgpu::BlendState::REPLACE, true),
+        LilToonRenderMode::Transparent => (wgpu::BlendState::ALPHA_BLENDING, false),
+    };
+    let wgpu_cull_mode = match cull_mode {
+        LilToonCullMode::Back => Some(wgpu::Face::Back),
+        LilToonCullMode::Front => Some(wgpu::Face::Front),
+        LilToonCullMode::Off => None,
+    };
+    ToonPipelineVariantDesc {
+        render_mode,
+        cull_mode,
+        blend,
+        depth_write_enabled,
+        wgpu_cull_mode,
+    }
+}
+
 pub(super) struct ToonPipelines {
-    pub(super) toon_pipeline: wgpu::RenderPipeline,
+    pub(super) toon_pipelines: [wgpu::RenderPipeline; TOON_PIPELINE_VARIANT_COUNT],
     pub(super) toon_outline_pipeline: wgpu::RenderPipeline,
+    pub(super) toon_outline_transparent_pipeline: wgpu::RenderPipeline,
     pub(super) toon_material_bgl: wgpu::BindGroupLayout,
     pub(super) toon_default_bg: wgpu::BindGroup,
 }
 
-/// Borrowed texture views for all 6 Toon `@group(1)` texture slots (s-1044).
+/// Borrowed texture views for all 7 Toon `@group(1)` texture slots (s-1044 / s-1046).
 pub(super) struct ToonMaterialTextureViews<'a> {
     pub(super) base_color: &'a wgpu::TextureView,
     pub(super) matcap: &'a wgpu::TextureView,
@@ -27,13 +94,14 @@ pub(super) struct ToonMaterialTextureViews<'a> {
     pub(super) shadow_mask: &'a wgpu::TextureView,
     pub(super) emission: &'a wgpu::TextureView,
     pub(super) alpha_mask: &'a wgpu::TextureView,
+    pub(super) outline_width_mask: &'a wgpu::TextureView,
 }
 
 #[inline]
-fn fragment_texture_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+fn texture_bgl_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
@@ -43,7 +111,7 @@ fn fragment_texture_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// Build one `@group(1)` Toon bind group matching `shader_toon.wgsl` bindings `0..=7` (s-1044).
+/// Build one `@group(1)` Toon bind group matching `shader_toon.wgsl` bindings `0..=8` (s-1044 / s-1046).
 pub(super) fn create_toon_material_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -94,7 +162,65 @@ pub(super) fn create_toon_material_bind_group(
                 binding: 7,
                 resource: wgpu::BindingResource::TextureView(views.alpha_mask),
             },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(views.outline_width_mask),
+            },
         ],
+    })
+}
+
+fn build_outline_pipeline(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+    toon_pipeline_layout: &wgpu::PipelineLayout,
+    toon_shader: &wgpu::ShaderModule,
+    mesh_vertex_layout: &wgpu::VertexBufferLayout<'_>,
+    transparent: bool,
+) -> wgpu::RenderPipeline {
+    let (blend, depth_write_enabled, label) = if transparent {
+        (
+            wgpu::BlendState::ALPHA_BLENDING,
+            false,
+            "toon-outline-transparent-pipeline",
+        )
+    } else {
+        (wgpu::BlendState::REPLACE, true, "toon-outline-pipeline")
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(toon_pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: toon_shader,
+            entry_point: Some("vs_outline"),
+            buffers: std::slice::from_ref(mesh_vertex_layout),
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: toon_shader,
+            entry_point: Some("fs_outline"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: Some(wgpu::Face::Front),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled,
+            depth_compare: wgpu::CompareFunction::Less,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
     })
 }
 
@@ -115,10 +241,10 @@ pub(super) fn create_toon_pipelines(
     let toon_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("material-toon-bgl"),
         entries: &[
-            fragment_texture_bgl_entry(0),
+            texture_bgl_entry(0, wgpu::ShaderStages::FRAGMENT),
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -134,11 +260,12 @@ pub(super) fn create_toon_pipelines(
                 },
                 count: None,
             },
-            fragment_texture_bgl_entry(3),
-            fragment_texture_bgl_entry(4),
-            fragment_texture_bgl_entry(5),
-            fragment_texture_bgl_entry(6),
-            fragment_texture_bgl_entry(7),
+            texture_bgl_entry(3, wgpu::ShaderStages::FRAGMENT),
+            texture_bgl_entry(4, wgpu::ShaderStages::FRAGMENT),
+            texture_bgl_entry(5, wgpu::ShaderStages::FRAGMENT),
+            texture_bgl_entry(6, wgpu::ShaderStages::FRAGMENT),
+            texture_bgl_entry(7, wgpu::ShaderStages::FRAGMENT),
+            texture_bgl_entry(8, wgpu::ShaderStages::VERTEX_FRAGMENT),
         ],
     });
 
@@ -157,6 +284,7 @@ pub(super) fn create_toon_pipelines(
             shadow_mask: default_white_linear,
             emission: default_white_srgb,
             alpha_mask: default_white_linear,
+            outline_width_mask: default_white_linear,
         },
         "toon-default-bg",
     );
@@ -179,81 +307,69 @@ pub(super) fn create_toon_pipelines(
         attributes: &mesh_vertex_attrs,
     };
 
-    let toon_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("toon-mesh-pipeline"),
-        layout: Some(&toon_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &toon_shader,
-            entry_point: Some("vs_main"),
-            buffers: std::slice::from_ref(&mesh_vertex_layout),
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &toon_shader,
-            entry_point: Some("fs_toon"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::Less,
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        multiview: None,
-        cache: None,
+    let toon_pipelines = std::array::from_fn(|idx| {
+        let render_mode = ALL_RENDER_MODES[idx / 3];
+        let cull_mode = ALL_CULL_MODES[idx % 3];
+        let desc = toon_pipeline_variant_desc(render_mode, cull_mode);
+        let label = format!("toon-mesh-pipeline-{render_mode:?}-{cull_mode:?}");
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&label),
+            layout: Some(&toon_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &toon_shader,
+                entry_point: Some("vs_main"),
+                buffers: std::slice::from_ref(&mesh_vertex_layout),
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &toon_shader,
+                entry_point: Some("fs_toon"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(desc.blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: desc.wgpu_cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: desc.depth_write_enabled,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        })
     });
 
-    let toon_outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("toon-outline-pipeline"),
-        layout: Some(&toon_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &toon_shader,
-            entry_point: Some("vs_outline"),
-            buffers: std::slice::from_ref(&mesh_vertex_layout),
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &toon_shader,
-            entry_point: Some("fs_outline"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: Some(wgpu::Face::Front),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::Less,
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        multiview: None,
-        cache: None,
-    });
+    let toon_outline_pipeline = build_outline_pipeline(
+        device,
+        surface_format,
+        &toon_pipeline_layout,
+        &toon_shader,
+        &mesh_vertex_layout,
+        false,
+    );
+    let toon_outline_transparent_pipeline = build_outline_pipeline(
+        device,
+        surface_format,
+        &toon_pipeline_layout,
+        &toon_shader,
+        &mesh_vertex_layout,
+        true,
+    );
 
     ToonPipelines {
-        toon_pipeline,
+        toon_pipelines,
         toon_outline_pipeline,
+        toon_outline_transparent_pipeline,
         toon_material_bgl,
         toon_default_bg,
     }

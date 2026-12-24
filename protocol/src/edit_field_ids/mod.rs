@@ -12,7 +12,7 @@ mod ids;
 mod lil_toon_ids;
 
 pub use enums::{
-    matcap_blend_mode, node_browser_domain, primitive_kind, shader_mode, texture_color_space,
-    texture_filter_mode, texture_wrap_mode,
+    liltoon_cull_mode, liltoon_render_mode, matcap_blend_mode, node_browser_domain, primitive_kind,
+    shader_mode, texture_color_space, texture_filter_mode, texture_wrap_mode,
 };
 pub use ids::{edit_field_id, edit_reject};
