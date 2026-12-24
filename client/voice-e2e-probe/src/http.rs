@@ -239,9 +239,20 @@ pub(crate) fn fetch_room_token(
     session_pub: &[u8; PUBLIC_KEY_LENGTH],
     csr_pem: Option<&str>,
 ) -> Result<TokenResponse> {
+    fetch_room_token_with_role(world_url, room_id, access, "guest", session_pub, csr_pem)
+}
+
+pub(crate) fn fetch_room_token_with_role(
+    world_url: &str,
+    room_id: &str,
+    access: &str,
+    role: &str,
+    session_pub: &[u8; PUBLIC_KEY_LENGTH],
+    csr_pem: Option<&str>,
+) -> Result<TokenResponse> {
     let base = world_url.trim_end_matches('/');
     let mut body = serde_json::json!({
-        "role": "guest",
+        "role": role,
         "session_pub": URL_SAFE_NO_PAD.encode(session_pub),
     });
     if let Some(csr) = csr_pem {

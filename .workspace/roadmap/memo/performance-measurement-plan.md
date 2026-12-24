@@ -102,7 +102,7 @@ curl.exe -fsS http://127.0.0.1:9101/metrics -o host-after.txt
 [音声計画 §6.2・§6.4](../Protection_of_Minors_in_Calling_Services.md)を優先する。同一リージョン・ロスなしで口→耳 p95 200 ms 以下、ローカル処理 60 ms 以下は **Alchemy の既存目標**。次の三つを横並びで比較しない。
 
 1. **ローカル処理**：デバイスバッファ、パケット化、符号化・復号などの切り分け。[既存の試験](../slices/x0150-client-audio-io-opus-backend.md)で実デバイス抜きの数字と区別。
-2. **合成負荷**：[記録済みの値](../slices/x0154-client-voice-report-ui-and-wan-e2e.md)の baseline は 30 参加者・5 発話、送信→ミキサー投入 p95 **11,269 ms**。実機の口→耳ではない。[既存スクリプト](../../../.scripts/smoke-voice-load-e2e.sh)は `cargo run`、[記録ジョブ](../../../.github/workflows/voice-load-e2e.yml)は共有ランナー。まず同一機・同一負荷で dev と Release の比較経路を用意し、次に実行機分離、最後に Frame 併走を一つずつ試す。原因は未確定。到着した音だけの分位点と、送信・再生・欠落の数を併記する。`jitter_drops` は未到達の全数ではない。
+2. **合成負荷**：[記録済みの値](../slices/x0154-client-voice-report-ui-and-wan-e2e.md)の baseline は 30 参加者・5 発話、送信→ミキサー投入 p95 **11,269 ms**（dev ビルド・共有ランナー）。[s-1114](../slices/voice-safety/s-1114-voice-load-release-and-loss-harness.md) で `--release` 切替・決定論的シード付きロス／ジッタ注入・30 Hz Frame 併走・§2 準拠の JSON/CSV 構造化出力を [smoke-voice-load-e2e.sh](../../../.scripts/smoke-voice-load-e2e.sh) と [voice-load-e2e.yml](../../../.github/workflows/voice-load-e2e.yml) に整備し、同一機 4 ケースの実測結果と主因分析（dev ビルド Ed25519 検証 CPU 律速）を記録済み。実機の口→耳ではない。到着した音だけの分位点と、送信・到達・再生・`jitter_drops`・未到達の数を併記する。`jitter_drops` は未到達の全数ではない。
 3. **実機の口→耳**：閉じた試験で 2 台を使い、短い識別可能な疑似発話を送信マイク近くで安全な音量で再生。送信音と受信イヤホンの音を同一時計の 2 チャンネルで収録し、音の立ち上がりの差を測る。音漏れを避け、最初に同一信号でチャンネル間のずれを確認。音声検出で落ちた回を別記し、試験音 100 回以上を目安にする。Desktop と HMD、実 WAN、編集併走の有無、ミュート操作から実際の停止までを別記。測れなければ未計測。人の会話は採取しない。
 
 公開音声は、性能が良くても発言者の確認・切替後の保護・未成年対応・通報運用等の §6.4 を満たすまで公開可としない。

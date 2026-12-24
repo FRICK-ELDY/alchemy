@@ -26,7 +26,7 @@ use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 use anyhow::{anyhow, bail, Context, Result};
 use zenoh::Wait;
 
-use crate::http::{client_time_ms, fetch_room_token, login, unique_suffix, Config};
+use crate::http::{client_time_ms, fetch_room_token_with_role, login, unique_suffix, Config};
 
 /// One Opus frame.
 pub(crate) const TICK: Duration = Duration::from_millis(20);
@@ -298,6 +298,14 @@ pub(crate) struct Participant {
 
 impl Participant {
     pub(crate) fn join(cfg: &Config, name: &str, with_mtls: bool) -> Result<Self> {
+        Self::join_with_role(cfg, name, "guest", with_mtls)
+    }
+
+    pub(crate) fn join_as_host(cfg: &Config, name: &str) -> Result<Self> {
+        Self::join_with_role(cfg, name, "host", true)
+    }
+
+    fn join_with_role(cfg: &Config, name: &str, role: &str, with_mtls: bool) -> Result<Self> {
         let access = login(&cfg.auth_url, name, &cfg.password)?;
         let signer = generate_signing_key();
         let eph = if with_mtls {
@@ -305,14 +313,15 @@ impl Participant {
         } else {
             None
         };
-        let resp = fetch_room_token(
+        let resp = fetch_room_token_with_role(
             &cfg.world_url,
             &cfg.room_id,
             &access,
+            role,
             &signer.verifying_key().to_bytes(),
             eph.as_ref().map(|e| e.csr_pem.as_str()),
         )
-        .with_context(|| format!("{name}: room token"))?;
+        .with_context(|| format!("{name}: room token ({role})"))?;
         let wire_cap = zenoh_connect::require_wire_cap(Some(resp.wire_cap.as_str()))
             .with_context(|| format!("{name}: wire_cap"))?;
         let room_key = wire_aead::decode_room_key_b64(&resp.room_key)

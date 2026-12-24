@@ -21,8 +21,17 @@ use anyhow::{anyhow, Result};
 use crate::http::client_time_ms;
 use crate::participant::Participant;
 
-pub(super) const PARTICIPANTS: usize = 30;
-/// Cap samples so a long run cannot grow without bound on the rx thread.
+use super::fault::FaultConfig;
+use super::frame_bg::{FrameCoConfig, FrameCoStats};
+use super::report::{
+    build_profile, cpu_count, percentile_nearest_rank, LoadReport, LATENCY_TARGET_MS,
+};
+
+/// Default peer count (seeded `voice01`..`voice30`).
+pub(super) const DEFAULT_PARTICIPANTS: usize = 30;
+/// Maximum peer count supported by the hermetic seed accounts (`voice01`..`voice30`).
+pub(super) const MAX_PARTICIPANTS: usize = 30;
+/// Cap samples per receiver so a long run cannot grow without bound on the rx thread.
 const MAX_LATENCY_SAMPLES: usize = 50_000;
 
 pub(super) struct LoadEnv {
@@ -39,8 +48,10 @@ pub(super) struct LoadEnv {
     /// Preallocated lock-free latency slots (rx thread must stay cheap).
     lat_slots: Box<[AtomicU32]>,
     lat_len: AtomicUsize,
-    /// When false, `on_frame_played` is a no-op (measure window closed).
+    /// When false, `on_frame_played` / TX counters ignore warmup/drain traffic.
     collect_latency: AtomicBool,
+    sent_frames: AtomicU64,
+    injected_tx_drops: AtomicU64,
     played: AtomicU64,
     not_playable: AtomicU64,
     bytes_opened: AtomicU64,
@@ -71,6 +82,8 @@ impl LoadEnv {
             lat_slots,
             lat_len: AtomicUsize::new(0),
             collect_latency: AtomicBool::new(false),
+            sent_frames: AtomicU64::new(0),
+            injected_tx_drops: AtomicU64::new(0),
             played: AtomicU64::new(0),
             not_playable: AtomicU64::new(0),
             bytes_opened: AtomicU64::new(0),
@@ -91,6 +104,14 @@ impl LoadEnv {
 
     pub(super) fn set_collecting(&self, on: bool) {
         self.collect_latency.store(on, Ordering::Release);
+    }
+
+    /// Envelopes dropped at the TX sink boundary by synthetic loss injection (includes both
+    /// `AudioFrame` and periodic ~1 s `AudioCheckpoint` envelopes).
+    pub(super) fn record_injected_tx_drop(&self) {
+        if self.collect_latency.load(Ordering::Acquire) {
+            self.injected_tx_drops.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn take_latencies(&self) -> Vec<u32> {
@@ -152,7 +173,11 @@ impl VoiceEnv for LoadEnv {
 
     fn sign_frame(&self, s: &VoiceSession, frame: &mut AudioFrame) -> Result<(), AudioSignError> {
         sign_audio_frame(&self.signer, &s.room_id, &s.local_sub, s.epoch, frame)
-            .map_err(AudioSignError::Wire)
+            .map_err(AudioSignError::Wire)?;
+        if self.collect_latency.load(Ordering::Acquire) {
+            self.sent_frames.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     fn sign_checkpoint(
@@ -213,94 +238,95 @@ impl VoiceEnv for LoadEnv {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct ConditionReport {
-    pub(super) name: &'static str,
-    pub(super) samples: usize,
-    pub(super) p50_ms: u32,
-    pub(super) p95_ms: u32,
-    pub(super) played: u64,
-    pub(super) dropout: u64,
-    pub(super) bytes_opened: u64,
-    pub(super) verify_ns: u64,
-    pub(super) verify_count: u64,
-    pub(super) measure_secs: f64,
+pub(super) struct SummaryParams {
+    pub(super) run_id: String,
+    pub(super) condition: String,
+    pub(super) participants: usize,
+    pub(super) speakers: usize,
+    pub(super) warmup_secs: u64,
+    pub(super) measure: Duration,
+    pub(super) fault: FaultConfig,
+    pub(super) frame: FrameCoConfig,
+    pub(super) frame_stats: FrameCoStats,
 }
 
-fn percentile(sorted: &[u32], p: f64) -> u32 {
-    if sorted.is_empty() {
-        return 0;
-    }
-    let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
-}
-
-pub(super) fn summarize(
-    name: &'static str,
-    envs: &[Arc<LoadEnv>],
-    measure: Duration,
-) -> ConditionReport {
+pub(super) fn summarize(params: SummaryParams, envs: &[Arc<LoadEnv>]) -> LoadReport {
     let mut all = Vec::new();
+    let mut sent_frames = 0u64;
+    let mut injected_tx_drops = 0u64;
     let mut played = 0u64;
-    let mut dropout = 0u64;
-    let mut bytes = 0u64;
-    let mut verify_ns = 0u64;
-    let mut verify_count = 0u64;
+    let mut jitter_drops = 0u64;
+    let mut bytes_opened_sum = 0u64;
+    let mut verify_ns_sum = 0u64;
+    let mut verify_count_sum = 0u64;
     for e in envs {
         all.extend(e.take_latencies());
+        sent_frames += e.sent_frames.swap(0, Ordering::Relaxed);
+        injected_tx_drops += e.injected_tx_drops.swap(0, Ordering::Relaxed);
         played += e.played.swap(0, Ordering::Relaxed);
-        dropout += e.not_playable.swap(0, Ordering::Relaxed);
-        bytes += e.bytes_opened.swap(0, Ordering::Relaxed);
-        verify_ns += e.verify_ns.swap(0, Ordering::Relaxed);
-        verify_count += e.verify_count.swap(0, Ordering::Relaxed);
+        jitter_drops += e.not_playable.swap(0, Ordering::Relaxed);
+        bytes_opened_sum += e.bytes_opened.swap(0, Ordering::Relaxed);
+        verify_ns_sum += e.verify_ns.swap(0, Ordering::Relaxed);
+        verify_count_sum += e.verify_count.swap(0, Ordering::Relaxed);
     }
     all.sort_unstable();
-    ConditionReport {
-        name,
-        samples: all.len(),
-        p50_ms: percentile(&all, 0.50),
-        p95_ms: percentile(&all, 0.95),
-        played,
-        dropout,
-        bytes_opened: bytes,
-        verify_ns,
-        verify_count,
-        measure_secs: measure.as_secs_f64(),
-    }
-}
+    let over_200ms_count = all.iter().filter(|&&ms| ms > LATENCY_TARGET_MS).count();
+    let max_ms = all.last().copied().unwrap_or(0);
+    let receivers_per_speaker = params.participants.saturating_sub(1) as u64;
+    let expected_rx_frames = sent_frames.saturating_mul(receivers_per_speaker);
+    let received_frames = played.saturating_add(jitter_drops);
+    let undelivered_frames = expected_rx_frames.saturating_sub(received_frames);
+    let measure_secs = params.measure.as_secs_f64();
+    let per = params.participants.max(1) as f64;
+    let recv_kib_s_per_rx = if measure_secs > 0.0 {
+        (bytes_opened_sum as f64 / 1024.0) / measure_secs / per
+    } else {
+        0.0
+    };
+    let verify_cpu_pct_per_rx = if measure_secs > 0.0 {
+        (verify_ns_sum as f64 / 1_000_000_000.0) / measure_secs * 100.0 / per
+    } else {
+        0.0
+    };
 
-pub(super) fn print_report(r: &ConditionReport) {
-    // Totals are summed across all RX pipelines; also show per-receiver means for the table.
-    let n = PARTICIPANTS as f64;
-    let bw_kib_s_total = if r.measure_secs > 0.0 {
-        (r.bytes_opened as f64 / 1024.0) / r.measure_secs
-    } else {
-        0.0
-    };
-    let bw_kib_s_per_rx = bw_kib_s_total / n;
-    let verify_ms = r.verify_ns as f64 / 1_000_000.0;
-    let verify_pct_total = if r.measure_secs > 0.0 {
-        (verify_ms / 1000.0) / r.measure_secs * 100.0
-    } else {
-        0.0
-    };
-    let verify_pct_per_rx = verify_pct_total / n;
-    println!(
-        "voice-load[{}]: samples={} p50_ms={} p95_ms={} played={} \
-         jitter_drops={} (loss shows as fewer played, not here) \
-         bytes_opened_sum={} recv_KiB_s_per_rx={bw_kib_s_per_rx:.1} \
-         verify_ms_sum={verify_ms:.1} verify_cpu_pct_per_rx≈{verify_pct_per_rx:.1} \
-         verify_count_sum={} measure_s={:.1} (rates use measure window only)",
-        r.name,
-        r.samples,
-        r.p50_ms,
-        r.p95_ms,
-        r.played,
-        r.dropout,
-        r.bytes_opened,
-        r.verify_count,
-        r.measure_secs
-    );
+    LoadReport {
+        run_id: params.run_id,
+        condition: params.condition,
+        build_profile: build_profile(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        cpu_count: cpu_count(),
+        participants: params.participants,
+        speakers: params.speakers,
+        warmup_secs: params.warmup_secs,
+        measure_secs,
+        fault_seed: params.fault.seed,
+        injected_loss_pct: params.fault.loss_pct,
+        injected_jitter_ms: params.fault.jitter_ms,
+        frame_hz: params.frame.hz,
+        frame_bytes: params.frame.payload_bytes,
+        sent_frames,
+        injected_tx_drops,
+        expected_rx_frames,
+        received_frames,
+        played,
+        jitter_drops,
+        undelivered_frames,
+        samples: all.len(),
+        p50_ms: percentile_nearest_rank(&all, 0.50),
+        p95_ms: percentile_nearest_rank(&all, 0.95),
+        p99_ms: percentile_nearest_rank(&all, 0.99),
+        max_ms,
+        over_200ms_count,
+        bytes_opened_sum,
+        recv_kib_s_per_rx,
+        verify_ns_sum,
+        verify_cpu_pct_per_rx,
+        verify_count_sum,
+        frame_tx_count: params.frame_stats.tx_count,
+        frame_rx_count: params.frame_stats.rx_count,
+        status: "ok",
+    }
 }
 
 /// Reset per-condition accumulators (latencies + counters) without tearing down buses.
@@ -308,6 +334,8 @@ pub(super) fn reset_metrics(envs: &[Arc<LoadEnv>]) {
     for e in envs {
         e.set_collecting(false);
         let _ = e.take_latencies();
+        e.sent_frames.store(0, Ordering::Relaxed);
+        e.injected_tx_drops.store(0, Ordering::Relaxed);
         e.played.store(0, Ordering::Relaxed);
         e.not_playable.store(0, Ordering::Relaxed);
         e.bytes_opened.store(0, Ordering::Relaxed);

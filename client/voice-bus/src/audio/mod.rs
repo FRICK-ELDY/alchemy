@@ -27,9 +27,15 @@
 //! to mute. Neither path opens a peer / P2P link.
 
 mod bus;
+#[cfg(any(test, feature = "test-support"))]
+mod tx_hook;
 mod watch;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use bus::spawn_audio_bus_with_tx_hook;
 pub use bus::{spawn_audio_bus_with, VoiceIoFactory};
+#[cfg(any(test, feature = "test-support"))]
+pub use tx_hook::{TxAction, TxHook};
