@@ -8,6 +8,7 @@ mod chrome;
 mod click_coverage;
 mod connection_status;
 mod create;
+mod federation_exhibits;
 mod gateway_language;
 mod gateway_preferences;
 mod home_destinations;

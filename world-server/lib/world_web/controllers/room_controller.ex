@@ -195,6 +195,22 @@ defmodule WorldWeb.RoomController do
   end
 
   @doc """
+  s-1115: owner updates `allow_federated_exhibit` opt-in consent flag (default false).
+  Body `%{"allow_federated_exhibit" => true | false}`.
+  """
+  def update_federated_exhibit(conn, %{"room_id" => room_id} = params) do
+    allow = Map.get(params, "allow_federated_exhibit")
+
+    with {:ok, sub} <- resolve_sub(conn, params),
+         {:ok, stored} <-
+           room_id
+           |> Rooms.set_allow_federated_exhibit(sub, allow)
+           |> normalize_owner_error() do
+      json(conn, %{room_id: room_id, allow_federated_exhibit: stored})
+    end
+  end
+
+  @doc """
   x0147: owner promotes `content_rating` (body `%{"content_rating" => rating}`; stricter band
   only). A promotion rotates `room_key` / `room_key_epoch`, so earlier Room Token key material
   is stale and re-issue is refused for minors (x0146). Same rating is a no-op (current epoch).

@@ -50,9 +50,11 @@ impl DashState {
         }
     }
 
-    /// True when a full-screen blocking modal overlay (`SessionEnter` / `GatewayPrefs`) covers the page.
+    /// True when a full-screen blocking modal overlay (`SessionEnter` / `GatewayPrefs` / `FederationVisitConfirm`) covers the page.
     pub(crate) fn modal_overlay_blocks_background(&self) -> bool {
-        self.room.session_enter_active || self.gateway_prefs_open
+        self.room.session_enter_active
+            || self.gateway_prefs_open
+            || self.room.federation_visit_confirm.is_some()
     }
 
     /// Maximum scroll offset for the active shared-scroll page.

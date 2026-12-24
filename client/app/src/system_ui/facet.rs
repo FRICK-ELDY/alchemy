@@ -358,6 +358,13 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::PageScrollTrack
         | WidgetId::PageScrollThumb
         | WidgetId::OperatorMismatchReset
+        | WidgetId::MainHubFedRow0
+        | WidgetId::MainHubFedRow1
+        | WidgetId::MainHubFedRow2
+        | WidgetId::MainHubFedRow3
+        | WidgetId::FederationVisitConfirm
+        | WidgetId::FederationVisitCancel
+        | WidgetId::FederationVisitBlocker
         | WidgetId::ConnectionStatusRetry => FacetId::Home,
         WidgetId::Mic
         | WidgetId::MicOff
