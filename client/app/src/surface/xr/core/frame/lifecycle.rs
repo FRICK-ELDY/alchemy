@@ -29,7 +29,29 @@ use crate::turn::{update_turn_yaw, TURN_DEADZONE};
 use crate::virtual_keyboard::VirtualKeyboardState;
 
 impl XrFrameCore {
+    /// Construct an XR frame core hydrated from persisted operator and laser prefs.
     pub fn new(shared: &SharedState) -> Self {
+        let prefs = crate::prefs::operator::load();
+        let laser = crate::prefs::laser::load();
+        Self::new_with_prefs(shared, &prefs, laser)
+    }
+
+    /// Hermetic test constructor using default prefs (immune to disk prefs and parallel env mutations).
+    #[cfg(test)]
+    pub(crate) fn new_for_test(shared: &SharedState) -> Self {
+        Self::new_with_prefs(
+            shared,
+            &crate::prefs::operator::OnboardingPrefs::default(),
+            crate::spatial_lens::InteractionLaserConfig::default(),
+        )
+    }
+
+    /// Construct an XR frame core with explicit prefs (no disk or env I/O).
+    pub(crate) fn new_with_prefs(
+        shared: &SharedState,
+        prefs: &crate::prefs::operator::OnboardingPrefs,
+        laser: crate::spatial_lens::InteractionLaserConfig,
+    ) -> Self {
         let mut ui = SystemUi::new();
         // false: Desktop authors session shell / Inventory Live peers (x007f / x0123).
         // Start/HostRescue still emit UiAction; this surface delegates via PresentationGate.
@@ -46,17 +68,14 @@ impl XrFrameCore {
             .auto_suppressed
             .load(std::sync::atomic::Ordering::SeqCst);
         ui.state.refresh_hotswitch_label();
-        {
-            let prefs = crate::prefs::operator::load();
-            ui.state.server_operator = prefs.server_operator;
-            ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
-            ui.state.reduced_motion = prefs.reduced_motion;
-            ui.state.lightweight_display = prefs.lightweight_display;
-            ui.state.show_fps_hud = prefs.show_fps_hud;
-            ui.state.locale = prefs.locale;
-            ui.state.connection.connection_profiles = prefs.recent_profiles();
-        }
-        ui.state.laser = crate::prefs::laser::load();
+        ui.state.server_operator = prefs.server_operator;
+        ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
+        ui.state.reduced_motion = prefs.reduced_motion;
+        ui.state.lightweight_display = prefs.lightweight_display;
+        ui.state.show_fps_hud = prefs.show_fps_hud;
+        ui.state.locale = prefs.locale;
+        ui.state.connection.connection_profiles = prefs.recent_profiles();
+        ui.state.laser = laser;
         if shared.overlay_asset_home_status(&mut ui.state.connection.home_status) {
             ui.state.open = true;
             ui.state.tab = crate::system_ui::DashTab::Home;

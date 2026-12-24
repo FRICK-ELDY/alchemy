@@ -81,7 +81,7 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
     materialize_dev_tool(&mut store, 80, 2000);
     shared.scene_store.publish(store);
 
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     let scene = shared.scene_store.load();
 
     // Right hand grabs DevTool 80.
@@ -265,7 +265,7 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
     materialize_dev_tool(&mut store, 50, 3000);
     shared.scene_store.publish(store);
 
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     let scene = shared.scene_store.load();
     let _ = core.hand_tools_mut(HandSide::Right).equip_grabbed(
         CommonToolKind::DevTool,
@@ -422,7 +422,7 @@ fn xr_tool_state_clears_on_non_live_entity_and_room_leave() {
     materialize_dev_tool(&mut store, 60, 4000);
     shared.scene_store.publish(store.clone());
 
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     let scene = shared.scene_store.load();
     let _ = core.hand_tools_mut(HandSide::Left).equip_grabbed(
         CommonToolKind::DevTool,
