@@ -479,3 +479,102 @@ fn unit_octahedron_has_outward_ccw_winding_and_unit_normals() {
         assert!((stored_n - face_n).length() < 1e-5);
     }
 }
+
+fn wrap_json_as_glb(json: &str) -> Vec<u8> {
+    let mut json_bytes = json.as_bytes().to_vec();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let total_len = (20 + json_bytes.len()) as u32;
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&total_len.to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out
+}
+
+#[test]
+fn s1053_extract_glb_materials_parses_mtoon_liltoon_and_coin_fixture() -> anyhow::Result<()> {
+    use alchemy_client_core::liltoon_import::{ImportSourceKind, TextureImportRef};
+    use alchemy_shared_sim::{LilToonCullMode, LilToonRenderMode};
+
+    let glb = wrap_json_as_glb(
+        r#"{
+            "asset": { "version": "2.0" },
+            "materials": [
+                {
+                    "name": "AvatarMToon",
+                    "alphaMode": "MASK",
+                    "alphaCutoff": 0.4,
+                    "doubleSided": true,
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [1.0, 0.9, 0.8, 1.0],
+                        "baseColorTexture": { "index": 0 }
+                    },
+                    "extensions": {
+                        "VRMC_materials_mtoon": {
+                            "specVersion": "1.0",
+                            "shadeColorFactor": [0.7, 0.5, 0.6],
+                            "shadingToonyFactor": 0.9,
+                            "outlineWidthMode": "worldCoordinates",
+                            "outlineWidthFactor": 0.003
+                        }
+                    }
+                },
+                {
+                    "name": "AvatarLilToon",
+                    "extras": {
+                        "lilToon": {
+                            "_Color": [0.9, 0.9, 1.0, 1.0],
+                            "_TransparentMode": 2,
+                            "_Cull": 0,
+                            "_UseRim": 1,
+                            "_RimFresnelPower": 8.0
+                        }
+                    }
+                }
+            ]
+        }"#,
+    );
+
+    let mats = extract_glb_materials(&glb)?;
+    assert_eq!(mats.len(), 2);
+    assert_eq!(mats[0].source_kind, ImportSourceKind::VrmMToon10);
+    assert_eq!(mats[0].material.render_mode, LilToonRenderMode::Cutout);
+    assert_eq!(mats[0].material.cull_mode, LilToonCullMode::Off);
+    assert_eq!(
+        mats[0].textures.base_color,
+        Some(TextureImportRef::GltfTextureIndex(0))
+    );
+    assert!(mats[0].material.is_valid());
+
+    assert_eq!(mats[1].source_kind, ImportSourceKind::UnityLilToon);
+    assert_eq!(mats[1].material.render_mode, LilToonRenderMode::Transparent);
+    assert_eq!(mats[1].material.cull_mode, LilToonCullMode::Off);
+    assert!(mats[1].material.is_valid());
+
+    // Existing Coin GLB fixture also extracts cleanly without breaking mesh loading.
+    let coin_mats = extract_glb_materials(FIXTURE)?;
+    assert!(!coin_mats.is_empty());
+    assert!(coin_mats.iter().all(|m| m.material.is_valid()));
+    Ok(())
+}
+
+#[test]
+fn s1053_extract_glb_materials_enforces_decode_budget_and_rejects_malformed() {
+    let glb = wrap_json_as_glb(r#"{"asset":{"version":"2.0"},"materials":[{"name":"M"}]}"#);
+
+    let mut tiny_input = AssetDecodeBudget::for_test(16, 1024, 100, 100, 100);
+    assert!(extract_glb_materials_with_budget(&glb, &mut tiny_input).is_err());
+
+    let mut tiny_expanded = AssetDecodeBudget::for_test(4096, 8, 100, 100, 100);
+    assert!(extract_glb_materials_with_budget(&glb, &mut tiny_expanded).is_err());
+
+    let mut std_budget = AssetDecodeBudget::standard();
+    assert!(
+        extract_glb_materials_with_budget(b"not-a-glb-header-at-all", &mut std_budget).is_err()
+    );
+}
