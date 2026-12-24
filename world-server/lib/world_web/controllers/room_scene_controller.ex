@@ -6,10 +6,17 @@ defmodule WorldWeb.RoomSceneController do
   - All routes require a host-role Room Token + `cnf.spk` HTTP PoP and active-host check.
   - Scene/overlay writes enforce `World.SpawnTicket` consumption and release claimed
     tickets on CAS revision conflict before returning `{:error, :scene_revision_conflict}`.
+  - `create_scene_save/2` delegates two-phase Save preparation (`:save` ripple verification,
+    patch/provenance/ticket pre-validation, budget encoding) and commit (ticket claim + packed
+    CAS) to `World.Rooms.save_overlay_to_canonical/5`, so rejected or failing saves perform
+    zero DB writes, zero ticket claims, and zero lease mutations.
   - `create_manifest_seal/2` validates `World.HostAttestation`, revision, and canonical
     manifest blake3 before signing `World.ManifestSeal`.
 
-  Non-guarantees: room CRUD, host handover, or PlaceRead issuance.
+  Non-guarantees: room CRUD, host handover, PlaceRead issuance, or atomic coupling between
+  `create_scene_save/2` canonical CAS commit and post-commit `renew_host_lease/2` (lease
+  renewal after a committed Save is best-effort and logged on failure; steady-state lease
+  extension is owned by host heartbeat).
   """
 
   use WorldWeb, :controller
@@ -22,7 +29,8 @@ defmodule WorldWeb.RoomSceneController do
       normalize_room_token_error: 2,
       normalize_room_token_error: 3,
       require_host_token: 2,
-      require_http_pop: 2
+      require_http_pop: 2,
+      verify_room_snapshot_ripple: 5
     ]
 
   alias World.CanonicalManifest
@@ -115,11 +123,23 @@ defmodule WorldWeb.RoomSceneController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
+         :ok <-
+           verify_room_snapshot_ripple(
+             room_id,
+             claims["sub"],
+             :append_scene_entry,
+             %{
+               expected_canonical_revision: canon_exp,
+               expected_overlay_revision: overlay_exp,
+               blake3: Map.get(entry, "blake3")
+             },
+             params
+           ),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, ticket_claims} <-
            authorize_spawn_ticket(spawn_ticket, room_id, Map.get(entry, "blake3")),
          {:ok, _raw} <-
@@ -134,10 +154,15 @@ defmodule WorldWeb.RoomSceneController do
   end
 
   @doc """
-  x00b7 / x00b8 / x00b9 / s-1104: merge session_overlay into canonical, fold optional
+  x00b7 / x00b8 / x00b9 / s-1104 / s-1117: merge session_overlay into canonical, fold optional
   `spawns` / `created_nodes` / `duplicates` / `despawns` / `parents` / `fields` /
   `components` / `asset_tickets`, clear overlay (host Room Token + active host +
-  owner/editor scene writer). SpawnTicket for each spawn is claimed here before packed CAS.
+  owner/editor scene writer).
+
+  All verification (`:save` ripple ACL, patch application, SpawnTicket authorization, blake3
+  provenance, SceneBudget encoding) runs in `World.Rooms.save_overlay_to_canonical/5` before
+  any SpawnTicket claim or DB write. Post-commit `renew_host_lease/2` is best-effort so a
+  transient lease-renewal error never diverges HTTP status from an already-committed Save.
 
   Body: `%{"expected_revision" => packed int, "spawns"?, "created_nodes"?, "duplicates"?, "despawns"?, "parents"?, "fields"?, "components"?, "asset_tickets"?}`.
   Empty overlay + empty patches is idempotent. Returned scene is **composed**.
@@ -149,16 +174,15 @@ defmodule WorldWeb.RoomSceneController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
-         {:ok, claimed} <- authorize_save_spawns(spawns_raw, room_id),
+         {:ok, stripped_spawns, spawn_tickets} <- extract_save_spawns(spawns_raw),
          patches = %{
            "parents" => Map.get(params, "parents") || [],
            "fields" => Map.get(params, "fields") || [],
-           "spawns" => strip_spawn_tickets(spawns_raw),
+           "spawns" => stripped_spawns,
            "created_nodes" => Map.get(params, "created_nodes") || [],
            "duplicates" => Map.get(params, "duplicates") || [],
            "despawns" => Map.get(params, "despawns") || [],
@@ -166,11 +190,12 @@ defmodule WorldWeb.RoomSceneController do
            "asset_tickets" => Map.get(params, "asset_tickets") || []
          },
          {:ok, scene} <-
-           room_id
-           |> Rooms.save_overlay_to_canonical(canon_exp, overlay_exp, patches, %{
-             actor_sub: claims["sub"]
-           })
-           |> release_save_spawns_on_cas_conflict(claimed) do
+           Rooms.save_overlay_to_canonical(room_id, canon_exp, overlay_exp, patches, %{
+             actor_sub: claims["sub"],
+             op_chain_hash: Map.get(params, "op_chain_hash"),
+             spawn_tickets: spawn_tickets
+           }) do
+      best_effort_renew_host_lease(room_id, claims["sub"], :scene_save)
       json(conn, Map.put(scene, "room_id", room_id))
     else
       {:error, reason} -> normalize_scene_error(reason, :scene_save)
@@ -190,11 +215,23 @@ defmodule WorldWeb.RoomSceneController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
+         :ok <-
+           verify_room_snapshot_ripple(
+             room_id,
+             claims["sub"],
+             :delete_scene_entry,
+             %{
+               expected_canonical_revision: canon_exp,
+               expected_overlay_revision: overlay_exp,
+               entity_id: entity_id
+             },
+             params
+           ),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, _raw} <- Rooms.delete_scene_entry(room_id, entity_id, canon_exp, overlay_exp),
          {:ok, scene} <- Rooms.composed_scene(room_id) do
       json(conn, Map.put(scene, "room_id", room_id))
@@ -274,7 +311,6 @@ defmodule WorldWeb.RoomSceneController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          {:ok, host_attestation} <- require_host_attestation(params),
          {:ok, host_revision} <- ManifestSeal.parse_revision(Map.get(params, "revision")),
@@ -283,6 +319,15 @@ defmodule WorldWeb.RoomSceneController do
            CanonicalManifest.canonical_blake3(room_id, host_attestation),
          :ok <- match_revision(host_revision, revision),
          :ok <- match_blake3(host_blake3, blake3),
+         :ok <-
+           verify_room_snapshot_ripple(
+             room_id,
+             claims["sub"],
+             :manifest_seal,
+             %{revision: revision, host_generation: host_generation, manifest_blake3: blake3},
+             params
+           ),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, _scene_blake3s} <- PlaceHashes.put_for_seal(room_id, revision, blake3) do
       case ManifestSeal.generate(room_id, revision, host_generation, blake3, claims["sub"]) do
         {:ok, seal, ttl} ->
@@ -371,58 +416,51 @@ defmodule WorldWeb.RoomSceneController do
     World.SpawnTicket.authorize_and_claim(ticket, room_id, blake3 || "")
   end
 
-  # x00b9: claim every Save spawn ticket before packed CAS; release only on CAS conflict.
-  defp authorize_save_spawns(spawns, room_id) when is_list(spawns) do
-    case Enum.reduce_while(spawns, {:ok, []}, &authorize_one_save_spawn(&1, &2, room_id)) do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      {:error, _} = err -> err
+  # s-1117: Save is already committed in DB; lease renewal is best-effort so a concurrent
+  # lease conflict or transient storage hiccup never diverges HTTP response from DB state.
+  defp best_effort_renew_host_lease(room_id, sub, action) do
+    case Rooms.renew_host_lease(room_id, sub) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "best-effort renew_host_lease failed after #{action} commit: room_id=#{room_id} reason=#{inspect(reason)}"
+        )
+
+        :ok
     end
   end
 
-  defp authorize_save_spawns(_, _), do: {:error, :invalid_entry}
+  # x00b9 / s-1117: purely split Save `spawns` into stripped entries and ticket descriptors;
+  # verification and claiming stay inside `World.Rooms.Scene.Save`'s two-phase pipeline.
+  defp extract_save_spawns(spawns) when is_list(spawns) do
+    spawns
+    |> Enum.reduce_while({:ok, [], []}, &extract_one_save_spawn/2)
+    |> finalize_extracted_save_spawns()
+  end
 
-  defp authorize_one_save_spawn(spawn, {:ok, acc}, room_id) do
-    {entry, ticket} = split_spawn_ticket_entry(spawn_as_params(spawn))
+  defp extract_save_spawns(_), do: {:error, :invalid_entry}
+
+  defp extract_one_save_spawn(spawn, {:ok, entries, tickets}) when is_map(spawn) do
+    {entry, ticket} = split_spawn_ticket_entry(spawn)
     blake3 = Map.get(entry, "blake3") || Map.get(entry, :blake3) || ""
-
-    case authorize_spawn_ticket(ticket, room_id, blake3) do
-      {:ok, claims} ->
-        {:cont, {:ok, [{claims, blake3} | acc]}}
-
-      {:error, _} = err ->
-        release_save_spawn_claims(acc)
-        {:halt, err}
-    end
+    ticket_entry = %{blake3: blake3, spawn_ticket: ticket}
+    {:cont, {:ok, [entry | entries], [ticket_entry | tickets]}}
   end
 
-  defp spawn_as_params(spawn) when is_map(spawn), do: spawn
-  defp spawn_as_params(_), do: %{}
+  defp extract_one_save_spawn(_, _acc), do: {:halt, {:error, :invalid_entry}}
 
-  defp strip_spawn_tickets(spawns) when is_list(spawns) do
-    Enum.map(spawns, fn spawn ->
-      {entry, _ticket} = split_spawn_ticket_entry(spawn_as_params(spawn))
-      entry
-    end)
-  end
+  defp finalize_extracted_save_spawns({:ok, entries, tickets}),
+    do: {:ok, Enum.reverse(entries), Enum.reverse(tickets)}
+
+  defp finalize_extracted_save_spawns({:error, _} = err), do: err
 
   defp release_spawn_claim(%{"jti" => jti}, blake3) when is_binary(jti) and is_binary(blake3) do
     World.SpawnTicket.release_claim(jti, blake3)
   end
 
   defp release_spawn_claim(_, _), do: :ok
-
-  defp release_save_spawn_claims(claimed) when is_list(claimed) do
-    Enum.each(claimed, fn {claims, blake3} -> release_spawn_claim(claims, blake3) end)
-  end
-
-  # Save: release claimed tickets on CAS conflict BEFORE the error reaches FallbackController.
-  # Non-CAS failures burn claimed tickets (same fail-closed policy as overlay append).
-  defp release_save_spawns_on_cas_conflict({:error, :scene_revision_conflict} = err, claimed) do
-    release_save_spawn_claims(claimed)
-    err
-  end
-
-  defp release_save_spawns_on_cas_conflict(result, _claimed), do: result
 
   # x00b5: only CAS conflict releases claim (host retry). Other failures burn
   # `(jti,blake3)` — fail-closed; client must re-take_out / re-issue.

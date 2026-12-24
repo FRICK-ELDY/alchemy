@@ -106,6 +106,8 @@ defmodule World.Rooms do
              | :forbidden_host
              | :invalid_room_id
              | :invalid_editors
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_editor_subs(room_id, owner_sub, editors), to: Access
 
@@ -117,6 +119,8 @@ defmodule World.Rooms do
              | :forbidden_host
              | :invalid_room_id
              | :invalid_eligible
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_eligible_host_subs(room_id, owner_sub, subs), to: Access
 
@@ -128,6 +132,8 @@ defmodule World.Rooms do
              | :not_found
              | :forbidden_host
              | :invalid_federated_exhibit
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_allow_federated_exhibit(room_id, owner_sub, allow), to: Access
 
@@ -148,6 +154,8 @@ defmodule World.Rooms do
              | :not_found
              | :forbidden_host
              | :invalid_visibility
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_visibility(room_id, sub, visibility), to: Access
 
@@ -170,6 +178,9 @@ defmodule World.Rooms do
              | :forbidden_host
              | :invalid_target
              | :invalid_denied
+             | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate kick_sub(room_id, owner_sub, target_sub), to: RoomKey
 
@@ -181,6 +192,9 @@ defmodule World.Rooms do
              | :not_found
              | :forbidden_host
              | :invalid_denied
+             | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_denied_subs(room_id, owner_sub, subs), to: RoomKey
 

@@ -2,10 +2,14 @@ defmodule World.Verifier.RippleEngine do
   @moduledoc """
   Behaviour for **ripple** (room-external) operation verification hooks.
 
-  Guarantees: OSS (`world-server`) keeps this injection surface. Save production
-  path calls `verify_ripple/3` with `:save`; default `DefaultRippleEngine`
-  enforces owner-only canonical despawn. Callers for RoomSnapshot / ownership /
-  grant may resolve `:world, :ripple_engine` the same way.
+  Guarantees: OSS (`world-server`) keeps this injection surface across all four
+  core ripple boundaries:
+  - `:save` — `World.Rooms.Scene.Save` canonical Save path
+  - `:room_snapshot` — canonical scene entry mutation & `ManifestSeal` issuance
+  - `:ownership` — room settings, ACLs, deny-list, key rotation, and host succession
+  - `:grant` — Room Token / Allocation issuance and `PlaceRead` issuance
+
+  Default `DefaultRippleEngine` enforces OSS permission invariants fail-closed.
   Non-guarantees: live Frame / XPBD physical correctness — Alchemy does **not**
   Spot-Check host computation (plan B; see trust-boundary). Concrete proprietary
   scoring belongs in private modules configured via `:world, :ripple_engine`.

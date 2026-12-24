@@ -113,7 +113,9 @@ defmodule WorldWeb.RoomHostController do
               :invalid_revision,
               :invalid_room_id,
               :storage_error,
-              :content_rating_forbidden
+              :content_rating_forbidden,
+              :ripple_rejected,
+              :ripple_verification_failed
             ],
        do: {:error, reason}
 

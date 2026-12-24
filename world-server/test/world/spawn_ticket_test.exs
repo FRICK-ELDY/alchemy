@@ -175,4 +175,31 @@ defmodule World.SpawnTicketTest do
     assert {:error, :spawn_ticket_invalid} =
              SpawnTicket.authorize_and_claim(ticket, room_id, blake3)
   end
+
+  test "authorize/3 verifies without consuming until claim_authorized/2 is called (s-1117)", %{
+    signer: signer
+  } do
+    sub = "88888888-8888-8888-8888-888888888888"
+    room_id = "room-two-phase-ticket"
+    blake3 = String.duplicate("dd", 32)
+    RoomParticipants.note(room_id, sub, System.system_time(:second) + 600)
+
+    ticket =
+      TestSpawnTicketHelpers.spawn_ticket(signer,
+        sub: sub,
+        room_id: room_id,
+        blake3s: [blake3]
+      )
+
+    # Pure pre-verification can be repeated and leaves consume table empty.
+    assert {:ok, claims} = SpawnTicket.authorize(ticket, room_id, blake3)
+    assert :error = SpawnTicket.consume_exp(claims["jti"], blake3)
+    assert {:ok, ^claims} = SpawnTicket.authorize(ticket, room_id, blake3)
+
+    # Explicit commit claim consumes once; subsequent authorize or claim fails closed.
+    assert :ok = SpawnTicket.claim_authorized(claims, blake3)
+    assert {:ok, _exp} = SpawnTicket.consume_exp(claims["jti"], blake3)
+    assert {:error, :spawn_ticket_invalid} = SpawnTicket.claim_authorized(claims, blake3)
+    assert {:error, :spawn_ticket_invalid} = SpawnTicket.authorize(ticket, room_id, blake3)
+  end
 end

@@ -4,13 +4,19 @@ defmodule World.Rooms.Scene.Save do
 
   Guarantees:
   - Empty overlay + empty patches stays idempotent (no CAS / no revision change — x00b7).
-  - Non-empty saves verify canonical despawn ACL via `World.Verifier.verify_ripple/3` (`:save`)
-    before mutating entries, apply patches in deterministic order (despawn → spawn →
-    created_nodes → duplicate → parent/field), and commit canonical advance + overlay reset
-    (`rev → 0`, entries `[]`) in one packed CAS.
+  - Non-empty saves execute in two explicit phases:
+    1. **Prepare (pure, zero side effects)**: verify revisions, patches, `:save` ripple ACL
+       (`World.Verifier.verify_ripple/3`), patch application, `World.SpawnTicket.authorize/3`
+       for both HTTP `spawn_tickets` and `asset_tickets`, blake3 provenance, and
+       `World.SceneBudget` encoding. Any failure here leaves both DB and SpawnTicket claims
+       untouched.
+    2. **Commit**: atomically claim all pre-verified SpawnTickets and apply canonical
+       advance + overlay reset (`rev → 0`, entries `[]`) in one packed CAS. Claims are
+       rolled back on intra-batch claim conflict or `:scene_revision_conflict`.
 
   Non-guarantees: HTTP writer authorization (`World.Rooms.ensure_active_host/2` and
-  `World.Rooms.ensure_scene_writer/2` remain the caller's responsibility).
+  `World.Rooms.ensure_scene_writer/2`) and host lease renewal (`World.Rooms.renew_host_lease/2`,
+  run best-effort by `WorldWeb.RoomSceneController` after Save commit).
 
   Internal implementation unit for `World.Rooms.Scene`; external callers should use
   `World.Rooms` or `World.Rooms.Scene`.
@@ -24,13 +30,19 @@ defmodule World.Rooms.Scene.Save do
 
   alias World.Rooms.Room
   alias World.Rooms.Scene.SavePatches
+  alias World.Rooms.Scene.SaveTickets
   alias World.Rooms.Scene.Storage
-  alias World.SpawnTicket
   alias World.Verifier
 
   @type room_id :: String.t()
   @type storage_error :: :storage_error
-  @type save_meta :: %{optional(:actor_sub) => String.t(), optional(String.t()) => term()}
+  @type ticket_entry :: %{blake3: String.t(), spawn_ticket: term()}
+  @type save_meta :: %{
+          optional(:actor_sub) => String.t() | nil,
+          optional(:op_chain_hash) => String.t() | nil,
+          optional(:spawn_tickets) => [ticket_entry()] | nil,
+          optional(String.t()) => term()
+        }
 
   @doc """
   x00b7 / x0109: merge `session_overlay` entries into canonical `scene` and clear
@@ -49,6 +61,7 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
              | :spawn_ticket_required
              | :spawn_ticket_invalid
              | storage_error()}
@@ -80,6 +93,7 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
              | :spawn_ticket_required
              | :spawn_ticket_invalid
              | storage_error()}
@@ -103,7 +117,7 @@ defmodule World.Rooms.Scene.Save do
 
   def save_overlay_to_canonical(_, _, _, _), do: {:error, :invalid_room_id}
 
-  @doc "Same as `save_overlay_to_canonical/4`, forwarding `meta` (such as `:actor_sub`) to `World.Verifier.verify_ripple/3`."
+  @doc "Same as `save_overlay_to_canonical/4`, forwarding `meta` (such as `:actor_sub` and `:op_chain_hash`) to `World.Verifier.verify_ripple/3`."
   @spec save_overlay_to_canonical(
           room_id(),
           non_neg_integer(),
@@ -123,6 +137,7 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
              | :spawn_ticket_required
              | :spawn_ticket_invalid
              | storage_error()}
@@ -152,7 +167,9 @@ defmodule World.Rooms.Scene.Save do
         %{
           canon: expected_canonical_revision,
           overlay: expected_overlay_revision,
-          actor_sub: meta_actor_sub(meta)
+          actor_sub: meta_actor_sub(meta),
+          op_chain_hash: meta_op_chain_hash(meta),
+          spawn_tickets: meta_spawn_tickets(meta)
         }
       )
     end
@@ -169,7 +186,10 @@ defmodule World.Rooms.Scene.Save do
     if empty_save_fold?(overlay_entries, normalized) do
       Storage.compose_room_scene(room)
     else
-      commit_save_canonical(room_id, room, overlay_entries, normalized, expected)
+      with {:ok, prepared} <-
+             prepare_save_canonical(room_id, room, overlay_entries, normalized, expected) do
+        commit_prepared_save(room_id, prepared, expected)
+      end
     end
   end
 
@@ -193,22 +213,39 @@ defmodule World.Rooms.Scene.Save do
     end
   end
 
-  # P1-2 / S25: durable Save ACL via Verifier.verify_ripple(:save). Count thresholds
-  # are not used — owner may wipe; non-owner cannot despawn canonical scene objects.
-  defp ensure_save_ripple(room_id, room, actor_sub, despawns) do
-    ctx = %{
-      actor_sub: actor_sub,
-      owner_sub: room.owner_sub,
-      canonical_despawns: canonical_despawn_ids(room.scene, despawns)
-    }
-
-    case Verifier.verify_ripple(room_id, :save, ctx) do
-      :ok -> :ok
-      {:reject, _} -> {:error, :destructive_save_rejected}
-      # Engine/infrastructure failure ≠ ACL reject (keep 422 for permission only).
-      {:error, _} -> {:error, :storage_error}
+  defp meta_op_chain_hash(meta) when is_map(meta) do
+    case Map.get(meta, :op_chain_hash) || Map.get(meta, "op_chain_hash") do
+      hash when is_binary(hash) and hash != "" -> hash
+      _ -> nil
     end
   end
+
+  defp meta_spawn_tickets(meta) when is_map(meta) do
+    case Map.get(meta, :spawn_tickets) || Map.get(meta, "spawn_tickets") do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  # P1-2 / S25: durable Save ACL via Verifier.verify_ripple(:save). Count thresholds
+  # are not used — owner may wipe; non-owner cannot despawn canonical scene objects.
+  defp ensure_save_ripple(room_id, room, actor_sub, despawns, op_chain_hash) do
+    ctx =
+      %{
+        actor_sub: actor_sub,
+        owner_sub: room.owner_sub,
+        canonical_despawns: canonical_despawn_ids(room.scene, despawns)
+      }
+      |> maybe_put_op_chain_hash(op_chain_hash)
+
+    # Engine/infrastructure failure ≠ ACL reject (422 for reject, 500 for engine error).
+    Verifier.check_ripple(room_id, :save, ctx, :destructive_save_rejected)
+  end
+
+  defp maybe_put_op_chain_hash(ctx, hash) when is_binary(hash) and hash != "",
+    do: Map.put(ctx, :op_chain_hash, hash)
+
+  defp maybe_put_op_chain_hash(ctx, _), do: ctx
 
   defp canonical_despawn_ids(scene, despawns) when is_list(despawns) do
     canonical_ids =
@@ -225,8 +262,10 @@ defmodule World.Rooms.Scene.Save do
     match?(:ok, SavePatches.reject_user_root_spawn_id(Storage.entry_entity_id(entry)))
   end
 
+  # Phase 1 (pure, zero side effects): validate ripple ACL, apply patches, authorize tickets
+  # without claiming, verify blake3 provenance, and check/encode SceneBudget.
   # patches + expected packed to keep arity ≤ 8 (Credo).
-  defp commit_save_canonical(room_id, room, overlay_entries, patches, expected) do
+  defp prepare_save_canonical(room_id, room, overlay_entries, patches, expected) do
     %{
       parents: parents,
       fields: fields,
@@ -238,7 +277,13 @@ defmodule World.Rooms.Scene.Save do
       asset_tickets: asset_tickets
     } = patches
 
-    %{canon: canon_exp, overlay: overlay_exp, actor_sub: actor_sub} = expected
+    %{
+      canon: canon_exp,
+      actor_sub: actor_sub,
+      op_chain_hash: op_chain_hash,
+      spawn_tickets: spawn_tickets
+    } = expected
+
     scene = room.scene
 
     # x0109: overlay resets to 0 on canonical advance — only canon needs headroom.
@@ -246,7 +291,7 @@ defmodule World.Rooms.Scene.Save do
          {:ok, merged} <- build_merged_canonical_scene(scene, overlay_entries, canon_exp),
          merged_entries = Storage.scene_entries(merged),
          # P1-2: permission gate before mutating entries (owner-only canonical despawn).
-         :ok <- ensure_save_ripple(room_id, room, actor_sub, despawns),
+         :ok <- ensure_save_ripple(room_id, room, actor_sub, despawns, op_chain_hash),
          # x00b9 / s-1104: despawn -> spawn -> created_nodes -> duplicates -> parents -> fields.
          {:ok, after_despawns} <- SavePatches.apply_save_despawns(merged_entries, despawns),
          {:ok, after_spawns} <- SavePatches.apply_save_spawns(after_despawns, spawns),
@@ -267,24 +312,51 @@ defmodule World.Rooms.Scene.Save do
          # was removed so canonical never retains orphan components.
          {:ok, next_components} <-
            resolve_next_components(components, merged, patched_entries),
-         # s-1102: verify standalone asset_tickets (e.g. independent Texture2D PNG blobs) via
-         # World.SpawnTicket before merging their hashes into allowed_room_blake3s.
-         {:ok, claimed_asset_tickets} <- authorize_save_asset_tickets(asset_tickets, room_id),
+         # s-1102 / s-1117: pre-verify both HTTP spawn_tickets and standalone asset_tickets
+         # without mutating the consume store; claims happen only in Phase 2 (commit).
+         {:ok, verified_tickets} <-
+           SaveTickets.verify_all(spawn_tickets ++ asset_tickets, room_id),
          # s-814 / s-1102: prevent ownership laundering via arbitrary blake3s in Save `fields`
          # patches or `StaticMesh` / `Texture2D` components (must exist in pre-save room,
          # this Save's ticketed `spawns`, or verified `asset_tickets`).
          allowed_blake3s =
-           allowed_room_blake3s(merged, spawns, claimed_asset_blake3s(claimed_asset_tickets)),
+           allowed_room_blake3s(merged, spawns, SaveTickets.entry_blake3s(asset_tickets)),
          :ok <- verify_fields_blake3_provenance(fields, allowed_blake3s),
          :ok <- verify_asset_uri_provenance(components, allowed_blake3s),
          next_scene =
            merged
            |> Map.put("entries", patched_entries)
            |> maybe_put_components(next_components),
+         {:ok, encoded_scene, encoded_overlay} <-
+           Storage.encode_scene_and_cleared_overlay(next_scene) do
+      {:ok,
+       %{
+         encoded_scene: encoded_scene,
+         encoded_overlay: encoded_overlay,
+         verified_tickets: verified_tickets
+       }}
+    end
+  end
+
+  # Phase 2 (side effects only after Phase 1 succeeds): claim all verified tickets, commit
+  # packed CAS, and release claims only on CAS revision conflict (or intra-batch claim race).
+  defp commit_prepared_save(room_id, prepared, %{canon: canon_exp, overlay: overlay_exp}) do
+    %{
+      encoded_scene: encoded_scene,
+      encoded_overlay: encoded_overlay,
+      verified_tickets: verified_tickets
+    } = prepared
+
+    with {:ok, claimed_tickets} <- SaveTickets.claim_all(verified_tickets),
          :ok <-
            room_id
-           |> Storage.cas_set_scene_and_cleared_overlay(canon_exp, overlay_exp, next_scene)
-           |> release_asset_tickets_on_cas_conflict(claimed_asset_tickets),
+           |> Storage.cas_set_scene_and_cleared_overlay_encoded(
+             canon_exp,
+             overlay_exp,
+             encoded_scene,
+             encoded_overlay
+           )
+           |> SaveTickets.release_on_cas_conflict(claimed_tickets),
          {:ok, fresh} <- fetch_room(room_id, :save_overlay_to_canonical) do
       Storage.compose_room_scene(fresh)
     end
@@ -344,47 +416,6 @@ defmodule World.Rooms.Scene.Save do
       end
     end
   end
-
-  defp authorize_save_asset_tickets(asset_tickets, room_id) when is_list(asset_tickets) do
-    asset_tickets
-    |> Enum.reduce_while({:ok, []}, &authorize_one_asset_ticket(&1, &2, room_id))
-    |> finalize_authorized_asset_tickets()
-  end
-
-  defp authorize_one_asset_ticket(%{blake3: blake3, spawn_ticket: ticket}, {:ok, acc}, room_id) do
-    case SpawnTicket.authorize_and_claim(ticket, room_id, blake3) do
-      {:ok, claims} ->
-        {:cont, {:ok, [{claims, blake3} | acc]}}
-
-      {:error, _} = err ->
-        release_asset_ticket_claims(acc)
-        {:halt, err}
-    end
-  end
-
-  defp finalize_authorized_asset_tickets({:ok, acc}), do: {:ok, Enum.reverse(acc)}
-  defp finalize_authorized_asset_tickets({:error, _} = err), do: err
-
-  defp claimed_asset_blake3s(claimed) when is_list(claimed) do
-    Enum.map(claimed, fn {_claims, blake3} -> blake3 end)
-  end
-
-  defp release_asset_ticket_claims(claimed) when is_list(claimed) do
-    Enum.each(claimed, fn
-      {%{"jti" => jti}, blake3} when is_binary(jti) and is_binary(blake3) ->
-        SpawnTicket.release_claim(jti, blake3)
-
-      _ ->
-        :ok
-    end)
-  end
-
-  defp release_asset_tickets_on_cas_conflict({:error, :scene_revision_conflict} = err, claimed) do
-    release_asset_ticket_claims(claimed)
-    err
-  end
-
-  defp release_asset_tickets_on_cas_conflict(result, _claimed), do: result
 
   defp allowed_room_blake3s(merged, spawns, authorized_asset_blake3s) do
     existing = World.PlaceHashes.from_scene(merged)
