@@ -180,21 +180,22 @@ defmodule World.Federation.Peer do
         put_change(changeset, :asset_authority, nil)
 
       raw when is_binary(raw) ->
-        trimmed = String.trim(raw)
-
-        if trimmed == "" do
-          put_change(changeset, :asset_authority, nil)
-        else
-          case AssetAuthority.validate(trimmed) do
-            {:ok, normalized} ->
-              put_change(changeset, :asset_authority, normalized)
-
-            {:error, :invalid_asset_authority} ->
-              add_error(changeset, :asset_authority, "must be a valid public DNS authority")
-          end
-        end
+        put_validated_asset_authority(changeset, String.trim(raw))
 
       _ ->
+        add_error(changeset, :asset_authority, "must be a valid public DNS authority")
+    end
+  end
+
+  defp put_validated_asset_authority(changeset, ""),
+    do: put_change(changeset, :asset_authority, nil)
+
+  defp put_validated_asset_authority(changeset, trimmed) do
+    case AssetAuthority.validate(trimmed) do
+      {:ok, normalized} ->
+        put_change(changeset, :asset_authority, normalized)
+
+      {:error, :invalid_asset_authority} ->
         add_error(changeset, :asset_authority, "must be a valid public DNS authority")
     end
   end

@@ -112,23 +112,26 @@ defmodule Assets.PlaceRead do
       # Bind verify cache key to `(token_hash, iss, jwks_url)` so removing a World or
       # rotating its jwks_url revokes cached verifications immediately.
       cache_key = {:federated_v1, :crypto.hash(:sha256, token), iss, entry.jwks_url}
-
-      case :ets.lookup(@verify_cache_table, cache_key) do
-        [{^cache_key, claims, exp}] when is_map(claims) ->
-          if System.monotonic_time(:millisecond) < exp do
-            {:ok, claims, entry}
-          else
-            :ets.delete(@verify_cache_table, cache_key)
-            verify_federated_uncached(token, iss, cache_key)
-          end
-
-        _ ->
-          verify_federated_uncached(token, iss, cache_key)
-      end
+      lookup_or_verify_federated(token, iss, entry, cache_key)
     end
   end
 
   def verify_federated(_), do: {:error, :invalid_args}
+
+  defp lookup_or_verify_federated(token, iss, entry, cache_key) do
+    case :ets.lookup(@verify_cache_table, cache_key) do
+      [{^cache_key, claims, exp}] when is_map(claims) ->
+        if System.monotonic_time(:millisecond) < exp do
+          {:ok, claims, entry}
+        else
+          :ets.delete(@verify_cache_table, cache_key)
+          verify_federated_uncached(token, iss, cache_key)
+        end
+
+      _ ->
+        verify_federated_uncached(token, iss, cache_key)
+    end
+  end
 
   @doc """
   Authorizes an external (no local User Bearer) GET of `blake3` via an approved
@@ -149,18 +152,7 @@ defmodule Assets.PlaceRead do
 
     case verify_federated(token) do
       {:ok, claims, entry} ->
-        case PlaceHashCache.resolve_federated(
-               entry.issuer,
-               entry.place_hashes_base_url,
-               token,
-               claims
-             ) do
-          {:ok, scene_hashes} ->
-            if down in scene_hashes, do: :ok, else: {:error, :forbidden}
-
-          {:error, _} ->
-            {:error, :forbidden}
-        end
+        check_federated_scene_membership(entry, token, claims, down)
 
       {:error, _} ->
         {:error, :unauthorized}
@@ -168,6 +160,21 @@ defmodule Assets.PlaceRead do
   end
 
   def authorize_federated_blake3(_, _), do: {:error, :unauthorized}
+
+  defp check_federated_scene_membership(entry, token, claims, down) do
+    case PlaceHashCache.resolve_federated(
+           entry.issuer,
+           entry.place_hashes_base_url,
+           token,
+           claims
+         ) do
+      {:ok, scene_hashes} ->
+        if down in scene_hashes, do: :ok, else: {:error, :forbidden}
+
+      {:error, _} ->
+        {:error, :forbidden}
+    end
+  end
 
   defp verify_federated_uncached(token, iss, cache_key) do
     with {:ok, %{"kid" => kid}} <- peek_kid(token),

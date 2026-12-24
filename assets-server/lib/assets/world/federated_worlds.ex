@@ -203,54 +203,58 @@ defmodule Assets.World.FederatedWorlds do
     end
   end
 
-  defp refresh_and_lookup(%{issuer: issuer, jwks_url: jwks_url} = entry, kid, cached, state) do
-    now = now_ms()
-    cooldown = if cached.last_fetch_failed?, do: @failure_cooldown_ms, else: @fetch_cooldown_ms
-
-    in_cooldown? =
-      is_integer(cached.last_fetch_ms) and now - cached.last_fetch_ms < cooldown
-
-    if in_cooldown? do
-      err = if cached.signers_by_kid == %{}, do: :empty_jwks, else: :unknown_kid
-      {:reply, {:error, err}, state}
+  defp refresh_and_lookup(entry, kid, cached, state) do
+    if in_cooldown?(cached) do
+      {:reply, {:error, missing_kid_error(cached.signers_by_kid)}, state}
     else
-      case do_fetch(jwks_url) do
-        {:ok, signers} ->
-          completed_at = now_ms()
+      fetch_and_cache_signers(entry, kid, cached, state)
+    end
+  end
 
-          next_cache =
-            Map.put(state.cache, issuer, %{
-              jwks_url: jwks_url,
-              signers_by_kid: signers,
-              last_fetch_ms: completed_at,
-              last_fetch_failed?: false
-            })
+  defp in_cooldown?(%{last_fetch_ms: ts, last_fetch_failed?: failed?}) when is_integer(ts) do
+    cooldown = if failed?, do: @failure_cooldown_ms, else: @fetch_cooldown_ms
+    now_ms() - ts < cooldown
+  end
 
-          next_state = %{state | cache: next_cache}
+  defp in_cooldown?(_), do: false
 
-          case Map.fetch(signers, kid) do
-            {:ok, signer} -> {:reply, {:ok, signer, entry}, next_state}
-            :error -> {:reply, {:error, :unknown_kid}, next_state}
-          end
+  defp missing_kid_error(signers) when map_size(signers) == 0, do: :empty_jwks
+  defp missing_kid_error(_signers), do: :unknown_kid
 
-        {:error, reason} ->
-          completed_at = now_ms()
-          Logger.warning("federated world JWKS fetch failed for #{issuer}: #{inspect(reason)}")
+  defp fetch_and_cache_signers(%{issuer: issuer, jwks_url: jwks_url} = entry, kid, cached, state) do
+    case do_fetch(jwks_url) do
+      {:ok, signers} ->
+        next_cache =
+          Map.put(state.cache, issuer, %{
+            jwks_url: jwks_url,
+            signers_by_kid: signers,
+            last_fetch_ms: now_ms(),
+            last_fetch_failed?: false
+          })
 
-          # Record post-completion timestamp so a 2s connect/receive timeout cannot bypass
-          # cooldown and head-of-line block the single JWKS GenServer.
-          next_cache =
-            Map.put(state.cache, issuer, %{
-              jwks_url: jwks_url,
-              signers_by_kid: cached.signers_by_kid,
-              last_fetch_ms: completed_at,
-              last_fetch_failed?: true
-            })
+        reply_for_signers(signers, kid, entry, %{state | cache: next_cache})
 
-          next_state = %{state | cache: next_cache}
-          err = if cached.signers_by_kid == %{}, do: :empty_jwks, else: :unknown_kid
-          {:reply, {:error, err}, next_state}
-      end
+      {:error, reason} ->
+        Logger.warning("federated world JWKS fetch failed for #{issuer}: #{inspect(reason)}")
+
+        # Record post-completion timestamp so a 2s connect/receive timeout cannot bypass
+        # cooldown and head-of-line block the single JWKS GenServer.
+        next_cache =
+          Map.put(state.cache, issuer, %{
+            jwks_url: jwks_url,
+            signers_by_kid: cached.signers_by_kid,
+            last_fetch_ms: now_ms(),
+            last_fetch_failed?: true
+          })
+
+        {:reply, {:error, missing_kid_error(cached.signers_by_kid)}, %{state | cache: next_cache}}
+    end
+  end
+
+  defp reply_for_signers(signers, kid, entry, next_state) do
+    case Map.fetch(signers, kid) do
+      {:ok, signer} -> {:reply, {:ok, signer, entry}, next_state}
+      :error -> {:reply, {:error, :unknown_kid}, next_state}
     end
   end
 

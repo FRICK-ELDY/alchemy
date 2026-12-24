@@ -12,6 +12,8 @@ defmodule Assets.PlaceHashCache do
 
   use GenServer
 
+  alias Assets.World.FederatedWorlds
+
   @table __MODULE__
   # Match world `room_token_ttl_seconds` (300) — JWT lifetime floor.
   @jwt_ttl_floor_ms 300_000
@@ -151,7 +153,7 @@ defmodule Assets.PlaceHashCache do
 
   defp fetch_and_cache_federated(issuer, base_url, token, room_id, revision, manifest_blake3) do
     with :ok <- validate_room_id_segment(room_id),
-         {:ok, validated_base} <- Assets.World.FederatedWorlds.validate_url(base_url),
+         {:ok, validated_base} <- FederatedWorlds.validate_url(base_url),
          url <-
            String.trim_trailing(validated_base, "/") <> "/api/v1/rooms/#{room_id}/place_hashes",
          {:ok, body} <- http_place_hashes(url, token),

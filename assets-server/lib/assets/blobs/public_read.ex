@@ -30,13 +30,13 @@ defmodule Assets.Blobs.PublicRead do
   defp configured_set do
     Application.get_env(:assets, :public_read_blake3s, [])
     |> List.wrap()
-    |> Enum.reduce(MapSet.new(), fn entry, acc ->
-      if is_binary(entry) do
-        down = String.downcase(String.trim(entry))
-        if Regex.match?(@blake3_regex, down), do: MapSet.put(acc, down), else: acc
-      else
-        acc
-      end
-    end)
+    |> Enum.reduce(MapSet.new(), &put_valid_blake3/2)
   end
+
+  defp put_valid_blake3(entry, acc) when is_binary(entry) do
+    down = String.downcase(String.trim(entry))
+    if Regex.match?(@blake3_regex, down), do: MapSet.put(acc, down), else: acc
+  end
+
+  defp put_valid_blake3(_entry, acc), do: acc
 end
