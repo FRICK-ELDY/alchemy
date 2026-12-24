@@ -18,6 +18,8 @@ mod spawn;
 mod state;
 
 #[cfg(test)]
+mod contact_gaze_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod shader_tests;

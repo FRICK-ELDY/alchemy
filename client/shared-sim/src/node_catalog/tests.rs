@@ -103,7 +103,7 @@ fn category_hierarchy_traversal_is_deterministic_and_fail_closed() {
     assert_eq!(time_names, vec!["DeltaTime", "ElapsedTime"]);
 
     let impulse = node_category_children(NodeDomain::Formula, &["Flow", "Impulse"]);
-    assert_eq!(impulse.entries.len(), 5);
+    assert_eq!(impulse.entries.len(), 9);
 
     let flow_ctrl = node_category_children(NodeDomain::Formula, &["Flow", "Control"]);
     let flow_ctrl_names: Vec<&str> = flow_ctrl.entries.iter().map(|e| e.display_name).collect();

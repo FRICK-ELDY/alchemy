@@ -28,10 +28,11 @@ pub use diff::{
 };
 pub use kernel::{
     eval_formula_display_values, DualAstKernel, DualAstRuntimeState, DualAstStepOutput,
-    FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState, Ring1DiscreteEffect,
-    VolatileRing2Effect, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
+    FormulaNodeRuntimeState, FormulaTriggerInputs, LogicEffect, NodeRuntimeState,
+    Ring1DiscreteEffect, VolatileRing2Effect, MAX_DELAY_DURATION_SEC, MAX_IMPULSE_STEPS_PER_TICK,
     MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK, MAX_PENDING_DELAYS_PER_NODE,
     MAX_PENDING_DELAYS_TOTAL, MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
+    MAX_TRIGGER_ENTITIES_PER_TICK,
 };
 
 #[cfg(test)]

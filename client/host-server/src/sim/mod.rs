@@ -76,8 +76,14 @@ mod mvcc;
 mod projection;
 mod query;
 mod resume;
+mod triggers;
+mod triggers_geom;
+#[cfg(test)]
+pub use triggers::{MAX_GAZE_DISTANCE_M, MAX_GAZE_EVAL_TARGETS};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod triggers_tests;
 
 use epoch::{alloc_dynamic_sphere, entry_quat_xyzw, entry_scale_f32, user_root_slot_of, xf_at};
 
@@ -289,6 +295,9 @@ pub struct PhysicsWorld {
     publish_curr_scratch: EpochSheet,
     /// Reused Grab target list (x0106).
     grab_targets_scratch: Vec<(u32, [f64; 3])>,
+    /// Reused contact row-pair scratches for Formula `OnContact*` extraction (s-1112).
+    contact_pairs_scratch: Vec<(u32, u32)>,
+    lbvh_pairs_scratch: Vec<(u32, u32)>,
     /// Lifetime count of publish faces that failed Arc recycle (x0106 observability).
     pub publish_recycle_misses: u64,
     /// Last tick: `sync_dirty_sheet_to_arena_work` ran on the publish path (x0116).

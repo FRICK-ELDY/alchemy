@@ -2,7 +2,8 @@
 //!
 //! Guarantees:
 //! - Validates Impulse trigger operands (`OnButtonPress`/`OnPulse`/`OnTimer`/`OnGrabStart`/
-//!   `OnGrabEnd`) and chains sink statements deterministically via `impulse_in`.
+//!   `OnGrabEnd`/`OnContactEnter`/`OnContactExit`/`OnGazeEnter`/`OnGazeExit`) and chains sink
+//!   statements deterministically via `impulse_in`.
 //! - Permits `SetVar -> StateVar` feedback edges without triggering Dataflow cycle errors.
 //!
 //! Non-guarantees:
@@ -99,6 +100,30 @@ impl LowerCtx {
             ParsedTrigger::GrabEnd { target } => {
                 let eid = self.resolve_entity_ref(target)?;
                 let mut node = DraftNode::blank(FormulaOp::OnGrabEnd, FormulaValueType::Bool);
+                node.source_entity = eid;
+                self.push_node(node, span)
+            }
+            ParsedTrigger::ContactEnter { target } => {
+                let eid = self.resolve_entity_ref(target)?;
+                let mut node = DraftNode::blank(FormulaOp::OnContactEnter, FormulaValueType::Bool);
+                node.source_entity = eid;
+                self.push_node(node, span)
+            }
+            ParsedTrigger::ContactExit { target } => {
+                let eid = self.resolve_entity_ref(target)?;
+                let mut node = DraftNode::blank(FormulaOp::OnContactExit, FormulaValueType::Bool);
+                node.source_entity = eid;
+                self.push_node(node, span)
+            }
+            ParsedTrigger::GazeEnter { target } => {
+                let eid = self.resolve_entity_ref(target)?;
+                let mut node = DraftNode::blank(FormulaOp::OnGazeEnter, FormulaValueType::Bool);
+                node.source_entity = eid;
+                self.push_node(node, span)
+            }
+            ParsedTrigger::GazeExit { target } => {
+                let eid = self.resolve_entity_ref(target)?;
+                let mut node = DraftNode::blank(FormulaOp::OnGazeExit, FormulaValueType::Bool);
                 node.source_entity = eid;
                 self.push_node(node, span)
             }

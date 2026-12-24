@@ -18,8 +18,18 @@ pub const MAX_PENDING_DELAYS_TOTAL: usize = 256;
 pub const MAX_DELAY_DURATION_SEC: f32 = 3600.0;
 /// Hard ceiling on emitted [`LogicEffect`] records per tick.
 pub const MAX_LOGIC_EFFECTS_PER_TICK: usize = 256;
+/// Hard ceiling on entity IDs supplied per trigger input slice (grabbed / contacted / gazed · s-1112).
+pub const MAX_TRIGGER_ENTITIES_PER_TICK: usize = 256;
 /// Host-side rate limit for Ring 1 discrete writes per target component per second (S20).
 pub const MAX_RING1_WRITES_PER_SEC_PER_COMPONENT: u32 = 4;
+
+/// Borrowed per-tick entity trigger sets supplied by the authoritative host (zero-alloc · s-1112).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FormulaTriggerInputs<'a> {
+    pub grabbed_entities: &'a [EntityId],
+    pub contacted_entities: &'a [EntityId],
+    pub gazed_entities: &'a [EntityId],
+}
 
 /// Ring 1 discrete state-transition effect (rate-limited; mutates `SceneStore` / CRDT · S20).
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +172,10 @@ pub struct FormulaNodeRuntimeState {
     pub prev_button_pulse: Option<u32>,
     /// Last observed grab state for `OnGrabStart` / `OnGrabEnd` edge detection.
     pub prev_grabbed: bool,
+    /// Last observed physical contact state for `OnContactEnter` / `OnContactExit` edge detection (s-1112).
+    pub prev_contact: bool,
+    /// Last observed participant head-gaze state for `OnGazeEnter` / `OnGazeExit` edge detection (s-1112).
+    pub prev_gaze: bool,
     /// Accumulated timer seconds for `OnTimer`.
     pub timer_accum_sec: f32,
     /// True after first initialization from `SceneStore`.

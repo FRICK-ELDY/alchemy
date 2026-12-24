@@ -292,10 +292,20 @@ pub enum FormulaOp {
     Delay = 53,
     /// Pure read-only Dataflow value observer rendered on 3D node card MSDF labels (zero Ring 1 writes).
     Display = 54,
+
+    // --- Contact & gaze Impulse triggers (s-1112) ---
+    /// Fires on rising edge (`!prev && curr`) when `source_entity` enters physical contact.
+    OnContactEnter = 55,
+    /// Fires on falling edge (`prev && !curr`) when `source_entity` exits physical contact.
+    OnContactExit = 56,
+    /// Fires on rising edge (`!prev && curr`) when a participant's head gaze ray enters `source_entity` OBB.
+    OnGazeEnter = 57,
+    /// Fires on falling edge (`prev && !curr`) when a participant's head gaze ray exits `source_entity` OBB.
+    OnGazeExit = 58,
 }
 
 impl FormulaOp {
-    /// UI / registry labels aligned 1:1 with discriminants `0..=54`.
+    /// UI / registry labels aligned 1:1 with discriminants `0..=58`.
     pub const LABELS: &'static [&'static str] = &[
         "Const",
         "StateVar",
@@ -352,6 +362,10 @@ impl FormulaOp {
         "Sequence",
         "Delay",
         "Display",
+        "OnContactEnter",
+        "OnContactExit",
+        "OnGazeEnter",
+        "OnGazeExit",
     ];
 
     /// Parse from wire `u32` discriminant (unknown fails closed to `None`).
@@ -413,6 +427,10 @@ impl FormulaOp {
             52 => Some(Self::Sequence),
             53 => Some(Self::Delay),
             54 => Some(Self::Display),
+            55 => Some(Self::OnContactEnter),
+            56 => Some(Self::OnContactExit),
+            57 => Some(Self::OnGazeEnter),
+            58 => Some(Self::OnGazeExit),
             _ => None,
         }
     }
@@ -433,6 +451,10 @@ impl FormulaOp {
                 | Self::OnGrabStart
                 | Self::OnGrabEnd
                 | Self::OnPulse
+                | Self::OnContactEnter
+                | Self::OnContactExit
+                | Self::OnGazeEnter
+                | Self::OnGazeExit
         )
     }
 

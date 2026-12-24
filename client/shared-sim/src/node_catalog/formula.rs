@@ -1,7 +1,7 @@
-//! Static `FormulaOp` catalog table covering all 55 Formula operations 1:1 (s-1056 / s-1057).
+//! Static `FormulaOp` catalog table covering all 59 Formula operations 1:1 (s-1056 / s-1057 / s-1112).
 //!
 //! Guarantees:
-//! - [`FORMULA_NODE_CATALOG`] is indexed 1:1 by `FormulaOp as usize` (`0..=54`), verified at
+//! - [`FORMULA_NODE_CATALOG`] is indexed 1:1 by `FormulaOp as usize` (`0..=58`), verified at
 //!   compile time by a `const` invariant block.
 //! - Every entry declares non-empty `category_path`, unique `key`, and port specifications
 //!   matching `dual_ast::op_data_input_count` / `op_has_data_out` / `op_has_impulse_*`.
@@ -37,7 +37,7 @@ const fn concat_formula_entries() -> [NodeCatalogEntry; TOTAL_FORMULA_ENTRIES] {
 const FORMULA_NODE_CATALOG_STORAGE: [NodeCatalogEntry; TOTAL_FORMULA_ENTRIES] =
     concat_formula_entries();
 
-/// Complete static catalog of all [`FormulaOp`] variants, ordered by discriminant `0..=54`.
+/// Complete static catalog of all [`FormulaOp`] variants, ordered by discriminant `0..=58`.
 pub static FORMULA_NODE_CATALOG: &[NodeCatalogEntry] = &FORMULA_NODE_CATALOG_STORAGE;
 
 /// Look up the static [`NodeCatalogEntry`] for a [`FormulaOp`] in O(1).

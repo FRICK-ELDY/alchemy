@@ -121,8 +121,12 @@ pub(crate) struct HostLoop {
     dual_ast: alchemy_shared_sim::DualAstKernel,
     /// Last `SceneStore::component_projection_rev` reflected in `physics` (s-773).
     last_synced_component_projection_rev: u64,
-    /// Reused scratch buffers for Dual-AST Ring 1 / Ring 2 effect dispatch (zero-alloc · S15 / s-910 / s-940).
+    /// Reused scratch buffers for Dual-AST Ring 1 / Ring 2 effect dispatch (zero-alloc · S15 / s-910 / s-940 / s-1112).
     grabbed_entities_scratch: Vec<u32>,
+    contact_targets_scratch: Vec<u32>,
+    gaze_targets_scratch: Vec<u32>,
+    contacted_entities_scratch: Vec<u32>,
+    gazed_entities_scratch: Vec<u32>,
     logic_r1_scratch: Vec<(alchemy_shared_sim::LogicEffect, u32)>,
     logic_r2_scratch: Vec<(u32, Option<f32>, Option<f32>)>,
     logic_visual_overrides_scratch: Vec<alchemy_protocol::VolatileVisualOverride>,
@@ -224,6 +228,10 @@ impl HostLoop {
             },
             last_synced_component_projection_rev: 0,
             grabbed_entities_scratch: Vec::new(),
+            contact_targets_scratch: Vec::with_capacity(32),
+            gaze_targets_scratch: Vec::with_capacity(32),
+            contacted_entities_scratch: Vec::with_capacity(32),
+            gazed_entities_scratch: Vec::with_capacity(32),
             logic_r1_scratch: Vec::new(),
             logic_r2_scratch: Vec::new(),
             logic_visual_overrides_scratch: Vec::new(),

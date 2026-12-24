@@ -404,3 +404,52 @@ fn sim_state_rejects_excessive_pending_delay_sec_entries() {
         })
     ));
 }
+
+#[test]
+fn sim_state_accepts_formula_prev_contact_and_gaze_and_rejects_legacy_non_formula() {
+    let ok = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 60,
+            is_formula_node: true,
+            prev_contact: true,
+            prev_gaze: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(check_sim_state(&ok).is_ok());
+
+    let bad_contact = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 61,
+            is_formula_node: false,
+            prev_contact: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_sim_state(&bad_contact),
+        Err(DecodeLimitError::ValueOutOfRange {
+            field: "dual_ast_state.prev_contact_or_gaze",
+            ..
+        })
+    ));
+
+    let bad_gaze = SimState {
+        dual_ast_states: vec![crate::DualAstNodeState {
+            component_id: 62,
+            is_formula_node: false,
+            prev_gaze: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_sim_state(&bad_gaze),
+        Err(DecodeLimitError::ValueOutOfRange {
+            field: "dual_ast_state.prev_contact_or_gaze",
+            ..
+        })
+    ));
+}

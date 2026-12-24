@@ -1,4 +1,4 @@
-//! Extended math, vector, time, flow-control, and display `FormulaOp` catalog entries (`33..=54`, s-1056 / s-1057).
+//! Extended math, vector, time, flow-control, display, and contact/gaze trigger `FormulaOp` catalog entries (`33..=58`, s-1056 / s-1057 / s-1112).
 
 #![forbid(unsafe_code)]
 
@@ -6,13 +6,13 @@ use crate::dual_ast::{FormulaOp, FormulaValueType};
 
 use super::entry::NodeCatalogEntry;
 use super::formula_ports::{
-    make_entry, CAT_DEBUG_DISPLAY, CAT_FLOW_CONTROL, CAT_INPUT_TIME, CAT_MATH_ARITH, CAT_MATH_FUNC,
-    CAT_MATH_TRIG, CAT_MATH_VEC, IN_1_ANY, IN_1_F32, IN_1_VEC3, IN_2_ANY, IN_2_F32_POW, IN_2_VEC3,
-    IN_DELAY, IN_IF, IN_IMP, IN_SMOOTHSTEP, NO_PORTS, OUT_ANY, OUT_F32, OUT_IMP, OUT_IMP_IF,
-    OUT_IMP_SEQ, OUT_VEC3,
+    make_entry, CAT_DEBUG_DISPLAY, CAT_FLOW_CONTROL, CAT_FLOW_IMPULSE, CAT_INPUT_TIME,
+    CAT_MATH_ARITH, CAT_MATH_FUNC, CAT_MATH_TRIG, CAT_MATH_VEC, IN_1_ANY, IN_1_F32, IN_1_VEC3,
+    IN_2_ANY, IN_2_F32_POW, IN_2_VEC3, IN_DELAY, IN_IF, IN_IMP, IN_SMOOTHSTEP, NO_PORTS, OUT_ANY,
+    OUT_F32, OUT_IMP, OUT_IMP_IF, OUT_IMP_SEQ, OUT_VEC3,
 };
 
-pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 22] = [
+pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 26] = [
     make_entry(
         "formula.math.sin",
         "Sin",
@@ -276,5 +276,53 @@ pub(super) const EXT_FORMULA_ENTRIES: [NodeCatalogEntry; 22] = [
         "Observe current Dataflow value on 3D node card MSDF label (read-only)",
         FormulaOp::Display,
         FormulaValueType::F32,
+    ),
+    make_entry(
+        "formula.flow.on_contact_enter",
+        "OnContactEnter",
+        CAT_FLOW_IMPULSE,
+        NO_PORTS,
+        OUT_IMP,
+        &["contact", "touch", "collide", "enter"],
+        Some("contact_enter"),
+        "Fire Impulse when target entity enters physical contact",
+        FormulaOp::OnContactEnter,
+        FormulaValueType::Bool,
+    ),
+    make_entry(
+        "formula.flow.on_contact_exit",
+        "OnContactExit",
+        CAT_FLOW_IMPULSE,
+        NO_PORTS,
+        OUT_IMP,
+        &["contact", "touch", "leave", "exit"],
+        Some("contact_exit"),
+        "Fire Impulse when target entity exits physical contact",
+        FormulaOp::OnContactExit,
+        FormulaValueType::Bool,
+    ),
+    make_entry(
+        "formula.flow.on_gaze_enter",
+        "OnGazeEnter",
+        CAT_FLOW_IMPULSE,
+        NO_PORTS,
+        OUT_IMP,
+        &["gaze", "look", "eye", "hover", "enter"],
+        Some("gaze_enter"),
+        "Fire Impulse when a participant head gaze ray enters target entity OBB",
+        FormulaOp::OnGazeEnter,
+        FormulaValueType::Bool,
+    ),
+    make_entry(
+        "formula.flow.on_gaze_exit",
+        "OnGazeExit",
+        CAT_FLOW_IMPULSE,
+        NO_PORTS,
+        OUT_IMP,
+        &["gaze", "look", "eye", "leave", "exit"],
+        Some("gaze_exit"),
+        "Fire Impulse when a participant head gaze ray exits target entity OBB",
+        FormulaOp::OnGazeExit,
+        FormulaValueType::Bool,
     ),
 ];

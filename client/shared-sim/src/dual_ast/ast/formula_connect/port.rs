@@ -35,6 +35,10 @@ pub const fn op_data_input_count(op: FormulaOp) -> u8 {
         | FormulaOp::OnGrabStart
         | FormulaOp::OnGrabEnd
         | FormulaOp::OnPulse
+        | FormulaOp::OnContactEnter
+        | FormulaOp::OnContactExit
+        | FormulaOp::OnGazeEnter
+        | FormulaOp::OnGazeExit
         | FormulaOp::Sequence => 0,
         FormulaOp::Neg
         | FormulaOp::Not

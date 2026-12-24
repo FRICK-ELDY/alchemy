@@ -70,6 +70,32 @@ impl XpbdWorld {
     pub fn lbvh_scratch_for_test(&mut self) -> &mut FlatLbvh {
         &mut self.lbvh_scratch
     }
+
+    /// Rebuild or refit the internal LBVH over `self.curr` and collect overlapping collider
+    /// row pairs matching `keep` into `out` (reusing LBVH scratch buffers for zero-alloc steady ticks · s-1112).
+    pub fn collect_lbvh_overlap_pairs_matching_into(
+        &mut self,
+        bounds: crate::spatial::SceneBounds,
+        mut keep: impl FnMut(&EpochSheet, u32, u32) -> bool,
+        out: &mut Vec<(u32, u32)>,
+        max_pairs: usize,
+    ) {
+        out.clear();
+        if !self.lbvh_scratch.refit_from_sheet(&self.curr) {
+            self.lbvh_scratch.rebuild_from_sheet(&self.curr, bounds);
+        }
+        self.lbvh_scratch
+            .collect_overlap_pairs_into(&mut self.hot_grows);
+        for &(a, b) in self.lbvh_scratch.overlap_pairs() {
+            if out.len() >= max_pairs {
+                break;
+            }
+            if !keep(&self.curr, a, b) {
+                continue;
+            }
+            out.push((a, b));
+        }
+    }
 }
 
 fn refill_active_rows(world: &mut XpbdWorld) {

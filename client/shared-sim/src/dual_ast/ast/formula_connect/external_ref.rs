@@ -30,9 +30,12 @@ pub fn can_bind_external_ref(
                 return Err(FormulaExternalRefReject::ReferenceNotLive);
             }
             let field_id = match node.op {
-                FormulaOp::OnGrabStart | FormulaOp::OnGrabEnd => {
-                    edit_field_id::FORMULA_NODE_SOURCE_ENTITY
-                }
+                FormulaOp::OnGrabStart
+                | FormulaOp::OnGrabEnd
+                | FormulaOp::OnContactEnter
+                | FormulaOp::OnContactExit
+                | FormulaOp::OnGazeEnter
+                | FormulaOp::OnGazeExit => edit_field_id::FORMULA_NODE_SOURCE_ENTITY,
                 FormulaOp::SetNodeActive | FormulaOp::DriveTransformDelta => {
                     edit_field_id::FORMULA_NODE_TARGET_ENTITY
                 }

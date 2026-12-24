@@ -67,6 +67,9 @@ message DualAstNodeState {
   uint64 last_applied_formula_component_ref = 31;
   // s-1057: Pending `Delay` timer countdowns (seconds remaining, bounded by MAX_PENDING_DELAYS_PER_NODE).
   repeated float pending_delay_sec = 32;
+  // s-1112: Discrete edge-detection state for OnContactEnter/OnContactExit and OnGazeEnter/OnGazeExit.
+  bool prev_contact = 33;
+  bool prev_gaze = 34;
 }
 
 message SimEntity {
