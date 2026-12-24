@@ -101,6 +101,7 @@ impl SharedState {
         *self.world_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.world_url.clone();
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
         *self.zenoh_connect.lock().unwrap_or_else(|p| p.into_inner()) = ep.zenoh_connect.clone();
+        self.clear_pending_textures_for_endpoint_switch();
         std::env::set_var("AUTH_URL", &ep.auth_url);
         std::env::set_var("WORLD_URL", &ep.world_url);
         std::env::set_var("ASSETS_URL", &ep.assets_url);

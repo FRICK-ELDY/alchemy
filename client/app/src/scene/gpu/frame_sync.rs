@@ -30,6 +30,7 @@ impl SceneGpu {
         if state.empty_shell {
             self.world_meshes.clear();
             self.mesh_lod_state.entries.clear();
+            self.texture_cache.clear();
             self.toon_bg_cache.invalidate_glb_meshes();
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
@@ -178,6 +179,7 @@ impl SceneGpu {
     /// CPU pose cache (Grab/color) and GPU compute both apply the same frozen α —
     /// intentional dual path (no readback). Future MDI / CPU-only draw may drop compute.
     pub fn sync_epoch_gpu(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.apply_pending_texture_uploads();
         self.refresh_draw_pose_cache();
         // Reuse frame-start freeze (Grab/color); only begin here if nothing froze yet.
         let Some(frame) = self.shared.epoch.display_frame_snapshot() else {
@@ -324,6 +326,32 @@ impl SceneGpu {
         self.apply_frame_material_light_with_overlay(frame, None, None);
     }
 
+    /// Drain background-decoded `Texture2D` RGBA8 buffers into [`Self::texture_cache`] at frame
+    /// start on the render thread without re-decoding (s-1102).
+    ///
+    /// Advancing [`crate::material::GpuTextureCache::generation`] automatically invalidates
+    /// [`Self::toon_bg_cache`] and refreshes [`Self::dual_ast_bindings`] in the same frame.
+    pub fn apply_pending_texture_uploads(&mut self) {
+        let polled = self.shared.poll_pending_texture_uploads(
+            &mut self.last_texture_clear_epoch,
+            &mut self.last_texture_upload_seq,
+        );
+        if polled.clear_gpu_cache {
+            self.texture_cache.clear();
+        }
+        for (key, decoded) in polled.uploads {
+            if let Err(err) =
+                self.texture_cache
+                    .insert_decoded_rgba(&self.device, &self.queue, key, &decoded)
+            {
+                log::warn!(
+                    "Texture2D GPU upload rejected ({err}); keeping 1x1 fallback ({:?})",
+                    key.color_space
+                );
+            }
+        }
+    }
+
     /// Same as [`Self::apply_frame_material_light`], also folding uncommitted `pending` / `draft`
     /// material edits for 0-latency local preview (S18).
     pub fn apply_frame_material_light_with_overlay(
@@ -332,6 +360,8 @@ impl SceneGpu {
         pending: Option<&alchemy_client_core::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) {
+        self.apply_pending_texture_uploads();
+
         let ov_guard = self.shared.volatile_visual_overrides.lock().ok();
         let emissive_ov = ov_guard
             .as_deref()

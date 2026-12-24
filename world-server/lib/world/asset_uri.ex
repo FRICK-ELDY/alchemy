@@ -9,7 +9,8 @@ defmodule World.AssetUri do
     `alch://<public-dns-authority>/blob/<64-hex>` within `max_bytes/0` (256 bytes).
   - Rejects non-ASCII, control chars, whitespace, `%`, `?`, `#`, `@`, `\\`, ports, IPv4/IPv6
     literals, single-label hosts, trailing dots, and reserved/private TLDs.
-  - Extracts StaticMesh (`kind = 19`, `prop_key = 1900`) blob BLAKE3 digests from scene component
+  - Extracts `StaticMesh` (`kind = 19`, `prop_key = 1900`) and `Texture2D`
+    (`kind = 38`, `prop_key = 3800`) blob BLAKE3 digests from scene component
     records for `World.PlaceHashes` and Save ownership-laundering quarantine.
 
   Non-guarantees:
@@ -22,6 +23,8 @@ defmodule World.AssetUri do
   @blob_path_prefix "/blob/"
   @kind_static_mesh 19
   @prop_static_mesh_asset_uri 1900
+  @kind_texture_2d 38
+  @prop_texture_2d_asset_uri 3800
 
   @forbidden_tlds MapSet.new([
                     "local",
@@ -50,6 +53,20 @@ defmodule World.AssetUri do
   @doc "Component property key for `StaticMesh.asset_uri` (`1900`)."
   @spec prop_static_mesh_asset_uri() :: pos_integer()
   def prop_static_mesh_asset_uri, do: @prop_static_mesh_asset_uri
+
+  @doc "ComponentKind discriminant for `Texture2D` (`38`)."
+  @spec kind_texture_2d() :: pos_integer()
+  def kind_texture_2d, do: @kind_texture_2d
+
+  @doc "Component property key for `Texture2D.asset_uri` (`3800`)."
+  @spec prop_texture_2d_asset_uri() :: pos_integer()
+  def prop_texture_2d_asset_uri, do: @prop_texture_2d_asset_uri
+
+  @doc "True iff `(kind, prop_key)` is a validated `alch://` Asset URI component property (`StaticMesh` or `Texture2D`)."
+  @spec asset_uri_prop?(term(), term()) :: boolean()
+  def asset_uri_prop?(@kind_static_mesh, @prop_static_mesh_asset_uri), do: true
+  def asset_uri_prop?(@kind_texture_2d, @prop_texture_2d_asset_uri), do: true
+  def asset_uri_prop?(_, _), do: false
 
   @doc "Parse and validate an `alch://` Asset URI, returning canonical lowercase components."
   @spec parse(String.t()) :: {:ok, parsed()} | {:error, atom()}
@@ -106,15 +123,16 @@ defmodule World.AssetUri do
   def blob_blake3(_), do: {:error, :invalid_asset_uri}
 
   @doc """
-  Normalize a single `StaticMesh.asset_uri` prop hex payload (`value_hex` -> canonical UTF-8 hex).
+  Normalize a single `alch://` component prop hex payload (`StaticMesh.asset_uri` or
+  `Texture2D.asset_uri`: `value_hex` -> canonical UTF-8 hex).
 
   Fail-closed on malformed hex, invalid UTF-8, or invalid `alch://` URI.
   """
-  @spec normalize_static_mesh_prop_hex(String.t()) :: {:ok, String.t()} | {:error, atom()}
-  def normalize_static_mesh_prop_hex(hex) when is_binary(hex) and byte_size(hex) > @max_bytes * 2,
+  @spec normalize_asset_uri_prop_hex(String.t()) :: {:ok, String.t()} | {:error, atom()}
+  def normalize_asset_uri_prop_hex(hex) when is_binary(hex) and byte_size(hex) > @max_bytes * 2,
     do: {:error, :too_long}
 
-  def normalize_static_mesh_prop_hex(hex) when is_binary(hex) do
+  def normalize_asset_uri_prop_hex(hex) when is_binary(hex) do
     with {:ok, raw} <- Base.decode16(hex, case: :mixed),
          true <- String.valid?(raw),
          {:ok, canonical} <- normalize(raw) do
@@ -126,12 +144,34 @@ defmodule World.AssetUri do
     end
   end
 
-  def normalize_static_mesh_prop_hex(_), do: {:error, :invalid_asset_uri}
+  def normalize_asset_uri_prop_hex(_), do: {:error, :invalid_asset_uri}
+
+  @doc """
+  Alias for `normalize_asset_uri_prop_hex/1` retained for `StaticMesh.asset_uri` callers.
+  """
+  @spec normalize_static_mesh_prop_hex(String.t()) :: {:ok, String.t()} | {:error, atom()}
+  def normalize_static_mesh_prop_hex(hex), do: normalize_asset_uri_prop_hex(hex)
+
+  @doc """
+  Extract sorted unique lowercase 64-hex BLAKE3 digests referenced by `StaticMesh` (`19`/`1900`)
+  and `Texture2D` (`38`/`3800`) components.
+
+  Other components and invalid/empty props are skipped (for PlaceHashes collection).
+  """
+  @spec asset_uri_blake3s_from_components(term()) :: [String.t()]
+  def asset_uri_blake3s_from_components(components) when is_list(components) do
+    components
+    |> Enum.flat_map(&component_asset_uri_blake3s/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  def asset_uri_blake3s_from_components(_), do: []
 
   @doc """
   Extract sorted unique lowercase 64-hex BLAKE3 digests referenced by `StaticMesh` components.
 
-  Non-StaticMesh components and invalid/empty props are skipped (for PlaceHashes collection).
+  Non-StaticMesh components and invalid/empty props are skipped.
   """
   @spec static_mesh_blake3s_from_components(term()) :: [String.t()]
   def static_mesh_blake3s_from_components(components) when is_list(components) do
@@ -143,12 +183,30 @@ defmodule World.AssetUri do
 
   def static_mesh_blake3s_from_components(_), do: []
 
+  defp component_asset_uri_blake3s(comp) when is_map(comp) do
+    kind = Map.get(comp, "kind") || Map.get(comp, :kind)
+    props = Map.get(comp, "props") || Map.get(comp, :props)
+
+    case {kind, props} do
+      {@kind_static_mesh, list} when is_list(list) ->
+        Enum.flat_map(list, &prop_asset_uri_blake3(&1, @prop_static_mesh_asset_uri))
+
+      {@kind_texture_2d, list} when is_list(list) ->
+        Enum.flat_map(list, &prop_asset_uri_blake3(&1, @prop_texture_2d_asset_uri))
+
+      _ ->
+        []
+    end
+  end
+
+  defp component_asset_uri_blake3s(_), do: []
+
   defp component_static_mesh_blake3s(comp) when is_map(comp) do
     kind = Map.get(comp, "kind") || Map.get(comp, :kind)
     props = Map.get(comp, "props") || Map.get(comp, :props)
 
     if kind == @kind_static_mesh and is_list(props) do
-      Enum.flat_map(props, &prop_static_mesh_blake3/1)
+      Enum.flat_map(props, &prop_asset_uri_blake3(&1, @prop_static_mesh_asset_uri))
     else
       []
     end
@@ -156,12 +214,12 @@ defmodule World.AssetUri do
 
   defp component_static_mesh_blake3s(_), do: []
 
-  defp prop_static_mesh_blake3(prop) when is_map(prop) do
+  defp prop_asset_uri_blake3(prop, expected_key) when is_map(prop) do
     key = Map.get(prop, "prop_key") || Map.get(prop, :prop_key)
     hex = Map.get(prop, "value_hex") || Map.get(prop, :value_hex)
 
     with true <-
-           key == @prop_static_mesh_asset_uri and is_binary(hex) and
+           key == expected_key and is_binary(hex) and
              byte_size(hex) <= @max_bytes * 2,
          {:ok, raw} <- Base.decode16(hex, case: :mixed),
          true <- String.valid?(raw),
@@ -172,7 +230,7 @@ defmodule World.AssetUri do
     end
   end
 
-  defp prop_static_mesh_blake3(_), do: []
+  defp prop_asset_uri_blake3(_, _), do: []
 
   defp check_length(input) when byte_size(input) <= @max_bytes, do: :ok
   defp check_length(_), do: {:error, :too_long}

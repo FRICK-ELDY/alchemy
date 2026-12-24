@@ -137,8 +137,23 @@ impl LiveEditLedger {
                 }
                 self.note_despawn(*entity_id).is_some()
             }
-            ReadyLiveEdit::SpawnPrefab { plan, .. } => {
+            ReadyLiveEdit::SpawnPrefab {
+                plan,
+                asset_ticket_undo,
+                ..
+            } => {
                 let mut ok = true;
+                for (blake3, prev) in asset_ticket_undo.iter().rev() {
+                    match prev {
+                        Some(old_ticket) => {
+                            self.pending_asset_tickets
+                                .insert(blake3.clone(), old_ticket.clone());
+                        }
+                        None => {
+                            self.pending_asset_tickets.remove(blake3);
+                        }
+                    }
+                }
                 for &(_, new_cid) in &plan.remap.component_map {
                     if self.store.component(new_cid).is_some()
                         && !self.apply_detach_component(new_cid).is_success()

@@ -46,7 +46,7 @@ impl std::error::Error for SceneSaveError {
     }
 }
 
-/// Live deltas folded into Save (x00b8 / x00b9 / S8 / S12). Empty = overlay-only merge (or no-op).
+/// Live deltas folded into Save (x00b8 / x00b9 / S8 / S12 / s-1102). Empty = overlay-only merge (or no-op).
 #[derive(Debug, Clone, Default)]
 pub struct SceneSavePatches {
     pub parents: Vec<SceneParentPatch>,
@@ -57,6 +57,15 @@ pub struct SceneSavePatches {
     pub despawns: Vec<u32>,
     /// Full component list when changed since canonical scene (`None` = unchanged / omit).
     pub components: Option<Vec<SceneComponentRecord>>,
+    /// Standalone SpawnTickets authorizing independent non-mesh blobs (e.g. `Texture2D` PNGs · s-1102).
+    pub asset_tickets: Vec<SceneAssetTicketPatch>,
+}
+
+/// Standalone SpawnTicket pairing for a non-mesh blob (e.g. `Texture2D` · s-1102).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneAssetTicketPatch {
+    pub blake3: String,
+    pub spawn_ticket: String,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +261,19 @@ fn save_overlay_to_canonical_once(
     }
     if let Some(components) = &patches.components {
         body["components"] = serde_json::json!(components);
+    }
+    if !patches.asset_tickets.is_empty() {
+        let asset_tickets: Vec<serde_json::Value> = patches
+            .asset_tickets
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "blake3": t.blake3,
+                    "spawn_ticket": t.spawn_ticket,
+                })
+            })
+            .collect();
+        body["asset_tickets"] = serde_json::json!(asset_tickets);
     }
     let raw = serde_json::to_vec(&body)
         .map_err(|e| SceneSaveError::Other(anyhow!("encode scene save body: {e:#}")))?;

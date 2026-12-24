@@ -36,6 +36,8 @@ pub(super) fn start_room_bus_with_remount(
             .spawn(move || mesh_remount_loop(shared_worker, blake3_rx))
             .context("spawn mesh-remount")?;
         shared.set_mesh_remount_tx(Some(live_tx));
+        let tex_tx = super::texture_fetch::spawn_texture_fetch_worker(shared)?;
+        shared.set_texture_fetch_tx(Some(tex_tx));
     }
     Ok(started)
 }

@@ -50,6 +50,7 @@ mod listener;
 mod node_browser_spawn_tests;
 mod ops;
 mod prefab;
+mod prefab_assets;
 mod save;
 #[cfg(test)]
 mod shader_diff_tests;

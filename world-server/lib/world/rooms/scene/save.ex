@@ -25,6 +25,7 @@ defmodule World.Rooms.Scene.Save do
   alias World.Rooms.Room
   alias World.Rooms.Scene.SavePatches
   alias World.Rooms.Scene.Storage
+  alias World.SpawnTicket
   alias World.Verifier
 
   @type room_id :: String.t()
@@ -48,6 +49,8 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   def save_overlay_to_canonical(room_id, expected_canonical_revision, expected_overlay_revision)
       when is_binary(room_id) and is_integer(expected_canonical_revision) and
@@ -77,6 +80,8 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   def save_overlay_to_canonical(
         room_id,
@@ -118,6 +123,8 @@ defmodule World.Rooms.Scene.Save do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   def save_overlay_to_canonical(
         room_id,
@@ -225,7 +232,8 @@ defmodule World.Rooms.Scene.Save do
       spawns: spawns,
       duplicates: duplicates,
       despawns: despawns,
-      components: components
+      components: components,
+      asset_tickets: asset_tickets
     } = patches
 
     %{canon: canon_exp, overlay: overlay_exp, actor_sub: actor_sub} = expected
@@ -246,17 +254,24 @@ defmodule World.Rooms.Scene.Save do
            SavePatches.apply_save_duplicates(after_spawns, duplicates, merged_entries ++ spawns),
          {:ok, patched_entries} <-
            SavePatches.apply_save_patches(after_duplicates, parents, fields),
-         # s-814: prevent ownership laundering via arbitrary blake3s in Save `fields` patches or
-         # `StaticMesh` components (must exist in pre-save room or this Save's ticketed `spawns`).
-         allowed_blake3s = allowed_room_blake3s(merged, spawns),
+         # s-1102: verify standalone asset_tickets (e.g. independent Texture2D PNG blobs) via
+         # World.SpawnTicket before merging their hashes into allowed_room_blake3s.
+         {:ok, claimed_asset_tickets} <- authorize_save_asset_tickets(asset_tickets, room_id),
+         # s-814 / s-1102: prevent ownership laundering via arbitrary blake3s in Save `fields`
+         # patches or `StaticMesh` / `Texture2D` components (must exist in pre-save room,
+         # this Save's ticketed `spawns`, or verified `asset_tickets`).
+         allowed_blake3s =
+           allowed_room_blake3s(merged, spawns, claimed_asset_blake3s(claimed_asset_tickets)),
          :ok <- verify_fields_blake3_provenance(fields, allowed_blake3s),
-         :ok <- verify_static_mesh_provenance(components, allowed_blake3s),
+         :ok <- verify_asset_uri_provenance(components, allowed_blake3s),
          next_scene =
            merged
            |> Map.put("entries", patched_entries)
            |> maybe_put_components(components),
          :ok <-
-           Storage.cas_set_scene_and_cleared_overlay(room_id, canon_exp, overlay_exp, next_scene),
+           room_id
+           |> Storage.cas_set_scene_and_cleared_overlay(canon_exp, overlay_exp, next_scene)
+           |> release_asset_tickets_on_cas_conflict(claimed_asset_tickets),
          {:ok, fresh} <- fetch_room(room_id, :save_overlay_to_canonical) do
       Storage.compose_room_scene(fresh)
     end
@@ -275,10 +290,10 @@ defmodule World.Rooms.Scene.Save do
 
   defp verify_fields_blake3_provenance(_, _allowed), do: :ok
 
-  defp verify_static_mesh_provenance(nil, _allowed), do: :ok
+  defp verify_asset_uri_provenance(nil, _allowed), do: :ok
 
-  defp verify_static_mesh_provenance(components, allowed) when is_list(components) do
-    requested = World.AssetUri.static_mesh_blake3s_from_components(components)
+  defp verify_asset_uri_provenance(components, allowed) when is_list(components) do
+    requested = World.AssetUri.asset_uri_blake3s_from_components(components)
 
     if requested == [] do
       :ok
@@ -291,7 +306,48 @@ defmodule World.Rooms.Scene.Save do
     end
   end
 
-  defp allowed_room_blake3s(merged, spawns) do
+  defp authorize_save_asset_tickets(asset_tickets, room_id) when is_list(asset_tickets) do
+    case Enum.reduce_while(asset_tickets, {:ok, []}, fn %{
+                                                          blake3: blake3,
+                                                          spawn_ticket: ticket
+                                                        },
+                                                        {:ok, acc} ->
+           case SpawnTicket.authorize_and_claim(ticket, room_id, blake3) do
+             {:ok, claims} ->
+               {:cont, {:ok, [{claims, blake3} | acc]}}
+
+             {:error, _} = err ->
+               release_asset_ticket_claims(acc)
+               {:halt, err}
+           end
+         end) do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp claimed_asset_blake3s(claimed) when is_list(claimed) do
+    Enum.map(claimed, fn {_claims, blake3} -> blake3 end)
+  end
+
+  defp release_asset_ticket_claims(claimed) when is_list(claimed) do
+    Enum.each(claimed, fn
+      {%{"jti" => jti}, blake3} when is_binary(jti) and is_binary(blake3) ->
+        SpawnTicket.release_claim(jti, blake3)
+
+      _ ->
+        :ok
+    end)
+  end
+
+  defp release_asset_tickets_on_cas_conflict({:error, :scene_revision_conflict} = err, claimed) do
+    release_asset_ticket_claims(claimed)
+    err
+  end
+
+  defp release_asset_tickets_on_cas_conflict(result, _claimed), do: result
+
+  defp allowed_room_blake3s(merged, spawns, authorized_asset_blake3s) do
     existing = World.PlaceHashes.from_scene(merged)
 
     spawn_hashes =
@@ -301,7 +357,7 @@ defmodule World.Rooms.Scene.Save do
         _ -> []
       end)
 
-    MapSet.new(existing ++ spawn_hashes)
+    MapSet.new(existing ++ spawn_hashes ++ authorized_asset_blake3s)
   end
 
   defp maybe_put_components(scene, nil), do: scene

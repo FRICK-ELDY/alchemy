@@ -356,6 +356,49 @@ pub(super) fn save_patches_from_ledger(
         Some(live_components)
     };
 
+    // s-1102: forward pending standalone asset tickets (e.g. independent Texture2D PNG blobs)
+    // referenced by components in this Save and not already covered by `spawns`.
+    let mut asset_tickets = Vec::new();
+    if let Some(ref comps) = components {
+        let spawn_blake3s: std::collections::HashSet<String> = spawns
+            .iter()
+            .filter(|s| !s.entry.blake3.is_empty())
+            .map(|s| s.entry.blake3.to_ascii_lowercase())
+            .collect();
+        let mut referenced_blake3s: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for comp in comps {
+            if comp.kind != alchemy_shared_sim::ComponentKind::Texture2D.as_u16() {
+                continue;
+            }
+            for prop in &comp.props {
+                if prop.prop_key != alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI {
+                    continue;
+                }
+                if let Some(raw) = decode_hex_bytes(&prop.value_hex) {
+                    if let Ok(uri) = std::str::from_utf8(&raw) {
+                        if let Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) =
+                            alchemy_protocol::parse_asset_uri(uri)
+                        {
+                            referenced_blake3s.insert(blake3_hex.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        for blake3 in referenced_blake3s {
+            if spawn_blake3s.contains(&blake3) {
+                continue;
+            }
+            if let Some(ticket) = led.pending_asset_tickets.get(&blake3) {
+                asset_tickets.push(crate::room_token::SceneAssetTicketPatch {
+                    blake3,
+                    spawn_ticket: ticket.clone(),
+                });
+            }
+        }
+    }
+
     SceneSavePatches {
         parents,
         fields,
@@ -363,5 +406,20 @@ pub(super) fn save_patches_from_ledger(
         duplicates,
         despawns,
         components,
+        asset_tickets,
     }
+}
+
+fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    let (chunks, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len());
+    for pair in chunks {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
 }

@@ -38,6 +38,7 @@ mod join;
 mod remount;
 #[cfg(test)]
 mod tests;
+mod texture_fetch;
 mod token_refresh;
 
 pub use bus::{bind_room_after_join, close_zenoh};

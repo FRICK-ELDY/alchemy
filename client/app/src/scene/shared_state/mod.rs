@@ -14,6 +14,7 @@ mod room_aead;
 mod room_lifecycle;
 mod scene_defs;
 mod state;
+mod texture_fetch;
 
 #[cfg(test)]
 pub(super) use display_frame::{
@@ -28,3 +29,4 @@ pub(super) use reconcile::{
 };
 #[allow(unused_imports)] // used by non-test session_flow background probes
 pub use state::{PreConnectProbeOutcome, SharedState};
+pub use texture_fetch::{PendingTextureState, TextureFetchJob};

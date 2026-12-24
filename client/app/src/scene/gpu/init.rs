@@ -78,8 +78,12 @@ pub struct SceneGpu {
     pub(super) toon_material_bgl: wgpu::BindGroupLayout,
     /// Default Toon bind group (1x1 white / flat-normal defaults + dynamic Toon uniform buffer).
     pub(super) toon_default_bg: wgpu::BindGroup,
-    /// `(blake3, color_space)`-keyed GPU texture cache with 1×1 fallbacks (s-1042 / s-1044).
+    /// `(blake3, color_space)`-keyed GPU texture cache with 1×1 fallbacks (s-1042 / s-1044 / s-1102).
     pub(super) texture_cache: crate::material::GpuTextureCache,
+    /// Last applied [`SharedState::pending_textures`] clear epoch on this surface (s-1102).
+    pub(super) last_texture_clear_epoch: u64,
+    /// Last applied [`SharedState::pending_textures`] upload sequence on this surface (s-1102).
+    pub(super) last_texture_upload_seq: u64,
     /// Cached `@group(1)` Toon bind groups keyed by resident slots & GLB baseColor ID (s-1044).
     pub(super) toon_bg_cache: ToonBindGroupCache,
     /// Shared `@group(1)` bind group layout for Dual-AST generated shaders (s-1049).
@@ -380,6 +384,8 @@ impl SceneGpu {
             toon_material_bgl: toon.toon_material_bgl,
             toon_default_bg: toon.toon_default_bg,
             texture_cache,
+            last_texture_clear_epoch: 0,
+            last_texture_upload_seq: 0,
             toon_bg_cache: ToonBindGroupCache::new(),
             dual_ast_material_bgl,
             dual_ast_pso_cache,

@@ -7,25 +7,15 @@ use alchemy_shared_sim::TextureColorSpace;
 use crate::asset_decode_budget::AssetDecodeBudget;
 
 /// Default maximum width or height accepted for a `Texture2D` asset (pixels).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub const TEXTURE_CACHE_DEFAULT_MAX_EDGE: u32 = 4096;
 /// Default maximum number of resident GPU textures in [`super::GpuTextureCache`].
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub const TEXTURE_CACHE_DEFAULT_MAX_ENTRIES: usize = 128;
 /// Default maximum cumulative GPU RGBA8 VRAM footprint in [`super::GpuTextureCache`] (128 MiB).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub const TEXTURE_CACHE_DEFAULT_MAX_VRAM_BYTES: usize = 128 * 1024 * 1024;
 
 /// 1×1 opaque white RGBA8 texel (`[255, 255, 255, 255]`).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub const DEFAULT_WHITE_RGBA: [u8; 4] = [255, 255, 255, 255];
 /// 1×1 flat tangent-space normal RGBA8 texel (`(0, 0, 1)` encoded as `[128, 128, 255, 255]`).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub const DEFAULT_FLAT_NORMAL_RGBA: [u8; 4] = [128, 128, 255, 255];
 
 /// Content-addressed GPU texture cache key (`(blake3, color_space)` · s-1042).
@@ -37,8 +27,6 @@ pub struct TextureCacheKey {
 
 impl TextureCacheKey {
     /// Construct a cache key from a 32-byte BLAKE3 digest and color space.
-    // 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-    #[allow(dead_code)]
     #[inline]
     #[must_use]
     pub const fn new(blake3: [u8; 32], color_space: TextureColorSpace) -> Self {
@@ -50,8 +38,6 @@ impl TextureCacheKey {
 }
 
 /// Built-in 1×1 fallback texture selector for unset, missing, or corrupt texture slots (s-1042).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DefaultTextureKind {
     /// 1×1 opaque white in `Rgba8UnormSrgb` (e.g. BaseColor / Emission).
@@ -64,8 +50,6 @@ pub enum DefaultTextureKind {
 
 impl DefaultTextureKind {
     /// Canonical 1×1 RGBA8 pixel bytes for this fallback texture.
-    // 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-    #[allow(dead_code)]
     #[inline]
     #[must_use]
     pub const fn rgba_pixel(self) -> [u8; 4] {
@@ -76,8 +60,6 @@ impl DefaultTextureKind {
     }
 
     /// Target wgpu texture format for this fallback texture.
-    // 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-    #[allow(dead_code)]
     #[inline]
     #[must_use]
     pub const fn wgpu_format(self) -> wgpu::TextureFormat {
@@ -89,8 +71,6 @@ impl DefaultTextureKind {
 }
 
 /// Map [`TextureColorSpace`] to its matching `wgpu::TextureFormat`.
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 #[inline]
 #[must_use]
 pub const fn wgpu_format_for_color_space(color_space: TextureColorSpace) -> wgpu::TextureFormat {
@@ -101,8 +81,6 @@ pub const fn wgpu_format_for_color_space(color_space: TextureColorSpace) -> wgpu
 }
 
 /// CPU-decoded RGBA8 image ready for GPU texture upload.
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedTextureRgba {
     pub width: u32,
@@ -112,8 +90,6 @@ pub struct DecodedTextureRgba {
 
 impl DecodedTextureRgba {
     /// Exact GPU RGBA8 VRAM footprint (`width * height * 4`).
-    // 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-    #[allow(dead_code)]
     #[inline]
     #[must_use]
     pub fn vram_bytes(&self) -> usize {
@@ -122,8 +98,6 @@ impl DecodedTextureRgba {
 }
 
 /// Fail-closed error returned when a texture payload violates [`AssetDecodeBudget`] or is corrupt.
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextureDecodeError {
     EmptyPayload,
@@ -197,8 +171,6 @@ impl std::error::Error for TextureDecodeError {}
 ///
 /// Enforces input byte ceiling, pre-decode PNG header edge & pixel caps, expanded byte ceiling,
 /// and post-decode header/frame dimension agreement. Non-PNG or corrupt bytes fail closed.
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub fn decode_texture2d_rgba(
     bytes: &[u8],
     max_edge: u32,

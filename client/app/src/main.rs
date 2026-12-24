@@ -259,6 +259,8 @@ fn main() -> Result<()> {
         remounted_blake3: Mutex::new(std::collections::HashSet::new()),
         mesh_remount_tx: Mutex::new(None),
         remount_enqueued_static_uris: Mutex::new(std::collections::HashSet::new()),
+        texture_fetch_tx: Mutex::new(None),
+        pending_textures: Mutex::new(scene::PendingTextureState::default()),
         remount_generation: AtomicU64::new(0),
         auth_work_epoch: AtomicU64::new(0),
         pre_connect_notice: Mutex::new(None),

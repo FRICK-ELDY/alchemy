@@ -86,9 +86,10 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use projection::{
-    canvas_driven_target_collider_id, collect_resolved_static_mesh_uris, collider_asset_view,
-    entity_box_collider_half_extents, entity_box_collider_offset, entity_box_mesh_half_extents,
-    entity_collider_asset_view, entity_collider_promote_target, entity_component_grabbable,
+    canvas_driven_target_collider_id, collect_resolved_static_mesh_uris,
+    collect_resolved_texture_2d_requests, collider_asset_view, entity_box_collider_half_extents,
+    entity_box_collider_offset, entity_box_mesh_half_extents, entity_collider_asset_view,
+    entity_collider_promote_target, entity_component_grabbable,
     entity_enclosing_body_or_object_root, entity_enclosing_object_root,
     entity_enclosing_rigid_body, entity_first_enabled_component_by_role,
     entity_grab_hit_collider_view, entity_grab_hit_half_extent,
@@ -104,7 +105,7 @@ pub use projection::{
     resolve_canvas_driven_box_collider, resolve_component_ref, resolve_component_ref_by_role,
     resolve_same_entity_component_ref, resolve_same_entity_component_ref_by_role, rigid_body_view,
     scene_contains_blob_blake3, shader_asset_view, static_mesh_asset_uri, texture_2d_asset_uri,
-    texture_2d_asset_view, uniform_half_extent, DrivenBoxCollider,
+    texture_2d_asset_view, uniform_half_extent, DrivenBoxCollider, ResolvedTexture2DRequest,
     MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
 };
 pub use registry::{
