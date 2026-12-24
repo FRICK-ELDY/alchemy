@@ -1,186 +1,42 @@
-//! `LilToonMaterial` component specification and value-type view (`Assets / Materials`, s-1043 / s-1044).
-//!
-//! Guarantees:
-//! - Registers `ComponentKind::LilToonMaterial = 39` (band `3900..=3999`, core lighting
-//!   `3900..=3915`, texture slots / normal scale / main UV transform `3916..=3922`) under
-//!   `ComponentRole::Material` and `Assets / Materials` with display title `"lilToon"`.
-//! - Every sparse field validates finite bounds fail-closed (`0..=1` colors/strengths,
-//!   `-1..=1` shadow borders, `0.001..=1` shadow blurs, `0..=10` light max limit,
-//!   `0..=2` normal scale, `-1000..=1000` UV scale/offset, non-negative HDR emissive RGBA).
-//! - [`LilToonMaterialView`] provides a zero-allocation value-type projection for
-//!   [`crate::scene_store::MaterialAssetView::LilToon`].
-//!
-//! Non-guarantees:
-//! - Extended rim / MatCap blend / specular (s-1045) or alpha/cull/outline modes (s-1046).
+//! Sparse field and component specifications for `ComponentKind::LilToonMaterial` (s-1043 / s-1044 / s-1045).
 
 use alchemy_protocol::edit_field_id;
 
 use crate::scene_store::components::catalog::ComponentKind;
 use crate::scene_store::components::roles::ComponentRole;
 use crate::scene_store::components::spec::{
-    decode_component_ref_prop, decode_f32_prop, decode_f32x4_prop, encode_component_ref_prop,
-    encode_f32_prop, encode_f32x4_prop, validate_component_ref, validate_non_neg_rgba,
-    ComponentCategory, ComponentSpec, FieldSpec, FieldValueKind,
+    decode_component_ref_prop, decode_f32_prop, decode_f32x4_prop, decode_u32_prop,
+    encode_component_ref_prop, encode_f32_prop, encode_f32x4_prop, encode_u32_prop,
+    validate_component_ref, validate_non_neg_rgba, ComponentCategory, ComponentSpec, FieldSpec,
+    FieldValueKind,
 };
 use crate::scene_store::PropValue;
 
-/// Minimum shadow transition blur width (`smoothstep` safety floor).
-pub const LILTOON_MIN_SHADOW_BLUR: f32 = 0.001;
+use super::view::{
+    validate_blur, validate_light_max_limit, validate_matcap_blend_mode, validate_matcap_strength,
+    validate_normal_scale, validate_rim_power, validate_rim_strength, validate_shadow_border,
+    validate_specular_strength, validate_unit_f32, validate_unit_rgba, validate_uv_scale_offset,
+    LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT, LILTOON_DEFAULT_BASE_COLOR,
+    LILTOON_DEFAULT_EMISSIVE_RGBA, LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
+    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
+    LILTOON_DEFAULT_MATCAP_BLEND_MODE, LILTOON_DEFAULT_MATCAP_COLOR,
+    LILTOON_DEFAULT_MATCAP_MASK_STRENGTH, LILTOON_DEFAULT_MATCAP_STRENGTH,
+    LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_RIM_BLUR, LILTOON_DEFAULT_RIM_BORDER,
+    LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK, LILTOON_DEFAULT_RIM_POWER,
+    LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
+    LILTOON_DEFAULT_SHADOW_2ND_BLUR, LILTOON_DEFAULT_SHADOW_2ND_BORDER,
+    LILTOON_DEFAULT_SHADOW_2ND_COLOR, LILTOON_DEFAULT_SHADOW_2ND_STRENGTH,
+    LILTOON_DEFAULT_SHADOW_BLUR, LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
+    LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH, LILTOON_DEFAULT_SHADOW_STRENGTH,
+    LILTOON_DEFAULT_SPECULAR_BLUR, LILTOON_DEFAULT_SPECULAR_BORDER, LILTOON_DEFAULT_SPECULAR_COLOR,
+    LILTOON_DEFAULT_SPECULAR_METALLIC, LILTOON_DEFAULT_SPECULAR_STRENGTH,
+    LILTOON_LIGHT_MAX_LIMIT_CEILING, LILTOON_MATCAP_BLEND_MODE_LABELS, LILTOON_MAX_MATCAP_STRENGTH,
+    LILTOON_MAX_NORMAL_SCALE, LILTOON_MAX_RIM_POWER, LILTOON_MAX_RIM_STRENGTH,
+    LILTOON_MAX_SPECULAR_STRENGTH, LILTOON_MAX_UV_ST, LILTOON_MIN_RIM_POWER,
+    LILTOON_MIN_SHADOW_BLUR,
+};
 
-/// Maximum light color clamp ceiling (`LILTOON_LIGHT_MAX_LIMIT`).
-pub const LILTOON_LIGHT_MAX_LIMIT_CEILING: f32 = 10.0;
-
-/// Maximum tangent-space normal scale (`LILTOON_NORMAL_SCALE` · s-1044).
-pub const LILTOON_MAX_NORMAL_SCALE: f32 = 2.0;
-
-/// Maximum absolute value for main UV scale/offset channels (`LILTOON_MAIN_UV_SCALE_OFFSET` · s-1044).
-pub const LILTOON_MAX_UV_ST: f32 = 1000.0;
-
-pub const LILTOON_DEFAULT_BASE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-pub const LILTOON_DEFAULT_SHADOW_COLOR: [f32; 4] = [0.65, 0.62, 0.72, 1.0];
-pub const LILTOON_DEFAULT_SHADOW_STRENGTH: f32 = 1.0;
-pub const LILTOON_DEFAULT_SHADOW_BORDER: f32 = 0.0;
-pub const LILTOON_DEFAULT_SHADOW_BLUR: f32 = 0.08;
-pub const LILTOON_DEFAULT_SHADOW_2ND_COLOR: [f32; 4] = [0.42, 0.38, 0.52, 1.0];
-pub const LILTOON_DEFAULT_SHADOW_2ND_STRENGTH: f32 = 0.0;
-pub const LILTOON_DEFAULT_SHADOW_2ND_BORDER: f32 = -0.25;
-pub const LILTOON_DEFAULT_SHADOW_2ND_BLUR: f32 = 0.1;
-pub const LILTOON_DEFAULT_AS_UNLIT: f32 = 0.0;
-pub const LILTOON_DEFAULT_AMBIENT_STRENGTH: f32 = 1.0;
-pub const LILTOON_DEFAULT_LIGHT_MIN_LIMIT: f32 = 0.05;
-pub const LILTOON_DEFAULT_LIGHT_MAX_LIMIT: f32 = 1.0;
-pub const LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH: f32 = 1.0;
-pub const LILTOON_DEFAULT_EMISSIVE_RGBA: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
-pub const LILTOON_DEFAULT_NORMAL_SCALE: f32 = 1.0;
-pub const LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
-
-/// Ring 1 value-type view over a live, enabled [`ComponentKind::LilToonMaterial`] component (s-1043 / s-1044).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LilToonMaterialView {
-    pub base_color: [f32; 4],
-    pub shader_ref: u64,
-    pub shadow_color: [f32; 4],
-    pub shadow_strength: f32,
-    pub shadow_border: f32,
-    pub shadow_blur: f32,
-    pub shadow_2nd_color: [f32; 4],
-    pub shadow_2nd_strength: f32,
-    pub shadow_2nd_border: f32,
-    pub shadow_2nd_blur: f32,
-    pub as_unlit: f32,
-    pub ambient_strength: f32,
-    pub light_min_limit: f32,
-    pub light_max_limit: f32,
-    pub shadow_main_strength: f32,
-    pub emissive_rgba: [f32; 4],
-    pub base_color_tex: u64,
-    pub normal_tex: u64,
-    pub shadow_mask_tex: u64,
-    pub emission_tex: u64,
-    pub alpha_mask_tex: u64,
-    pub normal_scale: f32,
-    pub main_uv_scale_offset: [f32; 4],
-}
-
-impl Default for LilToonMaterialView {
-    fn default() -> Self {
-        Self {
-            base_color: LILTOON_DEFAULT_BASE_COLOR,
-            shader_ref: 0,
-            shadow_color: LILTOON_DEFAULT_SHADOW_COLOR,
-            shadow_strength: LILTOON_DEFAULT_SHADOW_STRENGTH,
-            shadow_border: LILTOON_DEFAULT_SHADOW_BORDER,
-            shadow_blur: LILTOON_DEFAULT_SHADOW_BLUR,
-            shadow_2nd_color: LILTOON_DEFAULT_SHADOW_2ND_COLOR,
-            shadow_2nd_strength: LILTOON_DEFAULT_SHADOW_2ND_STRENGTH,
-            shadow_2nd_border: LILTOON_DEFAULT_SHADOW_2ND_BORDER,
-            shadow_2nd_blur: LILTOON_DEFAULT_SHADOW_2ND_BLUR,
-            as_unlit: LILTOON_DEFAULT_AS_UNLIT,
-            ambient_strength: LILTOON_DEFAULT_AMBIENT_STRENGTH,
-            light_min_limit: LILTOON_DEFAULT_LIGHT_MIN_LIMIT,
-            light_max_limit: LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
-            shadow_main_strength: LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH,
-            emissive_rgba: LILTOON_DEFAULT_EMISSIVE_RGBA,
-            base_color_tex: 0,
-            normal_tex: 0,
-            shadow_mask_tex: 0,
-            emission_tex: 0,
-            alpha_mask_tex: 0,
-            normal_scale: LILTOON_DEFAULT_NORMAL_SCALE,
-            main_uv_scale_offset: LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
-        }
-    }
-}
-
-#[inline]
-fn is_unit_rgba(c: [f32; 4]) -> bool {
-    c.iter().all(|&x| x.is_finite() && (0.0..=1.0).contains(&x))
-}
-
-#[inline]
-fn is_in_range(x: f32, min: f32, max: f32) -> bool {
-    x.is_finite() && (min..=max).contains(&x)
-}
-
-impl LilToonMaterialView {
-    /// True iff all lilToon core lighting parameters satisfy the field-spec bounds.
-    #[inline]
-    pub fn is_valid(self) -> bool {
-        is_unit_rgba(self.base_color)
-            && is_unit_rgba(self.shadow_color)
-            && is_in_range(self.shadow_strength, 0.0, 1.0)
-            && is_in_range(self.shadow_border, -1.0, 1.0)
-            && is_in_range(self.shadow_blur, LILTOON_MIN_SHADOW_BLUR, 1.0)
-            && is_unit_rgba(self.shadow_2nd_color)
-            && is_in_range(self.shadow_2nd_strength, 0.0, 1.0)
-            && is_in_range(self.shadow_2nd_border, -1.0, 1.0)
-            && is_in_range(self.shadow_2nd_blur, LILTOON_MIN_SHADOW_BLUR, 1.0)
-            && is_in_range(self.as_unlit, 0.0, 1.0)
-            && is_in_range(self.ambient_strength, 0.0, 1.0)
-            && is_in_range(self.light_min_limit, 0.0, 1.0)
-            && is_in_range(self.light_max_limit, 0.0, LILTOON_LIGHT_MAX_LIMIT_CEILING)
-            && is_in_range(self.shadow_main_strength, 0.0, 1.0)
-            && self
-                .emissive_rgba
-                .iter()
-                .all(|&x| x.is_finite() && x >= 0.0)
-            && is_in_range(self.normal_scale, 0.0, LILTOON_MAX_NORMAL_SCALE)
-            && self
-                .main_uv_scale_offset
-                .iter()
-                .all(|&x| is_in_range(x, -LILTOON_MAX_UV_ST, LILTOON_MAX_UV_ST))
-    }
-}
-
-fn validate_unit_rgba(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32x4(c) if is_unit_rgba(*c))
-}
-
-fn validate_unit_f32(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if is_in_range(*f, 0.0, 1.0))
-}
-
-fn validate_shadow_border(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if is_in_range(*f, -1.0, 1.0))
-}
-
-fn validate_shadow_blur(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if is_in_range(*f, LILTOON_MIN_SHADOW_BLUR, 1.0))
-}
-
-fn validate_light_max_limit(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if is_in_range(*f, 0.0, LILTOON_LIGHT_MAX_LIMIT_CEILING))
-}
-
-fn validate_normal_scale(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32(f) if is_in_range(*f, 0.0, LILTOON_MAX_NORMAL_SCALE))
-}
-
-fn validate_uv_scale_offset(v: &PropValue) -> bool {
-    matches!(v, PropValue::F32x4(c) if c.iter().all(|&x| is_in_range(x, -LILTOON_MAX_UV_ST, LILTOON_MAX_UV_ST)))
-}
-
-/// Sparse field specifications for [`ComponentKind::LilToonMaterial`] (band `3900..=3922`).
+/// Sparse field specifications for [`ComponentKind::LilToonMaterial`] (band `3900..=3939`).
 pub static LILTOON_MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::LILTOON_BASE_COLOR,
@@ -240,7 +96,7 @@ pub static LILTOON_MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
             max: 1.0,
         },
         default_value: || PropValue::F32(LILTOON_DEFAULT_SHADOW_BLUR),
-        validate: validate_shadow_blur,
+        validate: validate_blur,
         wire_encode: encode_f32_prop,
         wire_decode: decode_f32_prop,
     },
@@ -282,7 +138,7 @@ pub static LILTOON_MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
             max: 1.0,
         },
         default_value: || PropValue::F32(LILTOON_DEFAULT_SHADOW_2ND_BLUR),
-        validate: validate_shadow_blur,
+        validate: validate_blur,
         wire_encode: encode_f32_prop,
         wire_decode: decode_f32_prop,
     },
@@ -422,6 +278,184 @@ pub static LILTOON_MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
         validate: validate_uv_scale_offset,
         wire_encode: encode_f32x4_prop,
         wire_decode: decode_f32x4_prop,
+    },
+    // --- Rim light (s-1045: 3923..=3929) ---
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_COLOR,
+        label: "Rim Color",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4(LILTOON_DEFAULT_RIM_COLOR),
+        validate: validate_unit_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_STRENGTH,
+        label: "Rim Strength",
+        kind: FieldValueKind::F32Range {
+            min: 0.0,
+            max: LILTOON_MAX_RIM_STRENGTH,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_STRENGTH),
+        validate: validate_rim_strength,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_POWER,
+        label: "Rim Power",
+        kind: FieldValueKind::F32Range {
+            min: LILTOON_MIN_RIM_POWER,
+            max: LILTOON_MAX_RIM_POWER,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_POWER),
+        validate: validate_rim_power,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_BORDER,
+        label: "Rim Border",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_BORDER),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_BLUR,
+        label: "Rim Blur",
+        kind: FieldValueKind::F32Range {
+            min: LILTOON_MIN_SHADOW_BLUR,
+            max: 1.0,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_BLUR),
+        validate: validate_blur,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_DIR_MASK,
+        label: "Rim Dir Mask",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_DIR_MASK),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_RIM_SHADE_STRENGTH,
+        label: "Rim Shade",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_RIM_SHADE_STRENGTH),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    // --- MatCap (s-1045: 3930..=3934) ---
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_MATCAP_TEX,
+        label: "MatCap Tex",
+        kind: FieldValueKind::ComponentRef {
+            accepts: Some(ComponentRole::Texture),
+        },
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_MATCAP_COLOR,
+        label: "MatCap Color",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4(LILTOON_DEFAULT_MATCAP_COLOR),
+        validate: validate_unit_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_MATCAP_STRENGTH,
+        label: "MatCap Strength",
+        kind: FieldValueKind::F32Range {
+            min: 0.0,
+            max: LILTOON_MAX_MATCAP_STRENGTH,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_MATCAP_STRENGTH),
+        validate: validate_matcap_strength,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+        label: "MatCap Blend",
+        kind: FieldValueKind::U32Enum {
+            labels: LILTOON_MATCAP_BLEND_MODE_LABELS,
+        },
+        default_value: || PropValue::U32(LILTOON_DEFAULT_MATCAP_BLEND_MODE),
+        validate: validate_matcap_blend_mode,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_MATCAP_MASK_STRENGTH,
+        label: "MatCap Mask",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_MATCAP_MASK_STRENGTH),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    // --- Toon Specular (s-1045: 3935..=3939) ---
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_SPECULAR_COLOR,
+        label: "Specular Color",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4(LILTOON_DEFAULT_SPECULAR_COLOR),
+        validate: validate_unit_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_SPECULAR_STRENGTH,
+        label: "Specular Strength",
+        kind: FieldValueKind::F32Range {
+            min: 0.0,
+            max: LILTOON_MAX_SPECULAR_STRENGTH,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_SPECULAR_STRENGTH),
+        validate: validate_specular_strength,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_SPECULAR_BORDER,
+        label: "Specular Border",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_SPECULAR_BORDER),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_SPECULAR_BLUR,
+        label: "Specular Blur",
+        kind: FieldValueKind::F32Range {
+            min: LILTOON_MIN_SHADOW_BLUR,
+            max: 1.0,
+        },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_SPECULAR_BLUR),
+        validate: validate_blur,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LILTOON_SPECULAR_METALLIC,
+        label: "Specular Metallic",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(LILTOON_DEFAULT_SPECULAR_METALLIC),
+        validate: validate_unit_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
     },
 ];
 

@@ -2,9 +2,10 @@
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`, `wasm32-unknown-unknown` compatible.
-//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (176 bytes) are `#[repr(C)]`,
+//! - `MaterialPbsUniform` (48 bytes) and `MaterialToonUniform` (224 bytes) are `#[repr(C)]`,
 //!   multiples of the 16-byte WGSL uniform stride, and match `shader.wgsl` / `shader_toon.wgsl`.
-//! - `sanitized()` clamps non-finite / out-of-range inputs so GPU shading never produces NaN.
+//! - `sanitized()` clamps non-finite / out-of-range inputs and unknown MatCap blend modes
+//!   fail-closed so GPU shading never produces NaN.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +31,43 @@ pub const MAX_NORMAL_SCALE: f32 = 2.0;
 
 /// Maximum absolute value for Toon main UV scale/offset channels (`LILTOON_MAIN_UV_SCALE_OFFSET` · s-1044).
 pub const MAX_UV_ST: f32 = 1000.0;
+
+/// Minimum Fresnel rim exponent (`LILTOON_RIM_POWER` · s-1045).
+pub const MIN_RIM_POWER: f32 = 0.5;
+
+/// Maximum Fresnel rim exponent (`LILTOON_RIM_POWER` · s-1045).
+pub const MAX_RIM_POWER: f32 = 32.0;
+
+/// Maximum Fresnel rim intensity (`LILTOON_RIM_STRENGTH` · s-1045).
+pub const MAX_RIM_INTENSITY: f32 = 4.0;
+
+/// Maximum MatCap intensity (`LILTOON_MATCAP_STRENGTH` · s-1045).
+pub const MAX_MATCAP_INTENSITY: f32 = 2.0;
+
+/// Maximum Toon Specular intensity (`LILTOON_SPECULAR_STRENGTH` · s-1045).
+pub const MAX_SPECULAR_STRENGTH: f32 = 4.0;
+
+/// MatCap blend mode: Additive (`0.0` · s-1045).
+pub const MATCAP_BLEND_ADD: f32 = 0.0;
+
+/// MatCap blend mode: Multiply (`1.0` · s-1045).
+pub const MATCAP_BLEND_MULTIPLY: f32 = 1.0;
+
+/// MatCap blend mode: Screen (`2.0` · s-1045).
+pub const MATCAP_BLEND_SCREEN: f32 = 2.0;
+
+#[inline]
+fn sanitize_matcap_blend_mode(v: f32) -> f32 {
+    if !v.is_finite() {
+        return MATCAP_BLEND_ADD;
+    }
+    match v {
+        x if x == MATCAP_BLEND_ADD => MATCAP_BLEND_ADD,
+        x if x == MATCAP_BLEND_MULTIPLY => MATCAP_BLEND_MULTIPLY,
+        x if x == MATCAP_BLEND_SCREEN => MATCAP_BLEND_SCREEN,
+        _ => MATCAP_BLEND_ADD,
+    }
+}
 
 /// Standard PBS (Cook-Torrance GGX + Lambert) material parameters (`@group(1) @binding(2)`).
 #[repr(C)]
@@ -128,7 +166,7 @@ pub struct MaterialToonUniform {
     /// `x` = 1st shade border (`-1..=1`), `y` = 1st shade blur (`MIN_SHADE_BLUR..=1`),
     /// `z` = rim intensity (`0..=4`), `w` = MatCap intensity (`0..=2`).
     pub toon_params: [f32; 4],
-    /// `xyz` = MatCap tint (Linear RGB), `w` = unused (`0.0`).
+    /// `xyz` = MatCap tint (Linear RGB), `w` = MatCap blend mode (`0=Add / 1=Multiply / 2=Screen` · s-1045).
     pub matcap_color: [f32; 4],
     /// `xyz` = 2nd shade tint (Linear RGB), `w` = 2nd shade strength (`0..=1` · s-1043).
     pub shade_2nd_color: [f32; 4],
@@ -140,6 +178,14 @@ pub struct MaterialToonUniform {
     pub lighting_params: [f32; 4],
     /// Main UV scale & offset `[scale_x, scale_y, offset_x, offset_y]` (`-MAX_UV_ST..=MAX_UV_ST` · s-1044).
     pub main_uv_st: [f32; 4],
+    /// `x` = `rim_border` (`0..=1`), `y` = `rim_blur` (`MIN_SHADE_BLUR..=1`),
+    /// `z` = `rim_dir_mask` (`0..=1`), `w` = `rim_shade_strength` (`0..=1` · s-1045).
+    pub rim_params: [f32; 4],
+    /// `xyz` = Toon Specular tint (Linear RGB), `w` = `specular_strength` (`0..=MAX_SPECULAR_STRENGTH` · s-1045).
+    pub specular_color: [f32; 4],
+    /// `x` = `specular_border` (`0..=1`), `y` = `specular_blur` (`MIN_SHADE_BLUR..=1`),
+    /// `z` = `specular_metallic` (`0..=1`), `w` = `matcap_mask_strength` (`0..=1` · s-1045).
+    pub specular_params: [f32; 4],
 }
 
 impl Default for MaterialToonUniform {
@@ -151,11 +197,14 @@ impl Default for MaterialToonUniform {
             emissive_factor: [0.0, 0.0, 0.0, 0.0],
             outline_color: [0.08, 0.06, 0.09, 0.005],
             toon_params: [0.0, 0.08, 0.35, 0.0],
-            matcap_color: [1.0, 1.0, 1.0, 0.0],
+            matcap_color: [1.0, 1.0, 1.0, MATCAP_BLEND_ADD],
             shade_2nd_color: [0.42, 0.38, 0.52, 0.0],
             shade_2nd_params: [-0.25, 0.1, 0.0, 1.0],
             lighting_params: [0.05, 1.0, 1.0, 1.0],
             main_uv_st: [1.0, 1.0, 0.0, 0.0],
+            rim_params: [0.0, 1.0, 0.0, 0.0],
+            specular_color: [1.0, 1.0, 1.0, 0.0],
+            specular_params: [0.5, 0.1, 0.0, 1.0],
         }
     }
 }
@@ -197,7 +246,7 @@ impl MaterialToonUniform {
             };
         }
         self.rim_color[3] = if self.rim_color[3].is_finite() {
-            self.rim_color[3].clamp(0.5, 32.0)
+            self.rim_color[3].clamp(MIN_RIM_POWER, MAX_RIM_POWER)
         } else {
             4.0
         };
@@ -235,12 +284,12 @@ impl MaterialToonUniform {
             0.08
         };
         self.toon_params[2] = if self.toon_params[2].is_finite() {
-            self.toon_params[2].clamp(0.0, 4.0)
+            self.toon_params[2].clamp(0.0, MAX_RIM_INTENSITY)
         } else {
             0.0
         };
         self.toon_params[3] = if self.toon_params[3].is_finite() {
-            self.toon_params[3].clamp(0.0, 2.0)
+            self.toon_params[3].clamp(0.0, MAX_MATCAP_INTENSITY)
         } else {
             0.0
         };
@@ -252,7 +301,7 @@ impl MaterialToonUniform {
                 1.0
             };
         }
-        self.matcap_color[3] = 0.0;
+        self.matcap_color[3] = sanitize_matcap_blend_mode(self.matcap_color[3]);
 
         for c in &mut self.shade_2nd_color[..3] {
             *c = if c.is_finite() {
@@ -319,6 +368,65 @@ impl MaterialToonUniform {
                 default
             };
         }
+
+        self.rim_params = [
+            if self.rim_params[0].is_finite() {
+                self.rim_params[0].clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.rim_params[1].is_finite() {
+                self.rim_params[1].clamp(MIN_SHADE_BLUR, 1.0)
+            } else {
+                1.0
+            },
+            if self.rim_params[2].is_finite() {
+                self.rim_params[2].clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.rim_params[3].is_finite() {
+                self.rim_params[3].clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        ];
+
+        for c in &mut self.specular_color[..3] {
+            *c = if c.is_finite() {
+                c.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
+        self.specular_color[3] = if self.specular_color[3].is_finite() {
+            self.specular_color[3].clamp(0.0, MAX_SPECULAR_STRENGTH)
+        } else {
+            0.0
+        };
+
+        self.specular_params = [
+            if self.specular_params[0].is_finite() {
+                self.specular_params[0].clamp(0.0, 1.0)
+            } else {
+                0.5
+            },
+            if self.specular_params[1].is_finite() {
+                self.specular_params[1].clamp(MIN_SHADE_BLUR, 1.0)
+            } else {
+                0.1
+            },
+            if self.specular_params[2].is_finite() {
+                self.specular_params[2].clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.specular_params[3].is_finite() {
+                self.specular_params[3].clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+        ];
 
         self
     }

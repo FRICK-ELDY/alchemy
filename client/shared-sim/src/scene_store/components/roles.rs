@@ -376,6 +376,8 @@ impl From<ColliderAssetView> for ColliderShape {
 }
 
 /// Ring 1 value-type view over any enabled [`ComponentRole::Material`] component (s-770 / s-1043).
+// Copy value-type view (zero heap allocation); Boxing `LilToonMaterialView` would break `Copy`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MaterialAssetView {
     /// PBS / Toon metallic material (`ComponentKind::Material` / `"PBS Metallic"`).

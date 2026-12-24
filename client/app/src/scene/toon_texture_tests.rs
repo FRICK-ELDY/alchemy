@@ -324,3 +324,97 @@ fn degenerate_tangents_and_flat_normal_never_produce_nan() {
     assert!((perturbed.length() - 1.0).abs() < 1e-5);
     assert!(perturbed.x > 0.5, "expected +X perturbation: {perturbed:?}");
 }
+
+#[test]
+fn matcap_texture_slot_routes_through_toon_bind_group_cache() {
+    let mc_key = TextureCacheKey::new([0x77; 32], TextureColorSpace::Srgb);
+    let mut resident = HashSet::new();
+    let slots = LilToonTextureSlots {
+        matcap: Some(mc_key),
+        ..Default::default()
+    };
+
+    // Unloaded MatCapTex falls back cleanly to None (toon_default_bg).
+    assert_eq!(
+        resolve_toon_bind_group_key(slots, |k| resident.contains(k), 0, 1),
+        None
+    );
+
+    // Once resident, MatCapTex produces a non-default cached bind group key.
+    resident.insert(mc_key);
+    let Some(key) = resolve_toon_bind_group_key(slots, |k| resident.contains(k), 0, 1) else {
+        panic!("expected non-default bind group key for resident MatCapTex");
+    };
+    assert_eq!(key.slots.matcap, Some(mc_key));
+    assert_eq!(key.glb_base_color_id, 0);
+}
+
+#[test]
+fn rim_matcap_3modes_and_toon_specular_linear_math_stay_finite_and_distinct() {
+    let smoothstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    // Backlight rim mask: backlight (dir_l = -v) yields 1.0; frontlight (dir_l = v) yields 0.0.
+    let v = Vec3::Z;
+    let backlight_dir = -Vec3::Z;
+    let frontlight_dir = Vec3::Z;
+    let bl_back = ((-v).dot(backlight_dir) * 0.5 + 0.5).clamp(0.0, 1.0);
+    let bl_front = ((-v).dot(frontlight_dir) * 0.5 + 0.5).clamp(0.0, 1.0);
+    assert!((bl_back - 1.0).abs() < 1e-6);
+    assert!(bl_front.abs() < 1e-6);
+
+    // Rim step with border=0.0, blur=1.0 produces 0 at center (ndotv=1) and 1 at grazing (ndotv=0).
+    let rim_center = smoothstep(0.0, 1.0, (1.0_f32 - 1.0).max(0.0).powf(4.0));
+    let rim_edge = smoothstep(0.0, 1.0, (1.0_f32 - 0.0).max(0.0).powf(4.0));
+    assert_eq!(rim_center, 0.0);
+    assert_eq!(rim_edge, 1.0);
+
+    // MatCap 3 blend modes (Add / Multiply / Screen) in Linear space are distinct and HDR-safe.
+    let blend_matcap = |color: Vec3, mc: Vec3, mode: f32, strength: f32, mask: f32| -> Vec3 {
+        let eff = (strength * mask).clamp(0.0, 2.0);
+        let w = eff.clamp(0.0, 1.0);
+        let mc_pos = mc.max(Vec3::ZERO);
+        if mode > 0.5 && mode < 1.5 {
+            color.lerp(color * mc_pos, w)
+        } else if (1.5..2.5).contains(&mode) {
+            let base_ldr = color.clamp(Vec3::ZERO, Vec3::ONE);
+            let hdr_excess = (color - base_ldr).max(Vec3::ZERO);
+            let mc_ldr = mc_pos.clamp(Vec3::ZERO, Vec3::ONE);
+            let screened = Vec3::ONE - (Vec3::ONE - base_ldr) * (Vec3::ONE - mc_ldr) + hdr_excess;
+            color.lerp(screened, w)
+        } else {
+            color + mc_pos * eff
+        }
+    };
+
+    let base = Vec3::new(0.4, 0.5, 0.6);
+    let mc = Vec3::new(0.5, 0.5, 0.5);
+    let add = blend_matcap(base, mc, 0.0, 1.0, 1.0);
+    let mul = blend_matcap(base, mc, 1.0, 1.0, 1.0);
+    let scr = blend_matcap(base, mc, 2.0, 1.0, 1.0);
+    let unknown_fallback = blend_matcap(base, mc, 99.0, 1.0, 1.0);
+    assert!((add - Vec3::new(0.9, 1.0, 1.1)).length() < 1e-5);
+    assert!((mul - Vec3::new(0.2, 0.25, 0.3)).length() < 1e-5);
+    assert!((scr - Vec3::new(0.7, 0.75, 0.8)).length() < 1e-5);
+    assert!((unknown_fallback - add).length() < 1e-5);
+
+    // HDR Screen mode never darkens or produces NaN when base > 1.0.
+    let hdr_base = Vec3::new(2.5, 0.5, 0.0);
+    let hdr_scr = blend_matcap(hdr_base, mc, 2.0, 1.0, 1.0);
+    assert!(hdr_scr.is_finite());
+    assert!(hdr_scr.x >= hdr_base.x);
+
+    // Toon Specular: degenerate opposite dir_l + v = 0 stays finite via safe_normalize.
+    let zero_sum = Vec3::Z + (-Vec3::Z);
+    let h = if zero_sum.length_squared() < 1e-12 {
+        Vec3::Y
+    } else {
+        zero_sum.normalize()
+    };
+    let ndoth = Vec3::Y.dot(h).clamp(0.0, 1.0);
+    let spec_step = smoothstep(0.45, 0.55, ndoth);
+    assert!(spec_step.is_finite());
+    assert_eq!(spec_step, 1.0);
+}

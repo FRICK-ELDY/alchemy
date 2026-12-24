@@ -1,4 +1,4 @@
-//! `LilToonMaterial` (`ComponentKind = 39` → band `3900..=3999`) wire field IDs (s-1043 / s-1044).
+//! `LilToonMaterial` (`ComponentKind = 39` → band `3900..=3999`) wire field IDs (s-1043 / s-1044 / s-1045).
 //!
 //! Guarantees:
 //! - All constants belong strictly to band `3900..=3999` (`39 * 100 + local_idx`) and are
@@ -56,3 +56,39 @@ pub const LILTOON_ALPHA_MASK_TEX: u32 = 3920;
 pub const LILTOON_NORMAL_SCALE: u32 = 3921;
 /// LilToon main UV scale & offset `[scale_x, scale_y, offset_x, offset_y]` (`4×f32` LE, finite in `-1000.0..=1000.0`; default `[1, 1, 0, 0]` · s-1044).
 pub const LILTOON_MAIN_UV_SCALE_OFFSET: u32 = 3922;
+
+// --- Rim light, MatCap blend, and Toon Specular (s-1045: 3923..=3939) ---
+/// LilToon Fresnel rim color (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[1, 1, 1, 1]` · s-1045).
+pub const LILTOON_RIM_COLOR: u32 = 3923;
+/// LilToon Fresnel rim intensity (`f32` LE, `0.0..=4.0`; default `0.35` · s-1045).
+pub const LILTOON_RIM_STRENGTH: u32 = 3924;
+/// LilToon Fresnel rim exponent (`f32` LE, `0.5..=32.0`; default `4.0` · s-1045).
+pub const LILTOON_RIM_POWER: u32 = 3925;
+/// LilToon rim ramp border (`f32` LE, `0.0..=1.0`; default `0.0` · s-1045).
+pub const LILTOON_RIM_BORDER: u32 = 3926;
+/// LilToon rim ramp blur width (`f32` LE, `0.001..=1.0`; default `1.0` · s-1045).
+pub const LILTOON_RIM_BLUR: u32 = 3927;
+/// LilToon backlight direction mask strength (`f32` LE, `0.0..=1.0`; `0` = omni, `1` = backlight only; default `0.0` · s-1045).
+pub const LILTOON_RIM_DIR_MASK: u32 = 3928;
+/// LilToon rim shade darkening strength (`f32` LE, `0.0..=1.0`; default `0.0` · s-1045).
+pub const LILTOON_RIM_SHADE_STRENGTH: u32 = 3929;
+/// LilToon MatCap `Texture2D` `ComponentRef` (`u64` LE; `0` = unset / white fallback, accepts `ComponentRole::Texture` · s-1045).
+pub const LILTOON_MATCAP_TEX: u32 = 3930;
+/// LilToon MatCap tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[1, 1, 1, 1]` · s-1045).
+pub const LILTOON_MATCAP_COLOR: u32 = 3931;
+/// LilToon MatCap strength (`f32` LE, `0.0..=2.0`; default `0.0` · s-1045).
+pub const LILTOON_MATCAP_STRENGTH: u32 = 3932;
+/// LilToon MatCap blend mode (`u32` LE enum: `0 = Add`, `1 = Multiply`, `2 = Screen`; default `0` · s-1045).
+pub const LILTOON_MATCAP_BLEND_MODE: u32 = 3933;
+/// LilToon MatCap mask strength (`f32` LE, `0.0..=1.0`; default `1.0` · s-1045).
+pub const LILTOON_MATCAP_MASK_STRENGTH: u32 = 3934;
+/// LilToon Toon Specular tint (`4×f32` LE Linear RGBA, each in `0.0..=1.0`; default `[1, 1, 1, 1]` · s-1045).
+pub const LILTOON_SPECULAR_COLOR: u32 = 3935;
+/// LilToon Toon Specular intensity (`f32` LE, `0.0..=4.0`; default `0.0` · s-1045).
+pub const LILTOON_SPECULAR_STRENGTH: u32 = 3936;
+/// LilToon Toon Specular `N·H` border (`f32` LE, `0.0..=1.0`; default `0.5` · s-1045).
+pub const LILTOON_SPECULAR_BORDER: u32 = 3937;
+/// LilToon Toon Specular blur width (`f32` LE, `0.001..=1.0`; default `0.1` · s-1045).
+pub const LILTOON_SPECULAR_BLUR: u32 = 3938;
+/// LilToon Toon Specular metallic tint contribution (`f32` LE, `0.0..=1.0`; default `0.0` · s-1045).
+pub const LILTOON_SPECULAR_METALLIC: u32 = 3939;

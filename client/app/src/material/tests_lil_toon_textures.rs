@@ -221,4 +221,146 @@ fn lil_toon_texture_slots_normal_scale_uv_st_and_fail_closed_fallbacks() {
     assert_eq!(degraded.shadow_mask, None);
     assert_eq!(degraded.emission, None);
     assert_eq!(degraded.alpha_mask, None);
+    assert_eq!(degraded.matcap, None);
+}
+
+#[test]
+fn lil_toon_rim_matcap_specular_uniform_resolution_and_matcap_tex_slot() {
+    use alchemy_protocol::matcap_blend_mode;
+
+    let mut store = spawn_mesh_renderer_with_lil_toon();
+    let ts = OpTimestamp::new(2, 1);
+
+    // Default material (new s-1045 fields unset) resolves to backwards-compatible defaults.
+    let mut table = MaterialTableCpu::default();
+    assert!(table.sync_from_scene(&store, None, None));
+    let EntityMaterialSlot::Toon(slot0) = table.resolve_entity(1) else {
+        panic!("expected Toon slot");
+    };
+    let u0 = table.toon_slots()[slot0 as usize];
+    assert_eq!(u0.rim_params, [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(u0.matcap_color, [1.0, 1.0, 1.0, super::MATCAP_BLEND_ADD]);
+    assert_eq!(u0.specular_color, [1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(u0.specular_params, [0.5, 0.1, 0.0, 1.0]);
+    assert_eq!(table.resolve_entity_toon_textures(1).matcap, None);
+
+    // Attach a Texture2D for MatCapTex and edit all s-1045 rim / MatCap / specular properties.
+    let hex = alchemy_protocol::encode_blake3_hex_32(&[0x66; 32]);
+    let uri = format!("alch:///blob/{hex}").into_bytes();
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            node: 10,
+            parent: None,
+            ts,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            owner: 10,
+            component_id: 506,
+            kind: ComponentKind::Texture2D,
+            ts,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            component_id: 506,
+            prop_key: edit_field_id::TEXTURE_2D_ASSET_URI,
+            value: PropValue::Bytes(uri),
+            ts,
+        })
+        .is_success());
+
+    for (prop_key, value) in [
+        (
+            edit_field_id::LILTOON_RIM_COLOR,
+            PropValue::F32x4([0.2, 0.6, 1.0, 1.0]),
+        ),
+        (edit_field_id::LILTOON_RIM_STRENGTH, PropValue::F32(1.8)),
+        (edit_field_id::LILTOON_RIM_POWER, PropValue::F32(8.0)),
+        (edit_field_id::LILTOON_RIM_BORDER, PropValue::F32(0.35)),
+        (edit_field_id::LILTOON_RIM_BLUR, PropValue::F32(0.15)),
+        (edit_field_id::LILTOON_RIM_DIR_MASK, PropValue::F32(0.8)),
+        (
+            edit_field_id::LILTOON_RIM_SHADE_STRENGTH,
+            PropValue::F32(0.45),
+        ),
+        (
+            edit_field_id::LILTOON_MATCAP_TEX,
+            PropValue::ComponentRef(506),
+        ),
+        (
+            edit_field_id::LILTOON_MATCAP_COLOR,
+            PropValue::F32x4([0.9, 0.7, 0.5, 1.0]),
+        ),
+        (edit_field_id::LILTOON_MATCAP_STRENGTH, PropValue::F32(1.25)),
+        (
+            edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+            PropValue::U32(matcap_blend_mode::SCREEN),
+        ),
+        (
+            edit_field_id::LILTOON_MATCAP_MASK_STRENGTH,
+            PropValue::F32(0.6),
+        ),
+        (
+            edit_field_id::LILTOON_SPECULAR_COLOR,
+            PropValue::F32x4([1.0, 0.9, 0.75, 1.0]),
+        ),
+        (
+            edit_field_id::LILTOON_SPECULAR_STRENGTH,
+            PropValue::F32(2.2),
+        ),
+        (edit_field_id::LILTOON_SPECULAR_BORDER, PropValue::F32(0.7)),
+        (edit_field_id::LILTOON_SPECULAR_BLUR, PropValue::F32(0.05)),
+        (
+            edit_field_id::LILTOON_SPECULAR_METALLIC,
+            PropValue::F32(0.65),
+        ),
+    ] {
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: 3901,
+                prop_key,
+                value,
+                ts,
+            })
+            .is_success());
+    }
+
+    assert!(table.sync_from_scene(&store, None, None));
+    let EntityMaterialSlot::Toon(slot1) = table.resolve_entity(1) else {
+        panic!("expected Toon slot");
+    };
+    let u = table.toon_slots()[slot1 as usize];
+    assert_eq!(u.rim_color, [0.2, 0.6, 1.0, 8.0]);
+    assert!((u.toon_params[2] - 1.8).abs() < 1e-6);
+    assert!((u.toon_params[3] - 1.25).abs() < 1e-6);
+    assert_eq!(u.rim_params, [0.35, 0.15, 0.8, 0.45]);
+    assert_eq!(u.matcap_color, [0.9, 0.7, 0.5, super::MATCAP_BLEND_SCREEN]);
+    assert_eq!(u.specular_color, [1.0, 0.9, 0.75, 2.2]);
+    assert_eq!(u.specular_params, [0.7, 0.05, 0.65, 0.6]);
+    assert_eq!(
+        table.resolve_entity_toon_textures(1).matcap,
+        Some(TextureCacheKey::new([0x66; 32], TextureColorSpace::Srgb))
+    );
+
+    // Pending edit preview on MatCap blend mode (Multiply) reflects immediately without scene mutation.
+    let mut pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
+    pending.push(
+        77,
+        alchemy_client_core::pending_edits::PendingEditOp::SetComponentField {
+            entity_id: 2,
+            component_id: 3901,
+            field_id: edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+            value: PropValue::U32(matcap_blend_mode::MULTIPLY),
+        },
+    );
+    assert!(table.sync_from_scene(&store, Some(&pending), None));
+    let EntityMaterialSlot::Toon(slot2) = table.resolve_entity(1) else {
+        panic!("expected Toon slot");
+    };
+    assert_eq!(
+        table.toon_slots()[slot2 as usize].matcap_color[3],
+        super::MATCAP_BLEND_MULTIPLY
+    );
 }

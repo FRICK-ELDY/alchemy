@@ -93,6 +93,21 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
             edit_field_id::LILTOON_BASE_COLOR_TEX,
             vec![1, 2, 3], // invalid ComponentRef length (must be 8 bytes)
         ),
+        (
+            90,
+            edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+            3u32.to_le_bytes().to_vec(), // unknown MatCap blend mode
+        ),
+        (
+            91,
+            edit_field_id::LILTOON_RIM_POWER,
+            encode_f32(0.1).to_vec(), // below MIN_RIM_POWER (0.5)
+        ),
+        (
+            92,
+            edit_field_id::LILTOON_SPECULAR_STRENGTH,
+            encode_f32(5.0).to_vec(), // above MAX_SPECULAR_STRENGTH (4.0)
+        ),
     ] {
         let sf = EditSetField {
             entity_id: 1,
@@ -161,6 +176,28 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
             edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET,
             encode_color_rgba([2.0, 2.0, 0.5, -0.25]).to_vec(),
         ),
+        (
+            18,
+            edit_field_id::LILTOON_RIM_DIR_MASK,
+            encode_f32(0.75).to_vec(),
+        ),
+        (
+            19,
+            edit_field_id::LILTOON_MATCAP_TEX,
+            encode_component_ref(506).to_vec(),
+        ),
+        (
+            20,
+            edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+            alchemy_protocol::matcap_blend_mode::SCREEN
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        (
+            21,
+            edit_field_id::LILTOON_SPECULAR_STRENGTH,
+            encode_f32(1.5).to_vec(),
+        ),
     ] {
         let sf = EditSetField {
             entity_id: 1,
@@ -195,6 +232,13 @@ fn lil_toon_attach_set_field_quarantine_and_snapshot_roundtrip() {
     assert_eq!(view.normal_tex, 502);
     assert!((view.normal_scale - 1.25).abs() < 1e-6);
     assert_eq!(view.main_uv_scale_offset, [2.0, 2.0, 0.5, -0.25]);
+    assert!((view.rim_dir_mask - 0.75).abs() < 1e-6);
+    assert_eq!(view.matcap_tex, 506);
+    assert_eq!(
+        view.matcap_blend_mode,
+        alchemy_shared_sim::MatCapBlendMode::Screen
+    );
+    assert!((view.specular_strength - 1.5).abs() < 1e-6);
 }
 
 #[test]
