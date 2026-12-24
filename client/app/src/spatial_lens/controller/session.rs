@@ -21,6 +21,8 @@ use crate::spatial_lens::laser::{HandLaserState, LaserCursorKind};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::world_hit::Ray;
 
+use super::xr_text_apply::{XrTextApplyKind, XrTextApplyPayload};
+
 /// Pure commands produced by [`SpatialLensController::tick`] for the transport layer to dispatch.
 #[derive(Clone, Debug)]
 pub enum SpatialLensCommand {
@@ -74,6 +76,13 @@ pub enum SpatialLensCommand {
     },
     /// Publish an atomic `EditSpawnPrefab` for a `FluxTool` Primary `FormulaNode` spawn (s-1059).
     SpawnFormulaNodePrefab(alchemy_protocol::EditSpawnPrefab),
+    /// Publish an XR-prepared Formula / Shader two-phase Apply payload via the Zenoh worker (s-1113).
+    PublishXrTextApply {
+        request_id: u64,
+        kind: XrTextApplyKind,
+        phase_b: bool,
+        payload: XrTextApplyPayload,
+    },
     /// Spatial Formula node editor command (node move POS batch, port wire, HeldRef bind · s-914).
     DualEditor(crate::dual_editor::DualEditorCommand),
 }

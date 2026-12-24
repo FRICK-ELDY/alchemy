@@ -34,6 +34,12 @@ pub(super) fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accept
             queue.push(commit.clone());
         }
     }
+    if let Ok(mut queue) = shared.xr_formula_apply_commits.lock() {
+        if queue.len() >= 64 {
+            queue.remove(0);
+        }
+        queue.push(commit.clone());
+    }
     #[cfg(feature = "ai-experimental")]
     if let Ok(mut queue) = shared.ai_box_row_commits.lock() {
         if queue.len() < 16 {

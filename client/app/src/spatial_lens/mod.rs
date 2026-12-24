@@ -40,7 +40,10 @@ pub mod shader_text;
 pub mod shaders;
 pub mod shared_slot;
 
-pub use controller::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
+pub use controller::{
+    SpatialLensCommand, SpatialLensController, SpatialLensPointerInput, XrTextApplyKind,
+    XrTextApplyPayload, XrTextApplyPublishResult,
+};
 #[cfg(test)]
 pub use extract::GrabbedRefPayload;
 pub use extract::{InspectorAction, SpatialLensState};

@@ -139,6 +139,12 @@ impl XrFrameCore {
             lens_keyboard_view: AdaptedLayout::default(),
             lens_kb_primary_was_down: false,
             lens_kb_hit_active: false,
+            xr_text_apply_seq: 0,
+            last_xr_apply_clear_epoch: shared.avatar_rig_clear_epoch(),
+            pending_formula_publish: Vec::new(),
+            pending_shader_publish: Vec::new(),
+            catalog_thumbnails: crate::system_ui::catalog_thumbnails::CatalogThumbnailCache::new(),
+            last_thumb_scope: None,
             last_grab_scale_scrub: None,
             user_scale_start_dist: None,
             user_scale_base: 1.0,
@@ -251,6 +257,15 @@ impl XrFrameCore {
         sync_xr_hotswitch_ui(&mut self.ui, shared);
         let cur_room_id = shared.get_room_id();
         let cur_room_save_live = self.ui.state.room_save_live();
+        let cur_clear_epoch = shared.avatar_rig_clear_epoch();
+        if cur_room_id.as_ref() != self.last_room_id.as_str()
+            || (self.was_room_save_live && !cur_room_save_live)
+            || cur_clear_epoch != self.last_xr_apply_clear_epoch
+        {
+            self.last_xr_apply_clear_epoch = cur_clear_epoch;
+            self.pending_formula_publish.clear();
+            self.pending_shader_publish.clear();
+        }
         if cur_room_id.as_ref() != self.last_room_id.as_str()
             || (self.was_room_save_live && !cur_room_save_live)
         {
@@ -258,6 +273,7 @@ impl XrFrameCore {
             self.node_browser.reset();
             self.tool_trigger_was_down = [false; 2];
         }
+        self.drain_xr_text_apply_results_and_commits(shared);
         if cur_room_id.as_ref() != self.last_room_id.as_str() {
             self.last_room_id.clear();
             self.last_room_id.push_str(cur_room_id.as_ref());

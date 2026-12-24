@@ -13,10 +13,12 @@ mod garden_step;
 mod grab_step;
 mod laser_beams;
 mod lens_step;
+mod lens_text_apply;
 mod lifecycle;
 mod node_browser_step;
 mod ref_grab_step;
 mod step;
+mod thumbnails_sync;
 mod tools_step;
 mod ui_pack;
 
@@ -24,3 +26,5 @@ mod ui_pack;
 mod flux_tool_tests;
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod xr_parity_tests;
