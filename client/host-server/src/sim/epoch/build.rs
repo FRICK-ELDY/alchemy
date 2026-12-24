@@ -183,6 +183,7 @@ impl PhysicsWorld {
         world.gravity = [0.0, DEMO_GRAVITY_Y, 0.0];
         world.substeps = 4;
         let mut entity_rows = HashMap::new();
+        let mut wire_to_local = alchemy_shared_sim::WireToLocal::new();
 
         for entry in entries {
             colors.insert(entry.entity_id, scene_entry_color_rgba(entry));
@@ -227,6 +228,17 @@ impl PhysicsWorld {
                         PHYS_BALL_RADIUS,
                         true,
                     );
+                    wire_to_local
+                        .bind(
+                            alchemy_shared_sim::wire_from_entity_id(entry.entity_id),
+                            handle.row_id,
+                        )
+                        .map_err(|err| {
+                            format!(
+                                "wire_to_local bind failed for mesh entity {}: {err:?}",
+                                entry.entity_id
+                            )
+                        })?;
                     entity_rows.insert(entry.entity_id, handle);
                     meshes.push(entry.entity_id);
                 }
@@ -258,6 +270,17 @@ impl PhysicsWorld {
                     }
                     world.curr.readiness[handle.row_id as usize] = mask;
                     world.curr.owner_scope[handle.row_id as usize] = entry.entity_id;
+                    wire_to_local
+                        .bind(
+                            alchemy_shared_sim::wire_from_entity_id(entry.entity_id),
+                            handle.row_id,
+                        )
+                        .map_err(|err| {
+                            format!(
+                                "wire_to_local bind failed for box entity {}: {err:?}",
+                                entry.entity_id
+                            )
+                        })?;
                     entity_rows.insert(entry.entity_id, handle);
                     boxes.entity_ids.push(entry.entity_id);
                     boxes.grabbable.push(can_grab);
@@ -276,6 +299,17 @@ impl PhysicsWorld {
                         world.curr.readiness[handle.row_id as usize] =
                             ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
                         world.curr.owner_scope[handle.row_id as usize] = entry.entity_id;
+                        wire_to_local
+                            .bind(
+                                alchemy_shared_sim::wire_from_entity_id(entry.entity_id),
+                                handle.row_id,
+                            )
+                            .map_err(|err| {
+                                format!(
+                                    "wire_to_local bind failed for empty entity {}: {err:?}",
+                                    entry.entity_id
+                                )
+                            })?;
                         entity_rows.insert(entry.entity_id, handle);
                         empty_nodes.insert(entry.entity_id);
                     }
@@ -298,6 +332,9 @@ impl PhysicsWorld {
                 ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
             );
             world.curr.owner_scope[handle.row_id as usize] = id;
+            wire_to_local
+                .bind(alchemy_shared_sim::wire_from_entity_id(id), handle.row_id)
+                .map_err(|err| format!("wire_to_local bind failed for user_root {id}: {err:?}"))?;
             entity_rows.insert(id, handle);
             user_root_rows[slot] = Some(handle);
             scales.entry(id).or_insert([1.0, 1.0, 1.0]);
@@ -361,6 +398,7 @@ impl PhysicsWorld {
             frame_bridge: FrameBridge::default(),
             snapshots,
             entity_rows,
+            wire_to_local,
             meshes,
             empty_nodes,
             component_projected_boxes: HashSet::new(),

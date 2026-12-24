@@ -20,6 +20,11 @@ impl PhysicsWorld {
         {
             return Err("mismatched prefab plan lengths");
         }
+        if self.wire_to_local.len().saturating_add(plan.nodes.len())
+            > self.wire_to_local.max_entries()
+        {
+            return Err("wire_to_local capacity exceeded");
+        }
         let mut new_ids: HashSet<u32> = HashSet::with_capacity(plan.nodes.len());
         for node in &plan.nodes {
             if node.entity_id == 0
@@ -32,6 +37,7 @@ impl PhysicsWorld {
             {
                 return Err("invalid or colliding prefab entity id");
             }
+            self.can_bind_wire_entity(node.entity_id)?;
         }
         for node in &plan.nodes {
             if let Some(p) = node.parent {

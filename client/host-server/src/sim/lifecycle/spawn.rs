@@ -16,6 +16,7 @@ impl PhysicsWorld {
         if entity_id == 0 || alchemy_protocol::scene_entry_is_user_root(entity_id) {
             return Err("invalid created entity id");
         }
+        self.can_bind_wire_entity(entity_id)?;
         if self.entity_rows.contains_key(&entity_id)
             || self.meshes.contains(&entity_id)
             || self.boxes.entity_ids.contains(&entity_id)
@@ -89,7 +90,19 @@ impl PhysicsWorld {
         self.colors.insert(entity_id, (0.85, 0.85, 0.9, 1.0));
         self.scene_flags.insert(entity_id, flags);
         self.scales.insert(entity_id, scale);
-        self.entity_rows.insert(entity_id, handle);
+        if self.register_entity_row(entity_id, handle).is_err() {
+            let _ = self.world.curr.tombstone(handle);
+            self.empty_nodes.remove(&entity_id);
+            if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+                self.boxes.entity_ids.remove(pos);
+                self.boxes.grabbable.remove(pos);
+                self.boxes.half_extents.remove(pos);
+            }
+            self.colors.remove(&entity_id);
+            self.scene_flags.remove(&entity_id);
+            self.scales.remove(&entity_id);
+            return Err("wire_to_local bind failed");
+        }
         self.ensure_topo_len();
         if row < self.local_transforms.len() {
             self.local_transforms[row] = self.world.curr.world_transforms[row];
@@ -121,14 +134,14 @@ impl PhysicsWorld {
 
     fn despawn_mesh_entity_inner(&mut self, entity_id: u32) -> bool {
         if let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) {
-            let Some(handle) = self.entity_rows.remove(&entity_id) else {
+            let Some(handle) = self.unregister_entity_row(entity_id) else {
                 self.meshes.remove(pos);
                 self.colors.remove(&entity_id);
                 self.scales.remove(&entity_id);
                 return false;
             };
             if self.world.curr.tombstone(handle).is_err() {
-                self.entity_rows.insert(entity_id, handle);
+                let _ = self.register_entity_row(entity_id, handle);
                 return false;
             }
             self.rigid_body_rows.remove(&handle.row_id);
@@ -143,11 +156,11 @@ impl PhysicsWorld {
         }
         // S12: also allow despawning cuboid entities (e.g., unsaved Box duplicates).
         if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
-            let Some(handle) = self.entity_rows.remove(&entity_id) else {
+            let Some(handle) = self.unregister_entity_row(entity_id) else {
                 return false;
             };
             if self.world.curr.tombstone(handle).is_err() {
-                self.entity_rows.insert(entity_id, handle);
+                let _ = self.register_entity_row(entity_id, handle);
                 return false;
             }
             self.rigid_body_rows.remove(&handle.row_id);
@@ -180,7 +193,7 @@ impl PhysicsWorld {
         }
         // S13: also allow despawning empty transform nodes.
         if self.empty_nodes.remove(&entity_id) {
-            if let Some(handle) = self.entity_rows.remove(&entity_id) {
+            if let Some(handle) = self.unregister_entity_row(entity_id) {
                 self.rigid_body_rows.remove(&handle.row_id);
                 let _ = self.world.curr.tombstone(handle);
             }
@@ -199,6 +212,9 @@ impl PhysicsWorld {
         if classify_scene_entry(entry) != EntityKind::Mesh {
             return false;
         }
+        if self.can_bind_wire_entity(entry.entity_id).is_err() {
+            return false;
+        }
         if self.meshes.contains(&entry.entity_id)
             || self.boxes.entity_ids.contains(&entry.entity_id)
             || self.entity_rows.contains_key(&entry.entity_id)
@@ -214,6 +230,10 @@ impl PhysicsWorld {
             PHYS_BALL_RADIUS,
             true,
         );
+        if self.register_entity_row(entry.entity_id, handle).is_err() {
+            let _ = self.world.curr.tombstone(handle);
+            return false;
+        }
         xpbd::sync_prev_capacity(&mut self.world);
         let i = handle.row_id as usize;
         if i < self.world.prev.len() {
@@ -225,7 +245,6 @@ impl PhysicsWorld {
             .insert(entry.entity_id, scene_entry_color_rgba(entry));
         self.scene_flags.insert(entry.entity_id, entry.flags);
         self.scales.insert(entry.entity_id, entry_scale_f32(entry));
-        self.entity_rows.insert(entry.entity_id, handle);
         self.meshes.push(entry.entity_id);
         // Grow topo with new roots; do not wipe existing creative parents.
         self.ensure_topo_len();
