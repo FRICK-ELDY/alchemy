@@ -93,6 +93,13 @@ pub(in crate::surface::desktop) fn inventory_refresh(ui: &mut SystemUi, shared: 
     ui.state.scene_meshes = shared.scene_meshes();
     // Keep Desktop/XR scene multi-select across Drive Refresh (Open delegates here, #431).
     ui.state.scene_selected = rematch_scene_selection(&ui.state.scene_meshes, &prev_scene);
+    if let Err(blocked) = shared.check_assets_bearer_allowed(&assets) {
+        ui.state.inventory_status = format!("refresh blocked: {blocked}");
+        log::warn!("inventory refresh blocked by assets operator gate: {blocked}");
+        publish_inventory_mirror_from_ui(ui, shared);
+        ui.rebuild();
+        return;
+    }
     match token {
         Some(access) => match crate::inventory::list_drive_nodes(&assets, &access) {
             Ok(nodes) => {

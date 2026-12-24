@@ -62,10 +62,11 @@ impl DashState {
         let ep = self.current_connection_endpoints();
         if self.connection.connection_status.has_visible_status()
             && self.connection.connection_status.can_retry()
-            && self
-                .connection
-                .connection_status
-                .matches_endpoints(&ep.auth_url, &ep.world_url)
+            && self.connection.connection_status.matches_endpoints(
+                &ep.auth_url,
+                &ep.world_url,
+                &ep.assets_url,
+            )
         {
             stops.push(AuthFocusStop::Control(WidgetId::ConnectionStatusRetry));
         }

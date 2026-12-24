@@ -61,6 +61,7 @@ fn verified_only_when_auth_world_saved_and_schema_all_match() {
     let decision = evaluate_pre_connect(
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
+        OperatorFetchOutcome::Ok(sample_info(OP_A)),
         Some(OP_A),
     );
     assert!(decision.is_verified());
@@ -72,6 +73,7 @@ fn mismatch_on_auth_world_disagreement() {
     let decision = evaluate_pre_connect(
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
         OperatorFetchOutcome::Ok(sample_info(OP_B)),
+        OperatorFetchOutcome::Ok(sample_info(OP_A)),
         Some(OP_A),
     );
     assert_eq!(
@@ -90,6 +92,7 @@ fn mismatch_on_auth_world_disagreement() {
 #[test]
 fn mismatch_on_saved_operator_disagreement() {
     let decision = evaluate_pre_connect(
+        OperatorFetchOutcome::Ok(sample_info(OP_B)),
         OperatorFetchOutcome::Ok(sample_info(OP_B)),
         OperatorFetchOutcome::Ok(sample_info(OP_B)),
         Some(OP_A),
@@ -115,6 +118,7 @@ fn mismatch_on_unknown_schema_version() {
     bad.schema_version = 2;
     let decision = evaluate_pre_connect(
         OperatorFetchOutcome::Ok(bad),
+        OperatorFetchOutcome::Ok(sample_info(OP_A)),
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
         Some(OP_A),
     );
@@ -155,7 +159,12 @@ fn unconfirmed_on_404_not_configured_and_legacy_404() -> Result<(), Box<dyn std:
     assert_eq!(auth_out, OperatorFetchOutcome::NotConfigured);
     assert_eq!(world_out, OperatorFetchOutcome::NotConfigured);
 
-    let decision = evaluate_pre_connect(auth_out, world_out, Some(OP_A));
+    let decision = evaluate_pre_connect(
+        auth_out,
+        world_out,
+        OperatorFetchOutcome::Ok(sample_info(OP_A)),
+        Some(OP_A),
+    );
     assert_eq!(
         decision,
         PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
@@ -172,6 +181,7 @@ fn unconfirmed_on_404_not_configured_and_legacy_404() -> Result<(), Box<dyn std:
 #[test]
 fn unconfirmed_on_200_with_legacy_profile_missing_saved_operator_id() {
     let decision = evaluate_pre_connect(
+        OperatorFetchOutcome::Ok(sample_info(OP_A)),
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
         OperatorFetchOutcome::Ok(sample_info(OP_A)),
         None,
@@ -243,8 +253,12 @@ fn failure_on_timeout_5xx_429_and_connection_refused() -> Result<(), Box<dyn std
     );
 
     for out in [timeout_out, err500_out, rl_out, conn_out] {
-        let decision =
-            evaluate_pre_connect(out, OperatorFetchOutcome::Ok(sample_info(OP_A)), Some(OP_A));
+        let decision = evaluate_pre_connect(
+            out,
+            OperatorFetchOutcome::Ok(sample_info(OP_A)),
+            OperatorFetchOutcome::Ok(sample_info(OP_A)),
+            Some(OP_A),
+        );
         let Some(notice) = decision.notice("https://a.example") else {
             panic!("expected failure notice");
         };
@@ -326,12 +340,14 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
 
     let auth_url = "https://auth.a.example";
     let world_url = "https://world.a.example";
+    let assets_url = "https://assets.a.example";
     let vault = MemoryRefreshVault::new();
 
     let mut initial = OnboardingPrefs {
         operator_chosen: true,
         auth_url: auth_url.to_string(),
         world_url: world_url.to_string(),
+        assets_url: assets_url.to_string(),
         ..Default::default()
     };
     let _ = initial.reconcile_observed_operator(auth_url, OP_A, "a.example");
@@ -354,8 +370,9 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
         &mut prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Failure(PreConnectFailure {
                 service: "world",
                 kind: OperatorFailureKind::Timeout,
@@ -384,8 +401,9 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
         &mut prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
                 service: "auth",
             })
@@ -412,8 +430,9 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
         &mut prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
-        |_, _, _| {
+        |_, _, _, _| {
             let Some(op) = OperatorIdentity::new(OP_A, "FRICK Lab A", "a.example") else {
                 panic!("valid operator");
             };
@@ -446,8 +465,9 @@ fn boot_gate_preserves_credentials_on_failure_and_blocks_refresh_on_non_verified
         &mut prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Mismatch(PreConnectMismatch::SavedOperatorDisagree {
                 expected_operator_id: OP_A.to_string(),
                 observed_operator_id: OP_B.to_string(),

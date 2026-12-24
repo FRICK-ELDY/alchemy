@@ -23,7 +23,7 @@ pub(super) fn paint_auth_header_status_row(
     let ep = state.current_connection_endpoints();
     let conn_status = &state.connection.connection_status;
     let show_conn_status = conn_status.has_visible_status()
-        && conn_status.matches_endpoints(&ep.auth_url, &ep.world_url);
+        && conn_status.matches_endpoints(&ep.auth_url, &ep.world_url, &ep.assets_url);
     let show_retry = show_conn_status && conn_status.can_retry();
 
     let retry_w = if show_retry {

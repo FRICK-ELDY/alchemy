@@ -22,9 +22,11 @@ use anyhow::{Context, Result};
 
 mod thumbnail;
 pub(crate) use thumbnail::{
-    fetch_catalog_thumbnail_rgba, validate_catalog_thumbnail_uri, ThumbnailFetchError,
+    fetch_catalog_thumbnail_rgba_checked, validate_catalog_thumbnail_uri, ThumbnailFetchError,
     THUMBNAIL_TILE_RGBA_BYTES, THUMBNAIL_TILE_SIZE,
 };
+
+use crate::api::operator::AssetsOperatorGate;
 
 use crate::asset_decode_budget::{AssetDecodeBudget, MAX_INPUT_BYTES};
 use crate::mesh::{
@@ -206,11 +208,32 @@ pub(crate) fn asset_uri_authority_allowed(authority: Option<&str>, assets_url: &
     }
 }
 
+/// Authenticated `StaticMesh` `alch://` URI download gated by [`AssetsOperatorGate`] (s-1101).
+///
+/// Fails closed with zero HTTP requests when the runtime Assets operator gate blocks Bearer sends.
+pub(crate) fn load_auth_mesh_for_asset_uri_checked(
+    gate: &AssetsOperatorGate,
+    assets_url: &str,
+    uri: &str,
+    auth_token: &str,
+    place_read: Option<&str>,
+) -> AuthMeshLoad {
+    if let Err(blocked) = gate.check_bearer_send(assets_url) {
+        let status = format!("Asset download blocked — {blocked}");
+        log::warn!("{status}");
+        return AuthMeshLoad::Placeholder {
+            mesh: placeholder_error_mesh(),
+            status,
+        };
+    }
+    load_auth_mesh_for_asset_uri(assets_url, uri, auth_token, place_read)
+}
+
 /// Authenticated `StaticMesh` `alch://` URI download with fail-closed authority gate (s-814).
 ///
 /// Never performs an HTTP request when the URI is invalid or targets an authority other than
 /// the connected `assets_url` host (returns a distinct placeholder without fixture fallback).
-pub(crate) fn load_auth_mesh_for_asset_uri(
+fn load_auth_mesh_for_asset_uri(
     assets_url: &str,
     uri: &str,
     auth_token: &str,
@@ -246,8 +269,29 @@ pub(crate) fn load_auth_mesh_for_asset_uri(
     }
 }
 
+/// Authenticated Manifest mesh download gated by [`AssetsOperatorGate`] (s-1101).
+///
+/// Fails closed with zero HTTP requests when the runtime Assets operator gate blocks Bearer sends.
+pub(crate) fn load_auth_mesh_checked(
+    gate: &AssetsOperatorGate,
+    assets_url: &str,
+    blake3: &str,
+    auth_token: &str,
+    place_read: Option<&str>,
+) -> AuthMeshLoad {
+    if let Err(blocked) = gate.check_bearer_send(assets_url) {
+        let status = format!("Asset download blocked — {blocked}");
+        log::warn!("{status}");
+        return AuthMeshLoad::Placeholder {
+            mesh: placeholder_error_mesh(),
+            status,
+        };
+    }
+    load_auth_mesh(assets_url, blake3, auth_token, place_read)
+}
+
 /// Authenticated Manifest mesh download (x003c / x007d remount).
-pub(crate) fn load_auth_mesh(
+fn load_auth_mesh(
     assets_url: &str,
     blake3: &str,
     auth_token: &str,

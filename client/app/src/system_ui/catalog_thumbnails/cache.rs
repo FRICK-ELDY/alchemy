@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use crate::api::assets_fetch::{
-    fetch_catalog_thumbnail_rgba, validate_catalog_thumbnail_uri, ThumbnailFetchError,
+    fetch_catalog_thumbnail_rgba_checked, validate_catalog_thumbnail_uri, ThumbnailFetchError,
     THUMBNAIL_TILE_RGBA_BYTES, THUMBNAIL_TILE_SIZE,
 };
 use crate::system_ui::{RoomSession, WorldsCatalogRow};
@@ -153,16 +153,24 @@ impl CatalogThumbnailCache {
 
     /// Inspect visible catalog rows and lazily schedule permitted thumbnail fetches (production).
     ///
-    /// Never schedules any fetch when `allow_fetch` is `false` (pre-sign-in / non-MainHub) or
-    /// `access_token` is absent/empty.
+    /// Never schedules any fetch when `allow_fetch` is `false` (pre-sign-in / non-MainHub),
+    /// `access_token` is absent/empty, or `shared.assets_operator_gate` blocks Bearer sends (s-1101).
     pub fn sync_visible_rows(
         &mut self,
+        shared: &std::sync::Arc<crate::scene::SharedState>,
         visible_rows: &[WorldsCatalogRow],
         connected_assets_url: &str,
         access_token: Option<&str>,
         allow_fetch: bool,
     ) {
+        if shared
+            .check_assets_bearer_allowed(connected_assets_url)
+            .is_err()
+        {
+            return;
+        }
         let tx = self.tx.clone();
+        let shared_for_spawn = std::sync::Arc::clone(shared);
         self.sync_visible_rows_with(
             visible_rows,
             connected_assets_url,
@@ -170,10 +178,16 @@ impl CatalogThumbnailCache {
             allow_fetch,
             move |scope_epoch, key, assets_url, token| {
                 let tx = tx.clone();
+                let shared_worker = std::sync::Arc::clone(&shared_for_spawn);
                 std::thread::Builder::new()
                     .name("catalog-thumb".into())
                     .spawn(move || {
-                        let result = fetch_catalog_thumbnail_rgba(&assets_url, &key.uri, &token);
+                        let result = fetch_catalog_thumbnail_rgba_checked(
+                            &shared_worker.assets_operator_gate,
+                            &assets_url,
+                            &key.uri,
+                            &token,
+                        );
                         let _ = tx.send(ThumbnailFetchOutcome {
                             scope_epoch,
                             key,

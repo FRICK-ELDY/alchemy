@@ -7,7 +7,7 @@ use std::thread;
 use anyhow::{Context, Result};
 
 use crate::api::assets_fetch::{
-    asset_uri_authority_allowed, load_auth_mesh, load_auth_mesh_for_asset_uri,
+    asset_uri_authority_allowed, load_auth_mesh_checked, load_auth_mesh_for_asset_uri_checked,
     try_place_read_for_mesh, AuthMeshLoad,
 };
 use crate::mesh::placeholder_error_mesh;
@@ -136,9 +136,29 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<MeshRem
                     );
                     continue;
                 }
+                let assets_url = shared.get_assets_url();
+                if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
+                    let status = format!("Asset download blocked — {blocked}");
+                    log::warn!("{status}");
+                    apply_mesh_remount_outcome(
+                        &shared,
+                        &hex,
+                        job_gen,
+                        AuthMeshLoad::Placeholder {
+                            mesh: placeholder_error_mesh(),
+                            status,
+                        },
+                    );
+                    continue;
+                }
                 let place = try_place_read_for_mesh(&shared);
-                let outcome =
-                    load_auth_mesh(&shared.get_assets_url(), &hex, &access, place.as_deref());
+                let outcome = load_auth_mesh_checked(
+                    &shared.assets_operator_gate,
+                    &assets_url,
+                    &hex,
+                    &access,
+                    place.as_deref(),
+                );
                 apply_mesh_remount_outcome(&shared, &hex, job_gen, outcome);
             }
             MeshRemountJob::StaticMeshUri { blake3, uri } => {
@@ -215,9 +235,28 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<MeshRem
                     }
                     continue;
                 }
+                if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
+                    let status = format!("Asset download blocked — {blocked}");
+                    log::warn!("{status}");
+                    apply_mesh_remount_outcome(
+                        &shared,
+                        &blake3,
+                        job_gen,
+                        AuthMeshLoad::Placeholder {
+                            mesh: placeholder_error_mesh(),
+                            status,
+                        },
+                    );
+                    continue;
+                }
                 let place = try_place_read_for_mesh(&shared);
-                let outcome =
-                    load_auth_mesh_for_asset_uri(&assets_url, &uri, &access, place.as_deref());
+                let outcome = load_auth_mesh_for_asset_uri_checked(
+                    &shared.assets_operator_gate,
+                    &assets_url,
+                    &uri,
+                    &access,
+                    place.as_deref(),
+                );
                 apply_mesh_remount_outcome(&shared, &blake3, job_gen, outcome);
             }
             MeshRemountJob::ClearMeshes(reason) => {

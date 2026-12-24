@@ -1,15 +1,21 @@
-//! Pre-connect operator verification (`GET /api/v1/operator`), credential-send gate (s-966),
-//! and async boot Remember Me restore fencing (s-974).
+//! Pre-connect operator verification (`GET /api/v1/operator`), credential-send gate (s-966 / s-1101),
+//! runtime Assets Bearer send gate (`AssetsOperatorGate`), and async boot Remember Me restore
+//! fencing (s-974).
 //!
 //! Guarantees:
-//! - Fetches unauthenticated `GET /api/v1/operator` from Auth and World with a 3-second
-//!   timeout and **zero redirects** (`redirects(0)`), never following `Location` headers
-//!   or URLs embedded in response payloads.
-//! - Returns [`PreConnectDecision::Verified`] **only** when Auth and World both return `200`
-//!   with `schema_version == 1`, their `operator_id` values match, and that ID matches the
-//!   locally saved `operator_id`.
+//! - Fetches unauthenticated `GET /api/v1/operator` from Auth, World, and configured Assets in
+//!   parallel with a 3-second timeout, 16 KiB body cap, and **zero redirects** (`redirects(0)`),
+//!   never following `Location` headers or URLs embedded in response payloads.
+//! - Returns [`PreConnectDecision::Verified`] **only** when Auth, World, and Assets all return
+//!   `200` with `schema_version == 1`, all three `operator_id` values match, and that ID matches
+//!   the locally saved `operator_id`.
 //! - Separates non-verified outcomes into [`PreConnectCategory::Mismatch`],
-//!   [`PreConnectCategory::Unconfirmed`], and [`PreConnectCategory::Failure`].
+//!   [`PreConnectCategory::Unconfirmed`] (including `404`, missing saved `operator_id`, and unset
+//!   empty `assets_url`), and [`PreConnectCategory::Failure`].
+//! - Separates persistent `auth_url`-keyed halt (`OperatorMismatchRecord`, strictly for
+//!   `SavedOperatorDisagree`) from the generation-fenced runtime [`AssetsOperatorGate`] scoped by
+//!   normalized `(auth_url, world_url, assets_url)` so Assets-only mismatches block automatic
+//!   Assets Bearer sends without polluting `auth_url` with a persistent halt.
 //! - Never deletes saved credentials on service failure or unconfirmed outcomes.
 //! - Never gates manual login (`auth::login` / `auth::register` proceed without waiting).
 //! - Runs interactive boot Remember Me restore off the UI thread behind [`BootRestoreGate`]
@@ -17,18 +23,21 @@
 //!   zero prefs / vault side effects (s-974).
 //!
 //! Non-guarantees:
-//! - Mechanical DNS / domain ownership proof or `/.well-known/` discovery.
-//! - Client-side cross-check against `assets-server` (deferred to registry follow-up).
+//! - Mechanical DNS / domain ownership proof, `/.well-known/` discovery, or cross-operator
+//!   federated Assets authorization.
 //! - Automatic room join at boot or changing CI / silent boot synchronous failure contracts.
 
 #![forbid(unsafe_code)]
 
 mod async_restore;
 mod fetch;
-#[cfg(test)]
 mod gate;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_assets;
+#[cfg(test)]
+mod tests_assets_gate;
 
 use std::time::Duration;
 
@@ -38,13 +47,16 @@ use crate::api::auth::{AffiliationState, OperatorIdentity};
 pub use async_restore::BootRestoreMismatchHalt;
 pub use async_restore::{
     apply_boot_restore_persistence, spawn_boot_restore_worker, BootRestoreEvaluation,
-    BootRestoreGate, CHECKING_SIGN_IN_STATUS,
+    BootRestoreGate, CompletedBootRestore, CHECKING_SIGN_IN_STATUS,
 };
 pub use fetch::verify_pre_connect;
 #[cfg(test)]
 pub use fetch::{evaluate_pre_connect, fetch_operator_info, parse_public_operator_body};
 #[cfg(test)]
+pub use gate::AssetsBearerBlockReason;
+#[cfg(test)]
 pub use gate::{gate_boot_auto_restore, BootRestoreOutcome};
+pub use gate::{AssetsBearerBlocked, AssetsOperatorGate};
 
 /// Supported `GET /api/v1/operator` schema version.
 pub const OPERATOR_SCHEMA_VERSION: u32 = 1;
@@ -89,6 +101,8 @@ pub enum OperatorFetchOutcome {
     Ok(PublicOperatorInfo),
     /// Any `404` (`operator_not_configured` or legacy server generic `404`).
     NotConfigured,
+    /// Endpoint URL was intentionally left unset (e.g. empty custom `assets_url`).
+    EndpointUnset,
     /// `3xx` redirect refused without following `Location`.
     RedirectRejected {
         status: u16,
@@ -105,6 +119,10 @@ pub enum PreConnectMismatch {
     AuthWorldDisagree {
         auth_operator_id: String,
         world_operator_id: String,
+    },
+    AssetsOperatorDisagree {
+        auth_world_operator_id: String,
+        assets_operator_id: String,
     },
     SavedOperatorDisagree {
         expected_operator_id: String,
@@ -130,6 +148,7 @@ pub enum PreConnectMismatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreConnectUnconfirmed {
     ServerNotConfigured { service: &'static str },
+    EndpointUnset { service: &'static str },
     NoSavedOperatorId { observed: OperatorIdentity },
 }
 
@@ -166,7 +185,7 @@ impl PreConnectNotice {
     }
 }
 
-/// Outcome of Auth + World pre-connect operator verification.
+/// Outcome of Auth + World + Assets pre-connect operator verification (s-966 / s-1101).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreConnectDecision {
     Verified { operator: OperatorIdentity },
@@ -193,6 +212,15 @@ impl PreConnectDecision {
                     PreConnectCategory::Mismatch,
                     format!(
                         "Operator mismatch (auth={auth_operator_id} vs world={world_operator_id}) - auto sign-in halted"
+                    ),
+                ),
+                PreConnectMismatch::AssetsOperatorDisagree {
+                    auth_world_operator_id,
+                    assets_operator_id,
+                } => PreConnectNotice::plain(
+                    PreConnectCategory::Mismatch,
+                    format!(
+                        "Operator mismatch (assets={assets_operator_id} vs auth/world={auth_world_operator_id}) - assets auth halted"
                     ),
                 ),
                 PreConnectMismatch::SavedOperatorDisagree {
@@ -241,6 +269,12 @@ impl PreConnectDecision {
                     PreConnectCategory::Unconfirmed,
                     format!(
                         "Operator unconfirmed ({service} returned 404) - confirm endpoint and sign in manually"
+                    ),
+                ),
+                PreConnectUnconfirmed::EndpointUnset { service } => PreConnectNotice::plain(
+                    PreConnectCategory::Unconfirmed,
+                    format!(
+                        "Operator unconfirmed ({service} URL is not configured) - confirm endpoint and sign in manually"
                     ),
                 ),
                 PreConnectUnconfirmed::NoSavedOperatorId { observed } => PreConnectNotice::plain(

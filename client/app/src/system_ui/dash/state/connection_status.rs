@@ -3,7 +3,7 @@
 //! Guarantees:
 //! - Separates transport/probe lifecycle ([`ConnectionPhase`]) from s-966 pre-connect operator
 //!   verification results ([`OperatorVerificationStatus`]).
-//! - Binds every probe and outcome to a normalized `(auth_url, world_url)` target and a
+//! - Binds every probe and outcome to a normalized `(auth_url, world_url, assets_url)` target and a
 //!   monotonically increasing `generation` so delayed responses, target switches (A→B→A), or
 //!   retries never bleed stale state into the active connection display.
 //! - Never maps [`ConnectionPhase::Unknown`] or [`OperatorVerificationStatus::Unconfirmed`] to
@@ -22,19 +22,30 @@ use crate::api::operator::{
 };
 use crate::api::refresh_vault::normalize_auth_url;
 
-/// Normalized `(auth_url, world_url)` identity for the currently tracked connection target.
+/// Normalized `(auth_url, world_url, assets_url)` identity for the currently tracked connection target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionTargetKey {
     pub auth_url: String,
     pub world_url: String,
+    pub assets_url: String,
+}
+
+fn normalize_target_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        normalize_auth_url(trimmed)
+    }
 }
 
 impl ConnectionTargetKey {
     /// Normalize endpoints so trailing slashes / ASCII casing differences match consistently.
-    pub fn new(auth_url: &str, world_url: &str) -> Self {
+    pub fn new(auth_url: &str, world_url: &str, assets_url: &str) -> Self {
         Self {
-            auth_url: normalize_auth_url(auth_url),
-            world_url: normalize_auth_url(world_url),
+            auth_url: normalize_target_url(auth_url),
+            world_url: normalize_target_url(world_url),
+            assets_url: normalize_target_url(assets_url),
         }
     }
 }
@@ -85,11 +96,17 @@ pub struct ConnectionStatusState {
 }
 
 impl ConnectionStatusState {
-    /// Start a new probe (initial check or explicit retry) for `(auth_url, world_url)`.
+    /// Start a new probe (initial check or explicit retry) for `(auth_url, world_url, assets_url)`.
     ///
     /// Advances `generation` so any earlier in-flight probe becomes stale and is rejected.
-    pub fn begin_probe(&mut self, auth_url: &str, world_url: &str, is_retry: bool) -> u64 {
-        let next_target = ConnectionTargetKey::new(auth_url, world_url);
+    pub fn begin_probe(
+        &mut self,
+        auth_url: &str,
+        world_url: &str,
+        assets_url: &str,
+        is_retry: bool,
+    ) -> u64 {
+        let next_target = ConnectionTargetKey::new(auth_url, world_url, assets_url);
         let same_target = self.target.as_ref() == Some(&next_target);
         self.generation = self.generation.wrapping_add(1);
         self.target = Some(next_target);
@@ -109,16 +126,17 @@ impl ConnectionStatusState {
         self.generation
     }
 
-    /// Record a persisted `operator_id` mismatch halt already known for `(auth_url, world_url)`.
+    /// Record a persisted `operator_id` mismatch halt already known for `(auth_url, world_url, assets_url)`.
     pub fn set_persisted_mismatch(
         &mut self,
         auth_url: &str,
         world_url: &str,
+        assets_url: &str,
         expected_operator_id: &str,
         observed_operator_id: &str,
     ) {
         self.generation = self.generation.wrapping_add(1);
-        self.target = Some(ConnectionTargetKey::new(auth_url, world_url));
+        self.target = Some(ConnectionTargetKey::new(auth_url, world_url, assets_url));
         self.phase = ConnectionPhase::Checked;
         self.verification = OperatorVerificationStatus::Mismatch {
             detail: format!("{expected_operator_id} != {observed_operator_id}"),
@@ -126,19 +144,20 @@ impl ConnectionStatusState {
         self.retry_count = 0;
     }
 
-    /// Apply a completed pre-connect decision **only** when `(generation, auth_url, world_url)`
+    /// Apply a completed pre-connect decision **only** when `(generation, auth_url, world_url, assets_url)`
     /// match the active probe. Returns `false` and leaves state unchanged for stale results.
     pub fn apply_decision(
         &mut self,
         generation: u64,
         auth_url: &str,
         world_url: &str,
+        assets_url: &str,
         decision: &PreConnectDecision,
     ) -> bool {
         if self.generation != generation {
             return false;
         }
-        let key = ConnectionTargetKey::new(auth_url, world_url);
+        let key = ConnectionTargetKey::new(auth_url, world_url, assets_url);
         if self.target.as_ref() != Some(&key) {
             return false;
         }
@@ -172,10 +191,16 @@ impl ConnectionStatusState {
         true
     }
 
-    /// Apply an already-fenced boot-restore `PreConnectNotice` for `(auth_url, world_url)`.
-    pub fn apply_notice(&mut self, auth_url: &str, world_url: &str, notice: &PreConnectNotice) {
+    /// Apply an already-fenced boot-restore `PreConnectNotice` for `(auth_url, world_url, assets_url)`.
+    pub fn apply_notice(
+        &mut self,
+        auth_url: &str,
+        world_url: &str,
+        assets_url: &str,
+        notice: &PreConnectNotice,
+    ) {
         self.generation = self.generation.wrapping_add(1);
-        self.target = Some(ConnectionTargetKey::new(auth_url, world_url));
+        self.target = Some(ConnectionTargetKey::new(auth_url, world_url, assets_url));
         let detail = compact_notice_detail(&notice.status_line);
         match notice.category {
             PreConnectCategory::Mismatch => {
@@ -214,9 +239,9 @@ impl ConnectionStatusState {
         self.retry_count = 0;
     }
 
-    /// True when this status snapshot belongs to `(auth_url, world_url)`.
-    pub fn matches_endpoints(&self, auth_url: &str, world_url: &str) -> bool {
-        self.target.as_ref() == Some(&ConnectionTargetKey::new(auth_url, world_url))
+    /// True when this status snapshot belongs to `(auth_url, world_url, assets_url)`.
+    pub fn matches_endpoints(&self, auth_url: &str, world_url: &str, assets_url: &str) -> bool {
+        self.target.as_ref() == Some(&ConnectionTargetKey::new(auth_url, world_url, assets_url))
     }
 
     /// True when an active check or result should be surfaced in connection UI.
@@ -264,6 +289,10 @@ fn mismatch_short_detail(m: &PreConnectMismatch) -> String {
             auth_operator_id,
             world_operator_id,
         } => format!("auth={auth_operator_id} vs world={world_operator_id}"),
+        PreConnectMismatch::AssetsOperatorDisagree {
+            auth_world_operator_id,
+            assets_operator_id,
+        } => format!("assets={assets_operator_id} vs auth/world={auth_world_operator_id}"),
         PreConnectMismatch::SavedOperatorDisagree {
             expected_operator_id,
             observed_operator_id,
@@ -283,6 +312,7 @@ fn mismatch_short_detail(m: &PreConnectMismatch) -> String {
 fn unconfirmed_short_detail(u: &PreConnectUnconfirmed) -> String {
     match u {
         PreConnectUnconfirmed::ServerNotConfigured { service } => format!("{service} 404"),
+        PreConnectUnconfirmed::EndpointUnset { service } => format!("{service} unset"),
         PreConnectUnconfirmed::NoSavedOperatorId { observed } => {
             format!("{} / {}", observed.display_name, observed.handle_domain)
         }

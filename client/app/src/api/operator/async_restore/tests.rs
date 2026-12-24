@@ -42,6 +42,7 @@ fn restored_eval(username: &str, rt: &str) -> BootRestoreEvaluation {
         session: sample_session(username, rt),
         rotated_refresh: rt.into(),
         expected_operator_id: Some(OP_A.into()),
+        decision: verified_op_a(),
     }
 }
 
@@ -144,6 +145,7 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
 
     let auth_url = "https://auth-a.example";
     let world_url = "https://world-a.example";
+    let assets_url = "https://assets-a.example";
     let vault = MemoryRefreshVault::default();
     let prefs = setup_bound_prefs(auth_url, world_url, OP_A, &vault);
 
@@ -153,9 +155,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
         || true,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Failure(PreConnectFailure {
                 service: "auth",
                 kind: OperatorFailureKind::Timeout,
@@ -171,7 +174,8 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         eval,
         BootRestoreEvaluation::Blocked {
             ref notice,
-            mismatch_halt: None
+            mismatch_halt: None,
+            ..
         } if notice.category == PreConnectCategory::Failure
     ));
     apply_boot_restore_persistence(auth_url, &vault, &eval);
@@ -185,9 +189,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
         || true,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
                 service: "world",
             })
@@ -202,7 +207,8 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         eval,
         BootRestoreEvaluation::Blocked {
             ref notice,
-            mismatch_halt: None
+            mismatch_halt: None,
+            ..
         } if notice.category == PreConnectCategory::Unconfirmed
     ));
     apply_boot_restore_persistence(auth_url, &vault, &eval);
@@ -216,9 +222,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &prefs,
         auth_url,
         world_url,
+        assets_url,
         &vault,
         || true,
-        |_, _, _| verified_op_a(),
+        |_, _, _, _| verified_op_a(),
         |_, rt| {
             assert_eq!(rt, "rt-initial");
             Ok(sample_session("alice", "rt-rotated"))
@@ -236,9 +243,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &load(),
         auth_url,
         world_url,
+        assets_url,
         &vault,
         || true,
-        |_, _, _| verified_op_a(),
+        |_, _, _, _| verified_op_a(),
         |_, _| Err(anyhow::anyhow!("HTTP 401 refresh expired")),
     );
     assert!(matches!(eval, BootRestoreEvaluation::RefreshFailed(_)));
@@ -252,9 +260,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &prefs_empty_vault,
         auth_url,
         world_url,
+        assets_url,
         &empty_vault,
         || true,
-        |_, _, _| verified_op_a(),
+        |_, _, _, _| verified_op_a(),
         |_, _| panic!("refresh must not be called when vault is empty"),
     );
     assert!(matches!(eval, BootRestoreEvaluation::VaultEmpty));
@@ -267,9 +276,10 @@ fn checked_restore_success_unconfirmed_mismatch_failure_vault_empty_and_refresh_
         &prefs_mm,
         auth_url,
         world_url,
+        assets_url,
         &vault,
         || true,
-        |_, _, _| {
+        |_, _, _, _| {
             PreConnectDecision::Mismatch(PreConnectMismatch::SavedOperatorDisagree {
                 expected_operator_id: OP_A.into(),
                 observed_operator_id: OP_B.into(),
@@ -307,9 +317,10 @@ fn cancellation_during_verify_aborts_before_refresh_and_causes_zero_side_effects
         &prefs,
         auth_url,
         world_url,
+        "https://assets-cancel.example",
         &vault,
         || active.load(Ordering::SeqCst),
-        |_, _, _| {
+        |_, _, _, _| {
             active_for_verify.store(false, Ordering::SeqCst);
             verified_op_a()
         },
@@ -352,6 +363,7 @@ fn gate_fences_generation_endpoint_a_b_a_epoch_exit_and_rearm() {
 
     // 1. A -> B -> A: late result from original generation for A must still be rejected.
     let epoch0 = shared.auth_work_epoch();
+    let gate_gen0 = shared.assets_operator_gate_gen();
     let gen1 = shared.boot_restore.arm();
     assert!(shared.boot_restore_in_flight());
     shared.apply_endpoints(&ep_b);
@@ -361,6 +373,8 @@ fn gate_fences_generation_endpoint_a_b_a_epoch_exit_and_rearm() {
         gen1,
         ep_a.auth_url.clone(),
         ep_a.world_url.clone(),
+        ep_a.assets_url.clone(),
+        gate_gen0,
         epoch0,
         restored_eval("alice", "rt-1"),
     );
@@ -373,6 +387,8 @@ fn gate_fences_generation_endpoint_a_b_a_epoch_exit_and_rearm() {
         gen_old,
         ep_a.auth_url.clone(),
         ep_a.world_url.clone(),
+        ep_a.assets_url.clone(),
+        shared.assets_operator_gate_gen(),
         epoch0,
         BootRestoreEvaluation::VaultEmpty,
     );
@@ -389,6 +405,8 @@ fn gate_fences_generation_endpoint_a_b_a_epoch_exit_and_rearm() {
         gen2,
         ep_a.auth_url.clone(),
         ep_a.world_url.clone(),
+        ep_a.assets_url.clone(),
+        shared.assets_operator_gate_gen(),
         epoch1,
         restored_eval("alice", "rt-2"),
     );
@@ -404,6 +422,8 @@ fn gate_fences_generation_endpoint_a_b_a_epoch_exit_and_rearm() {
         gen3,
         ep_a.auth_url.clone(),
         ep_a.world_url.clone(),
+        ep_a.assets_url.clone(),
+        shared.assets_operator_gate_gen(),
         epoch2,
         restored_eval("alice", "rt-3"),
     );
@@ -457,7 +477,7 @@ fn stalled_10s_server_does_not_block_async_restore_spawn_and_allows_immediate_ca
     prefs.reconcile_observed_operator(&auth_url, OP_A, "a.example");
 
     let started = Instant::now();
-    spawn_boot_restore_worker(&shared, prefs, auth_url, world_url);
+    spawn_boot_restore_worker(&shared, prefs, auth_url, world_url, ep.assets_url.clone());
     let elapsed = started.elapsed();
 
     assert!(

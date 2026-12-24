@@ -39,7 +39,8 @@ impl App {
         let allow_fetch = self.ui.main_hub_catalog_visible()
             && self.ui.state.connection.home_logged_in_as.is_some()
             && self.ui.state.room.worlds_catalog_state
-                == crate::system_ui::WorldsCatalogState::Ready;
+                == crate::system_ui::WorldsCatalogState::Ready
+            && self.shared.check_assets_bearer_allowed(&assets_url).is_ok();
 
         if allow_fetch {
             let access_token = self
@@ -67,6 +68,7 @@ impl App {
             let start = self.ui.state.room.worlds_catalog_scroll.min(max_scroll);
             let end = (start + visible).min(self.ui.state.room.worlds_rooms.len());
             self.catalog_thumbnails.sync_visible_rows(
+                &self.shared,
                 &self.ui.state.room.worlds_rooms[start..end],
                 &assets_url,
                 access_token.as_deref(),

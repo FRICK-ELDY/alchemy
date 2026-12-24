@@ -7,7 +7,9 @@ use super::{
 };
 use crate::api::auth::{AffiliationState, AuthSession, AuthUser};
 use crate::api::operator::{
-    BootRestoreEvaluation, BootRestoreMismatchHalt, PreConnectCategory, PreConnectNotice,
+    BootRestoreEvaluation, BootRestoreMismatchHalt, OperatorFailureKind, PreConnectCategory,
+    PreConnectDecision, PreConnectFailure, PreConnectMismatch, PreConnectNotice,
+    PreConnectUnconfirmed,
 };
 use crate::api::refresh_vault::MemoryRefreshVault;
 use crate::prefs::operator::{
@@ -41,6 +43,13 @@ fn restored_eval(username: &str, rt: &str) -> BootRestoreEvaluation {
         session: sample_session(username, rt),
         rotated_refresh: rt.into(),
         expected_operator_id: Some(OP_A.into()),
+        decision: PreConnectDecision::Verified {
+            operator: crate::api::auth::OperatorIdentity {
+                operator_id: OP_A.into(),
+                display_name: "Lab A".into(),
+                handle_domain: "a.example".into(),
+            },
+        },
     }
 }
 
@@ -53,10 +62,17 @@ fn arm_complete_poll(
     eval: BootRestoreEvaluation,
 ) {
     let epoch = shared.auth_work_epoch();
+    let gate_gen = shared.assets_operator_gate_gen();
     let gen = shared.boot_restore.arm();
-    shared
-        .boot_restore
-        .complete(gen, auth_url.into(), world_url.into(), epoch, eval);
+    shared.boot_restore.complete(
+        gen,
+        auth_url.into(),
+        world_url.into(),
+        shared.get_assets_url(),
+        gate_gen,
+        epoch,
+        eval,
+    );
     let mut auth_job = None;
     let mut affiliation_job = None;
     poll_boot_restore_with_vault(ui, shared, &mut auth_job, &mut affiliation_job, vault);
@@ -206,6 +222,8 @@ fn manual_input_cancels_in_flight_and_completed_pending_restore_without_hijack()
         gen,
         auth_url.into(),
         world_url.into(),
+        shared.get_assets_url(),
+        shared.assets_operator_gate_gen(),
         epoch,
         restored_eval("alice", "rt-late"),
     );
@@ -229,6 +247,8 @@ fn manual_input_cancels_in_flight_and_completed_pending_restore_without_hijack()
         gen2,
         auth_url.into(),
         world_url.into(),
+        shared.get_assets_url(),
+        shared.assets_operator_gate_gen(),
         epoch,
         restored_eval("alice", "rt-late-pending"),
     );
@@ -289,6 +309,8 @@ fn manual_login_and_endpoint_switch_reject_late_restore_and_preserve_state() {
         gen,
         auth_url.into(),
         world_url.into(),
+        shared.get_assets_url(),
+        shared.assets_operator_gate_gen(),
         epoch,
         restored_eval("alice", "rt-late"),
     );
@@ -320,6 +342,8 @@ fn manual_login_and_endpoint_switch_reject_late_restore_and_preserve_state() {
         gen,
         auth_url.into(),
         world_url.into(),
+        "https://assets.example".into(),
+        shared.assets_operator_gate_gen(),
         epoch,
         restored_eval("alice", "rt-late-2"),
     );
@@ -360,6 +384,10 @@ fn blocked_unconfirmed_failure_mismatch_vault_empty_and_refresh_failed_update_ui
         world_url,
         &vault,
         BootRestoreEvaluation::Blocked {
+            decision: PreConnectDecision::Failure(PreConnectFailure {
+                service: "auth",
+                kind: OperatorFailureKind::Timeout,
+            }),
             notice: PreConnectNotice {
                 category: PreConnectCategory::Failure,
                 status_line: "Service unavailable (auth timeout)".into(),
@@ -387,6 +415,9 @@ fn blocked_unconfirmed_failure_mismatch_vault_empty_and_refresh_failed_update_ui
         world_url,
         &vault,
         BootRestoreEvaluation::Blocked {
+            decision: PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
+                service: "auth",
+            }),
             notice: PreConnectNotice {
                 category: PreConnectCategory::Unconfirmed,
                 status_line: "Operator unconfirmed - sign in manually".into(),
@@ -446,6 +477,12 @@ fn blocked_unconfirmed_failure_mismatch_vault_empty_and_refresh_failed_update_ui
         world_url,
         &vault,
         BootRestoreEvaluation::Blocked {
+            decision: PreConnectDecision::Mismatch(PreConnectMismatch::SavedOperatorDisagree {
+                expected_operator_id: OP_A.into(),
+                observed_operator_id: OP_B.into(),
+                observed_display_name: "Lab B".into(),
+                observed_handle_domain: "b.example".into(),
+            }),
             notice: PreConnectNotice {
                 category: PreConnectCategory::Mismatch,
                 status_line: "Operator ID mismatch - auto sign-in halted; confirm or reset".into(),

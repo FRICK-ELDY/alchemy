@@ -43,6 +43,10 @@ pub(super) fn run_paced_inventory_take_out(
         room_key_epoch,
         node_id,
     } = args;
+    if let Err(blocked) = shared.check_assets_bearer_allowed(assets) {
+        log::warn!("inventory take_out worker blocked by assets operator gate: {blocked}");
+        return format!("take_out blocked: {blocked}");
+    }
     let take_out = match crate::inventory::take_out_node(assets, access, node_id, Some(room_id)) {
         Ok(res) => res,
         Err(err) => {

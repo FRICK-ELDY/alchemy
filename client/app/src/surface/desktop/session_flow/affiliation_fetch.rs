@@ -149,6 +149,13 @@ pub(in crate::surface::desktop) fn apply_affiliation_with_isolation(
                         Some(&handle_domain),
                         vault,
                     );
+                    shared.assets_operator_gate.block_persisted_mismatch(
+                        auth_url,
+                        &shared.get_world_url(),
+                        &shared.get_assets_url(),
+                        &expected_operator_id,
+                        &observed_operator_id,
+                    );
                     super::auth_actions::clear_operator_runtime_caches(ui, shared);
                     ui.state.connection.home_affiliation = AffiliationState::OperatorMismatch {
                         endpoint: auth_url.to_string(),

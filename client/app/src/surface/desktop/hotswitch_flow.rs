@@ -97,16 +97,7 @@ pub(super) fn poll_presentation_requests(
         clear_operator_runtime_caches(ui, shared);
         let key = prefs::operator::clear_session_rmw();
         prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
-        if let Some(rec) = prefs::operator::load().mismatch_record_for(&shared.get_auth_url()) {
-            ui.state.connection.home_affiliation =
-                crate::api::auth::AffiliationState::OperatorMismatch {
-                    endpoint: rec.auth_url.clone(),
-                    expected_operator_id: rec.expected_operator_id.clone(),
-                    observed_operator_id: rec.observed_operator_id.clone(),
-                    observed_display_name: String::new(),
-                    observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
-                };
-        }
+        super::session_flow::reproject_persisted_mismatch(ui, shared);
         ui.state.connection.shell = OnboardingShell::Step1Operator;
         ui.state.connection.home_status = if had_zenoh {
             "Signed out — Leave sent; choose where to connect".into()

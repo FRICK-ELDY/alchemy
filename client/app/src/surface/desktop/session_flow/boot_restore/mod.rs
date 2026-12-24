@@ -2,7 +2,7 @@
 //!
 //! Guarantees:
 //! - Applies a completed boot restore **only** when `(generation, auth_url, world_url,
-//!   auth_work_epoch)` still match current state, exit is not requested, and the user has
+//!   assets_url, auth_work_epoch)` still match current state, exit is not requested, and the user has
 //!   not already signed in or started a manual auth job.
 //! - Rejects late / cancelled results with zero UI transition, zero `AuthGate` mutation,
 //!   and zero prefs/vault persistence side effects.
@@ -100,11 +100,14 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
     vault: &dyn RefreshVault,
     on_before_home_transition: impl FnOnce(),
 ) {
-    let Some((restore_auth_url, restore_world_url, evaluation)) =
-        shared.take_boot_restore_if_current()
-    else {
+    let Some(completed) = shared.take_boot_restore_if_current() else {
         return;
     };
+    let restore_auth_url = completed.auth_url;
+    let restore_world_url = completed.world_url;
+    let restore_assets_url = completed.assets_url;
+    let assets_gate_gen = completed.assets_gate_gen;
+    let evaluation = completed.evaluation;
     if ui.state.connection.home_logged_in_as.is_some() || auth_job.is_some() {
         // User already signed in or started manual auth — drop with zero side effects.
         return;
@@ -119,7 +122,16 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
         }
     }
     match evaluation {
-        BootRestoreEvaluation::Restored { session, .. } => {
+        BootRestoreEvaluation::Restored {
+            session, decision, ..
+        } => {
+            let _ = shared.record_assets_operator_decision(
+                assets_gate_gen,
+                &restore_auth_url,
+                &restore_world_url,
+                &restore_assets_url,
+                &decision,
+            );
             let username = session.user.username.clone();
             let push = {
                 let Ok(mut gate) = shared.auth.lock() else {
@@ -157,7 +169,16 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
             #[cfg(test)]
             let _ = (affiliation_job, auth_job);
         }
-        BootRestoreEvaluation::Blocked { notice, .. } => {
+        BootRestoreEvaluation::Blocked {
+            decision, notice, ..
+        } => {
+            let _ = shared.record_assets_operator_decision(
+                assets_gate_gen,
+                &restore_auth_url,
+                &restore_world_url,
+                &restore_assets_url,
+                &decision,
+            );
             log::info!(
                 "onboarding: async pre-connect verification blocked auto-restore ({:?}): {}",
                 notice.category,
@@ -166,6 +187,7 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
             ui.state.connection.connection_status.apply_notice(
                 &restore_auth_url,
                 &restore_world_url,
+                &restore_assets_url,
                 &notice,
             );
             if let Some(aff) = notice.affiliation_override {

@@ -9,19 +9,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use crate::api::auth;
-use crate::leave_room;
 use crate::prefs;
 use crate::prefs::operator::{endpoints_for, OperatorKind};
 use crate::scene::SharedState;
-use crate::system_ui::{DashTab, SystemUi};
+use crate::system_ui::SystemUi;
 
-use super::room_bind::RoomBindDefer;
 use super::session_tick::clear_worlds_session_shell;
 use super::worlds_catalog::clear_worlds_catalog;
-use crate::surface::desktop::job::{
-    arm_auth_job, discard_auth_job, spawn_auth_http, AuthJobOutcome,
-};
-use crate::surface::desktop::support::{publish_inventory_mirror_from_ui, stop_supervised_host};
+use crate::surface::desktop::job::{arm_auth_job, spawn_auth_http, AuthJobOutcome};
+use crate::surface::desktop::support::publish_inventory_mirror_from_ui;
 
 /// Clear all operator/session-scoped RAM caches in `SystemUi` and `SharedState` (s-965).
 ///
@@ -416,79 +412,4 @@ pub(super) fn apply_register_field_error(
     } else {
         ui.state.clear_home_field_error();
     }
-}
-
-/// Sign out: bump epoch, Leave, stop supervised host, clear session + refresh vault key.
-pub(in crate::surface::desktop) fn auth_logout(
-    ui: &mut SystemUi,
-    shared: &Arc<SharedState>,
-    zenoh: &mut Option<zenoh::Session>,
-    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
-    mut room_bind: RoomBindDefer<'_>,
-) {
-    let (access, refresh) = shared
-        .auth
-        .lock()
-        .ok()
-        .map(|g| (g.access_token.clone(), g.refresh_token.clone()))
-        .unwrap_or((None, None));
-    // Bump epoch first so in-flight join cannot commit past Logout.
-    // HTTP logout is best-effort on a worker (does not gate UI).
-    discard_auth_job(ui, shared, auth_job);
-    room_bind.clear();
-    leave_room(shared, zenoh);
-    stop_supervised_host(shared);
-    if let Ok(mut gate) = shared.auth.lock() {
-        gate.clear_session();
-    }
-    clear_operator_runtime_caches(ui, shared);
-    let key = prefs::operator::clear_session_rmw();
-    prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
-    // Re-project any active mismatch halt for the current endpoint so Step1 still offers
-    // the explicit confirm/reset banner after a normal logout (reset_operator_mismatch clears
-    // the binding before calling auth_logout, so this stays Pending after explicit reset).
-    if let Some(rec) = prefs::operator::load().mismatch_record_for(&shared.get_auth_url()) {
-        ui.state.connection.home_affiliation =
-            crate::api::auth::AffiliationState::OperatorMismatch {
-                endpoint: rec.auth_url.clone(),
-                expected_operator_id: rec.expected_operator_id.clone(),
-                observed_operator_id: rec.observed_operator_id.clone(),
-                observed_display_name: String::new(),
-                observed_handle_domain: rec.observed_handle_domain.clone().unwrap_or_default(),
-            };
-    }
-    ui.state.reset_auth_to_step1_login();
-    ui.state.connection.home_status = "Signed out — choose where to connect".into();
-    ui.state.tab = DashTab::Home;
-    ui.state.reload_connection_profiles();
-    ui.mark_dash_logic_dirty();
-    ui.rebuild();
-    log::info!("auth logout — Leave + local session cleared; back to connection select");
-    if let Some(access) = access {
-        let auth_url = shared.get_auth_url();
-        spawn_auth_http(move || {
-            let _ = auth::logout(&auth_url, &access, refresh.as_deref());
-        });
-    }
-}
-
-/// Explicit user confirmation after `operator_id` mismatch (s-965): clear saved operator binding
-/// and mismatch halt for the current `auth_url`, then perform a full sign-out to Step1.
-pub(in crate::surface::desktop) fn reset_operator_mismatch(
-    ui: &mut SystemUi,
-    shared: &Arc<SharedState>,
-    zenoh: &mut Option<zenoh::Session>,
-    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
-    room_bind: RoomBindDefer<'_>,
-) {
-    let auth_url = shared.get_auth_url();
-    prefs::operator::update_prefs(|prefs| {
-        prefs.reset_operator_binding(&auth_url);
-    });
-    auth_logout(ui, shared, zenoh, auth_job, room_bind);
-    ui.state.connection.home_status =
-        "Operator binding reset - confirm endpoint and sign in again".into();
-    ui.mark_dash_logic_dirty();
-    ui.rebuild();
-    log::info!("operator mismatch binding reset for {auth_url}");
 }

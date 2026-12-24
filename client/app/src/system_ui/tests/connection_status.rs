@@ -67,13 +67,19 @@ fn unknown_and_unconfirmed_are_never_classified_as_offline_or_all_systems_operat
     }
 
     // Checking / Retrying are also Neutral (never Offline).
-    let g1 = state.begin_probe("https://a.example", "https://a.example", false);
+    let g1 = state.begin_probe(
+        "https://a.example",
+        "https://a.example",
+        "https://a.example",
+        false,
+    );
     assert_eq!(state.phase, ConnectionPhase::Checking);
     assert_eq!(state.status_chip_kind(), StatusChipKind::Neutral);
 
     // Unconfirmed (404 / no saved operator_id) stays Neutral (not Offline).
     let accepted = state.apply_decision(
         g1,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
@@ -86,11 +92,17 @@ fn unknown_and_unconfirmed_are_never_classified_as_offline_or_all_systems_operat
     assert!(state.can_retry());
 
     // Verified states operator verification rather than "/health all systems operational".
-    let g2 = state.begin_probe("https://a.example", "https://a.example", true);
+    let g2 = state.begin_probe(
+        "https://a.example",
+        "https://a.example",
+        "https://a.example",
+        true,
+    );
     assert_eq!(state.phase, ConnectionPhase::Retrying);
     assert_eq!(state.status_chip_kind(), StatusChipKind::Neutral);
     assert!(state.apply_decision(
         g2,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &verified_decision("FRICK public", "frick-eldy.com"),
@@ -110,13 +122,24 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
     let mut state = ConnectionStatusState::default();
 
     // 1. Start probe for A (gen1), then switch to B (gen2).
-    let gen_a = state.begin_probe("https://a.example/", "https://a.example", false);
-    let gen_b = state.begin_probe("https://b.example", "https://b.example", false);
+    let gen_a = state.begin_probe(
+        "https://a.example/",
+        "https://a.example",
+        "https://a.example",
+        false,
+    );
+    let gen_b = state.begin_probe(
+        "https://b.example",
+        "https://b.example",
+        "https://b.example",
+        false,
+    );
     assert_ne!(gen_a, gen_b);
 
     // Delayed response for A arrives with gen_a -> must be rejected.
     let stale_a = state.apply_decision(
         gen_a,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &PreConnectDecision::Failure(PreConnectFailure {
@@ -129,11 +152,16 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
         "stale probe for A must be rejected after switching to B"
     );
     assert_eq!(state.phase, ConnectionPhase::Checking);
-    assert!(state.matches_endpoints("https://b.example", "https://b.example"));
+    assert!(state.matches_endpoints(
+        "https://b.example",
+        "https://b.example",
+        "https://b.example"
+    ));
 
     // Wrong endpoint even with current generation -> must be rejected.
     let wrong_ep = state.apply_decision(
         gen_b,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &verified_decision("A", "a.example"),
@@ -146,6 +174,7 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
         gen_b,
         "https://b.example",
         "https://b.example",
+        "https://b.example",
         &PreConnectDecision::Failure(PreConnectFailure {
             service: "world",
             kind: OperatorFailureKind::Timeout,
@@ -154,13 +183,19 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
     assert_eq!(state.phase, ConnectionPhase::Unreachable);
     assert_eq!(state.status_chip_kind(), StatusChipKind::Offline);
 
-    let gen_b_retry = state.begin_probe("https://b.example", "https://b.example", true);
+    let gen_b_retry = state.begin_probe(
+        "https://b.example",
+        "https://b.example",
+        "https://b.example",
+        true,
+    );
     assert_eq!(state.phase, ConnectionPhase::Retrying);
     assert_eq!(state.retry_count, 1);
 
     // Late failure from prior attempt (gen_b) arrives during retry -> rejected.
     assert!(!state.apply_decision(
         gen_b,
+        "https://b.example",
         "https://b.example",
         "https://b.example",
         &PreConnectDecision::Failure(PreConnectFailure {
@@ -171,9 +206,15 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
     assert_eq!(state.phase, ConnectionPhase::Retrying);
 
     // 3. A -> B -> A round-trip: stale gen_a cannot land on the new A generation.
-    let gen_a2 = state.begin_probe("https://a.example", "https://a.example", false);
+    let gen_a2 = state.begin_probe(
+        "https://a.example",
+        "https://a.example",
+        "https://a.example",
+        false,
+    );
     assert!(!state.apply_decision(
         gen_a,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &PreConnectDecision::Mismatch(PreConnectMismatch::AuthWorldDisagree {
@@ -185,10 +226,12 @@ fn delayed_response_switch_and_retry_reject_stale_outcomes() {
         gen_b_retry,
         "https://b.example",
         "https://b.example",
+        "https://b.example",
         &verified_decision("B", "b.example"),
     ));
     assert!(state.apply_decision(
         gen_a2,
+        "https://a.example",
         "https://a.example",
         "https://a.example",
         &verified_decision("A", "a.example"),
@@ -214,6 +257,7 @@ fn step1_separates_phase_and_operator_verification_and_only_chips_selected_targe
     let g1 = ui.state.connection.connection_status.begin_probe(
         &official.auth_url,
         &official.world_url,
+        &official.assets_url,
         false,
     );
     ui.rebuild();
@@ -228,6 +272,7 @@ fn step1_separates_phase_and_operator_verification_and_only_chips_selected_targe
         g1,
         &official.auth_url,
         &official.world_url,
+        &official.assets_url,
         &PreConnectDecision::Failure(PreConnectFailure {
             service: "auth",
             kind: OperatorFailureKind::Timeout,
@@ -262,11 +307,11 @@ fn step1_separates_phase_and_operator_verification_and_only_chips_selected_targe
     let switch_action = ui.on_click(conn0.x + 2.0, conn0.y + 2.0);
     assert_eq!(switch_action, UiAction::ApplyOperatorEndpoints);
     assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
-    assert!(ui
-        .state
-        .connection
-        .connection_status
-        .matches_endpoints(&other_a.auth_url, &other_a.world_url));
+    assert!(ui.state.connection.connection_status.matches_endpoints(
+        &other_a.auth_url,
+        &other_a.world_url,
+        &other_a.assets_url,
+    ));
     assert_eq!(
         ui.state.connection.connection_status.phase,
         ConnectionPhase::Checking
@@ -293,12 +338,14 @@ fn step2_auth_displays_separated_status_retry_and_switch_without_blocking_manual
         let g = ui.state.connection.connection_status.begin_probe(
             &official.auth_url,
             &official.world_url,
+            &official.assets_url,
             false,
         );
         assert!(ui.state.connection.connection_status.apply_decision(
             g,
             &official.auth_url,
             &official.world_url,
+            &official.assets_url,
             &PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
                 service: "world",
             }),
@@ -355,12 +402,14 @@ fn step1_banner_hides_when_direct_host_differs_and_step2_preserves_tos_and_keybo
     let g = ui.state.connection.connection_status.begin_probe(
         &official.auth_url,
         &official.world_url,
+        &official.assets_url,
         false,
     );
     assert!(ui.state.connection.connection_status.apply_decision(
         g,
         &official.auth_url,
         &official.world_url,
+        &official.assets_url,
         &PreConnectDecision::Failure(PreConnectFailure {
             service: "auth",
             kind: OperatorFailureKind::Timeout,

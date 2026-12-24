@@ -44,6 +44,8 @@ pub(crate) enum ThumbnailFetchError {
     RejectedUri(String),
     /// Sign-in bearer token is absent (fail-closed: never fetch before authentication).
     MissingAuth,
+    /// Runtime [`crate::api::operator::AssetsOperatorGate`] blocked automatic Bearer send (s-1101).
+    OperatorGateBlocked(String),
     /// HTTP transport or non-2xx response failure.
     Http(String),
     /// Payload exceeded [`THUMBNAIL_MAX_INPUT_BYTES`].
@@ -61,6 +63,9 @@ impl std::fmt::Display for ThumbnailFetchError {
         match self {
             Self::RejectedUri(msg) => write!(f, "thumbnail URI rejected: {msg}"),
             Self::MissingAuth => f.write_str("thumbnail fetch requires authenticated bearer token"),
+            Self::OperatorGateBlocked(msg) => {
+                write!(f, "thumbnail fetch blocked by operator gate: {msg}")
+            }
             Self::Http(msg) => write!(f, "thumbnail HTTP failed: {msg}"),
             Self::InputTooLarge => write!(
                 f,
@@ -262,11 +267,28 @@ fn thumbnail_http_agent() -> ureq::Agent {
         .build()
 }
 
+/// Fetch, digest-verify, and decode one catalog thumbnail gated by [`crate::api::operator::AssetsOperatorGate`] (s-1101).
+///
+/// Fails closed with zero HTTP requests when the runtime Assets operator gate blocks Bearer sends.
+pub(crate) fn fetch_catalog_thumbnail_rgba_checked(
+    gate: &crate::api::operator::AssetsOperatorGate,
+    connected_assets_url: &str,
+    thumbnail_uri: &str,
+    auth_token: &str,
+) -> Result<Vec<u8>, ThumbnailFetchError> {
+    if let Err(blocked) = gate.check_bearer_send(connected_assets_url) {
+        return Err(ThumbnailFetchError::OperatorGateBlocked(
+            blocked.to_string(),
+        ));
+    }
+    fetch_catalog_thumbnail_rgba(connected_assets_url, thumbnail_uri, auth_token)
+}
+
 /// Fetch, digest-verify, and decode one catalog thumbnail from the connected `assets-server` (s-992).
 ///
 /// Fails closed without performing any HTTP request when `thumbnail_uri` is not permitted or
 /// `auth_token` is empty.
-pub(crate) fn fetch_catalog_thumbnail_rgba(
+fn fetch_catalog_thumbnail_rgba(
     connected_assets_url: &str,
     thumbnail_uri: &str,
     auth_token: &str,
