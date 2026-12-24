@@ -91,8 +91,12 @@ impl SharedState {
     /// stop and Host again so the child picks up new URLs (same as ZENOH retarget).
     /// UI ApplyOperatorEndpoints wins over a prior boot-time env for this process.
     pub fn apply_endpoints(&self, ep: &crate::prefs::operator::Endpoints) {
-        // s-974: any endpoint retarget invalidates an in-flight boot Remember Me restore.
+        // s-974 / s-1101: any endpoint retarget invalidates in-flight probes/boot-restore
+        // and retargets the runtime Assets Bearer gate to the new normalized 3-tuple scope.
         self.cancel_boot_restore();
+        self.invalidate_pre_connect_probe();
+        self.assets_operator_gate
+            .retarget(&ep.auth_url, &ep.world_url, &ep.assets_url);
         *self.auth_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.auth_url.clone();
         *self.world_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.world_url.clone();
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
@@ -106,6 +110,32 @@ impl SharedState {
         if self.world_jwks.retarget_world(&ep.world_url) {
             self.world_jwks.request_refresh();
         }
+    }
+
+    /// Current generation of the runtime [`crate::api::operator::AssetsOperatorGate`] (s-1101).
+    pub fn assets_operator_gate_gen(&self) -> u64 {
+        self.assets_operator_gate.generation()
+    }
+
+    /// Record a pre-connect decision on the runtime Assets Bearer gate if still current (s-1101).
+    pub fn record_assets_operator_decision(
+        &self,
+        gate_gen: u64,
+        auth_url: &str,
+        world_url: &str,
+        assets_url: &str,
+        decision: &crate::api::operator::PreConnectDecision,
+    ) -> bool {
+        self.assets_operator_gate
+            .record_decision(gate_gen, auth_url, world_url, assets_url, decision)
+    }
+
+    /// Fail-closed check before sending an automatic Bearer request to `assets_url` (s-1101).
+    pub fn check_assets_bearer_allowed(
+        &self,
+        assets_url: &str,
+    ) -> Result<(), crate::api::operator::AssetsBearerBlocked> {
+        self.assets_operator_gate.check_bearer_send(assets_url)
     }
 
     /// Zero shared locomotion / Grab (x0053 present handoff). Call only on ownership edges.

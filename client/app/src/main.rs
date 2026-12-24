@@ -264,6 +264,7 @@ fn main() -> Result<()> {
         pre_connect_notice: Mutex::new(None),
         pre_connect_probe_gen: AtomicU64::new(0),
         boot_restore: api::operator::BootRestoreGate::new(),
+        assets_operator_gate: api::operator::AssetsOperatorGate::new(),
         look: Mutex::new(Default::default()),
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),
@@ -319,6 +320,7 @@ fn main() -> Result<()> {
             prefs,
             boot_ep.auth_url.clone(),
             boot_ep.world_url.clone(),
+            boot_ep.assets_url.clone(),
         );
         boot_timing.add_span_segment(boot_timing::BootSpan::OperatorRestore, t_restore_spawn);
     }

@@ -280,8 +280,8 @@ fn poll_affiliation_job_guards_epoch_user_id_clear_and_failure_fallback() {
 #[test]
 fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state() {
     use super::affiliation_fetch::apply_affiliation_with_isolation;
-    use super::auth_actions::{auth_logout, reset_operator_mismatch};
     use super::leave_rejoin::apply_operator_endpoints;
+    use super::logout::{auth_logout, reset_operator_mismatch};
     use super::room_bind::RoomBindDefer;
     use crate::api::auth::{
         AffiliatedMember, AffiliationBadge, AffiliationState, AuthSession, AuthUser, MemberId,

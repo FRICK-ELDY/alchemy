@@ -138,6 +138,8 @@ pub struct SharedState {
     pub pre_connect_probe_gen: AtomicU64,
     /// Async boot Remember Me restore gate with generation and endpoint fencing (s-974).
     pub boot_restore: crate::api::operator::BootRestoreGate,
+    /// Generation-fenced runtime Assets Bearer send gate scoped by `(auth_url, world_url, assets_url)` (s-1101).
+    pub assets_operator_gate: crate::api::operator::AssetsOperatorGate,
     pub look: Mutex<CameraLook>,
     pub intent: Mutex<MoveIntent>,
     /// XR ↔ Desktop present ownership (x0053). Desktop-only keeps `vr_active=false`.
@@ -235,11 +237,13 @@ pub struct SharedState {
 }
 
 /// Completed non-blocking pre-connect probe outcome fenced by epoch, probe generation,
-/// UI status generation, and normalized `(auth_url, world_url)` (s-966 / s-993).
+/// UI status generation, and normalized `(auth_url, world_url, assets_url)` (s-966 / s-993 / s-1101).
 #[derive(Clone, Debug)]
 pub struct PreConnectProbeOutcome {
     pub auth_url: String,
     pub world_url: String,
+    pub assets_url: String,
+    pub assets_gate_gen: u64,
     pub status_generation: u64,
     pub decision: crate::api::operator::PreConnectDecision,
     pub notice: Option<crate::api::operator::PreConnectNotice>,
@@ -308,33 +312,37 @@ impl SharedState {
         self.boot_restore.cancel();
     }
 
-    /// Check whether a boot Remember Me restore for `(gen, auth_url, world_url, epoch)` is still current.
+    /// Check whether a boot Remember Me restore for `(gen, auth_url, world_url, assets_url, epoch)` is still current.
     pub fn boot_restore_is_current(
         &self,
         gen: u64,
         auth_url: &str,
         world_url: &str,
+        assets_url: &str,
         auth_work_epoch: u64,
     ) -> bool {
         self.boot_restore.is_current(
             gen,
             auth_url,
             world_url,
+            assets_url,
             &self.get_auth_url(),
             &self.get_world_url(),
+            &self.get_assets_url(),
             auth_work_epoch,
             self.auth_work_epoch(),
             self.presentation.exit_requested(),
         )
     }
 
-    /// Take the completed boot Remember Me restore evaluation if still current (s-974).
+    /// Take the completed boot Remember Me restore evaluation if still current (s-974 / s-1101).
     pub fn take_boot_restore_if_current(
         &self,
-    ) -> Option<(String, String, crate::api::operator::BootRestoreEvaluation)> {
+    ) -> Option<crate::api::operator::CompletedBootRestore> {
         self.boot_restore.take_if_current(
             &self.get_auth_url(),
             &self.get_world_url(),
+            &self.get_assets_url(),
             self.auth_work_epoch(),
             self.presentation.exit_requested(),
         )
@@ -413,6 +421,7 @@ impl SharedState {
             pre_connect_notice: Mutex::new(None),
             pre_connect_probe_gen: AtomicU64::new(0),
             boot_restore: crate::api::operator::BootRestoreGate::new(),
+            assets_operator_gate: crate::api::operator::AssetsOperatorGate::new(),
             look: Mutex::new(CameraLook::default()),
             intent: Mutex::new(MoveIntent::default()),
             presentation: crate::surface::PresentationGate::default(),

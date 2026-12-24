@@ -78,6 +78,8 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
         PreConnectProbeOutcome {
             auth_url: ep_a.auth_url.clone(),
             world_url: ep_a.world_url.clone(),
+            assets_url: ep_a.assets_url.clone(),
+            assets_gate_gen: shared.assets_operator_gate_gen(),
             status_generation: status_gen_a,
             notice: failure_decision.notice(&ep_a.auth_url),
             decision: failure_decision,
@@ -125,6 +127,8 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
         PreConnectProbeOutcome {
             auth_url: ep_a.auth_url.clone(),
             world_url: ep_a.world_url.clone(),
+            assets_url: ep_a.assets_url.clone(),
+            assets_gate_gen: shared.assets_operator_gate_gen(),
             status_generation: status_gen_a,
             notice: stale_mismatch.notice(&ep_a.auth_url),
             decision: stale_mismatch,
@@ -160,6 +164,8 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
         PreConnectProbeOutcome {
             auth_url: ep_a.auth_url.clone(),
             world_url: ep_a.world_url.clone(),
+            assets_url: ep_a.assets_url.clone(),
+            assets_gate_gen: shared.assets_operator_gate_gen(),
             status_generation: status_gen_retry,
             notice: verified.notice(&ep_a.auth_url),
             decision: verified,
@@ -210,6 +216,8 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
         PreConnectProbeOutcome {
             auth_url: ep_a.auth_url,
             world_url: ep_a.world_url,
+            assets_url: ep_a.assets_url,
+            assets_gate_gen: shared.assets_operator_gate_gen(),
             status_generation: status_gen_b,
             notice: wrong_ep_failure.notice("https://s993-a.example"),
             decision: wrong_ep_failure,
@@ -243,6 +251,8 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
         PreConnectProbeOutcome {
             auth_url: ep_b.auth_url.clone(),
             world_url: ep_b.world_url.clone(),
+            assets_url: ep_b.assets_url.clone(),
+            assets_gate_gen: shared.assets_operator_gate_gen(),
             status_generation: status_gen_b,
             notice: late_failure.notice(&ep_b.auth_url),
             decision: late_failure,

@@ -4,7 +4,7 @@
 //! - Displays transport/probe phase separately from s-966 operator verification results.
 //! - Surfaces an explicit Retry control (`WidgetId::ConnectionStatusRetry`) whenever the
 //!   selected target failed, is unreachable, unconfirmed, or mismatched.
-//! - Only matches the actively selected `(auth_url, world_url)` target; non-selected recent rows
+//! - Only matches the actively selected `(auth_url, world_url, assets_url)` target; non-selected recent rows
 //!   never receive chips or background probes.
 //! - Never maps `Unknown` to Offline and never renders online/friend counts or `/health` claims.
 
@@ -14,14 +14,15 @@ use super::view::step1_widget_key;
 use crate::system_ui::dash::connection_status_i18n;
 
 /// Return the status chip `(label, kind)` only when `status` is active and bound to
-/// `(auth_url, world_url)`. Non-selected targets and `Unknown` return `None`.
+/// `(auth_url, world_url, assets_url)`. Non-selected targets and `Unknown` return `None`.
 pub(super) fn chip_for_endpoints(
     state: &DashState,
     auth_url: &str,
     world_url: &str,
+    assets_url: &str,
 ) -> Option<(&'static str, alchemy_ui_core::StatusChipKind)> {
     let status = &state.connection.connection_status;
-    if !status.has_visible_status() || !status.matches_endpoints(auth_url, world_url) {
+    if !status.has_visible_status() || !status.matches_endpoints(auth_url, world_url, assets_url) {
         return None;
     }
     Some((
@@ -36,7 +37,7 @@ pub(super) fn preset_has_status_chip(state: &DashState) -> bool {
         return false;
     }
     let ep = crate::prefs::operator::Endpoints::official();
-    chip_for_endpoints(state, &ep.auth_url, &ep.world_url).is_some()
+    chip_for_endpoints(state, &ep.auth_url, &ep.world_url, &ep.assets_url).is_some()
 }
 
 /// True when a specific recent profile row currently renders a status chip.
@@ -45,7 +46,14 @@ pub(super) fn recent_row_has_status_chip(
     profile: &crate::prefs::operator::ConnectionProfile,
     selected: bool,
 ) -> bool {
-    selected && chip_for_endpoints(state, &profile.auth_url, &profile.world_url).is_some()
+    selected
+        && chip_for_endpoints(
+            state,
+            &profile.auth_url,
+            &profile.world_url,
+            &profile.assets_url,
+        )
+        .is_some()
 }
 
 /// True when the Step1 connection-status banner should be rendered for the currently selected target.
@@ -55,7 +63,7 @@ pub(super) fn banner_is_visible(state: &DashState) -> bool {
         return false;
     }
     let ep = state.current_connection_endpoints();
-    status.matches_endpoints(&ep.auth_url, &ep.world_url)
+    status.matches_endpoints(&ep.auth_url, &ep.world_url, &ep.assets_url)
 }
 
 /// Paint the Step1 connection-status banner when an active check or result exists (s-993).

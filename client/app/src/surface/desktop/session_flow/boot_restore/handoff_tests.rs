@@ -134,11 +134,14 @@ fn boot_restore_releases_crystal_focus_before_moving_to_main_hub_and_keeps_live_
     assert!(garden.is_pressed());
 
     let epoch = shared.auth_work_epoch();
+    let gate_gen = shared.assets_operator_gate_gen();
     let gen = shared.boot_restore.arm();
     shared.boot_restore.complete(
         gen,
         auth_url.into(),
         world_url.into(),
+        "https://assets.s984.example".into(),
+        gate_gen,
         epoch,
         BootRestoreEvaluation::Restored {
             session: AuthSession {
@@ -155,6 +158,13 @@ fn boot_restore_releases_crystal_focus_before_moving_to_main_hub_and_keeps_live_
             },
             rotated_refresh: "rt-s984-next".into(),
             expected_operator_id: Some(op_id.into()),
+            decision: crate::api::operator::PreConnectDecision::Verified {
+                operator: crate::api::auth::OperatorIdentity {
+                    operator_id: op_id.into(),
+                    display_name: "S984 Lab".into(),
+                    handle_domain: "s984.example".into(),
+                },
+            },
         },
     );
 

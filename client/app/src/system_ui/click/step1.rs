@@ -263,6 +263,7 @@ impl SystemUi {
                 self.state.connection.connection_status.begin_probe(
                     &ep.auth_url,
                     &ep.world_url,
+                    &ep.assets_url,
                     true,
                 );
                 self.mark_dash_logic_dirty();

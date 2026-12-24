@@ -1,7 +1,7 @@
 ---
 id: s-1101
 slug: assets-pre-connect-operator-verification
-status: planned
+status: done
 area: [client, assets, docs]
 surface: [desktop, vr]
 depends_on: [s-966, s-993]

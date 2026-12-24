@@ -45,13 +45,21 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     );
     // Poll `/me` affiliation fetch independently of the main auth_job slot (s-964).
     poll_affiliation_job(ui, shared, affiliation_job);
-    // Poll non-blocking pre-connect operator verification outcome (s-966 / s-993; never blocks manual login).
+    // Poll non-blocking pre-connect operator verification outcome (s-966 / s-993 / s-1101; never blocks manual login).
     if ui.state.connection.home_logged_in_as.is_none() {
         if let Some(outcome) = shared.take_pre_connect_probe_outcome_if_current() {
+            let _ = shared.record_assets_operator_decision(
+                outcome.assets_gate_gen,
+                &outcome.auth_url,
+                &outcome.world_url,
+                &outcome.assets_url,
+                &outcome.decision,
+            );
             if ui.state.connection.connection_status.apply_decision(
                 outcome.status_generation,
                 &outcome.auth_url,
                 &outcome.world_url,
+                &outcome.assets_url,
                 &outcome.decision,
             ) {
                 if auth_job.is_none() {

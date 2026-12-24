@@ -101,6 +101,14 @@ pub(in crate::surface::desktop) fn run_put_back_for_entities_result(
         return Err("no put-back children".into());
     }
     let assets = shared.get_assets_url();
+    if let Err(blocked) = shared.check_assets_bearer_allowed(&assets) {
+        let msg = format!("put_back blocked: {blocked}");
+        log::warn!("inventory put_back blocked by assets operator gate: {blocked}");
+        ui.state.inventory_status = msg.clone();
+        publish_put_back_outcome(ui, shared, false);
+        ui.rebuild();
+        return Err(msg);
+    }
     let access = {
         let Ok(auth) = shared.auth.lock() else {
             ui.state.inventory_status = "auth lock failed".into();
@@ -179,6 +187,14 @@ pub(in crate::surface::desktop) fn run_put_back_subtree_prefab_result(
         return Err(msg);
     };
     let assets = shared.get_assets_url();
+    if let Err(blocked) = shared.check_assets_bearer_allowed(&assets) {
+        let msg = format!("prefab save blocked: {blocked}");
+        log::warn!("inventory subtree put_back blocked by assets operator gate: {blocked}");
+        ui.state.inventory_status = msg.clone();
+        publish_put_back_outcome(ui, shared, false);
+        ui.rebuild();
+        return Err(msg);
+    }
     let access = {
         let Ok(auth) = shared.auth.lock() else {
             let msg = "auth lock failed".to_string();

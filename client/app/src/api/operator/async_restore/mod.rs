@@ -5,8 +5,8 @@
 //!   UI thread so interactive boot stays responsive even when Auth/World stall.
 //! - Keeps worker evaluation strictly read-only with respect to `AuthGate`, `OnboardingPrefs`,
 //!   and `RefreshVault`; all state and persistence commits happen only after fencing succeeds.
-//! - Rejects any late result whose `(generation, auth_url, world_url, auth_work_epoch)` no
-//!   longer matches the current client state or after exit is requested (zero UI transition,
+//! - Rejects any late result whose `(generation, auth_url, world_url, assets_url, auth_work_epoch)`
+//!   no longer matches the current client state or after exit is requested (zero UI transition,
 //!   zero `AuthGate` mutation, zero prefs/vault side effects).
 //! - Coordinates `generation`, `in_flight`, and `pending` under a single mutex so late worker
 //!   completion cannot clobber a newer generation or race past manual cancellation.
@@ -15,7 +15,7 @@
 //! - Automatic room join at boot.
 //! - Changing CI / silent boot (`AUTH_USER` / `ALCHEMY_AUTH_TOKEN`) synchronous failure contracts.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use super::{PreConnectCategory, PreConnectDecision, PreConnectMismatch, PreConnectNotice};
 use crate::api::auth::AuthSession;
@@ -24,6 +24,9 @@ use crate::prefs::operator::{self as prefs_op, OnboardingPrefs};
 
 #[cfg(test)]
 mod tests;
+mod worker;
+
+pub use worker::{apply_boot_restore_persistence, spawn_boot_restore_worker};
 
 /// ASCII status shown while async boot Remember Me restore is active (Tier1 MSDF safe).
 /// Ends with `...` so sticky asset status overlays do not clobber it mid-flight.
@@ -37,7 +40,7 @@ pub struct BootRestoreMismatchHalt {
     pub observed_handle_domain: String,
 }
 
-/// Side-effect-free evaluation produced by the boot Remember Me restore worker (s-974).
+/// Side-effect-free evaluation produced by the boot Remember Me restore worker (s-974 / s-1101).
 #[derive(Debug)]
 pub enum BootRestoreEvaluation {
     /// Pre-connect verification and refresh succeeded; ready to commit if still current.
@@ -45,9 +48,11 @@ pub enum BootRestoreEvaluation {
         session: AuthSession,
         rotated_refresh: String,
         expected_operator_id: Option<String>,
+        decision: PreConnectDecision,
     },
     /// Pre-connect verification did not verify (`Mismatch` / `Unconfirmed` / `Failure`).
     Blocked {
+        decision: PreConnectDecision,
         notice: PreConnectNotice,
         mismatch_halt: Option<BootRestoreMismatchHalt>,
     },
@@ -59,11 +64,23 @@ pub enum BootRestoreEvaluation {
     Cancelled,
 }
 
+/// Fenced completed boot restore payload ready for UI-thread commit (s-974 / s-1101).
+#[derive(Debug)]
+pub struct CompletedBootRestore {
+    pub auth_url: String,
+    pub world_url: String,
+    pub assets_url: String,
+    pub assets_gate_gen: u64,
+    pub evaluation: BootRestoreEvaluation,
+}
+
 #[derive(Debug)]
 struct PendingBootRestore {
     generation: u64,
     auth_url: String,
     world_url: String,
+    assets_url: String,
+    assets_gate_gen: u64,
     auth_work_epoch: u64,
     evaluation: BootRestoreEvaluation,
 }
@@ -88,21 +105,29 @@ impl Default for BootRestoreGate {
 }
 
 fn normalize_endpoint(url: &str) -> String {
-    normalize_auth_url(url)
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        normalize_auth_url(trimmed)
+    }
 }
 
 struct CurrentFence<'a> {
     auth_url: &'a str,
     world_url: &'a str,
+    assets_url: &'a str,
     auth_work_epoch: u64,
     exiting: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn matches_fence(
     active_gen: u64,
     gen: u64,
     auth_url: &str,
     world_url: &str,
+    assets_url: &str,
     auth_work_epoch: u64,
     current: &CurrentFence<'_>,
 ) -> bool {
@@ -111,6 +136,7 @@ fn matches_fence(
     }
     normalize_endpoint(auth_url) == normalize_endpoint(current.auth_url)
         && normalize_endpoint(world_url) == normalize_endpoint(current.world_url)
+        && normalize_endpoint(assets_url) == normalize_endpoint(current.assets_url)
 }
 
 impl BootRestoreGate {
@@ -151,15 +177,17 @@ impl BootRestoreGate {
         guard.pending = None;
     }
 
-    /// Check whether `(gen, auth_url, world_url, auth_work_epoch)` still match current state.
+    /// Check whether `(gen, auth_url, world_url, assets_url, auth_work_epoch)` still match current state.
     #[allow(clippy::too_many_arguments)]
     pub fn is_current(
         &self,
         gen: u64,
         auth_url: &str,
         world_url: &str,
+        assets_url: &str,
         current_auth_url: &str,
         current_world_url: &str,
+        current_assets_url: &str,
         auth_work_epoch: u64,
         current_auth_work_epoch: u64,
         exiting: bool,
@@ -168,6 +196,7 @@ impl BootRestoreGate {
         let current = CurrentFence {
             auth_url: current_auth_url,
             world_url: current_world_url,
+            assets_url: current_assets_url,
             auth_work_epoch: current_auth_work_epoch,
             exiting,
         };
@@ -176,17 +205,21 @@ impl BootRestoreGate {
             gen,
             auth_url,
             world_url,
+            assets_url,
             auth_work_epoch,
             &current,
         )
     }
 
     /// Store a worker evaluation only if `gen` is still current; stale results are dropped.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete(
         &self,
         gen: u64,
         auth_url: String,
         world_url: String,
+        assets_url: String,
+        assets_gate_gen: u64,
         auth_work_epoch: u64,
         evaluation: BootRestoreEvaluation,
     ) {
@@ -203,6 +236,8 @@ impl BootRestoreGate {
             generation: gen,
             auth_url,
             world_url,
+            assets_url,
+            assets_gate_gen,
             auth_work_epoch,
             evaluation,
         });
@@ -214,14 +249,16 @@ impl BootRestoreGate {
         &self,
         current_auth_url: &str,
         current_world_url: &str,
+        current_assets_url: &str,
         current_auth_work_epoch: u64,
         exiting: bool,
-    ) -> Option<(String, String, BootRestoreEvaluation)> {
+    ) -> Option<CompletedBootRestore> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let pending = guard.pending.take()?;
         let current = CurrentFence {
             auth_url: current_auth_url,
             world_url: current_world_url,
+            assets_url: current_assets_url,
             auth_work_epoch: current_auth_work_epoch,
             exiting,
         };
@@ -230,12 +267,19 @@ impl BootRestoreGate {
             pending.generation,
             &pending.auth_url,
             &pending.world_url,
+            &pending.assets_url,
             pending.auth_work_epoch,
             &current,
         ) {
             return None;
         }
-        Some((pending.auth_url, pending.world_url, pending.evaluation))
+        Some(CompletedBootRestore {
+            auth_url: pending.auth_url,
+            world_url: pending.world_url,
+            assets_url: pending.assets_url,
+            assets_gate_gen: pending.assets_gate_gen,
+            evaluation: pending.evaluation,
+        })
     }
 }
 
@@ -243,10 +287,12 @@ impl BootRestoreGate {
 ///
 /// `is_current` is checked before and after each blocking/network step so cancelled restores
 /// stop early and never invoke `refresh_fn` after invalidation.
+#[allow(clippy::too_many_arguments)]
 pub fn run_boot_auto_restore_checked<F, V, R>(
     prefs_snapshot: &OnboardingPrefs,
     auth_url: &str,
     world_url: &str,
+    assets_url: &str,
     vault: &dyn RefreshVault,
     is_current: F,
     verify_fn: V,
@@ -254,7 +300,7 @@ pub fn run_boot_auto_restore_checked<F, V, R>(
 ) -> BootRestoreEvaluation
 where
     F: Fn() -> bool,
-    V: FnOnce(&str, &str, Option<&str>) -> PreConnectDecision,
+    V: FnOnce(&str, &str, &str, Option<&str>) -> PreConnectDecision,
     R: FnOnce(&str, &str) -> anyhow::Result<AuthSession>,
 {
     if !is_current() {
@@ -263,7 +309,7 @@ where
     let expected_op = prefs_snapshot
         .expected_operator_id_for_auth_url(auth_url)
         .map(str::to_string);
-    let decision = verify_fn(auth_url, world_url, expected_op.as_deref());
+    let decision = verify_fn(auth_url, world_url, assets_url, expected_op.as_deref());
     if !is_current() {
         return BootRestoreEvaluation::Cancelled;
     }
@@ -294,6 +340,7 @@ where
                     affiliation_override: None,
                 });
             return BootRestoreEvaluation::Blocked {
+                decision,
                 notice,
                 mismatch_halt,
             };
@@ -314,6 +361,7 @@ where
                     session,
                     rotated_refresh,
                     expected_operator_id: expected_op,
+                    decision,
                 }
             }
             Err(err) => {
@@ -324,128 +372,5 @@ where
             }
         },
         None => BootRestoreEvaluation::VaultEmpty,
-    }
-}
-
-/// Apply prefs / OS vault persistence for a current, accepted [`BootRestoreEvaluation`].
-///
-/// Must be called **only** after the caller has verified that the restore generation,
-/// endpoints, auth epoch, and exit flag are still current. Uses atomic prefs RMW and
-/// deletes vault entries outside the prefs lock so concurrent edits are never clobbered.
-pub fn apply_boot_restore_persistence(
-    auth_url: &str,
-    vault: &dyn RefreshVault,
-    evaluation: &BootRestoreEvaluation,
-) {
-    let norm_url = normalize_auth_url(auth_url);
-    match evaluation {
-        BootRestoreEvaluation::Restored {
-            session,
-            rotated_refresh,
-            expected_operator_id,
-        } => {
-            let _ = prefs_op::persist_remember_me_for_binding(
-                auth_url,
-                expected_operator_id.as_deref(),
-                &session.user.username,
-                rotated_refresh,
-                vault,
-                |_| {},
-            );
-        }
-        BootRestoreEvaluation::Blocked {
-            mismatch_halt: Some(halt),
-            ..
-        } => {
-            log::warn!(
-                "pre-connect operator_id mismatch for {auth_url}: expected={} observed={}; halting auto-restore",
-                halt.expected_operator_id,
-                halt.observed_operator_id
-            );
-            prefs_op::halt_auto_resend_on_mismatch(
-                auth_url,
-                &halt.expected_operator_id,
-                &halt.observed_operator_id,
-                Some(halt.observed_handle_domain.as_str()),
-                vault,
-            );
-        }
-        BootRestoreEvaluation::Blocked {
-            mismatch_halt: None,
-            ..
-        }
-        | BootRestoreEvaluation::Cancelled => {}
-        BootRestoreEvaluation::VaultEmpty => {
-            let key = prefs_op::update_prefs(|prefs| {
-                let matches_binding = prefs
-                    .remembered_auth_url
-                    .as_deref()
-                    .map(normalize_auth_url)
-                    .as_deref()
-                    == Some(norm_url.as_str());
-                if matches_binding {
-                    prefs_op::clear_remember_me_fields(prefs)
-                } else {
-                    None
-                }
-            });
-            prefs_op::delete_refresh_vault_key(key, vault);
-        }
-        BootRestoreEvaluation::RefreshFailed(_) => {
-            let key = prefs_op::update_prefs(|prefs| {
-                let matches_binding = prefs
-                    .remembered_auth_url
-                    .as_deref()
-                    .map(normalize_auth_url)
-                    .as_deref()
-                    == Some(norm_url.as_str());
-                if matches_binding {
-                    prefs.clear_session_fields()
-                } else {
-                    None
-                }
-            });
-            prefs_op::delete_refresh_vault_key(key, vault);
-        }
-    }
-}
-
-/// Spawn the background Remember Me restore worker thread against `shared` (s-974).
-pub fn spawn_boot_restore_worker(
-    shared: &Arc<crate::scene::SharedState>,
-    prefs_snapshot: OnboardingPrefs,
-    auth_url: String,
-    world_url: String,
-) {
-    let auth_work_epoch = shared.auth_work_epoch();
-    let gen = shared.boot_restore.arm();
-    let shared_worker = Arc::clone(shared);
-    let result = std::thread::Builder::new()
-        .name("boot-restore".into())
-        .spawn(move || {
-            let vault = crate::api::refresh_vault::OsRefreshVault;
-            let eval = run_boot_auto_restore_checked(
-                &prefs_snapshot,
-                &auth_url,
-                &world_url,
-                &vault,
-                || {
-                    shared_worker.boot_restore_is_current(
-                        gen,
-                        &auth_url,
-                        &world_url,
-                        auth_work_epoch,
-                    )
-                },
-                super::verify_pre_connect,
-                crate::api::auth::refresh,
-            );
-            shared_worker
-                .boot_restore
-                .complete(gen, auth_url, world_url, auth_work_epoch, eval);
-        });
-    if let Err(err) = result {
-        log::error!("spawn boot-restore worker failed: {err}");
-        shared.boot_restore.cancel();
     }
 }

@@ -17,6 +17,7 @@ mod boot_restore;
 mod connection_status_tests;
 mod enter_join;
 mod leave_rejoin;
+mod logout;
 mod resume;
 mod room_bind;
 mod session_tick;
@@ -27,8 +28,7 @@ mod worlds_host;
 
 pub(super) use affiliation_fetch::{start_affiliation_fetch, AffiliationJob};
 pub(super) use auth_actions::{
-    auth_login, auth_logout, auth_register, clear_operator_runtime_caches, reset_operator_mismatch,
-    sync_viewer_age_tier,
+    auth_login, auth_register, clear_operator_runtime_caches, sync_viewer_age_tier,
 };
 pub(super) use auth_poll::poll_auth_job;
 pub(super) use boot_restore::{cancel_boot_restore_for_manual_action, CHECKING_SIGN_IN_STATUS};
@@ -37,6 +37,7 @@ pub(super) use leave_rejoin::{
     apply_operator_endpoints, poll_mtls_reopen, retry_connection_probe, room_kick, worlds_leave,
     worlds_rejoin,
 };
+pub(super) use logout::{auth_logout, reproject_persisted_mismatch, reset_operator_mismatch};
 pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
 pub(super) use session_tick::{tick_worlds_session_ui, WaitingSessionSnapshot};
 pub(super) use worlds_catalog::{apply_worlds_peer_request, start_worlds_catalog_refresh};

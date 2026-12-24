@@ -255,12 +255,20 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         (mismatch, expected)
     });
     if let Some(rec) = mismatch_record {
+        shared.assets_operator_gate.block_persisted_mismatch(
+            &ep.auth_url,
+            &ep.world_url,
+            &ep.assets_url,
+            &rec.expected_operator_id,
+            &rec.observed_operator_id,
+        );
         ui.state
             .connection
             .connection_status
             .set_persisted_mismatch(
                 &ep.auth_url,
                 &ep.world_url,
+                &ep.assets_url,
                 &rec.expected_operator_id,
                 &rec.observed_operator_id,
             );
@@ -275,18 +283,20 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
         ui.mark_dash_logic_dirty();
         ui.rebuild();
     } else {
-        // s-966 / s-993: non-blocking pre-connect Auth + World operator probe on switch.
+        // s-966 / s-993 / s-1101: non-blocking pre-connect Auth + World + Assets operator probe on switch.
         // Manual login never waits on this probe; results are dropped if epoch, probe_gen,
         // status_generation, or target endpoints no longer match.
-        let status_gen =
-            ui.state
-                .connection
-                .connection_status
-                .begin_probe(&ep.auth_url, &ep.world_url, false);
+        let status_gen = ui.state.connection.connection_status.begin_probe(
+            &ep.auth_url,
+            &ep.world_url,
+            &ep.assets_url,
+            false,
+        );
         spawn_connection_status_probe(
             shared,
             ep.auth_url.clone(),
             ep.world_url.clone(),
+            ep.assets_url.clone(),
             expected_op,
             status_gen,
         );
@@ -295,14 +305,15 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
     }
     ui.state.reload_connection_profiles();
     log::info!(
-        "operator endpoints applied: auth={} world={} zenoh={}",
+        "operator endpoints applied: auth={} world={} assets={} zenoh={}",
         ep.auth_url,
         ep.world_url,
+        ep.assets_url,
         ep.zenoh_connect
     );
 }
 
-/// Re-run the non-blocking pre-connect Auth + World probe for the currently selected target (s-993).
+/// Re-run the non-blocking pre-connect Auth + World + Assets probe for the currently selected target (s-993 / s-1101).
 ///
 /// Invalidates any earlier in-flight probe generation so delayed responses from previous attempts
 /// cannot overwrite or race with this retry.
@@ -315,25 +326,33 @@ pub(in crate::surface::desktop) fn retry_connection_probe(
     }
     shared.invalidate_pre_connect_probe();
     let ep = ui.state.current_connection_endpoints();
-    let status_gen = if ui
-        .state
-        .connection
-        .connection_status
-        .matches_endpoints(&ep.auth_url, &ep.world_url)
-        && ui.state.connection.connection_status.phase
-            == crate::system_ui::ConnectionPhase::Retrying
+    let status_gen = if ui.state.connection.connection_status.matches_endpoints(
+        &ep.auth_url,
+        &ep.world_url,
+        &ep.assets_url,
+    ) && ui.state.connection.connection_status.phase
+        == crate::system_ui::ConnectionPhase::Retrying
     {
         ui.state.connection.connection_status.generation
     } else {
-        ui.state
-            .connection
-            .connection_status
-            .begin_probe(&ep.auth_url, &ep.world_url, true)
+        ui.state.connection.connection_status.begin_probe(
+            &ep.auth_url,
+            &ep.world_url,
+            &ep.assets_url,
+            true,
+        )
     };
     let expected_op = prefs::operator::load()
         .expected_operator_id_for_auth_url(&ep.auth_url)
         .map(str::to_string);
-    spawn_connection_status_probe(shared, ep.auth_url, ep.world_url, expected_op, status_gen);
+    spawn_connection_status_probe(
+        shared,
+        ep.auth_url,
+        ep.world_url,
+        ep.assets_url,
+        expected_op,
+        status_gen,
+    );
     ui.mark_dash_logic_dirty();
     ui.rebuild();
 }
@@ -342,6 +361,7 @@ fn spawn_connection_status_probe(
     shared: &Arc<SharedState>,
     probe_auth: String,
     probe_world: String,
+    probe_assets: String,
     expected_op: Option<String>,
     status_generation: u64,
 ) {
@@ -349,12 +369,23 @@ fn spawn_connection_status_probe(
     {
         let probe_epoch = shared.auth_work_epoch();
         let probe_gen = shared.pre_connect_probe_gen();
+        let assets_gate_gen = shared.assets_operator_gate_gen();
         let probe_shared = Arc::clone(shared);
         crate::surface::desktop::job::spawn_auth_http(move || {
             let decision = crate::api::operator::verify_pre_connect(
                 &probe_auth,
                 &probe_world,
+                &probe_assets,
                 expected_op.as_deref(),
+            );
+            // Always update the runtime Assets Bearer gate if the 3-tuple scope/generation is still
+            // current, even if manual login started in the meantime (s-1101).
+            let _ = probe_shared.record_assets_operator_decision(
+                assets_gate_gen,
+                &probe_auth,
+                &probe_world,
+                &probe_assets,
+                &decision,
             );
             if !probe_shared.auth_work_is_current(probe_epoch)
                 || probe_shared.pre_connect_probe_gen() != probe_gen
@@ -388,6 +419,8 @@ fn spawn_connection_status_probe(
                 crate::scene::PreConnectProbeOutcome {
                     auth_url: probe_auth,
                     world_url: probe_world,
+                    assets_url: probe_assets,
+                    assets_gate_gen,
                     status_generation,
                     decision,
                     notice,
@@ -400,6 +433,7 @@ fn spawn_connection_status_probe(
         shared,
         probe_auth,
         probe_world,
+        probe_assets,
         expected_op,
         status_generation,
     );

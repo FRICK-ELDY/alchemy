@@ -121,14 +121,19 @@ fn classify_transport_error(transport: &ureq::Transport) -> OperatorFailureKind 
     }
 }
 
-/// Pure evaluation of Auth and World `GET /api/v1/operator` results against saved `operator_id`.
+/// Pure evaluation of Auth, World, and Assets `GET /api/v1/operator` results against saved `operator_id`.
 pub fn evaluate_pre_connect(
     auth_outcome: OperatorFetchOutcome,
     world_outcome: OperatorFetchOutcome,
+    assets_outcome: OperatorFetchOutcome,
     expected_operator_id: Option<&str>,
 ) -> PreConnectDecision {
-    let pairs = [("auth", &auth_outcome), ("world", &world_outcome)];
-    for (service, outcome) in pairs {
+    let triples = [
+        ("auth", &auth_outcome),
+        ("world", &world_outcome),
+        ("assets", &assets_outcome),
+    ];
+    for (service, outcome) in triples {
         match outcome {
             OperatorFetchOutcome::RedirectRejected { status } => {
                 return PreConnectDecision::Mismatch(PreConnectMismatch::RedirectRejected {
@@ -145,7 +150,7 @@ pub fn evaluate_pre_connect(
             _ => {}
         }
     }
-    for (service, outcome) in pairs {
+    for (service, outcome) in triples {
         if let OperatorFetchOutcome::ServiceFailure(kind) = outcome {
             return PreConnectDecision::Failure(PreConnectFailure {
                 service,
@@ -153,14 +158,22 @@ pub fn evaluate_pre_connect(
             });
         }
     }
-    for (service, outcome) in pairs {
-        if matches!(outcome, OperatorFetchOutcome::NotConfigured) {
-            return PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::ServerNotConfigured {
-                service,
-            });
+    for (service, outcome) in triples {
+        match outcome {
+            OperatorFetchOutcome::NotConfigured => {
+                return PreConnectDecision::Unconfirmed(
+                    PreConnectUnconfirmed::ServerNotConfigured { service },
+                );
+            }
+            OperatorFetchOutcome::EndpointUnset => {
+                return PreConnectDecision::Unconfirmed(PreConnectUnconfirmed::EndpointUnset {
+                    service,
+                });
+            }
+            _ => {}
         }
     }
-    for (service, outcome) in pairs {
+    for (service, outcome) in triples {
         if let OperatorFetchOutcome::InvalidResponse(reason) = outcome {
             return PreConnectDecision::Mismatch(PreConnectMismatch::InvalidPayload {
                 service,
@@ -168,8 +181,11 @@ pub fn evaluate_pre_connect(
             });
         }
     }
-    let (OperatorFetchOutcome::Ok(auth_info), OperatorFetchOutcome::Ok(world_info)) =
-        (auth_outcome, world_outcome)
+    let (
+        OperatorFetchOutcome::Ok(auth_info),
+        OperatorFetchOutcome::Ok(world_info),
+        OperatorFetchOutcome::Ok(assets_info),
+    ) = (auth_outcome, world_outcome, assets_outcome)
     else {
         return PreConnectDecision::Failure(PreConnectFailure {
             service: "auth",
@@ -180,6 +196,12 @@ pub fn evaluate_pre_connect(
         return PreConnectDecision::Mismatch(PreConnectMismatch::AuthWorldDisagree {
             auth_operator_id: auth_info.operator_id,
             world_operator_id: world_info.operator_id,
+        });
+    }
+    if auth_info.operator_id != assets_info.operator_id {
+        return PreConnectDecision::Mismatch(PreConnectMismatch::AssetsOperatorDisagree {
+            auth_world_operator_id: auth_info.operator_id,
+            assets_operator_id: assets_info.operator_id,
         });
     }
     let Some(observed) = OperatorIdentity::new(
@@ -211,34 +233,50 @@ pub fn evaluate_pre_connect(
     }
 }
 
-/// Probe Auth and World `GET /api/v1/operator` in parallel with `timeout` and evaluate.
+/// Probe Auth, World, and configured Assets `GET /api/v1/operator` in parallel with `timeout`.
+///
+/// An empty/whitespace-only `assets_url` is classified as [`OperatorFetchOutcome::EndpointUnset`]
+/// (resulting in [`PreConnectDecision::Unconfirmed`], distinct from transport failure) without
+/// issuing any HTTP request.
 pub fn verify_pre_connect_with_timeout(
     auth_url: &str,
     world_url: &str,
+    assets_url: &str,
     expected_operator_id: Option<&str>,
     timeout: Duration,
 ) -> PreConnectDecision {
     let fallback = OperatorFetchOutcome::ServiceFailure(OperatorFailureKind::ConnectionFailed);
-    let (auth_out, world_out) = std::thread::scope(|s| {
+    let assets_trimmed = assets_url.trim();
+    let (auth_out, world_out, assets_out) = std::thread::scope(|s| {
         let a = s.spawn(|| fetch_operator_info(auth_url, timeout));
         let w = s.spawn(|| fetch_operator_info(world_url, timeout));
-        (
-            a.join().unwrap_or_else(|_| fallback.clone()),
-            w.join().unwrap_or(fallback),
-        )
+        let assets_handle = if assets_trimmed.is_empty() {
+            None
+        } else {
+            Some(s.spawn(|| fetch_operator_info(assets_trimmed, timeout)))
+        };
+        let auth_res = a.join().unwrap_or_else(|_| fallback.clone());
+        let world_res = w.join().unwrap_or_else(|_| fallback.clone());
+        let assets_res = match assets_handle {
+            Some(handle) => handle.join().unwrap_or(fallback),
+            None => OperatorFetchOutcome::EndpointUnset,
+        };
+        (auth_res, world_res, assets_res)
     });
-    evaluate_pre_connect(auth_out, world_out, expected_operator_id)
+    evaluate_pre_connect(auth_out, world_out, assets_out, expected_operator_id)
 }
 
-/// Probe Auth and World `GET /api/v1/operator` using the standard 3-second timeout.
+/// Probe Auth, World, and configured Assets `GET /api/v1/operator` using the standard 3-second timeout.
 pub fn verify_pre_connect(
     auth_url: &str,
     world_url: &str,
+    assets_url: &str,
     expected_operator_id: Option<&str>,
 ) -> PreConnectDecision {
     verify_pre_connect_with_timeout(
         auth_url,
         world_url,
+        assets_url,
         expected_operator_id,
         PRE_CONNECT_TIMEOUT,
     )

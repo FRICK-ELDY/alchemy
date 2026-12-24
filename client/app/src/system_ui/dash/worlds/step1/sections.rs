@@ -19,7 +19,12 @@ pub(super) fn paint_preset_row(
     let connect_label = gateway_i18n::step1_connect(locale);
     let official_ep = crate::prefs::operator::Endpoints::official();
     let status = if selected {
-        super::status::chip_for_endpoints(state, &official_ep.auth_url, &official_ep.world_url)
+        super::status::chip_for_endpoints(
+            state,
+            &official_ep.auth_url,
+            &official_ep.world_url,
+            &official_ep.assets_url,
+        )
     } else {
         None
     };
@@ -108,7 +113,12 @@ pub(super) fn paint_recent_row(
     // Only the actively selected recent profile may display a status chip; non-selected
     // history rows are never polled automatically (s-993).
     let status = if selected {
-        super::status::chip_for_endpoints(state, &profile.auth_url, &profile.world_url)
+        super::status::chip_for_endpoints(
+            state,
+            &profile.auth_url,
+            &profile.world_url,
+            &profile.assets_url,
+        )
     } else {
         None
     };

@@ -137,21 +137,33 @@ pub fn run(
             };
             let boot_auth = shared.get_auth_url();
             let boot_world = shared.get_world_url();
-            ui.state
-                .connection
-                .connection_status
-                .begin_probe(&boot_auth, &boot_world, false);
+            let boot_assets = shared.get_assets_url();
+            ui.state.connection.connection_status.begin_probe(
+                &boot_auth,
+                &boot_world,
+                &boot_assets,
+                false,
+            );
             ui.state.connection.home_status = session_flow::CHECKING_SIGN_IN_STATUS.into();
         } else if let Some(outcome) = shared.take_pre_connect_probe_outcome_if_current() {
+            shared.record_assets_operator_decision(
+                outcome.assets_gate_gen,
+                &outcome.auth_url,
+                &outcome.world_url,
+                &outcome.assets_url,
+                &outcome.decision,
+            );
             let boot_gen = ui.state.connection.connection_status.begin_probe(
                 &outcome.auth_url,
                 &outcome.world_url,
+                &outcome.assets_url,
                 false,
             );
             let _ = ui.state.connection.connection_status.apply_decision(
                 boot_gen,
                 &outcome.auth_url,
                 &outcome.world_url,
+                &outcome.assets_url,
                 &outcome.decision,
             );
             if let Some(notice) = outcome.notice {
@@ -176,12 +188,21 @@ pub fn run(
         } else if let Some(rec) = prefs.mismatch_record_for(&shared.get_auth_url()) {
             ui.state.connection.shell = OnboardingShell::Step1Operator;
             let boot_world = shared.get_world_url();
+            let boot_assets = shared.get_assets_url();
+            shared.assets_operator_gate.block_persisted_mismatch(
+                &rec.auth_url,
+                &boot_world,
+                &boot_assets,
+                &rec.expected_operator_id,
+                &rec.observed_operator_id,
+            );
             ui.state
                 .connection
                 .connection_status
                 .set_persisted_mismatch(
                     &rec.auth_url,
                     &boot_world,
+                    &boot_assets,
                     &rec.expected_operator_id,
                     &rec.observed_operator_id,
                 );

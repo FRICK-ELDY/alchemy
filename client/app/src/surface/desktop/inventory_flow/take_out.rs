@@ -59,6 +59,11 @@ pub(in crate::surface::desktop) fn inventory_take_out(
         return;
     }
     let assets = shared.get_assets_url();
+    if let Err(blocked) = shared.check_assets_bearer_allowed(&assets) {
+        log::warn!("inventory take_out blocked by assets operator gate: {blocked}");
+        inventory_status_rebuild(ui, shared, format!("take_out blocked: {blocked}"));
+        return;
+    }
     let room_id_for_gate = shared.get_room_id();
     let catalog_owner = catalog_owner_sub_for_room(ui, room_id_for_gate.as_ref());
     let (access, host_room_token, local_sub) = {
