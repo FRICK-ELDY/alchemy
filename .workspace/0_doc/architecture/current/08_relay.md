@@ -54,12 +54,16 @@ flowchart TB
 ```
 relay-agent/
 └── src/
-    ├── lib.rs          # Allocation allocate / JWKS / CSR 署名
-    ├── wt_allocate.rs  # x0157 POST /v1/wt/allocate（案 A′）
+    ├── lib.rs           # 公開 API 配線
+    ├── agent_state.rs   # JWKS / 設定・状態保持
+    ├── http_server.rs   # Allocation HTTP ハンドラ
+    ├── csr_signer.rs    # OpenSSL CSR 署名
+    ├── wt_allocate/     # x0157 POST /v1/wt/allocate（案 A′: mod · tests）
     ├── main.rs
     ├── metrics.rs
     ├── openssl_version.rs
-    └── throughput.rs
+    ├── throughput.rs
+    └── tests.rs
 ```
 
 ```mermaid
@@ -93,7 +97,7 @@ flowchart LR
 wt-gateway/
 ├── src/
 │   ├── lib.rs
-│   ├── auth.rs         # 1-RTT 状態機械・pre-auth discard・HeartbeatMiss（x015b）・revoke（x015c）・lease（x015d）
+│   ├── auth/           # 1-RTT 状態機械・pre-auth discard・HeartbeatMiss（x015b）・revoke（x015c）・lease（x015d）（mod · state · handshake）
 │   ├── session.rs      # T1 (sub, room_id) ≤ 2・fail-closed（最古置換なし）・take_connections
 │   ├── revoke.rs       # world S2S RevokeRequest / apply_revoke（x015c）
 │   ├── lease.rs        # control Stream リース更新・PoP / renewable_until（x015d）
@@ -106,7 +110,7 @@ wt-gateway/
 │   ├── room_bus.rs     # prefix ゲート + put/sub/query（InMemory / Zenoh）
 │   ├── bridge.rs       # control / Datagram / uni Echo（space_transport）
 │   ├── join.rs         # narrow join: input / frame / snapshot（x015a）
-│   ├── live.rs         # feature `live-wt`: wtransport accept ↔ Auth/Join（x015f）
+│   ├── live/           # feature `live-wt`: wtransport accept ↔ Auth/Join（x015f: mod · accept · driver · transport · cancel · tests）
 │   ├── csr.rs
 │   ├── sha256_hex.rs   # spk_hash 照合（OpenSSL CLI）
 │   ├── origin.rs
@@ -128,8 +132,8 @@ wt-gateway/
     └── live_wt_jwks_lease.rs       # x0163 JWKS HTTP + ライブ入室 + リース ACK
 ```
 
-**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**；T1 は 3 本目 `session_conflict` で既存 2 本を維持し、**最古置換なし**；認証済み `HeartbeatMiss` は当該 conn のスロットのみ解放（x015b）；**kick/deny revoke（x015c）** は `(sub, room_id)` SessionTable のみを `session_revoked` で閉じ、呼び出し側が当該 RoomBus/mTLS を drop（非対象キーは非巻き込み；メトリクスに revoke 理由）；**リース更新（x015d / D12）** は認証後制御 Stream の `KIND_LEASE_RENEW` + `session_sk` PoP（`spk_hash` 照合）で `now < renewable_until` のあいだ `lease_renew` allocate → [`AuthOutcome::LeaseRenewed`]（WT は閉じず呼び出し側が mTLS/RoomBus を差し替え）；access JWT は見ない。**feature `live-wt`（x015f）** で `wtransport` 待受を [`live`](../../../../wt-gateway/src/live.rs) に結線し、実ソケットで Intent / frame_delta / snapshot の狭い往復を CI（`live_wt_narrow_join`）が検証する。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join / revoke / lease renew / live WT と `HttpWtAllocate`／`bind_zenoh_echo`／[`open_zenoh_room_bus`](../../../../wt-gateway/src/bind.rs) API；**x0161** で [`ZenohRoomBus`](../../../../wt-gateway/src/room_bus.rs) の `declare_subscriber` → 有界 inbox → `poll_inbound`、live `zenoh_bus_factory`、リース `replace_bus` 再 subscribe、および Compose CI（[`.scripts/smoke-compose-wt-zenoh-push.sh`](../../../../.scripts/smoke-compose-wt-zenoh-push.sh)）Host frame put → Guest `KIND_FRAME_DELTA`。Echo 用の env 付き ignored スモークは任意併存。  
-**保証（x0162 追記）**: feature `live-wt` で loopback `POST /internal/v1/wt/revoke`（`x-alchemy-internal-token`）→ [`apply_revoke`](../../../../wt-gateway/src/revoke.rs) + [`ConnCancelRegistry`](../../../../wt-gateway/src/live.rs) → 対象 WT を `session_revoked` で切断（RoomBus drop；偽 token は 401・切断なし；マッチ 0 も 200）。env `WT_GATEWAY_INTERNAL_LISTEN`（既定 `127.0.0.1:7451`）/ `WT_GATEWAY_INTERNAL_TOKEN`（有効化時必須・fail-closed）。  
+**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**；T1 は 3 本目 `session_conflict` で既存 2 本を維持し、**最古置換なし**；認証済み `HeartbeatMiss` は当該 conn のスロットのみ解放（x015b）；**kick/deny revoke（x015c）** は `(sub, room_id)` SessionTable のみを `session_revoked` で閉じ、呼び出し側が当該 RoomBus/mTLS を drop（非対象キーは非巻き込み；メトリクスに revoke 理由）；**リース更新（x015d / D12）** は認証後制御 Stream の `KIND_LEASE_RENEW` + `session_sk` PoP（`spk_hash` 照合）で `now < renewable_until` のあいだ `lease_renew` allocate → [`AuthOutcome::LeaseRenewed`]（WT は閉じず呼び出し側が mTLS/RoomBus を差し替え）；access JWT は見ない。**feature `live-wt`（x015f）** で `wtransport` 待受を [`live`](../../../../wt-gateway/src/live/mod.rs) に結線し、実ソケットで Intent / frame_delta / snapshot の狭い往復を CI（`live_wt_narrow_join`）が検証する。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join / revoke / lease renew / live WT と `HttpWtAllocate`／`bind_zenoh_echo`／[`open_zenoh_room_bus`](../../../../wt-gateway/src/bind.rs) API；**x0161** で [`ZenohRoomBus`](../../../../wt-gateway/src/room_bus.rs) の `declare_subscriber` → 有界 inbox → `poll_inbound`、live `zenoh_bus_factory`、リース `replace_bus` 再 subscribe、および Compose CI（[`.scripts/smoke-compose-wt-zenoh-push.sh`](../../../../.scripts/smoke-compose-wt-zenoh-push.sh)）Host frame put → Guest `KIND_FRAME_DELTA`。Echo 用の env 付き ignored スモークは任意併存。  
+**保証（x0162 追記）**: feature `live-wt` で loopback `POST /internal/v1/wt/revoke`（`x-alchemy-internal-token`）→ [`apply_revoke`](../../../../wt-gateway/src/revoke.rs) + [`ConnCancelRegistry`](../../../../wt-gateway/src/live/cancel.rs) → 対象 WT を `session_revoked` で切断（RoomBus drop；偽 token は 401・切断なし；マッチ 0 も 200）。env `WT_GATEWAY_INTERNAL_LISTEN`（既定 `127.0.0.1:7451`）/ `WT_GATEWAY_INTERNAL_TOKEN`（有効化時必須・fail-closed）。  
 **保証（x0163 追記）**: 本番 bin `alchemy-wt-gateway`（`WORLD_JWKS_URL` + `RELAY_WT_ALLOCATE_URL` + `ZENOH_CONNECT` + `WT_GATEWAY_ORIGINS` いずれも空/未設定は fail-closed）が `JwtTicketVerifier` / `HttpWtAllocate` / `zenoh_bus_factory` を結線；CI `live_wt_jwks_lease` がフィクスチャ JWKS HTTP + RS256 ticket のライブ入室・偽署名拒否・時計加速後の `KIND_LEASE_RENEW`→ACK を検証（allocate は `RecordingAllocate`・バスは InMemory；HTTP allocate/zenoh 実往復は本 CI 外）；`alchemy_web_guest::LeaseRenewScheduler` が `RENEW_HINT_SECS` で due フレームを生成し、ACK 後にのみ `mark_renewed`（`now` 注入）。  
 **保証（x0166 追記）**: CI [`.scripts/smoke-compose-wt-prod-gateway.sh`](../../../../.scripts/smoke-compose-wt-prod-gateway.sh)（workflow `wt-prod-gateway-compose`）が Compose **zenohd** + フィクスチャ JWKS と **relay-agent / alchemy-wt-gateway イメージ**（[`docker-compose.e2e.relay-site.yml`](../../../../docker-compose.e2e.relay-site.yml)）を結線し、RS256 正当 ticket → allocate → Host frame put → `KIND_FRAME_DELTA`、および偽署名 ticket の入室拒否を検証する（ホスト側はスモーク client のみ `cargo`）。  
 **保証（x0167 追記）**: CI [`.scripts/smoke-compose-wt-auth-world.sh`](../../../../.scripts/smoke-compose-wt-auth-world.sh) が Compose **auth+world+zenohd** + 同 relay-site イメージで **world JWKS mint**（login→guest `/tokens`）→ allocate → frame を検証；world Phoenix が Guest `public/` を x015e 相当ヘッダで配信（`WEB_GUEST_STATIC_DIR`）；auth は公式 Origin CORS（`AUTH_CORS_ORIGINS`・未設定はオフ）。  
