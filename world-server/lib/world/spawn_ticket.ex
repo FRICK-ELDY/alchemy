@@ -41,17 +41,18 @@ defmodule World.SpawnTicket do
   end
 
   @doc """
-  Verify ticket for `room_id` + `blake3`, require participant `sub`, then claim `(jti, blake3)`.
+  Verify ticket for `room_id` + `blake3`, require participant `sub`, and ensure `(jti, blake3)`
+  has not already been consumed — **without** mutating the consume store.
 
-  On `:scene_revision_conflict` callers should `release_claim/2` so CAS retries can reuse the ticket.
-  Other append failures must **not** release (fail-closed; re-take_out).
+  Intended for two-phase flows (such as Room Save) that validate all tickets during a pure
+  prepare phase before committing claims via `claim_authorized/2`.
   """
-  @spec authorize_and_claim(String.t() | nil, String.t(), String.t()) ::
+  @spec authorize(String.t() | nil, String.t(), String.t()) ::
           {:ok, map()} | {:error, :spawn_ticket_required | :spawn_ticket_invalid}
-  def authorize_and_claim(nil, _room_id, _blake3), do: {:error, :spawn_ticket_required}
-  def authorize_and_claim("", _room_id, _blake3), do: {:error, :spawn_ticket_required}
+  def authorize(nil, _room_id, _blake3), do: {:error, :spawn_ticket_required}
+  def authorize("", _room_id, _blake3), do: {:error, :spawn_ticket_required}
 
-  def authorize_and_claim(token, room_id, blake3)
+  def authorize(token, room_id, blake3)
       when is_binary(token) and is_binary(room_id) and is_binary(blake3) do
     ensure_consume_table!()
     maybe_prune_expired_claims!()
@@ -60,23 +61,57 @@ defmodule World.SpawnTicket do
          :ok <- match_room(claims, room_id),
          :ok <- blake3_allowed(claims, blake3),
          :ok <- require_participant(claims, room_id),
-         :ok <- claim(claims["jti"], blake3, claims["exp"]) do
+         :ok <- ensure_unconsumed(claims["jti"], blake3, claims["exp"]) do
       {:ok, claims}
     else
       {:error, :spawn_ticket_required} ->
         {:error, :spawn_ticket_required}
 
       {:error, reason} ->
-        # HTTP stays opaque (`spawn_ticket_invalid`); ops need reason + JWKS target (#357).
-        Logger.warning(
-          "spawn_ticket_invalid reason=#{inspect(reason)} assets_jwks_url=#{inspect(Application.get_env(:world, :assets_jwks_url))}"
-        )
-
+        log_invalid_ticket(reason)
         {:error, :spawn_ticket_invalid}
     end
   end
 
-  def authorize_and_claim(_, _, _), do: {:error, :spawn_ticket_invalid}
+  def authorize(_, _, _), do: {:error, :spawn_ticket_invalid}
+
+  @doc """
+  Atomically claim a previously `authorize/3`-verified `(claims, blake3)` pair.
+
+  Returns `{:error, :spawn_ticket_invalid}` if a concurrent request consumed the same
+  `(jti, blake3)` between prepare and commit.
+  """
+  @spec claim_authorized(map(), String.t()) :: :ok | {:error, :spawn_ticket_invalid}
+  def claim_authorized(%{"jti" => jti, "exp" => exp}, blake3)
+      when is_binary(jti) and is_integer(exp) and exp > 0 and is_binary(blake3) do
+    ensure_consume_table!()
+
+    case claim(jti, blake3, exp) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        log_invalid_ticket(reason)
+        {:error, :spawn_ticket_invalid}
+    end
+  end
+
+  def claim_authorized(_, _), do: {:error, :spawn_ticket_invalid}
+
+  @doc """
+  Verify ticket for `room_id` + `blake3`, require participant `sub`, then claim `(jti, blake3)`.
+
+  On `:scene_revision_conflict` callers should `release_claim/2` so CAS retries can reuse the ticket.
+  Other append failures must **not** release (fail-closed; re-take_out).
+  """
+  @spec authorize_and_claim(String.t() | nil, String.t(), String.t()) ::
+          {:ok, map()} | {:error, :spawn_ticket_required | :spawn_ticket_invalid}
+  def authorize_and_claim(token, room_id, blake3) do
+    with {:ok, claims} <- authorize(token, room_id, blake3),
+         :ok <- claim_authorized(claims, blake3) do
+      {:ok, claims}
+    end
+  end
 
   @doc "Release a previously claimed `(jti, blake3)` (CAS conflict retry only)."
   @spec release_claim(String.t(), String.t()) :: :ok
@@ -150,6 +185,23 @@ defmodule World.SpawnTicket do
   end
 
   defp require_participant(_, _), do: {:error, :not_participant}
+
+  defp ensure_unconsumed(jti, blake3, exp)
+       when is_binary(jti) and is_binary(blake3) and is_integer(exp) and exp > 0 do
+    case :ets.lookup(@consume_table, {jti, String.downcase(blake3)}) do
+      [] -> :ok
+      _ -> {:error, :already_consumed}
+    end
+  end
+
+  defp ensure_unconsumed(_, _, _), do: {:error, :invalid_jti}
+
+  defp log_invalid_ticket(reason) do
+    # HTTP stays opaque (`spawn_ticket_invalid`); ops need reason + JWKS target (#357).
+    Logger.warning(
+      "spawn_ticket_invalid reason=#{inspect(reason)} assets_jwks_url=#{inspect(Application.get_env(:world, :assets_jwks_url))}"
+    )
+  end
 
   # Value = ticket `exp` so prune cannot open a reuse window while JWT still verifies.
   defp claim(jti, blake3, exp)

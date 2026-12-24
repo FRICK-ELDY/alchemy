@@ -1,7 +1,7 @@
 ---
 id: s-1117
 slug: world-verifier-remaining-ripple-hooks
-status: planned
+status: done
 area: [world]
 ---
 

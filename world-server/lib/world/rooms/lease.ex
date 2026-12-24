@@ -266,6 +266,8 @@ defmodule World.Rooms.Lease do
              | :invalid_target
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate handover(room_id, caller_sub, target_sub), to: Succession
 
@@ -278,6 +280,8 @@ defmodule World.Rooms.Lease do
              | :forbidden_host
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate accept_handover(room_id, caller_sub), to: Succession
 
@@ -290,6 +294,8 @@ defmodule World.Rooms.Lease do
              | :forbidden_host
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate takeover(room_id, caller_sub), to: Succession
 

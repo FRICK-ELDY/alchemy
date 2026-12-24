@@ -32,6 +32,7 @@ defmodule WorldWeb.RoomTokenIssuer do
   alias World.Rooms
   alias World.Rooms.RoomKeyGrace
   alias World.Token
+  alias World.Verifier
   alias World.VoiceRouting
   alias World.WtTicket
 
@@ -61,7 +62,10 @@ defmodule WorldWeb.RoomTokenIssuer do
     # x014a: JWT `tos_version` ≠ `required_tos_version`
     :tos_reconsent_required,
     # x014c: connection audit row could not be persisted (no credentials returned)
-    :audit_log_failed
+    :audit_log_failed,
+    # s-1117: Verifier.verify_ripple(:grant) reject / engine failure
+    :ripple_rejected,
+    :ripple_verification_failed
   ]
 
   @doc """
@@ -86,6 +90,18 @@ defmodule WorldWeb.RoomTokenIssuer do
          :ok <- reject_denied_sub(room, sub),
          :ok <- authorize_role_cached(room, role, sub),
          room = Rooms.lease_view_public(room),
+         :ok <-
+           Verifier.check_ripple(room_id, :grant, %{
+             operation: :room_token,
+             actor_sub: sub,
+             owner_sub: room.owner_sub,
+             role: role,
+             active_host_sub: room.active_host_sub,
+             visibility: room.visibility,
+             content_rating: room.content_rating,
+             room_key_epoch: room.room_key_epoch,
+             denied_subs: Rooms.denied_subs(room)
+           }),
          {:ok, room_key_b64} <- Rooms.room_key_for_token(room.room_key),
          {:ok, token, room_jti, ttl} <- Token.generate(room_id, role, sub, session_pub),
          {:ok, allocation_token, alloc_jti, _} <-
@@ -215,7 +231,8 @@ defmodule WorldWeb.RoomTokenIssuer do
               :chmod_failed,
               :invalid_room_key,
               :storage_error,
-              :auth_unavailable
+              :auth_unavailable,
+              :ripple_verification_failed
             ],
        do: true
 
@@ -233,7 +250,8 @@ defmodule WorldWeb.RoomTokenIssuer do
               :invalid_wt_ticket_args,
               :sub_denied,
               :content_rating_forbidden,
-              :tos_reconsent_required
+              :tos_reconsent_required,
+              :ripple_rejected
             ],
        do: false
 

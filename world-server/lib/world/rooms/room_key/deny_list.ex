@@ -31,6 +31,7 @@ defmodule World.Rooms.RoomKey.DenyList do
   alias World.Rooms.Room
   alias World.Rooms.RoomKey
   alias World.Rooms.RoomKeyGrace
+  alias World.Verifier
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -66,12 +67,23 @@ defmodule World.Rooms.RoomKey.DenyList do
              | :invalid_target
              | :invalid_denied
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def kick_sub(room_id, owner_sub, target_sub)
       when is_binary(room_id) and is_binary(owner_sub) and is_binary(target_sub) do
     with {:ok, %Room{} = room} <- get_room(room_id),
          :ok <- owner_matches(room, owner_sub),
-         :ok <- validate_kick_target(room.owner_sub, target_sub) do
+         :ok <- validate_kick_target(room.owner_sub, target_sub),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :kick,
+             actor_sub: owner_sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             target_sub: target_sub,
+             denied_subs: decode_editor_subs(room.denied_subs)
+           }) do
       finish_kick(room, target_sub)
     end
   end
@@ -116,13 +128,24 @@ defmodule World.Rooms.RoomKey.DenyList do
              | :forbidden_host
              | :invalid_denied
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def set_denied_subs(room_id, owner_sub, subs)
       when is_binary(room_id) and is_binary(owner_sub) and is_list(subs) do
     with {:ok, %Room{} = room} <- get_room(room_id),
          :ok <- owner_matches(room, owner_sub),
          cleaned <- Enum.reject(Enum.uniq(subs), &(&1 == room.owner_sub or &1 == "")),
-         {:ok, _json} <- encode_denied_subs(cleaned) do
+         {:ok, _json} <- encode_denied_subs(cleaned),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :set_denied_subs,
+             actor_sub: owner_sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_denied_subs: decode_editor_subs(room.denied_subs),
+             to_denied_subs: cleaned
+           }) do
       apply_set_denied(room, cleaned, @rotate_cas_attempts)
     end
   end

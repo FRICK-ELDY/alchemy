@@ -37,7 +37,7 @@ defmodule World.Rooms.Scene do
 
   @type room_id :: String.t()
   @type storage_error :: :storage_error
-  @type save_meta :: %{optional(:actor_sub) => String.t(), optional(String.t()) => term()}
+  @type save_meta :: Save.save_meta()
 
   @doc """
   x009e / x0109: pack canonical + overlay revisions for host-facing scene JSON.
@@ -216,6 +216,9 @@ defmodule World.Rooms.Scene do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   defdelegate save_overlay_to_canonical(
                 room_id,
@@ -238,6 +241,9 @@ defmodule World.Rooms.Scene do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   defdelegate save_overlay_to_canonical(
                 room_id,
@@ -247,7 +253,7 @@ defmodule World.Rooms.Scene do
               ),
               to: Save
 
-  @doc "Same as `save_overlay_to_canonical/4`, forwarding `meta` (such as `:actor_sub`) to `World.Verifier.verify_ripple/3`."
+  @doc "Same as `save_overlay_to_canonical/4`, forwarding `meta` (such as `:actor_sub` and `:op_chain_hash`) to `World.Verifier.verify_ripple/3`."
   @spec save_overlay_to_canonical(
           room_id(),
           non_neg_integer(),
@@ -267,6 +273,9 @@ defmodule World.Rooms.Scene do
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
              | :destructive_save_rejected
+             | :ripple_verification_failed
+             | :spawn_ticket_required
+             | :spawn_ticket_invalid
              | storage_error()}
   defdelegate save_overlay_to_canonical(
                 room_id,

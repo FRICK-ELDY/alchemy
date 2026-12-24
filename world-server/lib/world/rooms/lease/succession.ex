@@ -28,6 +28,7 @@ defmodule World.Rooms.Lease.Succession do
   alias World.Rooms.Lease.Sweeper
   alias World.Rooms.Room
   alias World.Rooms.RoomKey
+  alias World.Verifier
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -55,6 +56,8 @@ defmodule World.Rooms.Lease.Succession do
              | :invalid_target
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def handover(room_id, caller_sub, target_sub)
 
@@ -64,7 +67,19 @@ defmodule World.Rooms.Lease.Succession do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{} = room} <- get_room(room_id),
          :ok <- authorize_handover_caller(room, caller_sub),
-         :ok <- reject_denied_handover_target(room, target_sub) do
+         :ok <- reject_denied_handover_target(room, target_sub),
+         projected = Lease.lease_view_public(room),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :handover,
+             actor_sub: caller_sub,
+             owner_sub: room.owner_sub,
+             owner_only: false,
+             active_host_sub: projected.active_host_sub,
+             target_sub: target_sub,
+             eligible_host_subs: decode_editor_subs(room.eligible_host_subs),
+             denied_subs: decode_editor_subs(room.denied_subs)
+           }) do
       case target_sub do
         nil -> cas_write_dormant(room_id, caller_sub)
         target -> cas_handover_nominate(room_id, caller_sub, target)
@@ -112,12 +127,25 @@ defmodule World.Rooms.Lease.Succession do
              | :forbidden_host
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def accept_handover(room_id, caller_sub)
       when is_binary(room_id) and is_binary(caller_sub) and caller_sub != "" do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- authorize_handover_accept(room, caller_sub) do
+         :ok <- authorize_handover_accept(room, caller_sub),
+         projected = Lease.lease_view_public(room),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :accept_handover,
+             actor_sub: caller_sub,
+             owner_sub: room.owner_sub,
+             owner_only: false,
+             active_host_sub: projected.active_host_sub,
+             handover_candidate_sub: room.handover_candidate_sub,
+             denied_subs: decode_editor_subs(room.denied_subs)
+           }) do
       cas_handover_accept(room_id, caller_sub)
     end
   end
@@ -159,6 +187,8 @@ defmodule World.Rooms.Lease.Succession do
              | :forbidden_host
              | :conflict
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def takeover(room_id, caller_sub)
       when is_binary(room_id) and is_binary(caller_sub) and caller_sub != "" do
@@ -166,7 +196,17 @@ defmodule World.Rooms.Lease.Succession do
          {:ok, %Room{} = room} <- get_room(room_id),
          room = Lease.lease_view_public(room),
          :ok <- authorize_takeover_caller(room, caller_sub),
-         :ok <- reject_pending_handover_steal(room) do
+         :ok <- reject_pending_handover_steal(room),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :takeover,
+             actor_sub: caller_sub,
+             owner_sub: room.owner_sub,
+             owner_only: false,
+             active_host_sub: room.active_host_sub,
+             eligible_host_subs: decode_editor_subs(room.eligible_host_subs),
+             denied_subs: decode_editor_subs(room.denied_subs)
+           }) do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
       claim_expires = DateTime.add(now, Lease.host_claim_ttl_seconds(), :second)
 

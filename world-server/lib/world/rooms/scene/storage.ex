@@ -164,38 +164,65 @@ defmodule World.Rooms.Scene.Storage do
     end
   end
 
-  # x00b7 / x0109: canonical merge + overlay clear (rev → 0) in one packed CAS.
+  # x00b7 / x0109: pure SceneBudget check + JSON encoding for two-phase Save prepare.
   @doc false
-  def cas_set_scene_and_cleared_overlay(room_id, expected_canon, expected_overlay, next_scene)
-      when is_binary(room_id) and is_integer(expected_canon) and is_integer(expected_overlay) and
-             is_map(next_scene) do
+  def encode_scene_and_cleared_overlay(next_scene) when is_map(next_scene) do
     cleared = empty_overlay()
 
     with :ok <- World.SceneBudget.ensure_composed(next_scene, cleared),
          {:ok, encoded_scene} <- World.SceneBudget.encode_checked(next_scene),
          {:ok, encoded_overlay} <- World.SceneBudget.encode_checked(cleared) do
-      sql = """
-      UPDATE rooms
-      SET scene = ?,
-          session_overlay = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE room_id = ?
-        AND CAST(json_extract(scene, '$.revision') AS INTEGER) = ?
-        AND CAST(json_extract(session_overlay, '$.revision') AS INTEGER) = ?
-      """
+      {:ok, encoded_scene, encoded_overlay}
+    end
+  end
 
-      cas_packed_update_result(
-        World.Repo.query(sql, [
-          encoded_scene,
-          encoded_overlay,
-          room_id,
-          expected_canon,
-          expected_overlay
-        ]),
+  # x00b7 / x0109: canonical merge + overlay clear (rev → 0) in one packed CAS.
+  @doc false
+  def cas_set_scene_and_cleared_overlay(room_id, expected_canon, expected_overlay, next_scene)
+      when is_binary(room_id) and is_integer(expected_canon) and is_integer(expected_overlay) and
+             is_map(next_scene) do
+    with {:ok, encoded_scene, encoded_overlay} <- encode_scene_and_cleared_overlay(next_scene) do
+      cas_set_scene_and_cleared_overlay_encoded(
         room_id,
-        :cas_set_scene_and_cleared_overlay
+        expected_canon,
+        expected_overlay,
+        encoded_scene,
+        encoded_overlay
       )
     end
+  end
+
+  @doc false
+  def cas_set_scene_and_cleared_overlay_encoded(
+        room_id,
+        expected_canon,
+        expected_overlay,
+        encoded_scene,
+        encoded_overlay
+      )
+      when is_binary(room_id) and is_integer(expected_canon) and is_integer(expected_overlay) and
+             is_binary(encoded_scene) and is_binary(encoded_overlay) do
+    sql = """
+    UPDATE rooms
+    SET scene = ?,
+        session_overlay = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE room_id = ?
+      AND CAST(json_extract(scene, '$.revision') AS INTEGER) = ?
+      AND CAST(json_extract(session_overlay, '$.revision') AS INTEGER) = ?
+    """
+
+    cas_packed_update_result(
+      World.Repo.query(sql, [
+        encoded_scene,
+        encoded_overlay,
+        room_id,
+        expected_canon,
+        expected_overlay
+      ]),
+      room_id,
+      :cas_set_scene_and_cleared_overlay
+    )
   end
 
   @doc false
