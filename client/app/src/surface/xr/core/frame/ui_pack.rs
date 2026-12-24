@@ -62,7 +62,8 @@ impl XrFrameCore {
         let boards_tier2 = self.ui.keyboard_overlay().is_some()
             || self.ui.candidates_overlay().is_some()
             || self.context_radial.open
-            || self.lens.is_visible();
+            || self.lens.is_visible()
+            || self.lens_keyboard.visible;
         let reuse_dash = self.ui.state.open && self.dash_pack.can_reuse_dash(dash_key);
         if self.ui.state.open && !reuse_dash {
             self.dash_pack.begin_dash_tier2_frame();
@@ -146,9 +147,11 @@ impl XrFrameCore {
             true
         } else if self.context_radial.open {
             self.pack_local_context_radial_fallback(&scene_snap, local_sub.as_deref(), boards_tier2)
-        } else if self.lens.is_visible() {
-            self.lens
-                .append_panels_to(&mut self.ui_upload_headers, &mut self.ui_upload_prims);
+        } else if self.lens.is_visible() || self.lens_keyboard.visible {
+            if self.lens.is_visible() {
+                self.lens
+                    .append_panels_to(&mut self.ui_upload_headers, &mut self.ui_upload_prims);
+            }
             if self.lens_keyboard.visible {
                 use crate::virtual_keyboard::{
                     keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,

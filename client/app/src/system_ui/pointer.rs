@@ -72,6 +72,11 @@ impl SystemUi {
     /// Logical `[x, y, w, h]` rect of the currently focused non-secret IME text field (s-975).
     pub fn focused_ime_rect(&self) -> Option<[f32; 4]> {
         let target = focus::focused_ime_widget(&self.state)?;
+        if self.uix_pages.is_active() {
+            if let Some(rect) = self.uix_pages.widget_rect(target) {
+                return Some(rect);
+            }
+        }
         self.page_view
             .hits
             .iter()

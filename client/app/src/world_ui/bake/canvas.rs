@@ -12,7 +12,7 @@ use crate::spatial_lens::LaserCursorKind;
 use super::super::layout::{LaidOutNodes, SliderDirection, UiRectPx};
 
 /// Hard ceiling on emitted [`GpuUiPrim`] items per `Canvas`.
-pub const MAX_PRIMS_PER_CANVAS: usize = 1024;
+pub const MAX_PRIMS_PER_CANVAS: usize = 4096;
 
 /// Currently hovered / pressed UI widget state (for hover/press color feedback).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +55,16 @@ pub enum WorldUiWidgetKind {
     InteractionBlock {
         cursor_kind: LaserCursorKind,
     },
+    /// Interactive single-line text input field (s-1119).
+    TextField {
+        read_only: bool,
+        is_password: bool,
+    },
+    /// Full-canvas backdrop of an active `ModalOverlay` that blocks all rays behind it (s-1119).
+    ModalBackdrop {
+        close_on_backdrop: bool,
+        z_order: u32,
+    },
 }
 
 impl WorldUiWidgetKind {
@@ -62,7 +72,10 @@ impl WorldUiWidgetKind {
     #[inline]
     pub const fn cursor_kind(self) -> LaserCursorKind {
         match self {
-            Self::Button { .. } | Self::Checkbox { .. } => LaserCursorKind::Interaction,
+            Self::Button { .. }
+            | Self::Checkbox { .. }
+            | Self::TextField { .. }
+            | Self::ModalBackdrop { .. } => LaserCursorKind::Interaction,
             Self::Slider { .. } | Self::ScrollRect { .. } => LaserCursorKind::Slider,
             Self::InteractionBlock { cursor_kind } => cursor_kind,
         }

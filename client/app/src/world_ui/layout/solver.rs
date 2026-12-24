@@ -16,16 +16,20 @@ use super::arc::{
     layout_arc_children, read_arc_layout_spec, read_outlined_arc_geometry_by_cid,
     resolve_standalone_outlined_arc, ResolvedArcSector,
 };
+use super::grid::{
+    apply_content_size_fitter, layout_grid_children, measure_fitter_before_children,
+};
+use super::phase_b_spec::{
+    read_content_size_fitter_spec, read_grid_layout_spec, read_modal_overlay_spec_by_cid,
+};
 use super::soa::{
-    LaidOutNodes, LayoutDirection, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
+    LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
 };
 use super::spec::{
-    first_enabled_component, is_node_active, read_layout_element_spec, read_layout_spec,
-    read_mask_spec, read_rect_spec, read_scroll_rect_spec_by_cid, LayoutContainerSpec,
+    first_enabled_component, is_node_active, read_layout_spec, read_mask_spec, read_rect_spec,
+    read_scroll_rect_spec_by_cid,
 };
-use super::stack::{
-    distribute_main_axis, measure_child, resolve_anchored_rect, resolve_stack_child_rect,
-};
+use super::stack::{layout_stack_children, resolve_anchored_rect};
 
 /// Intersect two rectangles for `Mask` / canvas clipping.
 #[inline]
@@ -91,6 +95,7 @@ pub fn compute_canvas_layout_with_scroll(
         true,
         None,
         None,
+        None,
         scroll_offsets,
         scratch,
         out,
@@ -101,11 +106,12 @@ pub fn compute_canvas_layout_with_scroll(
 fn visit_node(
     store: &SceneStore,
     entity_id: EntityId,
-    rect: UiRectPx,
+    mut rect: UiRectPx,
     clip: UiRectPx,
     depth: usize,
     is_canvas_root: bool,
     enclosing_scroll_cid: Option<ComponentId>,
+    modal_z_order: Option<u32>,
     assigned_arc_sector: Option<ResolvedArcSector>,
     scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     scratch: &mut LayoutScratch,
@@ -114,6 +120,17 @@ fn visit_node(
     if out.len() >= MAX_NODES_PER_CANVAS {
         return;
     }
+
+    let modal_overlay_cid = first_enabled_component(store, entity_id, ComponentKind::ModalOverlay);
+    let next_modal_z = if let Some(mcid) = modal_overlay_cid {
+        let mspec = read_modal_overlay_spec_by_cid(store, mcid);
+        if !mspec.active {
+            return;
+        }
+        Some(modal_z_order.map_or(mspec.z_order, |pz| pz.max(mspec.z_order)))
+    } else {
+        modal_z_order
+    };
 
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
     let outlined_arc_cid = first_enabled_component(store, entity_id, ComponentKind::OutlinedArc);
@@ -124,9 +141,37 @@ fn visit_node(
     let scroll_rect_cid = first_enabled_component(store, entity_id, ComponentKind::ScrollRect);
     let interaction_block_cid =
         first_enabled_component(store, entity_id, ComponentKind::InteractionBlock);
+    let text_field_cid = first_enabled_component(store, entity_id, ComponentKind::TextField);
     let mask_spec = read_mask_spec(store, entity_id);
     let suppress_image = mask_spec.is_some_and(|m| !m.show_mask_graphic);
     let next_enclosing_scroll = scroll_rect_cid.or(enclosing_scroll_cid);
+
+    let child_base = scratch.child_pool.len();
+    if depth < MAX_UI_TREE_DEPTH {
+        for &cid in store.children_of(Some(entity_id)) {
+            if !scratch.is_visited(cid)
+                && is_node_active(store, cid)
+                && first_enabled_component(store, cid, ComponentKind::Canvas).is_none()
+            {
+                scratch.child_pool.push(cid);
+            }
+        }
+    }
+    let child_end = scratch.child_pool.len();
+
+    let fitter_spec = read_content_size_fitter_spec(store, entity_id);
+    let mut fitter_applied = false;
+    if let Some(fitter) = fitter_spec {
+        if let Some((min_w, min_h, pref_w, pref_h)) = measure_fitter_before_children(
+            store,
+            entity_id,
+            rect,
+            &scratch.child_pool[child_base..child_end],
+        ) {
+            rect = apply_content_size_fitter(rect, fitter, min_w, min_h, pref_w, pref_h);
+            fitter_applied = true;
+        }
+    }
 
     let resolved_arc_sector = outlined_arc_cid.and_then(|arc_cid| {
         assigned_arc_sector.or_else(|| {
@@ -143,7 +188,9 @@ fn visit_node(
         || checkbox_cid.is_some()
         || slider_cid.is_some()
         || scroll_rect_cid.is_some()
-        || interaction_block_cid.is_some();
+        || interaction_block_cid.is_some()
+        || text_field_cid.is_some()
+        || modal_overlay_cid.is_some();
 
     if !is_canvas_root || has_emitted_component {
         out.push(
@@ -159,26 +206,16 @@ fn visit_node(
             slider_cid,
             scroll_rect_cid,
             interaction_block_cid,
+            text_field_cid,
+            modal_overlay_cid,
+            next_modal_z,
             next_enclosing_scroll,
             suppress_image,
         );
     }
 
-    if depth >= MAX_UI_TREE_DEPTH || out.len() >= MAX_NODES_PER_CANVAS {
-        return;
-    }
-
-    let child_base = scratch.child_pool.len();
-    for &cid in store.children_of(Some(entity_id)) {
-        if !scratch.is_visited(cid)
-            && is_node_active(store, cid)
-            && first_enabled_component(store, cid, ComponentKind::Canvas).is_none()
-        {
-            scratch.child_pool.push(cid);
-        }
-    }
-    let child_end = scratch.child_pool.len();
-    if child_base == child_end {
+    if depth >= MAX_UI_TREE_DEPTH || out.len() >= MAX_NODES_PER_CANVAS || child_base == child_end {
+        scratch.child_pool.truncate(child_base);
         return;
     }
 
@@ -260,10 +297,41 @@ fn visit_node(
                 scratch,
                 out,
                 |s, cid, crect, cclip, d, esc, sec, soff, sc, o| {
-                    visit_node(s, cid, crect, cclip, d, false, esc, sec, soff, sc, o);
+                    visit_node(
+                        s,
+                        cid,
+                        crect,
+                        cclip,
+                        d,
+                        false,
+                        esc,
+                        next_modal_z,
+                        sec,
+                        soff,
+                        sc,
+                        o,
+                    );
                 },
             );
         }
+    } else if let Some(grid_spec) = read_grid_layout_spec(store, entity_id) {
+        layout_grid_children(
+            store,
+            content_rect,
+            child_clip,
+            depth,
+            next_enclosing_scroll,
+            next_modal_z,
+            scroll_offsets,
+            grid_spec,
+            child_base,
+            child_end,
+            scratch,
+            out,
+            |s, cid, crect, cclip, d, esc, mz, soff, sc, o| {
+                visit_node(s, cid, crect, cclip, d, false, esc, mz, None, soff, sc, o);
+            },
+        );
     } else if let Some(layout) = read_layout_spec(store, entity_id) {
         layout_stack_children(
             store,
@@ -271,12 +339,16 @@ fn visit_node(
             child_clip,
             depth,
             next_enclosing_scroll,
+            next_modal_z,
             scroll_offsets,
             layout,
             child_base,
             child_end,
             scratch,
             out,
+            |s, cid, crect, cclip, d, esc, mz, soff, sc, o| {
+                visit_node(s, cid, crect, cclip, d, false, esc, mz, None, soff, sc, o);
+            },
         );
     } else {
         for idx in child_base..child_end {
@@ -296,12 +368,29 @@ fn visit_node(
                 depth + 1,
                 false,
                 next_enclosing_scroll,
+                next_modal_z,
                 None,
                 scroll_offsets,
                 scratch,
                 out,
             );
         }
+    }
+
+    if let (Some(fitter), false, Some(sidx)) = (fitter_spec, fitter_applied, self_idx) {
+        let mut bw = 0.0_f32;
+        let mut bh = 0.0_f32;
+        for r in &out.rects[desc_start..] {
+            let right = (r.x + r.w) - rect.x;
+            let bottom = (r.y + r.h) - rect.y;
+            if right.is_finite() {
+                bw = bw.max(right);
+            }
+            if bottom.is_finite() {
+                bh = bh.max(bottom);
+            }
+        }
+        out.rects[sidx] = apply_content_size_fitter(rect, fitter, bw, bh, bw, bh);
     }
 
     if let Some((sspec, ox, oy, _)) = scroll_state {
@@ -354,136 +443,4 @@ fn visit_node(
     }
 
     scratch.child_pool.truncate(child_base);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn layout_stack_children(
-    store: &SceneStore,
-    parent_rect: UiRectPx,
-    child_clip: UiRectPx,
-    depth: usize,
-    enclosing_scroll_cid: Option<ComponentId>,
-    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
-    layout: LayoutContainerSpec,
-    child_base: usize,
-    child_end: usize,
-    scratch: &mut LayoutScratch,
-    out: &mut LaidOutNodes,
-) {
-    let pad_top = layout.padding[0];
-    let pad_right = layout.padding[1];
-    let pad_bottom = layout.padding[2];
-    let pad_left = layout.padding[3];
-    let inner = UiRectPx {
-        x: parent_rect.x + pad_left,
-        y: parent_rect.y + pad_top,
-        w: (parent_rect.w - pad_left - pad_right).max(0.0),
-        h: (parent_rect.h - pad_top - pad_bottom).max(0.0),
-    };
-
-    let measure_base = scratch.measure_pool.len();
-    let ignored_base = scratch.ignored_pool.len();
-    for idx in child_base..child_end {
-        let child_id = scratch.child_pool[idx];
-        let elem = read_layout_element_spec(store, child_id);
-        if elem.is_some_and(|e| e.ignore_layout) {
-            scratch.ignored_pool.push(child_id);
-            continue;
-        }
-        scratch
-            .measure_pool
-            .push(measure_child(child_id, elem, layout.direction));
-    }
-    let measure_end = scratch.measure_pool.len();
-    let ignored_end = scratch.ignored_pool.len();
-
-    let count = measure_end - measure_base;
-    let size_base = scratch.size_pool.len();
-    if count > 0 {
-        let inner_main = match layout.direction {
-            LayoutDirection::Vertical => inner.h,
-            LayoutDirection::Horizontal => inner.w,
-        };
-        let total_gap = layout.spacing * (count.saturating_sub(1) as f32);
-        let avail = (inner_main - total_gap).max(0.0);
-        distribute_main_axis(
-            &scratch.measure_pool[measure_base..measure_end],
-            avail,
-            &mut scratch.size_pool,
-        );
-
-        let mut cursor = match layout.direction {
-            LayoutDirection::Vertical => inner.y,
-            LayoutDirection::Horizontal => inner.x,
-        };
-        for i in 0..count {
-            if out.len() >= MAX_NODES_PER_CANVAS {
-                break;
-            }
-            let m = scratch.measure_pool[measure_base + i];
-            let main_size = scratch.size_pool[size_base + i];
-            if !scratch.mark_visited(m.entity_id) {
-                cursor += main_size + layout.spacing;
-                continue;
-            }
-            let cell = match layout.direction {
-                LayoutDirection::Vertical => UiRectPx {
-                    x: inner.x,
-                    y: cursor,
-                    w: inner.w,
-                    h: main_size,
-                },
-                LayoutDirection::Horizontal => UiRectPx {
-                    x: cursor,
-                    y: inner.y,
-                    w: main_size,
-                    h: inner.h,
-                },
-            };
-            cursor += main_size + layout.spacing;
-            let child_rect =
-                resolve_stack_child_rect(cell, read_rect_spec(store, m.entity_id), m, layout);
-            visit_node(
-                store,
-                m.entity_id,
-                child_rect,
-                child_clip,
-                depth + 1,
-                false,
-                enclosing_scroll_cid,
-                None,
-                scroll_offsets,
-                scratch,
-                out,
-            );
-        }
-    }
-
-    for idx in ignored_base..ignored_end {
-        if out.len() >= MAX_NODES_PER_CANVAS {
-            break;
-        }
-        let child_id = scratch.ignored_pool[idx];
-        if !scratch.mark_visited(child_id) {
-            continue;
-        }
-        let child_rect = resolve_anchored_rect(parent_rect, read_rect_spec(store, child_id));
-        visit_node(
-            store,
-            child_id,
-            child_rect,
-            child_clip,
-            depth + 1,
-            false,
-            enclosing_scroll_cid,
-            None,
-            scroll_offsets,
-            scratch,
-            out,
-        );
-    }
-
-    scratch.size_pool.truncate(size_base);
-    scratch.measure_pool.truncate(measure_base);
-    scratch.ignored_pool.truncate(ignored_base);
 }

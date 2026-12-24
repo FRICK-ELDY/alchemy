@@ -18,8 +18,10 @@ use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
 
 use super::layout::{
-    first_enabled_component, is_node_active, LayoutScratch, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
+    first_enabled_component, is_node_active, read_modal_overlay_spec_by_cid, LayoutScratch,
+    MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
 };
+use super::text_field::TextFieldEditState;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -128,6 +130,7 @@ pub(crate) fn compute_canvas_signatures(
     res_y: f32,
     scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     slider_preview: Option<(ComponentId, f32)>,
+    text_field_state: Option<&TextFieldEditState>,
     scratch: &mut LayoutScratch,
 ) -> CanvasSignatures {
     scratch.clear_for_canvas();
@@ -161,6 +164,7 @@ pub(crate) fn compute_canvas_signatures(
         true,
         scroll_offsets,
         slider_preview,
+        text_field_state,
         scratch,
         &mut emitted_nodes,
         &mut lhash,
@@ -181,6 +185,7 @@ fn visit_signature_node(
     is_canvas_root: bool,
     scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
     slider_preview: Option<(ComponentId, f32)>,
+    text_field_state: Option<&TextFieldEditState>,
     scratch: &mut LayoutScratch,
     emitted_nodes: &mut usize,
     lhash: &mut Fnv64,
@@ -188,6 +193,16 @@ fn visit_signature_node(
 ) {
     if *emitted_nodes >= MAX_NODES_PER_CANVAS {
         return;
+    }
+
+    let modal_overlay_cid = first_enabled_component(store, entity_id, ComponentKind::ModalOverlay);
+    if let Some(mcid) = modal_overlay_cid {
+        let mspec = read_modal_overlay_spec_by_cid(store, mcid);
+        if !mspec.active {
+            lhash.write_u32(entity_id);
+            lhash.write_u32(0);
+            return;
+        }
     }
 
     let image_cid = first_enabled_component(store, entity_id, ComponentKind::Image);
@@ -199,10 +214,13 @@ fn visit_signature_node(
     let scroll_rect_cid = first_enabled_component(store, entity_id, ComponentKind::ScrollRect);
     let interaction_block_cid =
         first_enabled_component(store, entity_id, ComponentKind::InteractionBlock);
+    let text_field_cid = first_enabled_component(store, entity_id, ComponentKind::TextField);
     let rect_cid = first_enabled_component(store, entity_id, ComponentKind::RectTransform);
     let vlayout_cid = first_enabled_component(store, entity_id, ComponentKind::VerticalLayout);
     let hlayout_cid = first_enabled_component(store, entity_id, ComponentKind::HorizontalLayout);
     let arc_layout_cid = first_enabled_component(store, entity_id, ComponentKind::ArcLayout);
+    let grid_layout_cid = first_enabled_component(store, entity_id, ComponentKind::GridLayout);
+    let fitter_cid = first_enabled_component(store, entity_id, ComponentKind::ContentSizeFitter);
     let elem_cid = first_enabled_component(store, entity_id, ComponentKind::LayoutElement);
     let mask_cid = first_enabled_component(store, entity_id, ComponentKind::Mask);
 
@@ -214,7 +232,9 @@ fn visit_signature_node(
         || checkbox_cid.is_some()
         || slider_cid.is_some()
         || scroll_rect_cid.is_some()
-        || interaction_block_cid.is_some();
+        || interaction_block_cid.is_some()
+        || text_field_cid.is_some()
+        || modal_overlay_cid.is_some();
     if !is_canvas_root || has_emitted_component {
         *emitted_nodes += 1;
     }
@@ -230,12 +250,33 @@ fn visit_signature_node(
     lhash.write_opt_cid(slider_cid);
     lhash.write_opt_cid(scroll_rect_cid);
     lhash.write_opt_cid(interaction_block_cid);
+    lhash.write_opt_cid(text_field_cid);
+    lhash.write_opt_cid(modal_overlay_cid);
     lhash.write_opt_cid(rect_cid);
     lhash.write_opt_cid(vlayout_cid);
     lhash.write_opt_cid(hlayout_cid);
     lhash.write_opt_cid(arc_layout_cid);
+    lhash.write_opt_cid(grid_layout_cid);
+    lhash.write_opt_cid(fitter_cid);
     lhash.write_opt_cid(elem_cid);
     lhash.write_opt_cid(mask_cid);
+
+    if let Some(cid) = modal_overlay_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::MODAL_OVERLAY_ACTIVE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::MODAL_OVERLAY_Z_ORDER));
+    }
+    if let Some(cid) = grid_layout_cid {
+        lhash.write_prop(store.component_property(cid, edit_field_id::GRID_LAYOUT_CELL_SIZE));
+        lhash.write_prop(store.component_property(cid, edit_field_id::GRID_LAYOUT_PADDING));
+        lhash.write_prop(store.component_property(cid, edit_field_id::GRID_LAYOUT_COLUMNS));
+        lhash.write_prop(store.component_property(cid, edit_field_id::GRID_LAYOUT_ALIGN));
+    }
+    if let Some(cid) = fitter_cid {
+        lhash.write_prop(
+            store.component_property(cid, edit_field_id::CONTENT_SIZE_FITTER_HORIZONTAL),
+        );
+        lhash.write_prop(store.component_property(cid, edit_field_id::CONTENT_SIZE_FITTER_VERTICAL));
+    }
 
     if let Some(cid) = outlined_arc_cid {
         lhash.write_prop(store.component_property(cid, edit_field_id::OUTLINED_ARC_START_ANGLE));
@@ -351,6 +392,34 @@ fn visit_signature_node(
             store.component_property(cid, edit_field_id::INTERACTION_BLOCK_CURSOR_KIND),
         );
     }
+    if let Some(cid) = modal_overlay_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::MODAL_OVERLAY_DIM_COLOR));
+        vhash.write_prop(
+            store.component_property(cid, edit_field_id::MODAL_OVERLAY_CLOSE_ON_BACKDROP),
+        );
+    }
+    if let Some(cid) = text_field_cid {
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_TEXT));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_PLACEHOLDER));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_MAX_CHARS));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_IS_PASSWORD));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_READ_ONLY));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_TEXT_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_CARET_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_SELECTION_COLOR));
+        vhash.write_prop(store.component_property(cid, edit_field_id::TEXT_FIELD_FONT_SIZE));
+        if let Some(tf) = text_field_state {
+            if tf.focused_component() == Some(cid) {
+                vhash.write_u32(1);
+                vhash.write_bytes(tf.text().as_bytes());
+                vhash.write_bytes(tf.ime_preedit().as_bytes());
+                vhash.write_u32(tf.caret() as u32);
+                let (s0, s1) = tf.selection_range().unwrap_or((0, 0));
+                vhash.write_u32(s0 as u32);
+                vhash.write_u32(s1 as u32);
+            }
+        }
+    }
 
     if depth >= MAX_UI_TREE_DEPTH || *emitted_nodes >= MAX_NODES_PER_CANVAS {
         return;
@@ -384,6 +453,7 @@ fn visit_signature_node(
             false,
             scroll_offsets,
             slider_preview,
+            text_field_state,
             scratch,
             emitted_nodes,
             lhash,

@@ -24,9 +24,11 @@ mod room;
 mod settings;
 mod state;
 mod tos;
+mod uix_pages;
 mod worlds;
 
 pub(crate) use self::chrome::{build_chrome_hud_view, build_chrome_view};
+pub(crate) use self::uix_pages::{is_uix_migrated_page, DashUixPages};
 #[cfg(test)]
 pub(crate) use self::chrome::{METER_H, METER_W};
 #[cfg(test)]

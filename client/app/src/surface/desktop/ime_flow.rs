@@ -18,8 +18,13 @@ use super::ime_bridge_win;
 impl App {
     /// Sync winit IME allow and cursor area with focus and active viewport snapshot (x00fa / P0-1 / s-975).
     pub(super) fn sync_ime_allowed(&mut self) {
+        let world_tf_wants_ime = !self.ui.state.open
+            && self.world_ui_volatile.text_field().is_focused()
+            && !self.world_ui_volatile.text_field().is_password();
         let want = !self.viewport.is_suspended()
-            && (self.ui.wants_ime() || (!self.ui.state.open && self.lens.is_editing_text()));
+            && (self.ui.wants_ime()
+                || (!self.ui.state.open && self.lens.is_editing_text())
+                || world_tf_wants_ime);
         if want != self.ime_allowed_latched {
             if let Some(window) = self.window.as_ref() {
                 window.set_ime_allowed(want);
@@ -251,5 +256,90 @@ impl App {
             }
         }
         self.ui.publish_ime_preedit_to_bridge(&self.shared);
+    }
+
+    /// Blur any focused world-space UIX `TextField`, publishing a signed commit if changed (s-1119).
+    pub(super) fn blur_world_ui_text_field_and_commit(&mut self) {
+        if !self.world_ui_volatile.text_field().is_focused() {
+            return;
+        }
+        let scene = self.shared.scene_store.load();
+        if let Some(commit) = self.world_ui_volatile.blur_text_field(&scene) {
+            if let Some(zenoh) = self.zenoh.as_ref() {
+                if let Err(err) =
+                    crate::world_ui::publish_world_ui_commit(&self.shared, zenoh, &commit)
+                {
+                    log::warn!("world_ui text_field commit edit failed: {err:#}");
+                }
+            }
+        }
+        self.sync_ime_allowed();
+    }
+
+    /// Handle a Desktop key event when a world-space UIX `TextField` holds focus (s-1119).
+    /// Returns `true` when the key event was consumed.
+    pub(super) fn try_handle_world_ui_text_field_key(
+        &mut self,
+        code: winit::keyboard::KeyCode,
+        pressed: bool,
+        shortcut_chord: bool,
+        text: Option<&str>,
+    ) -> bool {
+        use winit::keyboard::KeyCode;
+        if self.ui.state.open || !self.world_ui_volatile.text_field().is_focused() {
+            return false;
+        }
+        if !pressed {
+            return false;
+        }
+        if !self.world_ui_volatile.text_field().ime_preedit().is_empty() {
+            return true;
+        }
+        match code {
+            KeyCode::Backspace => {
+                self.world_ui_volatile.text_field_mut().backspace();
+            }
+            KeyCode::Delete => {
+                self.world_ui_volatile.text_field_mut().delete();
+            }
+            KeyCode::ArrowLeft => {
+                let shift = self.modifiers.shift_key();
+                self.world_ui_volatile
+                    .text_field_mut()
+                    .move_caret_left(shift);
+            }
+            KeyCode::ArrowRight => {
+                let shift = self.modifiers.shift_key();
+                self.world_ui_volatile
+                    .text_field_mut()
+                    .move_caret_right(shift);
+            }
+            KeyCode::KeyA if shortcut_chord => {
+                self.world_ui_volatile.text_field_mut().select_all();
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if !self.take_ime_commit_enter_suppress() {
+                    self.blur_world_ui_text_field_and_commit();
+                }
+            }
+            KeyCode::Escape => {
+                self.world_ui_volatile.text_field_mut().blur();
+                self.sync_ime_allowed();
+            }
+            _ => {
+                if let Some(raw) = text {
+                    if !shortcut_chord
+                        && raw != "\u{8}"
+                        && raw != "\t"
+                        && raw != "\r"
+                        && raw != "\n"
+                        && !self.take_ime_commit_echo(raw)
+                    {
+                        self.world_ui_volatile.text_field_mut().insert_text(raw);
+                    }
+                }
+            }
+        }
+        true
     }
 }

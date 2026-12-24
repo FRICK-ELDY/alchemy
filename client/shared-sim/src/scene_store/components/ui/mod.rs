@@ -13,12 +13,15 @@ mod arc_layout;
 mod button;
 mod canvas;
 mod checkbox;
+mod content_size_fitter;
 mod context_radial_root;
+mod grid_layout;
 mod image;
 mod interaction_block;
 mod layout;
 mod layout_element;
 mod mask;
+mod modal_overlay;
 mod node_browser;
 mod outlined_arc;
 mod rect;
@@ -26,6 +29,7 @@ mod scene_inspector;
 mod scroll_rect;
 mod slider;
 mod text;
+mod text_field;
 
 pub use arc_layout::{
     validate_arc_layout_geometry, ARC_LAYOUT_COMPONENT_SPEC, ARC_LAYOUT_DEFAULT_INNER_RADIUS,
@@ -46,7 +50,15 @@ pub use checkbox::{
     CHECKBOX_COMPONENT_SPEC, CHECKBOX_DEFAULT_CHECK_COLOR, CHECKBOX_DEFAULT_HOVER_COLOR,
     CHECKBOX_FIELD_SPECS,
 };
+pub use content_size_fitter::{
+    ContentFitMode, CONTENT_SIZE_FITTER_COMPONENT_SPEC, CONTENT_SIZE_FITTER_FIELD_SPECS,
+};
 pub use context_radial_root::CONTEXT_RADIAL_ROOT_COMPONENT_SPEC;
+pub use grid_layout::{
+    GRID_LAYOUT_COMPONENT_SPEC, GRID_LAYOUT_DEFAULT_CELL_SIZE, GRID_LAYOUT_DEFAULT_PADDING,
+    GRID_LAYOUT_FIELD_SPECS, GRID_LAYOUT_MAX_CELL_PX, GRID_LAYOUT_MAX_COLUMNS,
+    GRID_LAYOUT_MAX_SPACING_PX,
+};
 pub use image::{
     UI_IMAGE_COMPONENT_SPEC, UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH,
     UI_IMAGE_DEFAULT_COLOR, UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_IMAGE_FIELD_SPECS,
@@ -61,6 +73,10 @@ pub use layout_element::{
     LAYOUT_ELEMENT_MAX_SIZE_PX, LAYOUT_ELEMENT_UNSET,
 };
 pub use mask::{MASK_COMPONENT_SPEC, MASK_FIELD_SPECS};
+pub use modal_overlay::{
+    MODAL_OVERLAY_COMPONENT_SPEC, MODAL_OVERLAY_DEFAULT_DIM_COLOR, MODAL_OVERLAY_DEFAULT_Z_ORDER,
+    MODAL_OVERLAY_FIELD_SPECS, MODAL_OVERLAY_MAX_Z_ORDER,
+};
 pub use node_browser::NODE_BROWSER_COMPONENT_SPEC;
 pub use outlined_arc::{
     validate_outlined_arc_geometry, OUTLINED_ARC_COMPONENT_SPEC, OUTLINED_ARC_DEFAULT_BORDER_COLOR,
@@ -82,4 +98,11 @@ pub use slider::{
 };
 pub use text::{
     UI_TEXT_COMPONENT_SPEC, UI_TEXT_DEFAULT_COLOR, UI_TEXT_DEFAULT_SIZE, UI_TEXT_FIELD_SPECS,
+};
+pub use text_field::{
+    sanitize_text_field_input, TEXT_FIELD_COMPONENT_SPEC, TEXT_FIELD_DEFAULT_CARET_COLOR,
+    TEXT_FIELD_DEFAULT_FONT_SIZE, TEXT_FIELD_DEFAULT_MAX_CHARS,
+    TEXT_FIELD_DEFAULT_SELECTION_COLOR, TEXT_FIELD_DEFAULT_TEXT_COLOR, TEXT_FIELD_FIELD_SPECS,
+    TEXT_FIELD_MAX_BYTES, TEXT_FIELD_MAX_CHARS_CEILING, TEXT_FIELD_MAX_PLACEHOLDER_BYTES,
+    TEXT_FIELD_MIN_CHARS,
 };

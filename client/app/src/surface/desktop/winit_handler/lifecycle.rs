@@ -174,6 +174,9 @@ impl ApplicationHandler for App {
                 // Solo / no-focus: clear as before (stale composition must not linger).
                 if !(self.role == DesktopRole::Companion && self.ui.wants_ime()) {
                     self.ui.on_ime_disabled();
+                    if self.world_ui_volatile.text_field().is_focused() {
+                        self.world_ui_volatile.text_field_mut().set_ime_preedit("");
+                    }
                     self.ime_suppress_key_text = None;
                     self.ime_suppress_enter_at = None;
                     self.shared.ime_bridge.clear_snapshot();
@@ -190,6 +193,16 @@ impl ApplicationHandler for App {
                         self.sync_ime_allowed();
                     }
                     Ime::Preedit(text, cursor) => {
+                        if self.owns_input()
+                            && !self.ui.state.open
+                            && !self.lens.is_editing_text()
+                            && self.world_ui_volatile.text_field().is_focused()
+                        {
+                            self.world_ui_volatile
+                                .text_field_mut()
+                                .set_ime_preedit(&text);
+                            return;
+                        }
                         if !text.is_empty() && self.ui.accepts_text_input() {
                             session_flow::cancel_boot_restore_for_manual_action(
                                 &mut self.ui,
@@ -207,6 +220,11 @@ impl ApplicationHandler for App {
                         self.note_ime_commit_echo(&text);
                         if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
                             self.lens.on_text_input(&text);
+                        } else if self.owns_input()
+                            && !self.ui.state.open
+                            && self.world_ui_volatile.text_field().is_focused()
+                        {
+                            self.world_ui_volatile.text_field_mut().commit_ime(&text);
                         } else {
                             if !text.is_empty() && self.ui.accepts_text_input() {
                                 session_flow::cancel_boot_restore_for_manual_action(
@@ -221,6 +239,9 @@ impl ApplicationHandler for App {
                     }
                     Ime::Disabled => {
                         self.ui.on_ime_disabled();
+                        if self.world_ui_volatile.text_field().is_focused() {
+                            self.world_ui_volatile.text_field_mut().set_ime_preedit("");
+                        }
                         self.ime_suppress_key_text = None;
                         self.ime_suppress_enter_at = None;
                         self.shared.ime_bridge.clear_snapshot();

@@ -6,13 +6,16 @@
 //! - Zero inter-frame heap allocation when callers reuse [`LayoutScratch`] and [`LaidOutNodes`].
 //! - Respects `NODE_ACTIVE = false` by skipping inactive subtrees and skips nested `Canvas` roots.
 //! - Resolves `RectTransform` anchors/offsets, 2-pass `VerticalLayout` / `HorizontalLayout` with
-//!   `LayoutElement` (Min / Preferred / Flexible / `IgnoreLayout`), and `Mask` (`clip_rect`
+//!   `LayoutElement` (Min / Preferred / Flexible / `IgnoreLayout`), deterministic `GridLayout`,
+//!   `ContentSizeFitter`, `ModalOverlay` Z-order propagation, and `Mask` (`clip_rect`
 //!   intersection propagation + `ShowMaskGraphic`).
 //!
 //! Non-guarantees:
-//! - CSS Flexbox multi-line wrapping (`flex-wrap`), `GridLayout`, or stencil-buffer non-rectangular masking.
+//! - CSS Flexbox multi-line wrapping (`flex-wrap`) or stencil-buffer non-rectangular masking.
 
 mod arc;
+mod grid;
+mod phase_b_spec;
 mod soa;
 mod solver;
 mod spec;
@@ -21,6 +24,7 @@ mod stack;
 pub use arc::ResolvedArcSector;
 #[cfg(test)]
 pub use arc::{compute_arc_sector, ArcLayoutSpec};
+pub(crate) use phase_b_spec::{read_modal_overlay_spec_by_cid, read_text_field_spec_by_cid};
 pub use soa::{
     LaidOutNodes, LayoutScratch, SliderDirection, UiRectPx, MAX_NODES_PER_CANVAS,
     MAX_UI_TREE_DEPTH, MAX_WORLD_UI_CANVASES,

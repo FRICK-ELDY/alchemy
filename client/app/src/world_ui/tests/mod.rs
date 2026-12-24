@@ -5,6 +5,7 @@ mod engine;
 mod grab_interaction;
 mod interactions;
 mod layout;
+mod phase_b;
 
 use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
 

@@ -55,7 +55,12 @@ impl SystemUi {
                 return Some(pair);
             }
         }
-        hit_in(&self.page_view.hits).or_else(|| hit_in(&self.chrome_view.hits))
+        let page_hit = if self.uix_pages.is_active() {
+            self.uix_pages.hit_test_with_rect(px, py)
+        } else {
+            hit_in(&self.page_view.hits)
+        };
+        page_hit.or_else(|| hit_in(&self.chrome_view.hits))
     }
 
     pub(super) fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {

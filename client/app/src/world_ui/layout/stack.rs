@@ -6,10 +6,17 @@
 //!   `out_sizes` scratch buffer).
 //! - Preserves Wave 1 equal-split behavior when a child has no `LayoutElement` main-axis constraints.
 
-use alchemy_shared_sim::EntityId;
+use std::collections::BTreeMap;
 
-use super::soa::{ChildAxisMeasure, LayoutAlign, LayoutDirection, UiRectPx};
-use super::spec::{LayoutContainerSpec, LayoutElementSpec, RectSpec};
+use alchemy_shared_sim::{ComponentId, EntityId, SceneStore};
+
+use super::soa::{
+    ChildAxisMeasure, LaidOutNodes, LayoutAlign, LayoutDirection, LayoutScratch, UiRectPx,
+    MAX_NODES_PER_CANVAS,
+};
+use super::spec::{
+    read_layout_element_spec, read_rect_spec, LayoutContainerSpec, LayoutElementSpec, RectSpec,
+};
 
 /// Resolve an anchored child rectangle inside `parent`.
 #[inline]
@@ -220,4 +227,150 @@ pub(super) fn resolve_stack_child_rect(
             }
         }
     }
+}
+
+/// Lay out direct children of a `VerticalLayout` / `HorizontalLayout` container using 2-pass measurement.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_stack_children<F>(
+    store: &SceneStore,
+    parent_rect: UiRectPx,
+    child_clip: UiRectPx,
+    depth: usize,
+    enclosing_scroll_cid: Option<ComponentId>,
+    modal_z_order: Option<u32>,
+    scroll_offsets: &BTreeMap<ComponentId, [f32; 2]>,
+    layout: LayoutContainerSpec,
+    child_base: usize,
+    child_end: usize,
+    scratch: &mut LayoutScratch,
+    out: &mut LaidOutNodes,
+    mut visit_child: F,
+) where
+    F: FnMut(
+        &SceneStore,
+        EntityId,
+        UiRectPx,
+        UiRectPx,
+        usize,
+        Option<ComponentId>,
+        Option<u32>,
+        &BTreeMap<ComponentId, [f32; 2]>,
+        &mut LayoutScratch,
+        &mut LaidOutNodes,
+    ),
+{
+    let pad_top = layout.padding[0];
+    let pad_right = layout.padding[1];
+    let pad_bottom = layout.padding[2];
+    let pad_left = layout.padding[3];
+    let inner = UiRectPx {
+        x: parent_rect.x + pad_left,
+        y: parent_rect.y + pad_top,
+        w: (parent_rect.w - pad_left - pad_right).max(0.0),
+        h: (parent_rect.h - pad_top - pad_bottom).max(0.0),
+    };
+
+    let measure_base = scratch.measure_pool.len();
+    let ignored_base = scratch.ignored_pool.len();
+    for idx in child_base..child_end {
+        let child_id = scratch.child_pool[idx];
+        let elem = read_layout_element_spec(store, child_id);
+        if elem.is_some_and(|e| e.ignore_layout) {
+            scratch.ignored_pool.push(child_id);
+            continue;
+        }
+        scratch
+            .measure_pool
+            .push(measure_child(child_id, elem, layout.direction));
+    }
+    let measure_end = scratch.measure_pool.len();
+    let ignored_end = scratch.ignored_pool.len();
+
+    let count = measure_end - measure_base;
+    let size_base = scratch.size_pool.len();
+    if count > 0 {
+        let inner_main = match layout.direction {
+            LayoutDirection::Vertical => inner.h,
+            LayoutDirection::Horizontal => inner.w,
+        };
+        let total_gap = layout.spacing * (count.saturating_sub(1) as f32);
+        let avail = (inner_main - total_gap).max(0.0);
+        distribute_main_axis(
+            &scratch.measure_pool[measure_base..measure_end],
+            avail,
+            &mut scratch.size_pool,
+        );
+
+        let mut cursor = match layout.direction {
+            LayoutDirection::Vertical => inner.y,
+            LayoutDirection::Horizontal => inner.x,
+        };
+        for i in 0..count {
+            if out.len() >= MAX_NODES_PER_CANVAS {
+                break;
+            }
+            let m = scratch.measure_pool[measure_base + i];
+            let main_size = scratch.size_pool[size_base + i];
+            if !scratch.mark_visited(m.entity_id) {
+                cursor += main_size + layout.spacing;
+                continue;
+            }
+            let cell = match layout.direction {
+                LayoutDirection::Vertical => UiRectPx {
+                    x: inner.x,
+                    y: cursor,
+                    w: inner.w,
+                    h: main_size,
+                },
+                LayoutDirection::Horizontal => UiRectPx {
+                    x: cursor,
+                    y: inner.y,
+                    w: main_size,
+                    h: inner.h,
+                },
+            };
+            cursor += main_size + layout.spacing;
+            let child_rect =
+                resolve_stack_child_rect(cell, read_rect_spec(store, m.entity_id), m, layout);
+            visit_child(
+                store,
+                m.entity_id,
+                child_rect,
+                child_clip,
+                depth + 1,
+                enclosing_scroll_cid,
+                modal_z_order,
+                scroll_offsets,
+                scratch,
+                out,
+            );
+        }
+    }
+
+    for idx in ignored_base..ignored_end {
+        if out.len() >= MAX_NODES_PER_CANVAS {
+            break;
+        }
+        let child_id = scratch.ignored_pool[idx];
+        if !scratch.mark_visited(child_id) {
+            continue;
+        }
+        let child_rect = resolve_anchored_rect(parent_rect, read_rect_spec(store, child_id));
+        visit_child(
+            store,
+            child_id,
+            child_rect,
+            child_clip,
+            depth + 1,
+            enclosing_scroll_cid,
+            modal_z_order,
+            scroll_offsets,
+            scratch,
+            out,
+        );
+    }
+
+    scratch.size_pool.truncate(size_base);
+    scratch.measure_pool.truncate(measure_base);
+    scratch.ignored_pool.truncate(ignored_base);
 }

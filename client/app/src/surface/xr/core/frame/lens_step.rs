@@ -84,46 +84,72 @@ impl XrFrameCore {
         let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
         let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
         let mut gizmo_mesh: Option<Arc<alchemy_client_core::gizmo::GizmoMeshData>> = None;
-
-        if lens_active {
-            let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
-
-            let editing_text = self.lens.is_editing_text();
-            self.lens_keyboard.set_visible(editing_text);
-            let mut kb_consumed_ray = false;
-            if editing_text {
-                if let Some(stage_ray) = stage_ray_opt {
-                    if let Some(kb_hit) = ray_hit_keyboard_board(head_pos, head_orient, stage_ray) {
-                        kb_consumed_ray = true;
-                        self.lens_keyboard.set_pointer(kb_hit.px, kb_hit.py);
-                        let kb_rising = lens_primary_down && !self.lens_kb_primary_was_down;
-                        if kb_rising {
-                            if let PressResult::Consumed(Some(ev)) =
-                                self.lens_keyboard.press(kb_hit.px, kb_hit.py)
-                            {
-                                if let Some(act) = self.apply_lens_keyboard_event(ev) {
-                                    if let Ok(mut q) = shared.spatial_lens_commands.lock() {
-                                        q.push(SpatialLensCommand::Action(act));
+        let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
+        let world_tf_active = !self.ui.state.open
+            && !self.context_radial.open
+            && !context_closed_this_frame
+            && self.world_ui_volatile.text_field().is_focused();
+        let editing_text = (lens_active && self.lens.is_editing_text()) || world_tf_active;
+        self.lens_keyboard.set_visible(editing_text);
+        let mut kb_consumed_ray = false;
+        if editing_text {
+            if let Some(stage_ray) = stage_ray_opt {
+                if let Some(kb_hit) = ray_hit_keyboard_board(head_pos, head_orient, stage_ray) {
+                    kb_consumed_ray = true;
+                    self.lens_keyboard.set_pointer(kb_hit.px, kb_hit.py);
+                    let kb_rising = lens_primary_down && !self.lens_kb_primary_was_down;
+                    if kb_rising {
+                        if let PressResult::Consumed(Some(ev)) =
+                            self.lens_keyboard.press(kb_hit.px, kb_hit.py)
+                        {
+                            if world_tf_active && !(lens_active && self.lens.is_editing_text()) {
+                                let outcome = self
+                                    .world_ui_volatile
+                                    .text_field_mut()
+                                    .apply_virtual_keyboard(ev);
+                                match outcome {
+                                    crate::world_ui::TextFieldKeyOutcome::Submit => {
+                                        let scene = shared.scene_store.load();
+                                        if let Some(commit) =
+                                            self.world_ui_volatile.blur_text_field(&scene)
+                                        {
+                                            if let Ok(mut q) = shared.spatial_lens_commands.lock()
+                                            {
+                                                q.push(SpatialLensCommand::WorldUiCommit(commit));
+                                            }
+                                        }
                                     }
+                                    crate::world_ui::TextFieldKeyOutcome::Cancel => {
+                                        self.world_ui_volatile.text_field_mut().blur();
+                                    }
+                                    crate::world_ui::TextFieldKeyOutcome::Changed
+                                    | crate::world_ui::TextFieldKeyOutcome::NoOp => {}
+                                }
+                            } else if let Some(act) = self.apply_lens_keyboard_event(ev) {
+                                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                                    q.push(SpatialLensCommand::Action(act));
                                 }
                             }
                         }
-                        let len = (kb_hit.t - LASER_TIP_GAP).max(0.01);
-                        lens_kb_tip_stage = Some((
-                            stage_ray.origin + stage_ray.dir * len,
-                            LaserCursorKind::Text,
-                        ));
-                    } else {
-                        self.lens_keyboard.clear_pointer();
                     }
+                    let len = (kb_hit.t - LASER_TIP_GAP).max(0.01);
+                    lens_kb_tip_stage = Some((
+                        stage_ray.origin + stage_ray.dir * len,
+                        LaserCursorKind::Text,
+                    ));
                 } else {
                     self.lens_keyboard.clear_pointer();
                 }
+            } else {
+                self.lens_keyboard.clear_pointer();
             }
-            // Track raw trigger state regardless of keyboard hit so sweeping an already-held
-            // trigger onto the keyboard never fires a spurious rising-edge press.
-            self.lens_kb_primary_was_down = lens_primary_down;
-            self.lens_kb_hit_active = kb_consumed_ray;
+        }
+        // Track raw trigger state regardless of keyboard hit so sweeping an already-held
+        // trigger onto the keyboard never fires a spurious rising-edge press.
+        self.lens_kb_primary_was_down = lens_primary_down;
+        self.lens_kb_hit_active = kb_consumed_ray;
+
+        if lens_active {
 
             let cmds = self.lens.tick_without_slot_sync(
                 SpatialLensPointerInput {
@@ -191,15 +217,17 @@ impl XrFrameCore {
                     q.extend(gizmo_cmds);
                 }
             }
-            self.lens_keyboard.set_visible(self.lens.is_editing_text());
+            self.lens_keyboard.set_visible(
+                self.lens.is_editing_text() || self.world_ui_volatile.text_field().is_focused(),
+            );
         } else {
             if self.lens.is_visible() && !context_closed_this_frame {
                 self.lens.suspend_interaction(shared);
             }
             self.lens.gizmo.cancel();
-            self.lens_keyboard.set_visible(false);
-            self.lens_kb_hit_active = false;
-            self.lens_kb_primary_was_down = lens_primary_down;
+            if !self.world_ui_volatile.text_field().is_focused() || self.ui.state.open {
+                self.lens_keyboard.set_visible(false);
+            }
         }
 
         LensStepOutput {

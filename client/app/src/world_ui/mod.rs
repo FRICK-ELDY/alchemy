@@ -1,6 +1,7 @@
 //! Component-driven spatial UIX engine (`Canvas` / `RectTransform` / `VerticalLayout` /
-//! `HorizontalLayout` / `LayoutElement` / `Mask` / `Image` / `Text` / `Button` / `Checkbox` /
-//! `Slider` / `ScrollRect` / `InteractionBlock`).
+//! `HorizontalLayout` / `GridLayout` / `ContentSizeFitter` / `LayoutElement` / `Mask` / `Image` /
+//! `Text` / `Button` / `Checkbox` / `Slider` / `ScrollRect` / `InteractionBlock` / `TextField` /
+//! `ModalOverlay`).
 //!
 //! Guarantees:
 //! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
@@ -9,13 +10,15 @@
 //! - SoA pre-allocated scratch buffers eliminate inter-frame heap allocations during layout and bake.
 //! - Per-canvas Layout Dirty and Visual/Hover Dirty separation: hover-only and `Slider` drag preview
 //!   updates leave layout untouched (`layout_rebuild_count` unchanged).
-//! - Local volatile preview (`WorldUiVolatileState`) handles `Slider` drag and `ScrollRect` 2D
-//!   scrolling with 0 network bytes, emitting a single signed `EditSetField` Commit on release.
+//! - Local volatile preview (`WorldUiVolatileState`) handles `Slider` drag, `ScrollRect` 2D
+//!   scrolling, and `TextField` editing (caret/selection/IME/XR virtual keyboard) with 0 network
+//!   bytes, emitting a single signed `EditSetField` Commit on release/commit.
 //! - Laser/mouse hits map 3D ray → canvas 2D UV → top-most unclipped widget (`Button`, `Checkbox`,
-//!   `Slider`, `ScrollRect`, `InteractionBlock`) with `LaserCursorKind` affordances.
+//!   `Slider`, `ScrollRect`, `InteractionBlock`, `TextField`, `ModalBackdrop`) with `LaserCursorKind`
+//!   affordances, and active `ModalOverlay` blocks all pointer/ray penetration behind it.
 //!
 //! Non-guarantees:
-//! - CSS Flexbox wrapping (`flex-wrap`), `GridLayout`, stencil-buffer non-rectangular masking,
+//! - CSS Flexbox wrapping (`flex-wrap`), stencil-buffer non-rectangular masking,
 //!   `NestedCanvas` compositing, or room-wide synchronized scroll positions.
 
 #![forbid(unsafe_code)]
@@ -28,6 +31,7 @@ mod hit;
 mod interaction;
 mod layout;
 mod pose;
+mod text_field;
 
 #[cfg(test)]
 mod tests;
@@ -48,8 +52,12 @@ pub use hit::{
     pick_world_ui_widget_for_user, publish_world_ui_commit, WorldUiHit,
 };
 pub use interaction::{WorldUiCommit, WorldUiVolatileState};
+pub use text_field::TextFieldKeyOutcome;
+#[cfg(test)]
+pub use text_field::TextFieldEditState;
+pub use layout::MAX_NODES_PER_CANVAS;
 #[cfg(test)]
 pub use layout::{
     compute_arc_sector, compute_canvas_layout, ArcLayoutSpec, LaidOutNodes, LayoutScratch,
-    UiRectPx, MAX_NODES_PER_CANVAS,
+    UiRectPx,
 };

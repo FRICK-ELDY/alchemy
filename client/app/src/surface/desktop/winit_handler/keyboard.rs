@@ -72,6 +72,19 @@ impl App {
                 use crate::system_ui::voice_ui::{self, VoiceUiOp};
                 voice_ui::apply_op(&self.shared.voice.control, VoiceUiOp::ToggleSafeMode, None);
             }
+            // World-space UIX TextField editing takes priority over world shortcuts & Escape (s-1119).
+            if self.owns_input()
+                && !is_synthetic
+                && !self.lens.is_editing_text()
+                && self.try_handle_world_ui_text_field_key(
+                    code,
+                    pressed,
+                    shortcut_chord,
+                    event.text.as_deref(),
+                )
+            {
+                return;
+            }
             // Half-speed toggle (s-694 / s-1027): Z edge; ignore while typing / synthetic / chords.
             let garden_exploring = self.garden_exploration_active();
             if pressed

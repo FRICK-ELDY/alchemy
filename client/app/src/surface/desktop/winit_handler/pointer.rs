@@ -285,6 +285,7 @@ impl App {
             && self.try_handle_desktop_dual_editor_lmb()
         {
             // Consumed by Unpacked FormulaNode HeldRefGrab bind or output-port wire drag (s-914).
+            self.blur_world_ui_text_field_and_commit();
         } else if pressed
             && self.owns_input()
             && self.look_captured
@@ -294,6 +295,7 @@ impl App {
             && self.try_handle_desktop_node_browser_lmb()
         {
             // Consumed by shared spatial NodeBrowser panel click (s-1059).
+            self.blur_world_ui_text_field_and_commit();
         } else if pressed
             && crate::world_ui::world_ui_allows_interaction(crate::world_ui::WorldUiGateInput {
                 owns_input: self.owns_input(),
@@ -331,6 +333,7 @@ impl App {
                     .lock()
                     .ok()
                     .and_then(|g| g.local_sub.clone());
+                let mut world_ui_hit_tf_cid = None;
                 if let Some(hit) = crate::world_ui::pick_world_ui_widget_for_user(
                     ray,
                     self.world_ui.canvases(),
@@ -347,6 +350,15 @@ impl App {
                     )
                 }) {
                     world_ui_consumed = true;
+                    if matches!(hit.kind, crate::world_ui::WorldUiWidgetKind::TextField { .. }) {
+                        world_ui_hit_tf_cid = Some(hit.component_id);
+                    }
+                    if self.world_ui_volatile.text_field().is_focused()
+                        && self.world_ui_volatile.text_field().focused_component()
+                            != world_ui_hit_tf_cid
+                    {
+                        self.blur_world_ui_text_field_and_commit();
+                    }
                     match hit.kind {
                         crate::world_ui::WorldUiWidgetKind::Button { .. }
                         | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {
@@ -378,8 +390,24 @@ impl App {
                                 .world_ui_volatile
                                 .begin_scroll_drag(&hit, hit.canvas_uv);
                         }
-                        crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. } => {}
+                        crate::world_ui::WorldUiWidgetKind::TextField { .. } => {
+                            if self.world_ui_volatile.text_field().focused_component()
+                                != Some(hit.component_id)
+                            {
+                                self.world_ui_volatile.focus_text_field(
+                                    &scene,
+                                    hit.canvas_entity_id,
+                                    hit.entity_id,
+                                    hit.component_id,
+                                );
+                                self.sync_ime_allowed();
+                            }
+                        }
+                        crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. }
+                        | crate::world_ui::WorldUiWidgetKind::ModalBackdrop { .. } => {}
                     }
+                } else if self.world_ui_volatile.text_field().is_focused() {
+                    self.blur_world_ui_text_field_and_commit();
                 }
                 if !world_ui_consumed {
                     if self
@@ -396,6 +424,9 @@ impl App {
                     }
                 }
             }
+        } else if pressed && self.world_ui_volatile.text_field().is_focused() {
+            // Clicking higher-priority UI (Spatial Lens / Gizmo / etc.) blurs the active TextField.
+            self.blur_world_ui_text_field_and_commit();
         }
         self.rebuild_intent();
     }
