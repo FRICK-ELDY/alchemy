@@ -241,6 +241,12 @@ impl SharedState {
         if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
             cmds.clear();
         }
+        if let Ok(mut commits) = self.xr_formula_apply_commits.lock() {
+            commits.clear();
+        }
+        if let Ok(mut results) = self.xr_text_apply_publish_results.lock() {
+            results.clear();
+        }
         if let Ok(mut cmds) = self.context_radial_commands.lock() {
             cmds.clear();
         }

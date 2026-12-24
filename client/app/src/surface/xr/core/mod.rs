@@ -136,6 +136,18 @@ pub struct XrFrameCore {
     lens_kb_primary_was_down: bool,
     /// True when the active hand ray hit the XR Lens Virtual Keyboard on the previous frame (blocks world Grab).
     lens_kb_hit_active: bool,
+    /// Monotonic request ID for XR Formula / Shader two-phase Apply publish handoffs (s-1113).
+    xr_text_apply_seq: u64,
+    /// Last observed `avatar_rig_clear_epoch` for clearing pending XR Apply state across host resets (s-1113).
+    last_xr_apply_clear_epoch: u64,
+    /// Pending XR Formula text Apply requests awaiting Zenoh publish results `(request_id, root_entity_id, phase_a_plan)` (s-1113).
+    pending_formula_publish: Vec<(u64, u32, Option<Box<alchemy_shared_sim::FormulaDiffPlan>>)>,
+    /// Pending XR Shader text Apply requests awaiting Zenoh publish results `(request_id, root_entity_id, phase_a_plan)` (s-1113).
+    pending_shader_publish: Vec<(u64, u32, Option<Box<alchemy_shared_sim::ShaderDiffPlan>>)>,
+    /// Bounded lazy catalog thumbnail cache wired to XR `SpatialLensGpu` thumbnail atlas (s-1113).
+    pub(crate) catalog_thumbnails: crate::system_ui::catalog_thumbnails::CatalogThumbnailCache,
+    /// Last `(logged_in_user, assets_url, world_url)` scope for XR thumbnail boundary clear (s-1113).
+    last_thumb_scope: Option<(String, String, String)>,
     /// Throttle XR world-grab bimanual Scale scrub puts (same floor as Gizmo · s-697).
     last_grab_scale_scrub: Option<Instant>,
     /// Empty-hand user scale: hand distance when gesture began (s-698).

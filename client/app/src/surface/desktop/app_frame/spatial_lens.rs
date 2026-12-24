@@ -274,6 +274,12 @@ impl App {
             SpatialLensCommand::SpawnFormulaNodePrefab(prefab) => {
                 self.dispatch_spawn_formula_node_prefab(prefab);
             }
+            SpatialLensCommand::PublishXrTextApply {
+                request_id,
+                kind,
+                phase_b,
+                payload,
+            } => self.dispatch_xr_text_apply(request_id, kind, phase_b, payload),
             SpatialLensCommand::DualEditor(cmd) => self.dispatch_dual_editor_command(cmd),
         }
     }

@@ -98,6 +98,19 @@ pub(super) fn render_stereo_frame(
         bridge.queue().submit(Some(encoder.finish()));
     }
 
+    // s-1113: Always drain thumbnail GPU updates (including boundary clears while Dash is closed).
+    let (thumb_clear, thumb_dirty) = frame_core.catalog_thumbnails.take_gpu_updates();
+    if thumb_clear {
+        spatial_lens_gpu.clear_thumbnail_atlas(bridge.queue());
+    }
+    if !thumb_dirty.is_empty() {
+        let slices: Vec<(u32, u32, u32, u32, &[u8])> = thumb_dirty
+            .iter()
+            .map(|t| (t.x, t.y, t.w, t.h, t.rgba.as_slice()))
+            .collect();
+        spatial_lens_gpu.upload_thumbnail_dirty(bridge.queue(), &slices);
+    }
+
     if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
         let dash_dirty = frame_core.dash_pack.tier2_dash.take_dirty();
         let boards_dirty = frame_core.dash_pack.tier2_boards.take_dirty();
