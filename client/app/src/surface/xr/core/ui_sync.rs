@@ -144,6 +144,62 @@ pub(super) fn enqueue_inventory_peer(ui: &mut SystemUi, shared: &SharedState, ac
             vec![InventoryPeerRequest::Despawn { entity_id }]
         }
         UiAction::RoomSaveChanges => vec![InventoryPeerRequest::RoomSaveChanges],
+        UiAction::InventoryVcsPromote => {
+            let Some((node_id, _, _)) = ui
+                .state
+                .inventory_selected
+                .and_then(|i| ui.state.inventory_nodes.get(i))
+            else {
+                ui.state.inventory_vcs.status = "select a prefab node first".into();
+                ui.rebuild();
+                return;
+            };
+            vec![InventoryPeerRequest::VcsPromote {
+                node_id: node_id.clone(),
+            }]
+        }
+        UiAction::InventoryVcsCommit => {
+            let Some((node_id, _, _)) = ui
+                .state
+                .inventory_selected
+                .and_then(|i| ui.state.inventory_nodes.get(i))
+            else {
+                ui.state.inventory_vcs.status = "select a promoted repo node first".into();
+                ui.rebuild();
+                return;
+            };
+            let Some(repo_id) = ui.state.inventory_vcs.repos.get(node_id).cloned() else {
+                ui.state.inventory_vcs.status = "promote prefab to VCS first".into();
+                ui.rebuild();
+                return;
+            };
+            vec![InventoryPeerRequest::VcsCommit {
+                node_id: node_id.clone(),
+                repo_id,
+                branch: ui.state.inventory_vcs.branch.clone(),
+                message: ui.state.inventory_vcs.message.clone(),
+            }]
+        }
+        UiAction::InventoryVcsPush => {
+            let Some((node_id, _, _)) = ui
+                .state
+                .inventory_selected
+                .and_then(|i| ui.state.inventory_nodes.get(i))
+            else {
+                ui.state.inventory_vcs.status = "select a promoted repo node first".into();
+                ui.rebuild();
+                return;
+            };
+            let Some(repo_id) = ui.state.inventory_vcs.repos.get(node_id).cloned() else {
+                ui.state.inventory_vcs.status = "promote prefab to VCS first".into();
+                ui.rebuild();
+                return;
+            };
+            vec![InventoryPeerRequest::VcsPush {
+                repo_id,
+                branch: ui.state.inventory_vcs.branch.clone(),
+            }]
+        }
         _ => return,
     };
     match shared.inventory_peer_actions.lock() {

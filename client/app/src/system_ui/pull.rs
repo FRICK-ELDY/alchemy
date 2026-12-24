@@ -31,6 +31,8 @@ impl SystemUi {
         self.state.inventory_selected =
             rematch_inventory_selection(&self.state.inventory_nodes, prev_node_id.as_deref());
         self.state.inventory_status = m.status.clone();
+        self.state.inventory_vcs.repos = m.vcs_repos.clone();
+        self.state.inventory_vcs.status = m.vcs_status.clone();
         let put_back = m
             .last_put_back_ok
             .map(|ok| (ok, m.last_put_back_correlation));

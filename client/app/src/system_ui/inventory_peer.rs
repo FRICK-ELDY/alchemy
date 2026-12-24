@@ -26,6 +26,22 @@ pub enum InventoryPeerRequest {
     },
     /// Room → Session Save Changes (x00b7); Desktop puts `EditSave`.
     RoomSaveChanges,
+    /// Spatial VCS: promote owner Prefab node to VcsRepo (s-1105).
+    VcsPromote {
+        node_id: String,
+    },
+    /// Spatial VCS: local commit into isolated `(operator_id, account_sub)` store (s-1105).
+    VcsCommit {
+        node_id: String,
+        repo_id: String,
+        branch: String,
+        message: String,
+    },
+    /// Spatial VCS: push local branch to `assets-server` (s-1105).
+    VcsPush {
+        repo_id: String,
+        branch: String,
+    },
 }
 
 /// Desktop → XR snapshot of Drive rows + status (scene meshes stay on SharedState).
@@ -34,6 +50,10 @@ pub struct InventoryMirror {
     pub revision: u64,
     pub nodes: Vec<(String, String, String)>,
     pub status: String,
+    /// Promoted `node_id -> repo_id` mapping mirrored Desktop → XR (s-1105).
+    pub vcs_repos: std::collections::BTreeMap<String, String>,
+    /// Spatial VCS status / error readout mirrored Desktop → XR (s-1105).
+    pub vcs_status: String,
     /// Set on put_back publish (`Some(ok)`); cleared/ignored on other inventory publishes.
     pub last_put_back_ok: Option<bool>,
     /// Echo of peer/Context Save correlation; `None` for Dash-local put_back.

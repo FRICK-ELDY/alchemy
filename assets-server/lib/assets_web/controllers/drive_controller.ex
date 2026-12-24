@@ -222,7 +222,8 @@ defmodule AssetsWeb.DriveController do
       kind: node.kind,
       name: node.name,
       parent_id: node.parent_id,
-      blake3: node.blake3
+      blake3: node.blake3,
+      vcs_repo_id: node.vcs_repo_id
     }
   end
 

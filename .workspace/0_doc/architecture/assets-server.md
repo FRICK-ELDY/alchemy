@@ -23,7 +23,7 @@
 |:---|:---|
 | メタ（CasObject / BlobRef / BlobGrant / QuotaLedger）を SQLite に置く | GLB/KTX2 本体を DB に置く |
 | 不変バイナリを CAS（BLAKE3 キー）に置く。ダイジェストは常駐 `blake3-hash --serve` Port プール（x0075 / **x008d**；`PartitionSupervisor`；既定は **起動ホスト** `schedulers_online` / `BLAKE3_HASH_PARTITIONS`；リクエスト毎 CLI なし） | Group Vault；パーティション数超の並列・ストリーミング NIF；release ビルドホスト CPU 数の焼き付き |
-| Spatial VCS: 決定的 CBOR codec（x00c8）+ assets `vcs-object` Port プール + 内容アドレス DB（`vcs_objects` / `commit_hash`）+ `promote_prefab`→Tree/Commit/`main`（**x00c9**）+ Origin Cert v2 Authorship/Release + `vcs_blob_origins`（**x00ca**）+ `visibility` / `vcs_repo_blobs` / RepoRead / ItemRef 読取・private 404（**x00cb**）+ `negotiate`/`push`/`protected`（**x00cc**）+ HTTP negotiate/push + client `vcs-store` 最小（**x00cd** / [assets-vcs-draft.md](assets-vcs-draft.md) §18.6） | fork / PR（§18.8+）；clone/fetch；Save UI；販売ロック拒否・market 照合；未ログイン public 閲覧 |
+| Spatial VCS: 決定的 CBOR codec（x00c8）+ assets `vcs-object` Port プール + 内容アドレス DB（`vcs_objects` / `commit_hash`）+ `promote_prefab`→Tree/Commit/`main`（**x00c9**）+ Origin Cert v2 Authorship/Release + `vcs_blob_origins`（**x00ca**）+ `visibility` / `vcs_repo_blobs` / RepoRead / ItemRef 読取・private 404（**x00cb**）+ `negotiate`/`push`/`protected`（**x00cc**）+ HTTP promote（`POST /api/v1/drive/nodes/:node_id/promote_vcs`、owner 限定・冪等・RL 付き・`DriveController` 応答の任意 `vcs_repo_id`）・negotiate・push + client `vcs-store` / `app` 結線（**x00cd / s-1105** / [assets-vcs-draft.md](assets-vcs-draft.md) §18.6） | fork / PR（§18.8+）；clone/fetch；販売ロック拒否・market 照合；未ログイン public 閲覧 |
 | `Assets.Vault.personal/1` が Quota と一致する used/reserved/limit を返す（vault_id=`owner_sub` 暫定・x0058） | UUID vault_id 移行・`:read_only`・課金プラン連動 |
 | `CasObject`（物理・所有者なし・size/mime のみ）と `BlobRef`（owner×blake3）を分離（x003f / x006f） | StorageVault / `:purchased` / `:mail_temp` |
 | PUT finalize で uploader に `:owned` `BlobGrant`（x004f） | room スコープ grant・Manifest 連動付与以外の Grant 種別 |
@@ -84,7 +84,8 @@ PUT（`POST /api/v1/blobs`）は実バイト再送（PoP）必須。`x-alchemy-b
 | POST | `/api/v1/blobs` | Bearer | raw body アップロード。owned Grant 付与 |
 | POST | `/api/v1/inventory/blobs` | Bearer | インベントリ用パス（x0054）。中身は通常 PUT と同じ（x006f） |
 | GET | `/api/v1/blobs/:blake3` | Bearer（任意 `x-alchemy-place-read`） | 常時 Grant **または** PlaceRead カバー（x006c）。local: 200 `application/octet-stream` + `nosniff`（CasObject.mime は Content-Type に使わない・x008b）/ s3: 302 |
-| GET | `/api/v1/drive/nodes` | Bearer | owner Drive 一覧（`parent_id` 任意・x006d） |
+| GET | `/api/v1/drive/nodes` | Bearer | owner Drive 一覧（`parent_id` 任意・x006d；各行に任意 `vcs_repo_id` を含む・s-1105） |
+| POST | `/api/v1/drive/nodes/:node_id/promote_vcs` | Bearer（RL 付き） | owner Prefab → VcsRepo 昇格（冪等・`repo_id`/`default_branch`/`head_commit_hash` 返却・s-1105） |
 | POST | `/api/v1/drive/take_out` | Bearer + JSON `{node_id, room_id?}` | blob: 単一 blake3；prefab: 子 mesh 列（`blake3`+`local_id`+任意 `trs`・x007f）。`room_id` 指定時は `spawn_ticket` + `expires_in`（x00b5）。host には node_id を渡さない |
 | POST | `/api/v1/drive/put_back` | Bearer + JSON `{name, payload, parent_id?}` | Prefab.Payload 検証 → `save_prefab`（x006e；部屋 entity は変更しない） |
 | POST | `/api/v1/spawn_tickets` | Bearer + JSON `{room_id, blake3s}` | Grant 確認後 SpawnTicket 発行（x00b5） |

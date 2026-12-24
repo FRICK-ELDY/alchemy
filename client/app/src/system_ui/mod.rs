@@ -257,6 +257,12 @@ pub enum UiAction {
     GrabRadialDuplicate(u32),
     /// Inventory: despawn selected scene mesh via host control plane (x007b).
     InventoryDespawn,
+    /// Inventory: promote selected Prefab Drive node to a Spatial VCS repository (s-1105).
+    InventoryVcsPromote,
+    /// Inventory: commit selected Prefab / subtree to local Spatial VCS store (s-1105).
+    InventoryVcsCommit,
+    /// Inventory: push local Spatial VCS branch to assets-server (s-1105).
+    InventoryVcsPush,
     /// Worlds: refresh catalog (x007c).
     WorldsRefresh,
     /// Terms re-consent prompt: user pressed "I agree" for the shown version (x014a).

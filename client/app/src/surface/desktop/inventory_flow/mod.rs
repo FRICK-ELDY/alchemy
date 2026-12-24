@@ -17,6 +17,7 @@ mod spawn_worker;
 mod take_out;
 #[cfg(test)]
 mod tests;
+mod vcs_ops;
 
 pub(super) use gates::{
     apply_inventory_peer_request, inventory_open, inventory_refresh,
@@ -27,3 +28,4 @@ pub(super) use put_back::{
 };
 pub(super) use room_ops::{inventory_despawn, room_save_changes};
 pub(super) use take_out::{apply_inventory_job_outcome, inventory_take_out};
+pub(super) use vcs_ops::{inventory_vcs_commit, inventory_vcs_promote, inventory_vcs_push};

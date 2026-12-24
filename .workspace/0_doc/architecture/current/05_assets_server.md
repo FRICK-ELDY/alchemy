@@ -58,7 +58,7 @@ flowchart LR
     driveR["GET /drive/nodes<br/>POST take_out / put_back"]
     quotaR["GET /quota"]
     ticketR["POST /spawn_tickets"]
-    vcsR["POST /vcs/repos/:id/negotiate|push"]
+    vcsR["POST /drive/nodes/:node_id/promote_vcs<br/>POST /vcs/repos/:id/negotiate|push"]
     opPub["GET /api/v1/operator（認証不要・IP RL・s-966）"]
     well["/health · /ready · jwks"]
 

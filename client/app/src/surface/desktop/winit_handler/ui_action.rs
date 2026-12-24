@@ -227,6 +227,11 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             // Desktop handles this via `App::handle_context_duplicate` (radial status).
         }
         UiAction::InventoryDespawn => inventory_flow::inventory_despawn(ui, shared, zenoh),
+        UiAction::InventoryVcsPromote => {
+            inventory_flow::inventory_vcs_promote(ui, shared, auth_job)
+        }
+        UiAction::InventoryVcsCommit => inventory_flow::inventory_vcs_commit(ui, shared, auth_job),
+        UiAction::InventoryVcsPush => inventory_flow::inventory_vcs_push(ui, shared, auth_job),
         UiAction::RoomSaveChanges => inventory_flow::room_save_changes(ui, shared, zenoh),
         UiAction::RoomKick => session_flow::room_kick(ui, shared),
         UiAction::Voice(op) => ui.apply_voice_op(shared, op),

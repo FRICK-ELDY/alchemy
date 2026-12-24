@@ -22,6 +22,8 @@ impl WidgetId {
             | Self::SettingsConnAssets
             | Self::SettingsConnRelay
             | Self::RoomKickSubField
+            | Self::InventoryVcsBranchField
+            | Self::InventoryVcsMessageField
             | Self::OperatorCustomHost
             | Self::OperatorCustomAuth
             | Self::OperatorCustomWorld
@@ -128,6 +130,9 @@ impl WidgetId {
             | Self::InventoryTakeOut
             | Self::InventoryPutBack
             | Self::InventoryDespawn
+            | Self::InventoryVcsPromote
+            | Self::InventoryVcsCommit
+            | Self::InventoryVcsPush
             | Self::InventoryRow0
             | Self::InventoryRow1
             | Self::InventoryRow2
