@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# x0154 Phase 2c: Compose voice load (30 peers / 5 speakers) + tc netem conditions.
+# x0154 Phase 2c + s-1114: Compose voice load (up to 30 peers / 5 speakers) + tc netem /
+# deterministic app-boundary loss/jitter + optional 30 Hz Frame co-runner.
 # Recording-only: prints VOICE_LOAD_JSON lines; does not fail on high p95.
 set -euo pipefail
 
@@ -17,6 +18,8 @@ COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.e2e.yml}"
 COMPOSE_WAN="${COMPOSE_WAN:-docker-compose.e2e.wan.yml}"
 COMPOSE_LOAD="${COMPOSE_LOAD:-docker-compose.e2e.wan.load.yml}"
 RESULTS_FILE="${VOICE_LOAD_RESULTS_FILE:-}"
+CSV_OUT="${VOICE_LOAD_CSV_OUT:-}"
+PROFILE="${VOICE_LOAD_PROFILE:-dev}"
 
 E2E_TLS_DIR="${E2E_TLS_DIR:-${TMPDIR:-/tmp}/alchemy-e2e-wan-load-tls}"
 export E2E_TLS_DIR
@@ -71,8 +74,6 @@ zenohd_cid() {
 
 # Apply netem in zenohd's network namespace via an alpine sidecar (zenoh image has no tc).
 # zenohd still needs NET_ADMIN (load overlay) so qdisc changes stick on its interfaces.
-# Note: qdisc on the Relay iface shapes both directions of the TCP path, so a labeled
-# "delay 50ms" can appear closer to RTT than one-way in send→mixer samples.
 tc_in_zenoh_netns() {
   local cid
   cid="$(zenohd_cid)"
@@ -86,7 +87,6 @@ tc_in_zenoh_netns() {
 
 # First non-loopback iface in zenohd's netns (usually eth0; fail loudly if missing).
 zenoh_data_if() {
-  # Single-quoted remote script: `$` is expanded inside the alpine container, not here.
   tc_in_zenoh_netns \
     'IF=$(ip -o link show | awk -F": " '\''$2 !~ /^lo/ { print $2; exit }'\'' | cut -d@ -f1)
      [ -n "$IF" ] || { echo "no data iface" >&2; exit 1; }
@@ -98,8 +98,8 @@ apply_netem() {
   local ifc
   clear_netem
   case "${condition}" in
-    baseline)
-      echo "smoke-compose-voice-load-e2e: netem=none (baseline)"
+    baseline|synthetic)
+      echo "smoke-compose-voice-load-e2e: netem=none (${condition})"
       ;;
     loss)
       ifc="$(zenoh_data_if)"
@@ -135,6 +135,20 @@ if ! command -v openssl >/dev/null 2>&1; then
   exit 1
 fi
 
+CARGO_BUILD_ARGS=()
+case "${PROFILE}" in
+  release)
+    CARGO_BUILD_ARGS=(--release)
+    ;;
+  dev|debug)
+    PROFILE="dev"
+    ;;
+  *)
+    echo "smoke-compose-voice-load-e2e: invalid VOICE_LOAD_PROFILE=${PROFILE} (expected dev|release)" >&2
+    exit 2
+    ;;
+esac
+
 rm -rf "${E2E_TLS_DIR}"
 mkdir -p "${E2E_TLS_DIR}"
 echo "smoke-compose-voice-load-e2e: generating WAN certs in ${E2E_TLS_DIR} …"
@@ -151,11 +165,15 @@ wait_tcp "127.0.0.1" "7547"
 export AUTH_URL WORLD_URL ASSETS_URL ZENOH_CONNECT AUTH_PASSWORD E2E_TIMEOUT_SECS
 export ZENOH_TLS_ROOT_CA="${E2E_TLS_DIR}/ca-cert.pem"
 export COMPOSE_FILE COMPOSE_WAN COMPOSE_LOAD
+export VOICE_LOAD_PROFILE="${PROFILE}"
+if [[ -n "${CSV_OUT}" ]]; then
+  export VOICE_LOAD_CSV_OUT="${CSV_OUT}"
+fi
 
-echo "smoke-compose-voice-load-e2e: building voice-e2e-probe …"
+echo "smoke-compose-voice-load-e2e: building voice-e2e-probe (profile=${PROFILE}) …"
 (
   cd "${ROOT}/client"
-  cargo build -p voice-e2e-probe
+  cargo build ${CARGO_BUILD_ARGS[@]+"${CARGO_BUILD_ARGS[@]}"} -p voice-e2e-probe
 )
 
 RESULTS=()
@@ -196,4 +214,4 @@ if [[ -n "${RESULTS_FILE}" ]]; then
   echo "smoke-compose-voice-load-e2e: wrote ${RESULTS_FILE}"
 fi
 
-echo "smoke-compose-voice-load-e2e: ok (x0154 Phase 2c load/latency recorded)"
+echo "smoke-compose-voice-load-e2e: ok (x0154 Phase 2c + s-1114 load/latency recorded)"

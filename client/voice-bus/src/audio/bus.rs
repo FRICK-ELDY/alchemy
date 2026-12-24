@@ -21,6 +21,8 @@ use crate::audio_rx::{DropReason, RingSlot, RxConfig, RxPipeline};
 use crate::audio_tx::{AudioSink, SinkError, TxPath, TxStep};
 use crate::GATE_LOG_INTERVAL;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::tx_hook::{HookedZenohSink, TxHook};
 use super::watch::{maintenance, publish_self_mic_from_io, OutputWatch, RelayWatch};
 
 /// Room-wide receive queue (samples). Full ⇒ the oldest sample is dropped.
@@ -51,13 +53,20 @@ struct ZenohSink {
 
 impl AudioSink for ZenohSink {
     fn put(&mut self, envelope: &[u8]) -> Result<(), SinkError> {
-        match self.publisher.put(envelope).wait() {
-            Ok(()) => Ok(()),
-            Err(err) if error_chain_has_session_closed(err.as_ref()) => Err(SinkError::Closed),
-            Err(err) => {
-                log::debug!("voice put failed: {err}");
-                Err(SinkError::Failed)
-            }
+        put_zenoh(&self.publisher, envelope)
+    }
+}
+
+pub(super) fn put_zenoh(
+    publisher: &zenoh::pubsub::Publisher<'static>,
+    envelope: &[u8],
+) -> Result<(), SinkError> {
+    match publisher.put(envelope).wait() {
+        Ok(()) => Ok(()),
+        Err(err) if error_chain_has_session_closed(err.as_ref()) => Err(SinkError::Closed),
+        Err(err) => {
+            log::debug!("voice put failed: {err}");
+            Err(SinkError::Failed)
         }
     }
 }
@@ -77,6 +86,22 @@ fn error_chain_has_session_closed(err: &(dyn std::error::Error + 'static)) -> bo
         .contains("session closed")
 }
 
+enum BusSink {
+    Plain(ZenohSink),
+    #[cfg(any(test, feature = "test-support"))]
+    Hooked(HookedZenohSink),
+}
+
+impl AudioSink for BusSink {
+    fn put(&mut self, envelope: &[u8]) -> Result<(), SinkError> {
+        match self {
+            Self::Plain(s) => s.put(envelope),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Hooked(s) => s.put(envelope),
+        }
+    }
+}
+
 /// Start the voice bus for the room `env` has just joined, on the device layer `io_factory` builds
 /// (the client passes real devices; tests and the E2E probe a headless backend). Refuses an
 /// identity whose room id, wire_cap or local sub would not form a literal key expression
@@ -85,6 +110,33 @@ pub fn spawn_audio_bus_with<E: VoiceEnv>(
     session: zenoh::Session,
     env: Arc<E>,
     io_factory: VoiceIoFactory,
+) -> Result<()> {
+    spawn_audio_bus_inner(
+        session,
+        env,
+        io_factory,
+        #[cfg(any(test, feature = "test-support"))]
+        None,
+    )
+}
+
+/// Like [`spawn_audio_bus_with`], with an application-boundary TX fault hook (synthetic loss /
+/// jitter injection for E2E load measurement).
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_audio_bus_with_tx_hook<E: VoiceEnv>(
+    session: zenoh::Session,
+    env: Arc<E>,
+    io_factory: VoiceIoFactory,
+    tx_hook: TxHook,
+) -> Result<()> {
+    spawn_audio_bus_inner(session, env, io_factory, Some(tx_hook))
+}
+
+fn spawn_audio_bus_inner<E: VoiceEnv>(
+    session: zenoh::Session,
+    env: Arc<E>,
+    io_factory: VoiceIoFactory,
+    #[cfg(any(test, feature = "test-support"))] tx_hook: Option<TxHook>,
 ) -> Result<()> {
     let id = env.control().begin_lifecycle();
     let ident = env
@@ -119,6 +171,16 @@ pub fn spawn_audio_bus_with<E: VoiceEnv>(
     // the voice thread then drops its clone. Pub/sub handles still hold only WeakSession.
     let session_watch = session.clone();
     drop(session);
+
+    // Build the optional TX fault worker before spawning any background threads so a spawn
+    // failure returns an error cleanly without leaving `zenoh-audio-rx` running.
+    #[cfg(any(test, feature = "test-support"))]
+    let mut sink = match tx_hook {
+        Some(hook) => BusSink::Hooked(HookedZenohSink::spawn(publisher, hook)?),
+        None => BusSink::Plain(ZenohSink { publisher }),
+    };
+    #[cfg(not(any(test, feature = "test-support")))]
+    let mut sink = BusSink::Plain(ZenohSink { publisher });
 
     let rx = Arc::new(Mutex::new(RxPipeline::new(RxConfig::default())));
     // The subscriber thread sees the Zenoh session close (`recv` error); the voice thread has no
@@ -197,7 +259,6 @@ pub fn spawn_audio_bus_with<E: VoiceEnv>(
         .name("voice-io".into())
         .spawn(move || {
             let io = io_factory();
-            let mut sink = ZenohSink { publisher };
             run_voice_loop(
                 &*voice_env,
                 rx,
