@@ -73,18 +73,12 @@ defmodule Assets.Vcs.Promote do
       when is_binary(owner_sub) and is_binary(node_id) do
     case promote_prefab(owner_sub, node_id) do
       {:ok, %{repo: repo, commit: commit, node: node}} ->
-        head_bytes =
-          case Vcs.get_object(commit.commit_hash) do
-            {:ok, obj} -> obj.bytes
-            _ -> nil
-          end
-
         {:ok,
          %{
            repo_id: repo.repo_id,
            default_branch: "main",
            head_commit_hash: commit.commit_hash,
-           head_commit_bytes: head_bytes,
+           head_commit_bytes: read_commit_bytes(commit.commit_hash),
            node: node
          }}
 
@@ -102,18 +96,12 @@ defmodule Assets.Vcs.Promote do
       when is_binary(repo_id) and repo_id != "" ->
         with %VcsRepo{owner_sub: ^owner_sub} <- Repo.get(VcsRepo, repo_id),
              {:ok, vref} <- Vcs.get_ref(repo_id, "main") do
-          head_bytes =
-            case Vcs.get_object(vref.commit_hash) do
-              {:ok, obj} -> obj.bytes
-              _ -> nil
-            end
-
           {:ok,
            %{
              repo_id: repo_id,
              default_branch: "main",
              head_commit_hash: vref.commit_hash,
-             head_commit_bytes: head_bytes,
+             head_commit_bytes: read_commit_bytes(vref.commit_hash),
              node: node
            }}
         else
@@ -125,6 +113,13 @@ defmodule Assets.Vcs.Promote do
 
       nil ->
         {:error, :not_found}
+    end
+  end
+
+  defp read_commit_bytes(commit_hash) do
+    case Vcs.get_object(commit_hash) do
+      {:ok, obj} -> obj.bytes
+      _ -> nil
     end
   end
 

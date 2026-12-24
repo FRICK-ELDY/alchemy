@@ -7,6 +7,8 @@ defmodule AssetsWeb.DriveControllerTest do
   alias Assets.Prefab.Payload
   alias Assets.Repo
   alias Assets.TestAuthHelpers
+  alias Assets.Vcs
+  alias Assets.Vcs.Cert
 
   @sub_a "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   @sub_b "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -363,7 +365,7 @@ defmodule AssetsWeb.DriveControllerTest do
     conn: conn,
     signer: signer
   } do
-    Assets.Vcs.Cert.install_test_key!()
+    Cert.install_test_key!()
     {:ok, mesh, _} = Blobs.upload(@sub_a, "vcs-list-mesh", "application/octet-stream")
     {:ok, payload} = Payload.new(1, [%{local_id: "c0", blake3: mesh.blake3, trs: nil}])
     {:ok, node} = Drive.save_prefab(@sub_a, "VcsListPrefab", payload)
@@ -379,7 +381,7 @@ defmodule AssetsWeb.DriveControllerTest do
     assert Map.has_key?(before_item, "vcs_repo_id")
     assert before_item["vcs_repo_id"] == nil
 
-    {:ok, %{repo: repo}} = Assets.Vcs.promote_prefab(@sub_a, node.node_id)
+    {:ok, %{repo: repo}} = Vcs.promote_prefab(@sub_a, node.node_id)
 
     after_conn =
       build_conn()
