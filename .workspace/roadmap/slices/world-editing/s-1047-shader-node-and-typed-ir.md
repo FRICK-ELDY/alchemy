@@ -1,7 +1,7 @@
 ---
 id: s-1047
 slug: shader-node-and-typed-ir
-status: planned
+status: done
 area: [protocol, shared-sim, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1041, s-909]
@@ -28,12 +28,12 @@ depends_on: [s-1041, s-909]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `SHADER_NODE_*`（帯域 `3700..=3799`）が追加され、帯域・型検証テストが緑
-- [ ] `client/shared-sim/src/scene_store/components/` に `ShaderNode = 37` が登録され、`arena_summary_bit = None`（Packed 時の物理・描画・30Hz Frame 負荷ゼロ）テストが緑
-- [ ] `client/shared-sim/src/shader_ast/` で DAG 抽出・トポロジカルソート・循環隔離・型不一致拒否・ノード数／サンプル数／パラメータ数予算超過の fail-closed テストと、`ShaderParamSchema` 抽出決定論性テストが緑
-- [ ] `client/host-server/src/edit/` で `ShaderNode` の Attach / SetField / `RoomSnapshot` 往復と `EDIT_SCENE` 権限検証テストが緑
-- [ ] `architecture/current/07_protocol.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`protocol/src/edit_field/{known.rs,band_checks.rs}` に `SHADER_NODE_*`（帯域 `3700..=3799`）が追加され、帯域・型検証テストが緑
+- [x] `client/shared-sim/src/scene_store/components/` に `ShaderNode = 37` が登録され、`arena_summary_bit = None`（Packed 時の物理・描画・30Hz Frame 負荷ゼロ）テストが緑
+- [x] `client/shared-sim/src/shader_ast/` で DAG 抽出・トポロジカルソート・循環隔離・型不一致拒否・ノード数／サンプル数／パラメータ数予算超過の fail-closed テストと、`ShaderParamSchema` 抽出決定論性テストが緑
+- [x] `client/host-server/src/edit/` で `ShaderNode` の Attach / SetField / `RoomSnapshot` 往復と `EDIT_SCENE` 権限検証テストが緑
+- [x] `architecture/current/07_protocol.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

@@ -435,6 +435,28 @@ pub mod edit_field_id {
     /// ShaderRoot schema version (`u32` LE; `1..=1`, default `1`; unknown versions fail closed · s-1041).
     pub const SHADER_ROOT_SCHEMA_VERSION: u32 = 3602;
 
+    // --- ShaderNode (ComponentKind = 37 → band 3700..=3799; s-1047) ---
+    /// ShaderNode operation discriminant (`u32` LE enum).
+    pub const SHADER_NODE_OP: u32 = 3700;
+    /// ShaderNode output value type discriminant (`u32` LE enum).
+    pub const SHADER_NODE_VALUE_TYPE: u32 = 3701;
+    /// ShaderNode input port A (`u64` LE ComponentRef; `0` = unset).
+    pub const SHADER_NODE_IN_A: u32 = 3702;
+    /// ShaderNode input port B (`u64` LE ComponentRef; `0` = unset).
+    pub const SHADER_NODE_IN_B: u32 = 3703;
+    /// ShaderNode input port C (`u64` LE ComponentRef; `0` = unset).
+    pub const SHADER_NODE_IN_C: u32 = 3704;
+    /// ShaderNode input port D (`u64` LE ComponentRef; `0` = unset).
+    pub const SHADER_NODE_IN_D: u32 = 3705;
+    /// ShaderNode constant / parameter default payload (`4×f32` LE, finite).
+    pub const SHADER_NODE_CONST_F32X4: u32 = 3706;
+    /// ShaderNode parameter UI range `[min, max, step, flags]` (`4×f32` LE, finite, `min <= max`).
+    pub const SHADER_NODE_PARAM_RANGE: u32 = 3707;
+    /// ShaderNode auxiliary `u32` parameter (e.g. channel selector / blend mode).
+    pub const SHADER_NODE_PARAM_U32: u32 = 3708;
+    /// ShaderNode default `Texture2D` reference (`u64` LE ComponentRef, `ComponentRole::Texture`; `0` = unset).
+    pub const SHADER_NODE_TEXTURE_REF: u32 = 3709;
+
     // --- Texture2D (ComponentKind = 38 → band 3800..=3899; s-1042) ---
     /// Texture2D federated Asset URI (`alch://[<authority>]/blob/<64-hex>` or `""` unset; UTF-8 ≤ `MAX_ASSET_URI_BYTES` · s-1042).
     pub const TEXTURE_2D_ASSET_URI: u32 = 3800;

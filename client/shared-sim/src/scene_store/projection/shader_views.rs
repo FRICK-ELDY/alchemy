@@ -17,7 +17,6 @@ use super::super::registry::{
 };
 use super::super::store::SceneStore;
 use super::super::{ComponentId, EntityId};
-use super::resolve::entity_first_enabled_component_by_role;
 
 /// Extract a [`ShaderAssetView`] from a live, enabled [`ComponentRole::Shader`] component (s-1041).
 ///
@@ -70,8 +69,15 @@ pub fn shader_asset_view(store: &SceneStore, component_id: ComponentId) -> Optio
     }
 }
 
-/// First enabled [`ShaderAssetView`] (min `ComponentId`) owned by `owner` (s-1041).
+/// First enabled [`ShaderAssetView`] (`ShaderRoot`, min `ComponentId`) owned by `owner` (s-1041).
 pub fn entity_shader_asset_view(store: &SceneStore, owner: EntityId) -> Option<ShaderAssetView> {
-    let cid = entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Shader))?;
+    if !store.is_live(owner) {
+        return None;
+    }
+    let cid = store
+        .entity_components(owner)
+        .filter(|c| c.enabled && c.kind == ComponentKind::ShaderRoot)
+        .map(|c| c.id)
+        .min()?;
     shader_asset_view(store, cid)
 }

@@ -12,8 +12,9 @@
 
 use super::assets::{
     BOX_MESH_COMPONENT_SPEC, CONE_MESH_COMPONENT_SPEC, LILTOON_MATERIAL_COMPONENT_SPEC,
-    MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC, SHADER_ROOT_COMPONENT_SPEC,
-    SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC, TEXTURE_2D_COMPONENT_SPEC,
+    MATERIAL_COMPONENT_SPEC, QUAD_MESH_COMPONENT_SPEC, SHADER_NODE_COMPONENT_SPEC,
+    SHADER_ROOT_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
+    TEXTURE_2D_COMPONENT_SPEC,
 };
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::{
@@ -205,6 +206,8 @@ define_component_registry! {
     DevTool = 35 => DEV_TOOL_COMPONENT_SPEC,
     /// Shader asset root component (`Mode` / `Unpacked` / `SchemaVer` · s-1041; band `3600..=3699`).
     ShaderRoot = 36 => SHADER_ROOT_COMPONENT_SPEC,
+    /// Typed multi-port Shader AST node component (1 node = 1 child Slot · s-1047; band `3700..=3799`).
+    ShaderNode = 37 => SHADER_NODE_COMPONENT_SPEC,
     /// Content-addressed 2D texture asset component via `alch://` URI (s-1042; band `3800..=3899`).
     Texture2D = 38 => TEXTURE_2D_COMPONENT_SPEC,
     /// Standard Toon (lilToon core) material component (s-1043; band `3900..=3999`).

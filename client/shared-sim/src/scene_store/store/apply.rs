@@ -31,33 +31,48 @@ impl SceneStore {
         if !ts.within_drift(self.max_lamport) {
             return ApplyOutcome::RejectedClockDrift;
         }
-        let (out, affects_logic, affects_projection) = match op {
-            CrdtOp::SpawnNode { node, parent, .. } => (
-                self.apply_spawn(ts, node, parent, enqueue_patches),
-                true,
-                false,
-            ),
+        let (out, affects_logic, affects_projection, affects_shader) = match op {
+            CrdtOp::SpawnNode { node, parent, .. } => {
+                let affects_shader = parent.is_some_and(|p| self.entity_has_shader_root(p))
+                    || self.entity_has_shader_component(node);
+                (
+                    self.apply_spawn(ts, node, parent, enqueue_patches),
+                    true,
+                    false,
+                    affects_shader,
+                )
+            }
             CrdtOp::MoveNode {
                 node, new_parent, ..
-            } => (
-                self.apply_move(ts, node, new_parent, enqueue_patches),
-                true,
-                true,
-            ),
+            } => {
+                let old_parent = self.parent(node);
+                let affects_shader = self.entity_has_shader_component(node)
+                    || old_parent.is_some_and(|p| self.entity_has_shader_root(p))
+                    || new_parent.is_some_and(|p| self.entity_has_shader_root(p));
+                (
+                    self.apply_move(ts, node, new_parent, enqueue_patches),
+                    true,
+                    true,
+                    affects_shader,
+                )
+            }
             CrdtOp::SetProperty {
                 node,
                 prop_key,
                 value,
                 ..
             } => {
-                let is_formula_name = prop_key == alchemy_protocol::edit_field_id::NODE_NAME
+                let is_node_name = prop_key == alchemy_protocol::edit_field_id::NODE_NAME;
+                let is_formula_name = is_node_name
                     && self
                         .entity_components(node)
                         .any(|c| c.kind == ComponentKind::FormulaNode);
+                let is_shader_name = is_node_name && self.entity_has_shader_component(node);
                 (
                     self.apply_set_property(ts, node, prop_key, value),
                     is_formula_name,
                     false,
+                    is_shader_name,
                 )
             }
             CrdtOp::AttachComponent {
@@ -77,6 +92,7 @@ impl SceneStore {
                         | ComponentKind::Slider
                 ),
                 kind.role().is_spatial_authoring() || kind == ComponentKind::Canvas,
+                matches!(kind, ComponentKind::ShaderRoot | ComponentKind::ShaderNode),
             ),
             CrdtOp::DetachComponent { component_id, .. } => {
                 let kind = self.components.get(&component_id).map(|c| c.kind);
@@ -96,6 +112,10 @@ impl SceneStore {
                     kind.is_some_and(|k| {
                         k.role().is_spatial_authoring() || k == ComponentKind::Canvas
                     }),
+                    matches!(
+                        kind,
+                        Some(ComponentKind::ShaderRoot | ComponentKind::ShaderNode)
+                    ),
                 )
             }
             CrdtOp::SetComponentEnabled {
@@ -120,6 +140,10 @@ impl SceneStore {
                     kind.is_some_and(|k| {
                         k.role().is_spatial_authoring() || k == ComponentKind::Canvas
                     }),
+                    matches!(
+                        kind,
+                        Some(ComponentKind::ShaderRoot | ComponentKind::ShaderNode)
+                    ),
                 )
             }
             CrdtOp::SetComponentProperty {
@@ -170,6 +194,10 @@ impl SceneStore {
                                     | alchemy_protocol::edit_field_id::UI_CANVAS_COLLIDER
                             ))
                     }),
+                    matches!(
+                        kind,
+                        Some(ComponentKind::ShaderRoot | ComponentKind::ShaderNode)
+                    ),
                 )
             }
         };
@@ -180,8 +208,27 @@ impl SceneStore {
             if affects_projection {
                 self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
             }
+            if affects_shader {
+                self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+            }
         }
         out
+    }
+
+    #[inline]
+    pub(super) fn entity_has_shader_root(&self, entity_id: EntityId) -> bool {
+        self.entity_components(entity_id)
+            .any(|c| c.kind == ComponentKind::ShaderRoot)
+    }
+
+    #[inline]
+    pub(super) fn entity_has_shader_component(&self, entity_id: EntityId) -> bool {
+        self.entity_components(entity_id).any(|c| {
+            matches!(
+                c.kind,
+                ComponentKind::ShaderRoot | ComponentKind::ShaderNode
+            )
+        })
     }
 
     fn apply_spawn(
