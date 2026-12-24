@@ -12,6 +12,7 @@ defmodule Assets.PlaceHashCache do
 
   use GenServer
 
+  alias Assets.Http.BoundedGet
   alias Assets.World.FederatedWorlds
 
   @table __MODULE__
@@ -185,20 +186,19 @@ defmodule Assets.PlaceHashCache do
   @max_place_hashes_body_bytes 524_288
 
   defp http_place_hashes(url, token) do
-    case Req.get(url,
+    case BoundedGet.get(url,
            headers: [{"authorization", "Bearer #{token}"}],
-           connect_options: [timeout: 3_000],
-           receive_timeout: 3_000,
-           retry: false,
-           redirect: false,
-           compressed: false,
-           decode_body: false
+           max_body_bytes: @max_place_hashes_body_bytes,
+           timeout_ms: 3_000
          ) do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
         decode_place_hashes_body(body)
 
       {:ok, %{status: status}} ->
         {:error, {:http_status, status}}
+
+      {:error, :body_too_large} ->
+        {:error, :place_hashes_body_too_large}
 
       {:error, reason} ->
         {:error, reason}
