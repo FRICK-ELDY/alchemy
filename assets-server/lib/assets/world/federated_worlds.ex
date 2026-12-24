@@ -18,6 +18,8 @@ defmodule Assets.World.FederatedWorlds do
 
   use GenServer
 
+  alias Assets.Http.BoundedGet
+
   require Logger
 
   @server __MODULE__
@@ -314,19 +316,18 @@ defmodule Assets.World.FederatedWorlds do
 
   defp do_fetch(url) do
     with {:ok, validated} <- validate_url(url) do
-      case Req.get(validated,
-             connect_options: [timeout: 2_000],
-             receive_timeout: 2_000,
-             retry: false,
-             redirect: false,
-             compressed: false,
-             decode_body: false
+      case BoundedGet.get(validated,
+             max_body_bytes: @max_jwks_body_bytes,
+             timeout_ms: 2_000
            ) do
         {:ok, %{status: 200, body: body}} when is_binary(body) ->
           decode_jwks_body(body)
 
         {:ok, %{status: status}} ->
           {:error, {:http_status, status}}
+
+        {:error, :body_too_large} ->
+          {:error, :jwks_body_too_large}
 
         {:error, reason} ->
           {:error, reason}
