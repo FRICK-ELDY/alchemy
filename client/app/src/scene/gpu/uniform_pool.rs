@@ -261,6 +261,10 @@ pub(super) struct DrawFrameCache {
     pub(super) toon_box_draws: Vec<PreparedToonBoxDraw>,
     pub(super) transparent_draws: Vec<PreparedTransparentDraw>,
     pub(super) remote_draws: Vec<u32>,
+    /// Reusable world-space secondary-bone segments populated once per frame in `sync_epoch_gpu` (s-1111).
+    pub(super) avatar_bone_segments: Vec<crate::scene::avatar_rig::AvatarBoneSegment>,
+    /// Dynamic uniform offsets for secondary-bone chain draws (s-1111).
+    pub(super) avatar_rig_draws: Vec<u32>,
 }
 
 fn make_draw_bind_group(

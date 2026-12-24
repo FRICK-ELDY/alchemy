@@ -1,7 +1,7 @@
 ---
 id: s-1111
 slug: avatar-rig-client-xpbd-wiring
-status: planned
+status: done
 area: [shared-sim, app]
 surface: [desktop, vr]
 ---

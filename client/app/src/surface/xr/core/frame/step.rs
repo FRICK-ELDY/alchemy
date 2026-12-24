@@ -449,6 +449,16 @@ impl XrFrameCore {
         );
         self.ui.push_dash_logic(shared);
 
+        // s-1111: Publish XR-tracked world-space anchors for local avatar secondary-bone XPBD.
+        let xr_anchors = crate::scene::avatar_rig::derive_local_xr_avatar_anchors(
+            (head_pos, head_orient),
+            aim_left_pose,
+            aim_right_pose,
+            floor_model,
+            shared.user_scale_uniform(),
+        );
+        shared.set_local_xr_avatar_anchors(xr_anchors);
+
         XrFrameDraw {
             floor_model,
             highlight,

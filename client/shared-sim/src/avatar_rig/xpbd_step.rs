@@ -9,10 +9,82 @@
 
 use super::buffer::{AvatarAnchorKind, AvatarAnchorWorld, AvatarRigBuffer, BONE_PINNED};
 
-/// One Ring-2 Step-2 tick: Verlet predict → pin snap → soft distance solve.
+/// Maximum frame `dt` accepted by [`step`] (1/30 s) to prevent XPBD blow-up on frame hitches.
+pub const MAX_STEP_DT: f32 = 1.0 / 30.0;
+
+/// Maximum substeps executed by [`step`] to bound per-frame CPU cost.
+pub const MAX_STEP_SUBSTEPS: u32 = 8;
+
+/// Snap all pinned bones to `anchors` and place every secondary bone at its rest length
+/// along its recorded rest direction from its parent with zero Verlet velocity (`prev = pos`).
 ///
-/// `substeps` mirrors host XPBD (typically 4). Gravity is world m/s².
-/// Host / client tick wiring is intentionally out of scope for x00e8.
+/// Intended for initial placement and anchor teleport recovery so secondary chains do not
+/// stretch across the world or collapse distinct strands onto a single line.
+/// Non-finite anchor coordinates are ignored (keeping the bone's prior position while zeroing
+/// its velocity).
+pub fn snap_to_anchors(rig: &mut AvatarRigBuffer, anchors: &AvatarAnchorWorld) {
+    let n = rig.bone_count();
+    let px = &mut rig.pos_x;
+    let py = &mut rig.pos_y;
+    let pz = &mut rig.pos_z;
+    let prev_x = &mut rig.prev_x;
+    let prev_y = &mut rig.prev_y;
+    let prev_z = &mut rig.prev_z;
+    let parent = &rig.parent;
+    let pin_anchor = &rig.pin_anchor;
+    let rest_len = &rig.rest_len;
+    let dir_x = &rig.rest_dir_x;
+    let dir_y = &rig.rest_dir_y;
+    let dir_z = &rig.rest_dir_z;
+
+    for i in 0..n {
+        let par = parent[i];
+        if par == BONE_PINNED {
+            if let Some(kind) = AvatarAnchorKind::from_discriminant(pin_anchor[i]) {
+                if let Some(p) = anchors.get(kind) {
+                    if p.iter().all(|v| v.is_finite()) {
+                        px[i] = p[0];
+                        py[i] = p[1];
+                        pz[i] = p[2];
+                    }
+                }
+            }
+            prev_x[i] = px[i];
+            prev_y[i] = py[i];
+            prev_z[i] = pz[i];
+            continue;
+        }
+
+        let a = par as usize;
+        if a < n {
+            let len = if rest_len[i].is_finite() && rest_len[i] >= 0.0 {
+                rest_len[i]
+            } else {
+                0.0
+            };
+            let nx = px[a] + dir_x[i] * len;
+            let ny = py[a] + dir_y[i] * len;
+            let nz = pz[a] + dir_z[i] * len;
+            if nx.is_finite() && ny.is_finite() && nz.is_finite() {
+                px[i] = nx;
+                py[i] = ny;
+                pz[i] = nz;
+            } else if px[a].is_finite() && py[a].is_finite() && pz[a].is_finite() {
+                px[i] = px[a];
+                py[i] = py[a];
+                pz[i] = pz[a];
+            }
+        }
+        prev_x[i] = px[i];
+        prev_y[i] = py[i];
+        prev_z[i] = pz[i];
+    }
+}
+
+/// One local secondary-bone XPBD tick: Verlet predict → pin snap → soft distance solve.
+///
+/// `dt` is clamped to [`MAX_STEP_DT`] (non-finite or `<= 0.0` is a no-op). `substeps` is
+/// clamped to `1..=MAX_STEP_SUBSTEPS`. Non-finite `gravity` is treated as a fail-closed no-op.
 pub fn step(
     rig: &mut AvatarRigBuffer,
     anchors: &AvatarAnchorWorld,
@@ -20,11 +92,16 @@ pub fn step(
     substeps: u32,
     gravity: [f32; 3],
 ) {
-    if rig.bone_count() == 0 || !dt.is_finite() || dt <= 0.0 {
+    if rig.bone_count() == 0
+        || !dt.is_finite()
+        || dt <= 0.0
+        || !gravity.iter().all(|v| v.is_finite())
+    {
         return;
     }
-    let n_sub = substeps.max(1);
-    let sub_dt = dt / n_sub as f32;
+    let clamped_dt = dt.min(MAX_STEP_DT);
+    let n_sub = substeps.clamp(1, MAX_STEP_SUBSTEPS);
+    let sub_dt = clamped_dt / n_sub as f32;
     let sub_dt2 = sub_dt * sub_dt;
     let alpha_scale = if sub_dt > 0.0 {
         1.0 / (sub_dt * sub_dt)
