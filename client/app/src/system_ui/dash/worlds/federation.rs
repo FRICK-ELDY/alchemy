@@ -133,6 +133,15 @@ pub(crate) const MAIN_HUB_FED_ROW_IDS: [WidgetId; 4] = [
 /// Reserved height for the "交流先（外部案内）" section when exhibits are present.
 pub(crate) const FED_SECTION_H: f32 = 120.0;
 pub(crate) const FED_SECTION_GAP: f32 = 10.0;
+
+/// Total vertical reserve consumed by the MainHub federated exhibits section (0 when empty).
+pub(crate) fn federated_section_reserve_h(state: &DashState) -> f32 {
+    if state.room.federated_exhibits.is_empty() {
+        0.0
+    } else {
+        FED_SECTION_H + FED_SECTION_GAP
+    }
+}
 const FED_ROW_H: f32 = 22.0;
 const FED_ROW_GAP: f32 = 3.0;
 

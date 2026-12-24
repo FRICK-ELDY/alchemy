@@ -250,11 +250,7 @@ fn build_main_hub_participation_view(
     let join_gap = 8.0;
     let join_h = 36.0;
     let has_fed = !state.room.federated_exhibits.is_empty();
-    let fed_reserve = if has_fed {
-        super::federation::FED_SECTION_H + super::federation::FED_SECTION_GAP
-    } else {
-        0.0
-    };
+    let fed_reserve = super::federation::federated_section_reserve_h(state);
     let list_h = (ch - (y - y0) - join_gap - join_h - fed_reserve)
         .max(72.0)
         .min(state.worlds_catalog_list_h());

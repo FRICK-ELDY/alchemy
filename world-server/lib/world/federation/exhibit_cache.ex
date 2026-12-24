@@ -35,7 +35,7 @@ defmodule World.Federation.ExhibitCache do
           expires_at: DateTime.t()
         }
 
-  @doc "Creates the ETS table if it does not already exist (called from `World.Application`)."
+  @doc "Creates the ETS table if it does not already exist (called during application startup)."
   @spec ensure_table!() :: :ok
   def ensure_table! do
     case :ets.whereis(@table) do

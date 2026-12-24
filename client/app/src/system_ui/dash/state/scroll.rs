@@ -416,15 +416,6 @@ impl DashState {
         }
     }
 
-    /// Vertical space reserved by the MainHub federated exhibits section when non-empty (s-1115).
-    fn worlds_federated_section_h(&self) -> f32 {
-        if self.room.federated_exhibits.is_empty() {
-            0.0
-        } else {
-            super::super::worlds::FED_SECTION_H + super::super::worlds::FED_SECTION_GAP
-        }
-    }
-
     /// Participation catalog list height (same offsets as `build_main_hub_participation_view`).
     pub fn worlds_catalog_list_h(&self) -> f32 {
         let content = self.worlds_participation_content_rect();
@@ -433,7 +424,7 @@ impl DashState {
             - self.worlds_resume_banner_h()
             - Self::WORLDS_CATALOG_HEADER_H
             - Self::WORLDS_CATALOG_JOIN_RESERVE
-            - self.worlds_federated_section_h())
+            - super::super::worlds::federated_section_reserve_h(self))
         .max(72.0)
     }
 

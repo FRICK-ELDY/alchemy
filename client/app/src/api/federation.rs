@@ -161,10 +161,8 @@ pub fn validate_entry_endpoint(raw: &str) -> Option<String> {
     }
     let (is_https, authority) = if let Some(r) = trimmed.strip_prefix("https://") {
         (true, r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        (false, r)
     } else {
-        return None;
+        (false, trimmed.strip_prefix("http://")?)
     };
     if authority.is_empty() || authority.contains('/') {
         return None;
