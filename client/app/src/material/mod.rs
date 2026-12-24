@@ -22,7 +22,9 @@
 
 #![forbid(unsafe_code)]
 
+mod async_pso;
 mod cpu;
+mod dual_ast;
 mod gpu;
 mod lil_toon;
 mod sync_key;
@@ -36,7 +38,15 @@ pub use alchemy_client_core::material::{
     MIN_RIM_POWER, MIN_ROUGHNESS, MIN_SHADE_BLUR, TOON_RENDER_MODE_CUTOUT, TOON_RENDER_MODE_OPAQUE,
     TOON_RENDER_MODE_TRANSPARENT,
 };
+#[allow(unused_imports)]
+pub use async_pso::{
+    compile_dual_ast_pipeline, create_dual_ast_material_bgl, validate_dual_ast_wgsl,
+    wgsl_blake3_hash, AsyncPsoCacheCore, DualAstPsoCache, PsoBuildState, WgslHash, MAX_CACHED_PSOS,
+    MAX_CONCURRENT_PSO_BUILDS, MAX_FAILED_PSOS, MAX_PENDING_PSO_QUEUE,
+};
 pub use cpu::{EntityMaterialSlot, MaterialTableCpu, MAX_MATERIAL_SLOTS};
+#[allow(unused_imports)]
+pub use dual_ast::DualAstShaderEntry;
 #[allow(unused_imports)]
 pub use gpu::{MaterialTableGpu, MaterialToonGpu};
 pub use lil_toon::LilToonTextureSlots;
@@ -51,6 +61,10 @@ pub use texture_cache::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_async_pso;
+#[cfg(test)]
+mod tests_dual_ast_sync;
 #[cfg(test)]
 mod tests_lil_toon;
 #[cfg(test)]

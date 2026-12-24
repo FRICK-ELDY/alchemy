@@ -11,7 +11,8 @@
 //! - Resolves `(RenderMode, CullMode)` into a static [`ToonPipelineVariant`] key (unknown wire
 //!   discriminants fail closed to `(Opaque, Back)`).
 //! - Defaults to the Toon pipeline; honors an explicit valid `LILTOON_SHADER_REF` pointing to
-//!   a live `ShaderRoot` (`ShaderMode::Pbs` / `DualAst` fall back safely to PBS).
+//!   a live `ShaderRoot` (`ShaderMode::Pbs` -> PBS; `ShaderMode::DualAst` routes to the Dual-AST
+//!   async PSO when ready with safe PBS fallback while pending/failed).
 
 use alchemy_client_core::material::{
     MaterialPbsUniform, MaterialToonUniform, MATCAP_BLEND_ADD, MATCAP_BLEND_MULTIPLY,
@@ -99,6 +100,12 @@ fn shader_root_field_spec(field_id: u32) -> Option<&'static FieldSpec> {
 pub(super) enum ResolvedLilToonSlot {
     Toon(MaterialToonUniform),
     Pbs(MaterialPbsUniform),
+    /// `ShaderMode::DualAst` referencing `shader_root_cid`; falls back safely to `fallback_pbs`
+    /// while the async PSO compiles or if compilation fails (s-1049).
+    DualAst {
+        shader_root_cid: u64,
+        fallback_pbs: MaterialPbsUniform,
+    },
 }
 
 pub(super) fn resolve_lil_toon_slot(
@@ -152,7 +159,7 @@ pub(super) fn resolve_lil_toon_slot(
         Some(PropValue::ComponentRef(r)) => r,
         _ => 0,
     };
-    let resolved_mode = (shader_ref != 0)
+    let resolved_shader = (shader_ref != 0)
         .then(|| resolve_component_ref_by_role(scene, Some(ComponentRole::Shader), shader_ref))
         .flatten()
         .and_then(|shader_cid| {
@@ -179,7 +186,7 @@ pub(super) fn resolve_lil_toon_slot(
                 Some(PropValue::U32(m)) => m,
                 _ => return None,
             };
-            ShaderMode::from_u32(mode_raw)
+            ShaderMode::from_u32(mode_raw).map(|m| (shader_cid, m))
         });
 
     let node_color = scene
@@ -219,19 +226,27 @@ pub(super) fn resolve_lil_toon_slot(
         }
     }
 
-    if matches!(resolved_mode, Some(ShaderMode::Pbs | ShaderMode::DualAst)) {
-        return (
-            ResolvedLilToonSlot::Pbs(
-                MaterialPbsUniform {
-                    base_color_factor,
-                    emissive_factor,
-                    ..Default::default()
-                }
-                .sanitized(),
-            ),
-            LilToonTextureSlots::default(),
-            ToonPipelineVariant::default(),
-        );
+    if let Some((shader_root_cid, mode)) = resolved_shader {
+        if matches!(mode, ShaderMode::Pbs | ShaderMode::DualAst) {
+            let pbs = MaterialPbsUniform {
+                base_color_factor,
+                emissive_factor,
+                ..Default::default()
+            }
+            .sanitized();
+            let slot = match mode {
+                ShaderMode::DualAst => ResolvedLilToonSlot::DualAst {
+                    shader_root_cid,
+                    fallback_pbs: pbs,
+                },
+                _ => ResolvedLilToonSlot::Pbs(pbs),
+            };
+            return (
+                slot,
+                LilToonTextureSlots::default(),
+                ToonPipelineVariant::default(),
+            );
+        }
     }
 
     let shadow_color = read_f32x4(

@@ -15,8 +15,8 @@ use super::init::SceneGpu;
 use super::primitives::PrimitiveMeshSlot;
 use super::toon_bind_group_cache::static_mesh_draw_base_color;
 use super::uniform_pool::{
-    should_draw_toon_outline, sort_back_to_front_by_dist_sq, PreparedMeshDraw, PreparedToonBoxDraw,
-    PreparedTransparentDraw, TransparentDrawGeometry,
+    should_draw_toon_outline, sort_back_to_front_by_dist_sq, PreparedDualAstBoxDraw,
+    PreparedMeshDraw, PreparedToonBoxDraw, PreparedTransparentDraw, TransparentDrawGeometry,
 };
 
 #[derive(Default)]
@@ -62,6 +62,7 @@ impl SceneGpu {
         self.draw_cache.mesh_draws.clear();
         self.draw_cache.static_mesh_draws.clear();
         self.draw_cache.pbs_box_draws.clear();
+        self.draw_cache.dual_ast_box_draws.clear();
         self.draw_cache.toon_box_draws.clear();
         self.draw_cache.transparent_draws.clear();
         self.draw_cache.remote_draws.clear();
@@ -178,6 +179,7 @@ impl SceneGpu {
                             },
                         });
                 } else {
+                    let dual_ast = self.resolve_ready_dual_ast(id);
                     self.draw_cache.mesh_draws.push(PreparedMeshDraw {
                         pose_idx,
                         uniform_offset,
@@ -185,6 +187,7 @@ impl SceneGpu {
                         mat_offset,
                         toon_bg_key,
                         toon_variant,
+                        dual_ast,
                         draw_outline,
                         use_proxy_box,
                     });
@@ -298,6 +301,7 @@ impl SceneGpu {
                         },
                     });
             } else {
+                let dual_ast = self.resolve_ready_dual_ast(id);
                 self.draw_cache.static_mesh_draws.push(PreparedMeshDraw {
                     pose_idx,
                     uniform_offset,
@@ -305,6 +309,7 @@ impl SceneGpu {
                     mat_offset,
                     toon_bg_key,
                     toon_variant,
+                    dual_ast,
                     draw_outline,
                     use_proxy_box,
                 });
@@ -428,6 +433,16 @@ impl SceneGpu {
                         mesh_slot,
                     });
                 }
+            } else if let Some((wgsl_hash, shader_root_cid)) = self.resolve_ready_dual_ast(id) {
+                self.draw_cache
+                    .dual_ast_box_draws
+                    .push(PreparedDualAstBoxDraw {
+                        uniform_offset,
+                        wgsl_hash,
+                        shader_root_cid,
+                        presence_mode,
+                        mesh_slot,
+                    });
             } else {
                 self.draw_cache.pbs_box_draws.push((
                     uniform_offset,

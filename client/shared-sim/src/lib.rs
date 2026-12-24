@@ -190,10 +190,11 @@ pub use scene_store::{
     TRASH_MAX_ENTRIES, TRASH_TTL_TICKS, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
 };
 pub use shader_ast::{
-    builtin_liltoon_dsl, builtin_pbs_dsl, extract_all_shader_graphs, format_shader_dsl,
-    is_valid_shader_ident, parse_shader_dsl, ShaderDslError, ShaderDslErrorKind, ShaderDslSpan,
-    ShaderGraph, ShaderGraphNode, ShaderGraphRoot, ShaderOp, ShaderParamDecl, ShaderParamSchema,
-    ShaderTextureDecl, ShaderValidationError, ShaderValueType, MAX_SHADER_DSL_BYTES,
+    builtin_liltoon_dsl, builtin_pbs_dsl, emit_wgsl, extract_all_shader_graphs, format_shader_dsl,
+    is_valid_shader_ident, parse_shader_dsl, EmittedWgsl, ShaderDslError, ShaderDslErrorKind,
+    ShaderDslSpan, ShaderGraph, ShaderGraphNode, ShaderGraphRoot, ShaderOp, ShaderParamDecl,
+    ShaderParamSchema, ShaderTextureDecl, ShaderUniformField, ShaderUniformLayout,
+    ShaderValidationError, ShaderValueType, WgslEmitError, MAX_SHADER_DSL_BYTES,
     MAX_SHADER_DSL_EXPR_DEPTH, MAX_SHADER_NAME_BYTES, MAX_SHADER_NODES, MAX_SHADER_PARAMS,
     MAX_SHADER_SAMPLES, MAX_SHADER_TEX_SLOTS, SHADER_NODE_CONST_MAX, SHADER_NODE_CONST_MIN,
 };

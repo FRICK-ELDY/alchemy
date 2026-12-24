@@ -1,6 +1,7 @@
 //! Pure-Rust typed Shader IR, deterministic DAG extraction, cycle quarantine,
-//! resource budget validation, normalized `ShaderParamSchema` (s-1047), and
-//! declarative Shader text DSL parser/typechecker/formatter + lilToon/PBS templates (s-1048).
+//! resource budget validation, normalized `ShaderParamSchema` (s-1047),
+//! declarative Shader text DSL parser/typechecker/formatter + lilToon/PBS templates (s-1048),
+//! and deterministic WGSL codegen + 16-byte uniform layout packer (s-1049).
 //!
 //! Guarantees:
 //! - `#![forbid(unsafe_code)]`, zero external parser/runtime crates.
@@ -13,9 +14,12 @@
 //!   1-based `(line, col)` diagnostics, 100% deterministic round-trip formatting
 //!   (`parse_shader_dsl(&format_shader_dsl(&graph)) == Ok(graph)`), and validated built-in
 //!   lilToon / PBS templates.
+//! - Pure-Rust WGSL codegen (`wgsl_emit::emit_wgsl`) producing deterministic `vs_main`/`fs_main`,
+//!   16-byte aligned `@group(1)` [`ShaderUniformLayout`] with explicit padding, NaN/Inf-safe
+//!   math helpers, and uniform-control-flow texture sampling placed before `discard`.
 //!
 //! Non-guarantees:
-//! - WGSL code generation or async GPU PSO build (see s-1049).
+//! - Async GPU PSO build / caching (see `client/app/src/material/async_pso.rs`).
 //! - `SceneStore` bidirectional diff-apply or client text editor UI (see s-1051).
 //! - 3D spatial node editor rendering / wiring UI (see s-1052).
 
@@ -27,6 +31,7 @@ mod graph;
 mod schema;
 mod typecheck;
 mod types;
+pub mod wgsl_emit;
 
 #[cfg(test)]
 mod budget_schema_tests;
@@ -44,3 +49,6 @@ pub use dsl::{
 pub use graph::{extract_all_shader_graphs, ShaderGraph, ShaderGraphNode, ShaderGraphRoot};
 pub use schema::{is_valid_shader_ident, ShaderParamDecl, ShaderParamSchema, ShaderTextureDecl};
 pub use types::{ShaderOp, ShaderValueType, SHADER_NODE_CONST_MAX, SHADER_NODE_CONST_MIN};
+pub use wgsl_emit::{
+    emit_wgsl, EmittedWgsl, ShaderUniformField, ShaderUniformLayout, WgslEmitError,
+};

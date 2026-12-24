@@ -17,6 +17,7 @@ use crate::scene::{
 };
 
 use super::draw_prepare::MeshLodCache;
+use super::dual_ast_pipeline::{create_dual_ast_pipeline_layout, DualAstGpuBinding};
 use super::primitives::{
     create_box_buffers, create_cone_meshes, create_quad_buffers, create_sphere_meshes,
     GpuPrimitiveMesh,
@@ -81,6 +82,12 @@ pub struct SceneGpu {
     pub(super) texture_cache: crate::material::GpuTextureCache,
     /// Cached `@group(1)` Toon bind groups keyed by resident slots & GLB baseColor ID (s-1044).
     pub(super) toon_bg_cache: ToonBindGroupCache,
+    /// Shared `@group(1)` bind group layout for Dual-AST generated shaders (s-1049).
+    pub(super) dual_ast_material_bgl: wgpu::BindGroupLayout,
+    /// Background-thread async PSO cache keyed by emitted WGSL BLAKE3 hash (E1-2 · s-1049).
+    pub(super) dual_ast_pso_cache: crate::material::DualAstPsoCache,
+    /// Resident `@group(1)` uniform buffers & texture bind groups keyed by `ShaderRoot` `ComponentId`.
+    pub(super) dual_ast_bindings: HashMap<u64, DualAstGpuBinding>,
     /// Monotonic ID generator for uploaded GLB `baseColorTexture` views (s-1044).
     pub(super) next_glb_tex_id: u64,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
@@ -249,6 +256,18 @@ impl SceneGpu {
         });
 
         let texture_cache = crate::material::GpuTextureCache::new(&device, &queue);
+        let dual_ast_material_bgl = crate::material::create_dual_ast_material_bgl(&device);
+        let dual_ast_pipeline_layout = create_dual_ast_pipeline_layout(
+            &device,
+            &bind_group_layout,
+            &dual_ast_material_bgl,
+            &frame_lights_gpu.bgl,
+        );
+        let dual_ast_pso_cache = crate::material::DualAstPsoCache::new_wgpu(
+            device.clone(),
+            dual_ast_pipeline_layout,
+            surface_format,
+        );
         let toon = create_toon_pipelines(
             &device,
             surface_format,
@@ -362,6 +381,9 @@ impl SceneGpu {
             toon_default_bg: toon.toon_default_bg,
             texture_cache,
             toon_bg_cache: ToonBindGroupCache::new(),
+            dual_ast_material_bgl,
+            dual_ast_pso_cache,
+            dual_ast_bindings: HashMap::new(),
             next_glb_tex_id,
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
