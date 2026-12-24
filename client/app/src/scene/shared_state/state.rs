@@ -239,6 +239,10 @@ pub struct SharedState {
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
+    /// Monotonic clear epoch bumped on Leave / host rotation / endpoint switch for local avatar rigs (s-1111).
+    pub avatar_rig_clear_epoch: AtomicU64,
+    /// Latest world-space local avatar anchors published by XR `XrFrameCore::step` (s-1111).
+    pub local_xr_avatar_anchors: Mutex<Option<crate::scene::avatar_rig::LocalXrAvatarAnchors>>,
 }
 
 /// Completed non-blocking pre-connect probe outcome fenced by epoch, probe generation,
@@ -473,6 +477,8 @@ impl SharedState {
             ai_box_row_commits: Mutex::new(Vec::new()),
             volatile_visual_overrides: Mutex::new(VolatileVisualOverrides::default()),
             eye_pose_cache: Mutex::new(None),
+            avatar_rig_clear_epoch: AtomicU64::new(0),
+            local_xr_avatar_anchors: Mutex::new(None),
         }
     }
 }

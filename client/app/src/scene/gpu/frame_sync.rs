@@ -164,6 +164,7 @@ impl SceneGpu {
     pub fn sync_epoch_gpu(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.apply_pending_texture_uploads();
         self.refresh_draw_pose_cache();
+        self.step_avatar_rigs();
         // Reuse frame-start freeze (Grab/color); only begin here if nothing froze yet.
         let Some(frame) = self.shared.epoch.display_frame_snapshot() else {
             return;
@@ -248,6 +249,64 @@ impl SceneGpu {
                 }
             }
         }
+    }
+
+    /// Drive client-local secondary-bone XPBD for local + remote Presence avatars once per frame (s-1111).
+    ///
+    /// Runs outside `SceneStore` / `SimArena` slots and exports bone segments into the reusable
+    /// `draw_cache.avatar_bone_segments` buffer so steady-state frames do not allocate.
+    fn step_avatar_rigs(&mut self) {
+        let clear_epoch = self.shared.avatar_rig_clear_epoch();
+        if clear_epoch != self.last_avatar_rig_clear_epoch {
+            self.avatar_rig_pool.clear();
+            self.draw_cache.avatar_bone_segments.clear();
+            self.last_avatar_rig_step = None;
+            self.last_avatar_rig_clear_epoch = clear_epoch;
+        }
+
+        let now = Instant::now();
+        let dt = self
+            .last_avatar_rig_step
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0);
+        self.last_avatar_rig_step = Some(now);
+
+        self.avatar_rig_pool.begin_frame();
+
+        let local_root = self.shared.local_user_root();
+        if local_root != LOCAL_USER_ROOT_UNSET {
+            let local_input = self
+                .shared
+                .local_xr_avatar_anchors()
+                .map(|xr| xr.input)
+                .or_else(|| {
+                    let user_scale = self.shared.user_scale_uniform();
+                    let eye =
+                        crate::scene::desktop_display_eye(self.shared.user_root_pose(), user_scale);
+                    let look = self.look();
+                    crate::scene::avatar_rig::derive_local_desktop_avatar_anchors(
+                        eye, look, user_scale,
+                    )
+                });
+            if let Some(input) = local_input {
+                let _ = self
+                    .avatar_rig_pool
+                    .upsert_and_step(local_root, true, input, dt);
+            }
+        }
+
+        for &(id, pose) in &self.draw_cache.remote_poses {
+            let (display, _) = self.shared.display_pose_for_draw(id, pose);
+            if let Some(input) = crate::scene::avatar_rig::derive_remote_avatar_anchors(display) {
+                let _ = self.avatar_rig_pool.upsert_and_step(id, false, input, dt);
+            }
+        }
+
+        let _ = self.avatar_rig_pool.prune_unseen();
+        crate::scene::avatar_rig::collect_bone_segments(
+            &self.avatar_rig_pool,
+            &mut self.draw_cache.avatar_bone_segments,
+        );
     }
 
     fn rebuild_draw_bind_groups(&mut self) {

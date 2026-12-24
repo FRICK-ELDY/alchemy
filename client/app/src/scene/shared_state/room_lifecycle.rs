@@ -166,6 +166,8 @@ impl SharedState {
         // GPU unload is surface-owned; bump + clear remounted/status + empty shell under one lock (x007d).
         self.finish_leave_empty_shell();
         self.clear_pending_textures_and_bump_epoch();
+        self.bump_avatar_rig_clear_epoch();
+        self.set_local_xr_avatar_anchors(None);
         if let Ok(mut token) = self.liveliness.lock() {
             *token = None;
         }
@@ -209,6 +211,8 @@ impl SharedState {
         }
         self.invalidate_remount_for_host_generation();
         self.clear_pending_textures_and_bump_epoch();
+        self.bump_avatar_rig_clear_epoch();
+        self.set_local_xr_avatar_anchors(None);
         if let Ok(mut seal) = self.last_world_seal.lock() {
             *seal = None;
         }

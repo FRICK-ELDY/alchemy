@@ -372,6 +372,16 @@ impl SceneGpu {
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
         }
+        if !self.draw_cache.avatar_rig_draws.is_empty() {
+            let index_count =
+                bind_primitive(&mut pass, &mut bound_primitive, PrimitiveMeshSlot::Cube);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.default_white_bg, &[0]);
+            for &uniform_offset in &self.draw_cache.avatar_rig_draws {
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+        }
 
         // --- Pass B: Transparent Toon (depth write OFF, back-to-front sorted, ALPHA_BLENDING · s-1046) ---
         for draw in &self.draw_cache.transparent_draws {
