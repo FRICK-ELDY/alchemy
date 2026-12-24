@@ -168,13 +168,13 @@ impl LowerCtx {
             return Ok((self.push_node(n, span)?, out_ty));
         }
         let mut n = DraftNode::blank(op, out_ty);
-        for i in 0..arity {
+        for (i, slot) in n.inputs.iter_mut().enumerate().take(arity) {
             let arg_expr = expect_required_arg(span, name, args, i, arity_label)?;
             let (idx, ty) = self.lower_expr(arg_expr, program)?;
             if ty != ShaderValueType::Float {
                 return Err(type_mismatch(arg_expr.span, "Float", ty.as_str()));
             }
-            n.inputs[i] = Some(idx);
+            *slot = Some(idx);
         }
         Ok((self.push_node(n, span)?, out_ty))
     }
