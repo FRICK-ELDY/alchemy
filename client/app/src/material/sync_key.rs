@@ -13,8 +13,19 @@ pub(super) struct MaterialSyncKey {
     draft_entity: u32,
     draft_comp: u64,
     draft_field: u32,
+    draft_sub_hash: u64,
     draft_value_bits: [u32; 4],
     volatile_rev: u64,
+}
+
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 impl MaterialSyncKey {
@@ -25,7 +36,8 @@ impl MaterialSyncKey {
         volatile_rev: u64,
     ) -> Self {
         use crate::spatial_lens::frame_view::InspectorDraft;
-        let (draft_entity, draft_comp, draft_field, draft_value_bits) = match draft {
+        let (draft_entity, draft_comp, draft_field, draft_sub_hash, draft_value_bits) = match draft
+        {
             Some(InspectorDraft::Scalar {
                 entity_id,
                 component_id: Some(cid),
@@ -36,6 +48,7 @@ impl MaterialSyncKey {
                 *entity_id,
                 *cid,
                 *field_id,
+                0,
                 [current_value.to_bits(), 0, 0, 0],
             ),
             Some(InspectorDraft::U32Scalar {
@@ -48,6 +61,7 @@ impl MaterialSyncKey {
                 *entity_id,
                 *component_id,
                 *field_id,
+                0,
                 [*current_value, 0, 0, 0],
             ),
             Some(InspectorDraft::F32x4Element {
@@ -60,6 +74,7 @@ impl MaterialSyncKey {
                 *entity_id,
                 *component_id,
                 *field_id,
+                0,
                 [
                     current_vec[0].to_bits(),
                     current_vec[1].to_bits(),
@@ -67,7 +82,25 @@ impl MaterialSyncKey {
                     current_vec[3].to_bits(),
                 ],
             ),
-            _ => (0, 0, 0, [0; 4]),
+            Some(InspectorDraft::DynamicShaderParam {
+                entity_id,
+                component_id,
+                param_name,
+                current_value,
+                ..
+            }) => (
+                *entity_id,
+                *component_id,
+                alchemy_protocol::edit_field_id::MATERIAL_DYNAMIC_PARAMS,
+                fnv1a_64(param_name.as_bytes()),
+                [
+                    current_value[0].to_bits(),
+                    current_value[1].to_bits(),
+                    current_value[2].to_bits(),
+                    current_value[3].to_bits(),
+                ],
+            ),
+            _ => (0, 0, 0, 0, [0; 4]),
         };
         Self {
             scene_ptr: scene as *const _ as usize,
@@ -76,6 +109,7 @@ impl MaterialSyncKey {
             draft_entity,
             draft_comp,
             draft_field,
+            draft_sub_hash,
             draft_value_bits,
             volatile_rev,
         }

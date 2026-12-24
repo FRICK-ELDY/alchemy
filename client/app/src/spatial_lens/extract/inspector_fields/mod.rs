@@ -6,6 +6,7 @@
 
 mod component_field;
 mod driven_field;
+pub(in super::super) mod dynamic_shader_params;
 mod emit;
 mod pack;
 mod schema_row;

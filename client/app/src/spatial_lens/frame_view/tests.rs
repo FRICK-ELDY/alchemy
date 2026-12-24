@@ -1,5 +1,6 @@
 use super::*;
 use alchemy_client_core::pending_edits::PendingEditOp;
+use alchemy_shared_sim::PropValue;
 use alchemy_shared_sim::{lookup_field_spec, ComponentKind, CrdtOp, OpTimestamp};
 
 fn ts(clock: u64) -> OpTimestamp {

@@ -1,7 +1,7 @@
 ---
 id: s-1050
 slug: material-dynamic-params-and-inspector-ui
-status: planned
+status: done
 area: [protocol, shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1049]
@@ -27,12 +27,12 @@ depends_on: [s-1049]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`known.rs` に動的パラメータオーバーライドフィールドが登録され、最大バイト数・不正フォーマット・非有限値の fail-closed 検証テストが緑
-- [ ] `client/shared-sim/src/shader_ast/` に動的オーバーライドパックの決定論的エンコード／デコード・スキーマ照合・未知キー無視／欠損キー既定値フォールバックの単体テストが緑
-- [ ] `client/app/src/material/` でカスタムシェーダーパラメータのスクラブ更新が Uniform バッファのみ更新し、PSO ビルドカウンタが増えないことを検証するテストが緑
-- [ ] `client/app/src/spatial_lens/` で参照先 `ShaderRoot` の `param` / `tex` 宣言から動的 Inspector 行が生成され、スクラブ／Commit／`s-905` テクスチャ参照バインドが動作するテストが緑
-- [ ] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`known.rs` に動的パラメータオーバーライドフィールドが登録され、最大バイト数・不正フォーマット・非有限値の fail-closed 検証テストが緑
+- [x] `client/shared-sim/src/shader_ast/` に動的オーバーライドパックの決定論的エンコード／デコード・スキーマ照合・未知キー無視／欠損キー既定値フォールバックの単体テストが緑
+- [x] `client/app/src/material/` でカスタムシェーダーパラメータのスクラブ更新が Uniform バッファのみ更新し、PSO ビルドカウンタが増えないことを検証するテストが緑
+- [x] `client/app/src/spatial_lens/` で参照先 `ShaderRoot` の `param` / `tex` 宣言から動的 Inspector 行が生成され、スクラブ／Commit／`s-905` テクスチャ参照バインドが動作するテストが緑
+- [x] `architecture/current/07_protocol.md`・`10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

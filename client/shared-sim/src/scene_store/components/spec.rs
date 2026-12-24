@@ -13,7 +13,8 @@ use alchemy_protocol::{
     decode_asset_uri, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
     decode_f32, decode_f32x3, decode_flags, decode_node_name, decode_ui_text, encode_bool_u8,
     encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f32x3,
-    encode_flags, is_valid_asset_uri, is_valid_node_name, is_valid_ui_text, primitive_kind,
+    encode_flags, is_valid_asset_uri, is_valid_material_dynamic_params_bytes, is_valid_node_name,
+    is_valid_ui_text, primitive_kind,
 };
 
 use super::super::PropValue;
@@ -114,6 +115,8 @@ pub enum FieldValueKind {
     AssetUri,
     /// Monotonic trigger pulse counter (`U32`, incremented via Fire button / interact; S15).
     TriggerPulse,
+    /// Canonical typed dynamic shader parameter override pack (`ADPM` v1, `<= 1024` B · s-1050).
+    MaterialDynamicParams,
 }
 
 impl FieldValueKind {
@@ -378,4 +381,22 @@ pub(super) fn validate_positive_f32x3(v: &PropValue) -> bool {
 
 pub(super) fn validate_finite_f32x3(v: &PropValue) -> bool {
     matches!(v, PropValue::F32x3(a) if a.iter().all(|x| x.is_finite()))
+}
+
+pub(super) fn validate_material_dynamic_params(v: &PropValue) -> bool {
+    let PropValue::Bytes(b) = v else {
+        return false;
+    };
+    is_valid_material_dynamic_params_bytes(b)
+}
+
+pub(super) fn encode_material_dynamic_params_prop(v: &PropValue) -> Option<Vec<u8>> {
+    let PropValue::Bytes(b) = v else {
+        return None;
+    };
+    is_valid_material_dynamic_params_bytes(b).then(|| b.clone())
+}
+
+pub(super) fn decode_material_dynamic_params_prop(bytes: &[u8]) -> Option<PropValue> {
+    is_valid_material_dynamic_params_bytes(bytes).then(|| PropValue::Bytes(bytes.to_vec()))
 }

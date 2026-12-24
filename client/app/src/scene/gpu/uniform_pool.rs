@@ -205,7 +205,7 @@ pub(super) struct PreparedMeshDraw {
 pub(super) struct PreparedDualAstBoxDraw {
     pub(super) uniform_offset: u32,
     pub(super) wgsl_hash: crate::material::WgslHash,
-    pub(super) shader_root_cid: u64,
+    pub(super) material_cid: u64,
     pub(super) presence_mode: f32,
     pub(super) mesh_slot: PrimitiveMeshSlot,
 }

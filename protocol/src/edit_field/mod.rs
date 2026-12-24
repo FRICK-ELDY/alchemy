@@ -244,6 +244,7 @@ pub fn hash_component_ref(component_id: u64) -> [u8; 32] {
 mod band_checks;
 mod known;
 mod lil_toon_band_checks;
+mod material_dynamic_params;
 
 pub use known::{
     is_formula_field_id, is_lil_toon_field_id, is_logic_field_id, is_material_or_light_field_id,
@@ -251,6 +252,14 @@ pub use known::{
     is_procedural_sphere_field_id, is_rigid_body_field_id, is_shader_node_field_id,
     is_shader_root_field_id, is_static_mesh_field_id, is_texture_2d_field_id, is_ui_field_id,
     known_field_id,
+};
+pub use material_dynamic_params::{
+    is_valid_material_dynamic_param_name, is_valid_material_dynamic_params_bytes,
+    MATERIAL_DYNAMIC_PARAMS_HEADER_BYTES, MATERIAL_DYNAMIC_PARAMS_MAGIC,
+    MATERIAL_DYNAMIC_PARAMS_VERSION, MATERIAL_DYNAMIC_PARAM_TAG_COLOR,
+    MATERIAL_DYNAMIC_PARAM_TAG_FLOAT, MATERIAL_DYNAMIC_PARAM_TAG_TEXTURE_REF,
+    MATERIAL_DYNAMIC_PARAM_TAG_VEC4, MAX_MATERIAL_DYNAMIC_PARAMS_BYTES,
+    MAX_MATERIAL_DYNAMIC_PARAM_ENTRIES, MAX_MATERIAL_DYNAMIC_PARAM_NAME_BYTES,
 };
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
@@ -347,6 +356,8 @@ pub fn pos_field_axis(field_id: u32) -> Option<usize> {
 mod cone_tests;
 #[cfg(test)]
 mod lil_toon_tests;
+#[cfg(test)]
+mod material_dynamic_params_tests;
 #[cfg(test)]
 mod shader_node_tests;
 #[cfg(test)]

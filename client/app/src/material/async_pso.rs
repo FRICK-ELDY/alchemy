@@ -84,6 +84,7 @@ pub struct AsyncPsoCacheCore<T: Send + 'static> {
     pending_queue: VecDeque<(WgslHash, String)>,
     entries: HashMap<WgslHash, CacheEntry<T>>,
     access_tick: u64,
+    compile_dispatch_count: u64,
 }
 
 impl<T: Send + 'static> AsyncPsoCacheCore<T> {
@@ -103,6 +104,7 @@ impl<T: Send + 'static> AsyncPsoCacheCore<T> {
             pending_queue: VecDeque::new(),
             entries: HashMap::new(),
             access_tick: 0,
+            compile_dispatch_count: 0,
         }
     }
 
@@ -247,7 +249,17 @@ impl<T: Send + 'static> AsyncPsoCacheCore<T> {
             .count()
     }
 
+    /// Total number of background PSO compile jobs dispatched since cache creation (s-1050).
+    // テスト専用 (s-1050): パラメータ更新時に PSO 再ビルド回数が 0 であることを検証
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    #[must_use]
+    pub fn compile_dispatch_count(&self) -> u64 {
+        self.compile_dispatch_count
+    }
+
     fn spawn_worker(&mut self, hash: WgslHash, wgsl: String) {
+        self.compile_dispatch_count = self.compile_dispatch_count.wrapping_add(1);
         let compiler = Arc::clone(&self.compiler);
         let tx = self.tx.clone();
         let spawn_res = std::thread::Builder::new()

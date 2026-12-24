@@ -24,8 +24,9 @@ fn material_shader_ref_band_and_fail_closed() {
     assert!(known_field_id(edit_field_id::MATERIAL_SHADER_REF));
     assert!(!is_shader_root_field_id(edit_field_id::MATERIAL_SHADER_REF));
 
-    // Unassigned offsets in Material band 101..=199 fail closed.
-    for unknown in [101u32, 150, 199] {
+    // Unassigned offsets in Material band 102..=199 fail closed
+    // (100 = MATERIAL_SHADER_REF, 101 = MATERIAL_DYNAMIC_PARAMS).
+    for unknown in [102u32, 150, 199] {
         assert!(!is_material_or_light_field_id(unknown));
         assert!(!known_field_id(unknown));
     }

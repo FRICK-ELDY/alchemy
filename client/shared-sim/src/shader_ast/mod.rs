@@ -27,6 +27,7 @@
 
 mod budget;
 pub mod dsl;
+mod dynamic_params;
 mod graph;
 mod schema;
 mod typecheck;
@@ -35,6 +36,8 @@ pub mod wgsl_emit;
 
 #[cfg(test)]
 mod budget_schema_tests;
+#[cfg(test)]
+mod dynamic_params_tests;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +48,10 @@ pub use budget::{
 pub use dsl::{
     builtin_liltoon_dsl, builtin_pbs_dsl, format_shader_dsl, parse_shader_dsl, ShaderDslError,
     ShaderDslErrorKind, ShaderDslSpan, MAX_SHADER_DSL_BYTES, MAX_SHADER_DSL_EXPR_DEPTH,
+};
+pub use dynamic_params::{
+    pack_dual_ast_uniform_bytes, resolve_dual_ast_texture_refs, resolve_effective_param_value,
+    resolve_effective_texture_ref, DynamicParamValue, DynamicParamsError, MaterialDynamicParams,
 };
 pub use graph::{extract_all_shader_graphs, ShaderGraph, ShaderGraphNode, ShaderGraphRoot};
 pub use schema::{is_valid_shader_ident, ShaderParamDecl, ShaderParamSchema, ShaderTextureDecl};

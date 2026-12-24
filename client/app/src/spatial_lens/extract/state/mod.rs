@@ -6,6 +6,7 @@
 
 mod click;
 mod click_component;
+mod dynamic_param_scrub;
 mod model;
 mod ref_bind;
 mod scalar_scrub;

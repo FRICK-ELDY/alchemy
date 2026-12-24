@@ -15,7 +15,7 @@ use alchemy_shared_sim::{
 use super::async_pso::{validate_dual_ast_wgsl, AsyncPsoCacheCore, PsoBuildState};
 use super::cpu::{EntityMaterialSlot, MaterialTableCpu};
 
-fn setup_dual_ast_root_scene() -> SceneStore {
+pub(super) fn setup_dual_ast_root_scene() -> SceneStore {
     let mut store = SceneStore::new();
     let ts = OpTimestamp::new(1, 1);
     for (node, parent) in [(1, None), (2, None), (3, None)] {
