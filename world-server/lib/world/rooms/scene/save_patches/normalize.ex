@@ -162,32 +162,35 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
   @max_asset_ticket_patches 128
   @max_spawn_ticket_bytes 8192
 
-  defp normalize_asset_ticket_patches(list) when is_list(list) do
-    if length(list) > @max_asset_ticket_patches do
-      {:error, :invalid_entry}
-    else
-      list
-      |> Enum.reduce_while({:ok, {[], MapSet.new()}}, fn item, {:ok, {acc, seen}} ->
-        case normalize_asset_ticket_patch(item) do
-          {:ok, %{blake3: b} = patch} ->
-            if MapSet.member?(seen, b) do
-              {:halt, {:error, :invalid_entry}}
-            else
-              {:cont, {:ok, {[patch | acc], MapSet.put(seen, b)}}}
-            end
+  defp normalize_asset_ticket_patches(list)
+       when is_list(list) and length(list) > @max_asset_ticket_patches,
+       do: {:error, :invalid_entry}
 
-          {:error, _} = err ->
-            {:halt, err}
-        end
-      end)
-      |> case do
-        {:ok, {acc, _seen}} -> {:ok, Enum.reverse(acc)}
-        {:error, _} = err -> err
-      end
-    end
+  defp normalize_asset_ticket_patches(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, {[], MapSet.new()}}, &accumulate_asset_ticket_patch/2)
+    |> finalize_asset_ticket_patches()
   end
 
   defp normalize_asset_ticket_patches(_), do: {:error, :invalid_entry}
+
+  defp accumulate_asset_ticket_patch(item, {:ok, {acc, seen}}) do
+    case normalize_asset_ticket_patch(item) do
+      {:ok, %{blake3: b} = patch} -> add_unique_asset_ticket_patch(patch, b, acc, seen)
+      {:error, _} = err -> {:halt, err}
+    end
+  end
+
+  defp add_unique_asset_ticket_patch(patch, b, acc, seen) do
+    if MapSet.member?(seen, b) do
+      {:halt, {:error, :invalid_entry}}
+    else
+      {:cont, {:ok, {[patch | acc], MapSet.put(seen, b)}}}
+    end
+  end
+
+  defp finalize_asset_ticket_patches({:ok, {acc, _seen}}), do: {:ok, Enum.reverse(acc)}
+  defp finalize_asset_ticket_patches({:error, _} = err), do: err
 
   defp normalize_asset_ticket_patch(item) when is_map(item) do
     blake3 = Map.get(item, "blake3") || Map.get(item, :blake3)

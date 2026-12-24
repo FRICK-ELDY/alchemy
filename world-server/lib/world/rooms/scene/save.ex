@@ -307,24 +307,24 @@ defmodule World.Rooms.Scene.Save do
   end
 
   defp authorize_save_asset_tickets(asset_tickets, room_id) when is_list(asset_tickets) do
-    case Enum.reduce_while(asset_tickets, {:ok, []}, fn %{
-                                                          blake3: blake3,
-                                                          spawn_ticket: ticket
-                                                        },
-                                                        {:ok, acc} ->
-           case SpawnTicket.authorize_and_claim(ticket, room_id, blake3) do
-             {:ok, claims} ->
-               {:cont, {:ok, [{claims, blake3} | acc]}}
+    asset_tickets
+    |> Enum.reduce_while({:ok, []}, &authorize_one_asset_ticket(&1, &2, room_id))
+    |> finalize_authorized_asset_tickets()
+  end
 
-             {:error, _} = err ->
-               release_asset_ticket_claims(acc)
-               {:halt, err}
-           end
-         end) do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      {:error, _} = err -> err
+  defp authorize_one_asset_ticket(%{blake3: blake3, spawn_ticket: ticket}, {:ok, acc}, room_id) do
+    case SpawnTicket.authorize_and_claim(ticket, room_id, blake3) do
+      {:ok, claims} ->
+        {:cont, {:ok, [{claims, blake3} | acc]}}
+
+      {:error, _} = err ->
+        release_asset_ticket_claims(acc)
+        {:halt, err}
     end
   end
+
+  defp finalize_authorized_asset_tickets({:ok, acc}), do: {:ok, Enum.reverse(acc)}
+  defp finalize_authorized_asset_tickets({:error, _} = err), do: err
 
   defp claimed_asset_blake3s(claimed) when is_list(claimed) do
     Enum.map(claimed, fn {_claims, blake3} -> blake3 end)
