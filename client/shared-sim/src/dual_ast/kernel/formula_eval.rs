@@ -34,6 +34,8 @@ pub(super) struct FormulaEvalContext<'a> {
     pub dt: f32,
     pub now_sec: f64,
     pub grabbed_entities: &'a [EntityId],
+    pub contacted_entities: &'a [EntityId],
+    pub gazed_entities: &'a [EntityId],
     pub ring1_rate_budget: &'a mut BTreeMap<(EntityId, u8, u64), (f64, u32)>,
     pub ring1_out: &'a mut Vec<Ring1DiscreteEffect>,
     pub ring1_sources_out: &'a mut Vec<EntityId>,

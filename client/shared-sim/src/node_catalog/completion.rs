@@ -140,6 +140,10 @@ pub fn format_node_signature(entry: &NodeCatalogEntry) -> String {
             FormulaOp::OnGrabStart => return "on grab_start(entity(1)) { ... }".to_owned(),
             FormulaOp::OnGrabEnd => return "on grab_end(entity(1)) { ... }".to_owned(),
             FormulaOp::OnPulse => return "on pulse() { ... }".to_owned(),
+            FormulaOp::OnContactEnter => return "on contact_enter(entity(1)) { ... }".to_owned(),
+            FormulaOp::OnContactExit => return "on contact_exit(entity(1)) { ... }".to_owned(),
+            FormulaOp::OnGazeEnter => return "on gaze_enter(entity(1)) { ... }".to_owned(),
+            FormulaOp::OnGazeExit => return "on gaze_exit(entity(1)) { ... }".to_owned(),
             _ => {}
         }
     }
@@ -181,6 +185,10 @@ pub fn format_node_insert_text(entry: &NodeCatalogEntry) -> String {
             FormulaOp::OnGrabStart => return "grab_start(entity(1)) {\n    \n}".to_owned(),
             FormulaOp::OnGrabEnd => return "grab_end(entity(1)) {\n    \n}".to_owned(),
             FormulaOp::OnPulse => return "pulse() {\n    \n}".to_owned(),
+            FormulaOp::OnContactEnter => return "contact_enter(entity(1)) {\n    \n}".to_owned(),
+            FormulaOp::OnContactExit => return "contact_exit(entity(1)) {\n    \n}".to_owned(),
+            FormulaOp::OnGazeEnter => return "gaze_enter(entity(1)) {\n    \n}".to_owned(),
+            FormulaOp::OnGazeExit => return "gaze_exit(entity(1)) {\n    \n}".to_owned(),
             _ => {}
         }
     }

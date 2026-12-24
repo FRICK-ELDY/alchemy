@@ -104,6 +104,46 @@ impl RapierRigidSolver {
     pub fn has_active_dynamic(&self) -> bool {
         self.has_active_dynamic
     }
+
+    /// Collect body-body contact row pairs `(row_a, row_b)` matching `keep` from the last `step`
+    /// into `out` (excluding static ground contacts, capped at `max_pairs` · s-1112).
+    pub fn collect_contact_row_pairs_matching_into(
+        &self,
+        mut keep: impl FnMut(u32, u32) -> bool,
+        out: &mut Vec<(u32, u32)>,
+        max_pairs: usize,
+    ) {
+        out.clear();
+        for pair in self.narrow_phase.contact_pairs() {
+            if out.len() >= max_pairs {
+                break;
+            }
+            if !pair.has_any_active_contact {
+                continue;
+            }
+            let row_a = self
+                .rows
+                .iter()
+                .find_map(|(&r, tr)| (tr.collider == pair.collider1).then_some(r));
+            let row_b = self
+                .rows
+                .iter()
+                .find_map(|(&r, tr)| (tr.collider == pair.collider2).then_some(r));
+            let (Some(a), Some(b)) = (row_a, row_b) else {
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            let ordered = if a < b { (a, b) } else { (b, a) };
+            if !keep(ordered.0, ordered.1) {
+                continue;
+            }
+            if !out.contains(&ordered) {
+                out.push(ordered);
+            }
+        }
+    }
 }
 
 impl RigidSolver for RapierRigidSolver {

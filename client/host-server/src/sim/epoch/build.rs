@@ -399,6 +399,8 @@ impl PhysicsWorld {
             publish_prev_scratch: EpochSheet::with_capacity(host_cap),
             publish_curr_scratch: EpochSheet::with_capacity(host_cap),
             grab_targets_scratch: Vec::with_capacity(USER_ROOT_SLOTS_MAX),
+            contact_pairs_scratch: Vec::with_capacity(64),
+            lbvh_pairs_scratch: Vec::with_capacity(64),
             publish_recycle_misses: 0,
             last_sheet_arena_sync_ran: false,
             last_sheet_arena_sync_us: 0,

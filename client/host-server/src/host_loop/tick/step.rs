@@ -168,7 +168,7 @@ impl HostLoop {
         // transform deltas go through apply_pending_inspector_pos -> step3_hierarchy_resolve ->
         // Arena publish -> MVCC wire dirty in canonical tick order.
         if self.live_awaiting_barrier.is_empty() {
-            self.step_dual_ast();
+            self.step_dual_ast(&occupied, slot_count);
         }
         self.sync_sim_patches_and_projection(procedural_box_resync);
 

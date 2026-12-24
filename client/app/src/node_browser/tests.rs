@@ -176,7 +176,7 @@ fn shared_node_browser_prefab_attaches_required_components_and_fails_closed() {
     .is_none());
 }
 
-fn materialize_prefab_into_scene(
+pub(super) fn materialize_prefab_into_scene(
     scene: &mut SceneStore,
     prefab: &EditSpawnPrefab,
     parent_override: Option<u32>,

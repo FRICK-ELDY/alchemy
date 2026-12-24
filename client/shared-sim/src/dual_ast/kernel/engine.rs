@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use super::super::ast::{FormulaGraph, LogicGraph, LogicNodeKind, LogicTargetOp};
 use super::effects::{
-    DualAstRuntimeState, DualAstStepOutput, FormulaNodeRuntimeState, LogicEffect, NodeRuntimeState,
-    Ring1DiscreteEffect, VolatileRing2Effect, MAX_DELAY_DURATION_SEC, MAX_LOGIC_OPS_PER_TICK,
-    MAX_PENDING_DELAYS_PER_NODE,
+    DualAstStepOutput, FormulaNodeRuntimeState, FormulaTriggerInputs, LogicEffect,
+    NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_OPS_PER_TICK,
 };
 use super::emit::{emit_target_effects, has_target, route_legacy_split_effects};
 use super::formula_eval::{eval_formula_program, FormulaEvalContext};
@@ -19,24 +18,24 @@ const MAX_STEP_DT_SEC: f32 = 0.25;
 /// Deterministic sandboxed Dual-AST evaluation engine (host-authoritative).
 #[derive(Debug, Default)]
 pub struct DualAstKernel {
-    states: BTreeMap<ComponentId, NodeRuntimeState>,
-    cached_graph: LogicGraph,
+    pub(super) states: BTreeMap<ComponentId, NodeRuntimeState>,
+    pub(super) cached_graph: LogicGraph,
     cached_sig: (u64, usize),
-    graph_ready: bool,
-    cached_formula_graph: FormulaGraph,
-    compiled_formula: CompiledFormulaProgram,
-    pending_formula_states: BTreeMap<ComponentId, FormulaNodeRuntimeState>,
-    formula_cached_sig: (u64, usize),
-    formula_graph_ready: bool,
-    effects_scratch: Vec<LogicEffect>,
-    effect_sources_scratch: Vec<(LogicNodeKind, EntityId)>,
-    ring1_scratch: Vec<Ring1DiscreteEffect>,
-    ring1_sources_scratch: Vec<EntityId>,
-    ring2_scratch: Vec<VolatileRing2Effect>,
-    pending_var_toggles_scratch: Vec<ComponentId>,
+    pub(super) graph_ready: bool,
+    pub(super) cached_formula_graph: FormulaGraph,
+    pub(super) compiled_formula: CompiledFormulaProgram,
+    pub(super) pending_formula_states: BTreeMap<ComponentId, FormulaNodeRuntimeState>,
+    pub(super) formula_cached_sig: (u64, usize),
+    pub(super) formula_graph_ready: bool,
+    pub(super) effects_scratch: Vec<LogicEffect>,
+    pub(super) effect_sources_scratch: Vec<(LogicNodeKind, EntityId)>,
+    pub(super) ring1_scratch: Vec<Ring1DiscreteEffect>,
+    pub(super) ring1_sources_scratch: Vec<EntityId>,
+    pub(super) ring2_scratch: Vec<VolatileRing2Effect>,
+    pub(super) pending_var_toggles_scratch: Vec<ComponentId>,
     /// Per-(source, target) Ring 1 rate-limit window `((source_eid, kind_tag, target_id) -> (window_start_sec, count))` (S20 / s-940).
-    ring1_rate_budget: BTreeMap<(EntityId, u8, u64), (f64, u32)>,
-    sim_time_sec: f64,
+    pub(super) ring1_rate_budget: BTreeMap<(EntityId, u8, u64), (f64, u32)>,
+    pub(super) sim_time_sec: f64,
 }
 
 impl DualAstKernel {
@@ -72,80 +71,10 @@ impl DualAstKernel {
         }
     }
 
-    /// Export deterministic runtime state for host handover (`SimState`).
-    pub fn export_runtime_state(&self) -> DualAstRuntimeState {
-        let formula_states = if self.formula_graph_ready {
-            self.compiled_formula.export_states()
-        } else {
-            self.pending_formula_states.clone()
-        };
-        DualAstRuntimeState {
-            states: self.states.clone(),
-            formula_states,
-        }
-    }
-
-    /// Restore runtime state after host handover, sanitizing non-finite floats fail-closed.
-    pub fn import_runtime_state(&mut self, mut snapshot: DualAstRuntimeState) {
-        for st in snapshot.states.values_mut() {
-            if !st.output.is_finite() {
-                st.output = 0.0;
-            }
-            if !st.timer_accum_sec.is_finite() || st.timer_accum_sec < 0.0 {
-                st.timer_accum_sec = 0.0;
-            }
-            st.last_applied_output = st.last_applied_output.filter(|v| v.is_finite());
-        }
-        for st in snapshot.formula_states.values_mut() {
-            st.value = st.value.filter(|v| v.is_finite());
-            if !st.timer_accum_sec.is_finite() || st.timer_accum_sec < 0.0 {
-                st.timer_accum_sec = 0.0;
-            }
-            st.last_applied_value = st.last_applied_value.filter(|v| v.is_finite());
-            let raw_len = usize::from(st.pending_delay_len).min(MAX_PENDING_DELAYS_PER_NODE);
-            let mut clean = [0.0f32; MAX_PENDING_DELAYS_PER_NODE];
-            let mut clean_len = 0usize;
-            for &rem in &st.pending_delays[..raw_len] {
-                if rem.is_finite() && (0.0..=MAX_DELAY_DURATION_SEC).contains(&rem) {
-                    clean[clean_len] = rem;
-                    clean_len += 1;
-                }
-            }
-            st.pending_delays = clean;
-            st.pending_delay_len = clean_len as u8;
-        }
-        self.states = snapshot.states;
-        self.pending_formula_states = snapshot.formula_states;
-        self.compiled_formula.clear();
-        self.graph_ready = false;
-        self.formula_graph_ready = false;
-        self.ring1_rate_budget.clear();
-        self.sim_time_sec = 0.0;
-    }
-
-    /// Clear cached graph + runtime states (e.g. room reset).
-    pub fn reset(&mut self) {
-        self.states.clear();
-        self.cached_graph = LogicGraph::default();
-        self.graph_ready = false;
-        self.cached_formula_graph = FormulaGraph::default();
-        self.compiled_formula.clear();
-        self.pending_formula_states.clear();
-        self.formula_graph_ready = false;
-        self.effects_scratch.clear();
-        self.effect_sources_scratch.clear();
-        self.ring1_scratch.clear();
-        self.ring1_sources_scratch.clear();
-        self.ring2_scratch.clear();
-        self.pending_var_toggles_scratch.clear();
-        self.ring1_rate_budget.clear();
-        self.sim_time_sec = 0.0;
-    }
-
     /// Advance all reactive Logic and Formula nodes by `dt_sec` and emit type-separated Ring 1
     /// discrete effects (rate-limited) and Ring 2 volatile continuous overrides (S20 / s-910).
     pub fn step_split(&mut self, store: &SceneStore, dt_sec: f32) -> DualAstStepOutput<'_> {
-        self.step_split_with_grabbed(store, dt_sec, &[])
+        self.step_split_with_triggers(store, dt_sec, FormulaTriggerInputs::default())
     }
 
     /// Same as [`Self::step_split`] with currently grabbed entity IDs supplied for `OnGrabStart`
@@ -155,6 +84,25 @@ impl DualAstKernel {
         store: &SceneStore,
         dt_sec: f32,
         grabbed_entities: &[EntityId],
+    ) -> DualAstStepOutput<'_> {
+        self.step_split_with_triggers(
+            store,
+            dt_sec,
+            FormulaTriggerInputs {
+                grabbed_entities,
+                contacted_entities: &[],
+                gazed_entities: &[],
+            },
+        )
+    }
+
+    /// Same as [`Self::step_split`] with host-authoritative grabbed / contacted / gazed entity
+    /// sets supplied via reusable slices (zero-alloc steady path · s-1112).
+    pub fn step_split_with_triggers(
+        &mut self,
+        store: &SceneStore,
+        dt_sec: f32,
+        triggers: FormulaTriggerInputs<'_>,
     ) -> DualAstStepOutput<'_> {
         self.ring1_scratch.clear();
         self.ring1_sources_scratch.clear();
@@ -185,19 +133,7 @@ impl DualAstKernel {
         );
 
         // s-910: compile FormulaGraph only on `logic_mutation_rev` changes; steady ticks are zero-alloc.
-        let sig = (store.logic_mutation_rev(), store.len());
-        if !self.formula_graph_ready || self.formula_cached_sig != sig {
-            let prior = if self.formula_graph_ready {
-                self.compiled_formula.export_states()
-            } else {
-                std::mem::take(&mut self.pending_formula_states)
-            };
-            self.cached_formula_graph = FormulaGraph::from_scene_store(store);
-            self.compiled_formula
-                .compile(&self.cached_formula_graph, &prior);
-            self.formula_cached_sig = sig;
-            self.formula_graph_ready = true;
-        }
+        self.ensure_formula_compiled(store);
 
         if !self.compiled_formula.is_empty() {
             let legacy_ops = self
@@ -209,7 +145,9 @@ impl DualAstKernel {
                 store,
                 dt,
                 now_sec: now,
-                grabbed_entities,
+                grabbed_entities: triggers.grabbed_entities,
+                contacted_entities: triggers.contacted_entities,
+                gazed_entities: triggers.gazed_entities,
                 ring1_rate_budget: &mut self.ring1_rate_budget,
                 ring1_out: &mut self.ring1_scratch,
                 ring1_sources_out: &mut self.ring1_sources_scratch,

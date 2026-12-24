@@ -128,6 +128,32 @@ impl AvbdRigidSolver {
         self.has_active_dynamic
     }
 
+    /// Collect body-body contact row pairs `(row_a, row_b)` matching `keep` from the last `step`
+    /// into `out` (excluding static ground contacts, capped at `max_pairs`, zero-alloc steady path · s-1112).
+    pub fn collect_contact_row_pairs_matching_into(
+        &self,
+        mut keep: impl FnMut(u32, u32) -> bool,
+        out: &mut Vec<(u32, u32)>,
+        max_pairs: usize,
+    ) {
+        out.clear();
+        for c in &self.contacts {
+            if out.len() >= max_pairs {
+                break;
+            }
+            if c.a == GROUND || c.b == GROUND || c.a == c.b {
+                continue;
+            }
+            let pair = if c.a < c.b { (c.a, c.b) } else { (c.b, c.a) };
+            if !keep(pair.0, pair.1) {
+                continue;
+            }
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+
     /// 慣性目標を作り、反復の初期姿勢とする（覚醒ボディのみ予測、それ以外は現状維持）。
     fn predict(&mut self, h: f32) {
         let g = self.gravity;

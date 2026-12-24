@@ -4,7 +4,8 @@
 //! - Compiled from [`FormulaGraph`] only when `SceneStore::logic_mutation_rev` changes;
 //!   steady 60Hz ticks iterate dense SoA slices with zero heap allocations.
 //! - Preserves per-node runtime state (`StateVar`, `OnButtonPress`, `OnTimer`, `OnGrabStart`/
-//!   `OnGrabEnd`, `OnPulse`, `last_applied_value`) across graph recompiles and handover import/export.
+//!   `OnGrabEnd`, `OnContactEnter`/`OnContactExit`, `OnGazeEnter`/`OnGazeExit`, `OnPulse`,
+//!   `last_applied_value`) across graph recompiles and handover import/export.
 //! - Precomputes CSR Impulse adjacency (`impulse_adj_offsets` / `impulse_adj_targets`) and
 //!   reusable `impulse_queue` scratch so Impulse propagation performs zero allocations.
 //!
@@ -66,6 +67,8 @@ pub(super) struct CompiledFormulaProgram {
     pub prev_pulse: Vec<u32>,
     pub prev_button_pulse: Vec<Option<u32>>,
     pub prev_grabbed: Vec<bool>,
+    pub prev_contact: Vec<bool>,
+    pub prev_gaze: Vec<bool>,
     pub timer_accum_sec: Vec<f32>,
     pub initialized: Vec<bool>,
     pub last_applied_value: Vec<Option<FormulaValue>>,
@@ -114,6 +117,8 @@ impl CompiledFormulaProgram {
         self.prev_pulse.clear();
         self.prev_button_pulse.clear();
         self.prev_grabbed.clear();
+        self.prev_contact.clear();
+        self.prev_gaze.clear();
         self.timer_accum_sec.clear();
         self.initialized.clear();
         self.last_applied_value.clear();
@@ -176,6 +181,8 @@ impl CompiledFormulaProgram {
         self.prev_pulse.reserve(n);
         self.prev_button_pulse.reserve(n);
         self.prev_grabbed.reserve(n);
+        self.prev_contact.reserve(n);
+        self.prev_gaze.reserve(n);
         self.timer_accum_sec.reserve(n);
         self.initialized.reserve(n);
         self.last_applied_value.reserve(n);
@@ -234,6 +241,8 @@ impl CompiledFormulaProgram {
                 self.prev_pulse.push(st.prev_pulse);
                 self.prev_button_pulse.push(st.prev_button_pulse);
                 self.prev_grabbed.push(st.prev_grabbed);
+                self.prev_contact.push(st.prev_contact);
+                self.prev_gaze.push(st.prev_gaze);
                 let accum = if st.timer_accum_sec.is_finite() && st.timer_accum_sec >= 0.0 {
                     st.timer_accum_sec
                 } else {
@@ -267,6 +276,8 @@ impl CompiledFormulaProgram {
                 self.prev_pulse.push(0);
                 self.prev_button_pulse.push(None);
                 self.prev_grabbed.push(false);
+                self.prev_contact.push(false);
+                self.prev_gaze.push(false);
                 self.timer_accum_sec.push(0.0);
                 self.initialized.push(false);
                 self.last_applied_value.push(None);
@@ -341,6 +352,8 @@ impl CompiledFormulaProgram {
                     prev_pulse: self.prev_pulse[i],
                     prev_button_pulse: self.prev_button_pulse[i],
                     prev_grabbed: self.prev_grabbed[i],
+                    prev_contact: self.prev_contact[i],
+                    prev_gaze: self.prev_gaze[i],
                     timer_accum_sec: self.timer_accum_sec[i],
                     initialized: self.initialized[i],
                     last_applied_value: self.last_applied_value[i],
@@ -365,6 +378,8 @@ impl CompiledFormulaProgram {
             prev_pulse: self.prev_pulse[i],
             prev_button_pulse: self.prev_button_pulse[i],
             prev_grabbed: self.prev_grabbed[i],
+            prev_contact: self.prev_contact[i],
+            prev_gaze: self.prev_gaze[i],
             timer_accum_sec: self.timer_accum_sec[i],
             initialized: self.initialized[i],
             last_applied_value: self.last_applied_value[i],

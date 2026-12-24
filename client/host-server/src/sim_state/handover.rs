@@ -77,6 +77,8 @@ pub fn dual_ast_state_to_proto(
             has_prev_button_pulse: st.prev_button_pulse.is_some(),
             prev_button_pulse: st.prev_button_pulse.unwrap_or(0),
             prev_grabbed: st.prev_grabbed,
+            prev_contact: st.prev_contact,
+            prev_gaze: st.prev_gaze,
             pending_delay_sec: st.pending_delays[..delay_len].to_vec(),
             ..Default::default()
         };
@@ -222,6 +224,8 @@ pub fn dual_ast_state_from_proto(
                     prev_pulse: n.prev_pulse,
                     prev_button_pulse: n.has_prev_button_pulse.then_some(n.prev_button_pulse),
                     prev_grabbed: n.prev_grabbed,
+                    prev_contact: n.prev_contact,
+                    prev_gaze: n.prev_gaze,
                     timer_accum_sec: n.timer_accum_sec,
                     initialized: n.initialized,
                     last_applied_value,

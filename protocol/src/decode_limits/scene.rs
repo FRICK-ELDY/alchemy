@@ -182,6 +182,13 @@ pub fn check_sim_state(state: &SimState) -> Result<(), DecodeLimitError> {
             st.pending_delay_sec.len(),
             MAX_PENDING_DELAYS_PER_NODE,
         )?;
+        if !st.is_formula_node && (st.prev_contact || st.prev_gaze) {
+            return Err(DecodeLimitError::ValueOutOfRange {
+                field: "dual_ast_state.prev_contact_or_gaze",
+                value: 1,
+                max: 0,
+            });
+        }
     }
     if let Some(ref snap) = state.scene_snapshot {
         check_scene_snapshot(snap)?;

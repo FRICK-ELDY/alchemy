@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{
-    ComponentKind, CrdtOp, DualAstKernel, FormulaFieldChannel, FormulaOp, FormulaValueType,
-    OpTimestamp, PropValue, SceneStore, VolatileRing2Effect,
+    ComponentKind, CrdtOp, DualAstKernel, FormulaFieldChannel, FormulaOp, FormulaTriggerInputs,
+    FormulaValueType, OpTimestamp, PropValue, SceneStore, VolatileRing2Effect,
 };
 
 struct CountingAlloc;
@@ -118,6 +118,10 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
         (112, 1012, FormulaOp::DeltaTime, FormulaValueType::F32),
         (113, 1013, FormulaOp::Sin, FormulaValueType::F32),
         (114, 1014, FormulaOp::If, FormulaValueType::Bool),
+        (119, 1019, FormulaOp::OnContactEnter, FormulaValueType::Bool),
+        (120, 1020, FormulaOp::OnContactExit, FormulaValueType::Bool),
+        (121, 1021, FormulaOp::OnGazeEnter, FormulaValueType::Bool),
+        (122, 1022, FormulaOp::OnGazeExit, FormulaValueType::Bool),
         (115, 1015, FormulaOp::Sequence, FormulaValueType::Bool),
         (116, 1016, FormulaOp::Delay, FormulaValueType::F32),
         (117, 1017, FormulaOp::Display, FormulaValueType::F32),
@@ -352,9 +356,26 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
         })
         .is_success());
 
+    for cid in [1019u64, 1020, 1021, 1022] {
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                component_id: cid,
+                prop_key: edit_field_id::FORMULA_NODE_SOURCE_ENTITY,
+                value: PropValue::EntityRef(10),
+                ts: next_ts(),
+            })
+            .is_success());
+    }
+
     let mut kernel = DualAstKernel::new();
+    let mut contact_targets = Vec::with_capacity(8);
+    let mut gaze_targets = Vec::with_capacity(8);
     // Warmup tick compiles SoA IR and preallocates scratch buffers.
-    let warmup = kernel.step_split_with_grabbed(&store, 1.0 / 60.0, &[]);
+    kernel.collect_active_trigger_targets(&store, &mut contact_targets, &mut gaze_targets);
+    assert_eq!(contact_targets, &[10]);
+    assert_eq!(gaze_targets, &[10]);
+    let warmup =
+        kernel.step_split_with_triggers(&store, 1.0 / 60.0, FormulaTriggerInputs::default());
     assert_eq!(
         warmup.ring2,
         &[VolatileRing2Effect::SetLightIntensityOverride {
@@ -367,8 +388,19 @@ fn steady_60hz_formula_dataflow_and_impulse_ticks_perform_zero_heap_allocations(
     COUNTING.store(true, Ordering::SeqCst);
     let mut saw_true = false;
     for tick in 0..120 {
+        kernel.collect_active_trigger_targets(&store, &mut contact_targets, &mut gaze_targets);
         let grabbed: &[u32] = if (tick / 15) % 2 == 0 { &[10] } else { &[] };
-        let out = kernel.step_split_with_grabbed(&store, 1.0 / 60.0, grabbed);
+        let contacted: &[u32] = if (tick / 10) % 2 == 0 { &[10] } else { &[] };
+        let gazed: &[u32] = if (tick / 12) % 2 == 0 { &[10] } else { &[] };
+        let out = kernel.step_split_with_triggers(
+            &store,
+            1.0 / 60.0,
+            FormulaTriggerInputs {
+                grabbed_entities: grabbed,
+                contacted_entities: contacted,
+                gazed_entities: gazed,
+            },
+        );
         assert!(out.ring1.is_empty());
         assert_eq!(out.ring2.len(), 1);
         if kernel.formula_node_state(1006).and_then(|s| s.value)
