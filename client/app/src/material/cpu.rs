@@ -160,6 +160,7 @@ impl MaterialTableCpu {
 
     /// Resolve the Dual-AST `ShaderRoot` `ComponentId` for `entity_id`, if valid (s-1049).
     #[inline]
+    // テスト専用 (s-1050): Dual-AST ShaderRoot 解決の後方互換テスト用
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn resolve_entity_dual_ast_root(&self, entity_id: u32) -> Option<u64> {
         let mat_cid = self.entity_dual_ast.get(&entity_id).copied()?;
