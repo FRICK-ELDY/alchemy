@@ -1,7 +1,7 @@
 ---
 id: s-1049
 slug: shader-ir-wgsl-codegen-and-async-pso
-status: planned
+status: done
 area: [shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1042, s-1048]
@@ -27,12 +27,12 @@ depends_on: [s-1042, s-1048]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/shader_ast/wgsl_emit/` が標準 lilToon テンプレート・PBS テンプレート・カスタム Dual-AST グラフから決定論的 WGSL と `ShaderUniformLayout`（16B 倍数サイズ・全オフセット検証済み）を生成し、スナップショット／レイアウトテストが緑
-- [ ] 生成 WGSL を wgpu（エラー検証スコープ付き）でコンパイル検証するテストが通り、不正 IR はコード生成前に fail-closed 拒否される
-- [ ] `client/app/src/material/async_pso.rs` で非同期ビルド状態遷移（Pending → Ready / Failed）・BLAKE3 キャッシュヒット・同時ビルド数上限・コンパイル中／失敗時フォールバックを検証する単体テストが緑
-- [ ] `SceneGpu` の描画パスで `ShaderMode::DualAst` を指すマテリアルが準備完了後に自動切替され、待機中はフォールバックで描画継続できる
-- [ ] `architecture/current/10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/shader_ast/wgsl_emit/` が標準 lilToon テンプレート・PBS テンプレート・カスタム Dual-AST グラフから決定論的 WGSL と `ShaderUniformLayout`（16B 倍数サイズ・全オフセット検証済み）を生成し、スナップショット／レイアウトテストが緑
+- [x] 生成 WGSL を wgpu（エラー検証スコープ付き）でコンパイル検証するテストが通り、不正 IR はコード生成前に fail-closed 拒否される
+- [x] `client/app/src/material/async_pso.rs` で非同期ビルド状態遷移（Pending → Ready / Failed）・BLAKE3 キャッシュヒット・同時ビルド数上限・コンパイル中／失敗時フォールバックを検証する単体テストが緑
+- [x] `SceneGpu` の描画パスで `ShaderMode::DualAst` を指すマテリアルが準備完了後に自動切替され、待機中はフォールバックで描画継続できる
+- [x] `architecture/current/10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

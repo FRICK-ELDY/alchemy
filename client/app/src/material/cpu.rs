@@ -13,12 +13,13 @@
 //!   wins deterministically.
 //! - For `Material`, `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) is resolved with highest
 //!   priority for pipeline routing (`ShaderMode::Pbs` -> PBS, `ShaderMode::LilToon` -> Toon,
-//!   `ShaderMode::DualAst` -> safe PBS fallback until s-1049 async PSO). Unset (`0`), disabled,
-//!   detached, non-live, wrong-role, or invalid `ShaderRoot` references fail closed to legacy
-//!   `MATERIAL_SHADER`.
+//!   `ShaderMode::DualAst` -> Dual-AST async PSO via [`DualAstShaderEntry`] when ready, with
+//!   safe PBS fallback while pending/failed). Unset (`0`), disabled, detached, non-live,
+//!   wrong-role, or invalid `ShaderRoot` references fail closed to legacy `MATERIAL_SHADER`.
 //! - For `LilToonMaterial`, the Toon pipeline is the default; an explicit valid
-//!   `LILTOON_SHADER_REF` pointing to a live `ShaderRoot` overrides routing (`ShaderMode::Pbs` /
-//!   `DualAst` -> safe PBS fallback), while unset / invalid references fail closed to Toon.
+//!   `LILTOON_SHADER_REF` pointing to a live `ShaderRoot` overrides routing (`ShaderMode::Pbs` ->
+//!   PBS, `ShaderMode::DualAst` -> Dual-AST async PSO when ready with safe PBS fallback), while
+//!   unset / invalid references fail closed to Toon.
 //! - Committed values, `PendingEditOverlay`, `InspectorDraft`, and Ring 2 volatile emissive
 //!   overrides are resolved against the material owner `(mat_owner, mat_cid)` and, when
 //!   applicable, the referenced `ShaderRoot` owner `(shader_owner, shader_cid)`.
@@ -28,10 +29,11 @@
 //!
 //! # Non-guarantees
 //! - Does not support multi-material submesh slot arrays per mesh.
-//! - Does not compile `ShaderNode` Dual-AST graphs or build custom PSOs (s-1047..s-1049).
+//! - Does not apply per-material dynamic Dual-AST parameter overrides (s-1050).
 
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 
+use super::dual_ast::{extract_dual_ast_shader_entry, DualAstShaderEntry};
 use super::lil_toon::LilToonTextureSlots;
 use super::sync_key::{MaterialSyncKey, ToonPipelineVariant};
 
@@ -61,6 +63,8 @@ pub struct MaterialTableCpu {
     toon_texture_slots: Vec<LilToonTextureSlots>,
     toon_pipeline_variants: Vec<ToonPipelineVariant>,
     entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
+    entity_dual_ast: std::collections::HashMap<u32, u64>,
+    dual_ast_shaders: std::collections::HashMap<u64, DualAstShaderEntry>,
     /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040).
     /// Maps draw target `entity_id -> (material_owner_entity_id, material_component_id)`.
     scratch_winning: std::collections::HashMap<u32, (u32, u64)>,
@@ -81,6 +85,8 @@ impl Default for MaterialTableCpu {
             toon_texture_slots: vec![LilToonTextureSlots::default()],
             toon_pipeline_variants: vec![ToonPipelineVariant::default()],
             entity_slots: std::collections::HashMap::new(),
+            entity_dual_ast: std::collections::HashMap::new(),
+            dual_ast_shaders: std::collections::HashMap::new(),
             scratch_winning: std::collections::HashMap::new(),
             scratch_renderer_seen: std::collections::HashSet::new(),
             scratch_owners: Vec::new(),
@@ -147,6 +153,18 @@ impl MaterialTableCpu {
         }
     }
 
+    /// Resolve the Dual-AST `ShaderRoot` `ComponentId` for `entity_id`, if valid (s-1049).
+    #[inline]
+    pub fn resolve_entity_dual_ast_root(&self, entity_id: u32) -> Option<u64> {
+        self.entity_dual_ast.get(&entity_id).copied()
+    }
+
+    /// All currently active valid Dual-AST shader entries keyed by `ShaderRoot` `ComponentId`.
+    #[inline]
+    pub fn dual_ast_shaders(&self) -> &std::collections::HashMap<u64, DualAstShaderEntry> {
+        &self.dual_ast_shaders
+    }
+
     #[inline]
     // テスト専用 (s-1040): MaterialTableCpu の再構築スキップ検証用
     #[cfg_attr(not(test), allow(dead_code))]
@@ -200,6 +218,8 @@ impl MaterialTableCpu {
         self.toon_pipeline_variants
             .push(ToonPipelineVariant::default());
         self.entity_slots.clear();
+        self.entity_dual_ast.clear();
+        self.dual_ast_shaders.clear();
 
         let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
         let pending_ref = pending.unwrap_or(&empty_pending);
@@ -321,17 +341,32 @@ impl MaterialTableCpu {
                                 .insert(entity_id, EntityMaterialSlot::Pbs(0));
                         }
                     }
+                    super::lil_toon::ResolvedLilToonSlot::DualAst {
+                        shader_root_cid,
+                        fallback_pbs,
+                    } => {
+                        if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
+                            let slot = self.pbs_slots.len() as u32;
+                            self.pbs_slots.push(fallback_pbs);
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Pbs(slot));
+                        } else {
+                            self.entity_slots
+                                .insert(entity_id, EntityMaterialSlot::Pbs(0));
+                        }
+                        self.register_dual_ast_root(scene, entity_id, shader_root_cid);
+                    }
                 }
                 continue;
             }
-            // s-1041: resolve `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) first;
+            // s-1041 / s-1049: resolve `MATERIAL_SHADER_REF` (`ComponentRole::Shader`) first;
             // unset (`0`) or invalid/disabled/detached/wrong-role refs fail closed to
             // legacy `MATERIAL_SHADER`.
             let shader_ref = match resolve_field(mat_owner, mat_cid, spec_shader_ref) {
                 Some(PropValue::ComponentRef(r)) => r,
                 _ => 0,
             };
-            let resolved_shader_mode = (shader_ref != 0)
+            let resolved_shader = (shader_ref != 0)
                 .then(|| {
                     resolve_component_ref_by_role(scene, Some(ComponentRole::Shader), shader_ref)
                 })
@@ -354,12 +389,15 @@ impl MaterialTableCpu {
                             Some(PropValue::U32(m)) => m,
                             _ => return None,
                         };
-                    ShaderMode::from_u32(mode_raw)
+                    ShaderMode::from_u32(mode_raw).map(|m| (shader_cid, m))
                 });
-            let use_toon = match resolved_shader_mode {
-                Some(ShaderMode::LilToon) => true,
-                // DualAst routes to safe PBS fallback until async PSO build lands in s-1049.
-                Some(ShaderMode::Pbs | ShaderMode::DualAst) => false,
+            let use_toon = match resolved_shader {
+                Some((_, ShaderMode::LilToon)) => true,
+                Some((_, ShaderMode::Pbs)) => false,
+                Some((shader_cid, ShaderMode::DualAst)) => {
+                    self.register_dual_ast_root(scene, entity_id, shader_cid);
+                    false
+                }
                 None => matches!(
                     resolve_field(mat_owner, mat_cid, spec_shader),
                     Some(PropValue::U32(1))
@@ -438,5 +476,23 @@ impl MaterialTableCpu {
         }
 
         true
+    }
+
+    fn register_dual_ast_root(
+        &mut self,
+        scene: &alchemy_shared_sim::SceneStore,
+        entity_id: u32,
+        shader_root_cid: u64,
+    ) {
+        if let std::collections::hash_map::Entry::Vacant(e) =
+            self.dual_ast_shaders.entry(shader_root_cid)
+        {
+            if let Some(entry) = extract_dual_ast_shader_entry(scene, shader_root_cid) {
+                e.insert(entry);
+            }
+        }
+        if self.dual_ast_shaders.contains_key(&shader_root_cid) {
+            self.entity_dual_ast.insert(entity_id, shader_root_cid);
+        }
     }
 }

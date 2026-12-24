@@ -349,5 +349,8 @@ impl SceneGpu {
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
         lights.pack_from_frame_with_overrides(frame, light_ov);
         self.frame_lights_gpu.upload(&self.queue, &lights);
+        drop(ov_guard);
+
+        self.sync_dual_ast_gpu_state();
     }
 }

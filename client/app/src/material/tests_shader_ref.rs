@@ -112,7 +112,7 @@ fn shader_ref_routes_pbs_liltoon_dual_ast_and_tracks_mode_changes() {
     assert!(table.sync_from_scene(&store, None, None));
     assert_eq!(table.resolve_entity(1), EntityMaterialSlot::Toon(1));
 
-    // Switch ShaderRoot.Mode -> DualAST (2) -> safe PBS fallback until s-1049 PSO build.
+    // Switch ShaderRoot.Mode -> DualAST (2) -> safe PBS fallback when no valid SurfaceOut child graph is present.
     let ts4 = OpTimestamp::new(4, 1);
     assert!(store
         .apply(CrdtOp::SetComponentProperty {

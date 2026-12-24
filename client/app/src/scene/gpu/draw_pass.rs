@@ -78,11 +78,6 @@ impl SceneGpu {
                 let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
                     continue;
                 };
-                pass.set_pipeline(if draw.entity_is_toon {
-                    &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
-                } else {
-                    &self.pipeline
-                });
                 pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
                 let toon_bg = if draw.entity_is_toon {
                     draw.toon_bg_key
@@ -91,20 +86,36 @@ impl SceneGpu {
                 } else {
                     &self.toon_default_bg
                 };
-                pass.set_bind_group(
-                    1,
-                    if draw.entity_is_toon {
-                        toon_bg
-                    } else if draw.use_proxy_box {
-                        &self.default_white_bg
+                let dual_ast_pair = draw.dual_ast.and_then(|(h, cid)| {
+                    Some((
+                        self.dual_ast_pso_cache.get_ready(&h)?,
+                        self.dual_ast_bindings.get(&cid)?,
+                    ))
+                });
+                if let Some((pso, binding)) = dual_ast_pair {
+                    pass.set_pipeline(pso);
+                    pass.set_bind_group(1, &binding.bind_group, &[]);
+                } else {
+                    pass.set_pipeline(if draw.entity_is_toon {
+                        &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
                     } else {
-                        gpu_mesh
-                            .base_color_bg
-                            .as_ref()
-                            .unwrap_or(&self.default_white_bg)
-                    },
-                    &[draw.mat_offset],
-                );
+                        &self.pipeline
+                    });
+                    pass.set_bind_group(
+                        1,
+                        if draw.entity_is_toon {
+                            toon_bg
+                        } else if draw.use_proxy_box {
+                            &self.default_white_bg
+                        } else {
+                            gpu_mesh
+                                .base_color_bg
+                                .as_ref()
+                                .unwrap_or(&self.default_white_bg)
+                        },
+                        &[draw.mat_offset],
+                    );
+                }
                 let draw_index_count = if draw.use_proxy_box {
                     pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                     pass.set_index_buffer(
@@ -143,11 +154,6 @@ impl SceneGpu {
                 .flatten()
                 .filter(|m| m.index_count > 0);
             let use_box = gpu_mesh.is_none();
-            pass.set_pipeline(if draw.entity_is_toon {
-                &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
-            } else {
-                &self.pipeline
-            });
             pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
             let toon_bg = if draw.entity_is_toon {
                 draw.toon_bg_key
@@ -156,17 +162,33 @@ impl SceneGpu {
             } else {
                 &self.toon_default_bg
             };
-            pass.set_bind_group(
-                1,
-                if draw.entity_is_toon {
-                    toon_bg
-                } else if let Some(gm) = gpu_mesh {
-                    gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
+            let dual_ast_pair = draw.dual_ast.and_then(|(h, cid)| {
+                Some((
+                    self.dual_ast_pso_cache.get_ready(&h)?,
+                    self.dual_ast_bindings.get(&cid)?,
+                ))
+            });
+            if let Some((pso, binding)) = dual_ast_pair {
+                pass.set_pipeline(pso);
+                pass.set_bind_group(1, &binding.bind_group, &[]);
+            } else {
+                pass.set_pipeline(if draw.entity_is_toon {
+                    &self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]
                 } else {
-                    &self.default_white_bg
-                },
-                &[draw.mat_offset],
-            );
+                    &self.pipeline
+                });
+                pass.set_bind_group(
+                    1,
+                    if draw.entity_is_toon {
+                        toon_bg
+                    } else if let Some(gm) = gpu_mesh {
+                        gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
+                    } else {
+                        &self.default_white_bg
+                    },
+                    &[draw.mat_offset],
+                );
+            }
             let draw_index_count = if use_box {
                 pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -240,6 +262,35 @@ impl SceneGpu {
         };
         let mut bound_primitive: Option<PrimitiveMeshSlot> = None;
 
+        if !self.draw_cache.dual_ast_box_draws.is_empty() {
+            for draw in &self.draw_cache.dual_ast_box_draws {
+                let Some(pso) = self.dual_ast_pso_cache.get_ready(&draw.wgsl_hash) else {
+                    continue;
+                };
+                let Some(binding) = self.dual_ast_bindings.get(&draw.shader_root_cid) else {
+                    continue;
+                };
+                let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
+                pass.set_pipeline(pso);
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                pass.set_bind_group(1, &binding.bind_group, &[]);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+            let mut outline_bound = false;
+            for draw in &self.draw_cache.dual_ast_box_draws {
+                if draw.presence_mode > 0.5 {
+                    if !outline_bound {
+                        pass.set_pipeline(&self.toon_outline_pipeline);
+                        pass.set_bind_group(1, &self.toon_default_bg, &[0]);
+                        outline_bound = true;
+                    }
+                    let index_count =
+                        bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
+                }
+            }
+        }
         if !self.draw_cache.pbs_box_draws.is_empty() {
             pass.set_pipeline(&self.pipeline);
             for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.pbs_box_draws {

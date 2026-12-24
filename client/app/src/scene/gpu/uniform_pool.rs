@@ -197,8 +197,17 @@ pub(super) struct PreparedMeshDraw {
     pub(super) mat_offset: u32,
     pub(super) toon_bg_key: Option<ToonBindGroupKey>,
     pub(super) toon_variant: ToonPipelineVariant,
+    pub(super) dual_ast: Option<(crate::material::WgslHash, u64)>,
     pub(super) draw_outline: bool,
     pub(super) use_proxy_box: bool,
+}
+
+pub(super) struct PreparedDualAstBoxDraw {
+    pub(super) uniform_offset: u32,
+    pub(super) wgsl_hash: crate::material::WgslHash,
+    pub(super) shader_root_cid: u64,
+    pub(super) presence_mode: f32,
+    pub(super) mesh_slot: PrimitiveMeshSlot,
 }
 
 pub(super) struct PreparedToonBoxDraw {
@@ -244,6 +253,7 @@ pub(super) struct DrawFrameCache {
     pub(super) mesh_draws: Vec<PreparedMeshDraw>,
     pub(super) static_mesh_draws: Vec<PreparedMeshDraw>,
     pub(super) pbs_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
+    pub(super) dual_ast_box_draws: Vec<PreparedDualAstBoxDraw>,
     pub(super) toon_box_draws: Vec<PreparedToonBoxDraw>,
     pub(super) transparent_draws: Vec<PreparedTransparentDraw>,
     pub(super) remote_draws: Vec<u32>,

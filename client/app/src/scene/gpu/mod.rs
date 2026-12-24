@@ -6,6 +6,7 @@
 
 mod draw_pass;
 mod draw_prepare;
+mod dual_ast_pipeline;
 mod frame_sync;
 mod init;
 mod primitives;
