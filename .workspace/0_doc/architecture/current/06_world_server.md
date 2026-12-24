@@ -26,6 +26,7 @@ flowchart TB
         roomCtrl["controllers/room_*controller.ex<br/>（room · room_host · room_scene · room_place）"]:::web
         relCtrl["controllers/relation_controller.ex"]:::web
         vrCtrl["controllers/voice_report_controller.ex<br/>（本文は voice_report_body で認証後に読む）"]:::web
+        opCtrl["controllers/operator_controller.ex"]:::web
         plugs["plugs/"]:::web
     end
 
@@ -47,7 +48,7 @@ flowchart TB
     intakeBin["protocol/voice-report-intake"]
     clipBackend["私有クリップストア<br/>Local / R2"]
 
-    router --> roomCtrl & relCtrl & vrCtrl --> plugs --> dom
+    router --> roomCtrl & relCtrl & vrCtrl & opCtrl --> plugs --> dom
     auth -->|"JWKS / access S2S"| authSrv
     auth -->|"SpawnTicket JWKS"| assetsSrv
     net --> zenohd
@@ -67,7 +68,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph userJwt["Bearer User JWT"]
-        roomsCRUD["GET/POST /rooms<br/>tokens · visibility · eligible_hosts<br/>denied · kick · handover · takeover<br/>room_key/rotate"]
+        roomsCRUD["GET/POST /rooms<br/>tokens · visibility · eligible_hosts · content_rating<br/>denied · kick · handover · takeover<br/>room_key/rotate"]
         voiceReport["POST /moderation/voice_reports<br/>（音声通報。本文は認証とレート制限の後に読む）"]
     end
 
@@ -112,7 +113,7 @@ flowchart TB
     end
 
     subgraph net["network/zenoh/"]
-        adapter["adapter.ex"]
+        adapter["adapter.ex · client.ex"]
         zenohex["zenohex_adapter.ex"]
         stub["local_stub_adapter.ex"]
     end
@@ -144,7 +145,7 @@ guest `POST …/tokens` 成功時は Room Token / Allocation に加え **`wt_tic
 | `noop_ripple_engine.ex`（常時 `:ok`・テスト／置換用） | |
 | schema / ManifestSeal / サイズ門番・Save の `components` 全置換・duplicate 出所・**s-814** `StaticMesh`（`alch://` URI 構文・未承認 `blake3` 混入防止）および `fields` パッチ `blake3` 出所検査（`World.AssetUri` / `PlaceHashes.from_scene/1` 連携、HTTP パス側） | |
 
-**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`:room_snapshot` / `:ownership` / `:grant` の `verify_ripple/3` は未配線。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/improvement-plan-2026-12-12.md)）。
+**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`:room_snapshot` / `:ownership` / `:grant` の `verify_ripple/3` は未配線。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/archive/2026-12-12/improvement-plan-2026-12-12.md)）。
 
 ---
 

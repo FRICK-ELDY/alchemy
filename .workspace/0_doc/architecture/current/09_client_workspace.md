@@ -111,6 +111,6 @@ flowchart LR
 | `voice-e2e-probe/` | Compose の WAN 音声 E2E（なりすまし・改ざん・ミュートすり抜けの否定系を含む）。`voice-bus` を `test-support` で呼び、本番と同じゲートを通す |
 | `e2e-probe/` | ワイヤ結合試験 |
 
-通報フロー（`ReportFlow`）と HTTP は音声クレートではなく `app/src/voice/report*.rs` にある。`app` の音声結線は `bus/audio*.rs`・`voice/control.rs`（Voice パネルは `system_ui/dash/room.rs`・`system_ui/voice_ui.rs`、通報ダイアログは `system_ui/dash/report.rs`・`report_ui.rs`・`click/voice_report.rs`、シールド用のフレンド取得は `friend_refresh.rs`、ローカル永続ブロックは `voice/block_prefs.rs`）。
+通報フロー（`ReportFlow`）と HTTP は音声クレートではなく `app/src/voice/report/`・`report_api.rs` にある。`app` の音声結線は `bus/audio*.rs`・`voice/control.rs`（Voice パネルは `system_ui/dash/room/`・`system_ui/voice_ui/`、通報ダイアログは `system_ui/dash/report/`・`report_ui.rs`・`click/voice_report.rs`、シールド用のフレンド取得は `friend_refresh.rs`、ローカル永続ブロックは `voice/block_prefs.rs`）。
 
 深掘り: [10_client_app.md](10_client_app.md) · [11_host_server.md](11_host_server.md) · [12_shared_sim.md](12_shared_sim.md)

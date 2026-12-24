@@ -59,6 +59,7 @@ flowchart LR
     quotaR["GET /quota"]
     ticketR["POST /spawn_tickets"]
     vcsR["POST /vcs/repos/:id/negotiate|push"]
+    opPub["GET /api/v1/operator（認証不要・IP RL・s-966）"]
     well["/health · /ready · jwks"]
 
     blobsR & driveR & quotaR & ticketR & vcsR --> userAuth["plugs/AuthenticateUser"]
