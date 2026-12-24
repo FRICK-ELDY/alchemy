@@ -312,6 +312,8 @@ fn main() -> Result<()> {
         ai_box_row_commits: Mutex::new(Vec::new()),
         volatile_visual_overrides: Mutex::new(Default::default()),
         eye_pose_cache: Mutex::new(None),
+        avatar_rig_clear_epoch: AtomicU64::new(0),
+        local_xr_avatar_anchors: Mutex::new(None),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
     // Same world_url as the initial JWKS target above → apply_endpoints is a no-op for JWKS.

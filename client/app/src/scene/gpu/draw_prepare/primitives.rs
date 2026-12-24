@@ -189,4 +189,45 @@ impl SceneGpu {
             self.draw_cache.remote_draws.push(uniform_offset);
         }
     }
+
+    pub(super) fn prepare_avatar_rig_draws(&mut self, view_proj: Mat4, camera_pos: Vec3) {
+        if self.draw_cache.avatar_bone_segments.is_empty() {
+            return;
+        }
+        let encode_srgb = !self.surface_format.is_srgb();
+        let eye = self.shared.user_root_pose().position();
+        let near_clip_sq = crate::scene::avatar_rig::LOCAL_AVATAR_NEAR_CLIP_DIST_M
+            * crate::scene::avatar_rig::LOCAL_AVATAR_NEAR_CLIP_DIST_M;
+
+        for &seg in &self.draw_cache.avatar_bone_segments {
+            let start = Vec3::from_array(seg.start);
+            let end = Vec3::from_array(seg.end);
+            let mid = (start + end) * 0.5;
+            if seg.is_local && mid.distance_squared(camera_pos) < near_clip_sq {
+                continue;
+            }
+            let opacity = if seg.is_local {
+                1.0
+            } else {
+                self.shared
+                    .avatar_opacity(seg.entity_id, (mid - eye).length())
+            };
+            if opacity <= 0.0 {
+                continue;
+            }
+            let Some(model) =
+                crate::scene::avatar_rig::bone_segment_model_matrix(start, end, seg.thickness)
+            else {
+                continue;
+            };
+            let bone_uniforms = crate::scene::Uniforms::with_model(view_proj, model, seg.color)
+                .with_encode_srgb(encode_srgb)
+                .with_camera_pos(camera_pos)
+                .with_opacity(opacity);
+            let Some(uniform_offset) = self.draw_uniforms.push(&bone_uniforms) else {
+                break;
+            };
+            self.draw_cache.avatar_rig_draws.push(uniform_offset);
+        }
+    }
 }

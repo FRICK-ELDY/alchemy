@@ -100,6 +100,12 @@ pub struct SceneGpu {
     pub(super) epoch_entity_pack: HashMap<u32, u32>,
     /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10 / S23).
     pub(super) coedit_presence_buf: HashMap<u32, crate::sync::soft_lease_hint::CoeditPresenceKind>,
+    /// Client-local secondary-bone XPBD pool for local and remote Presence avatars (s-1111).
+    pub(super) avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool,
+    /// Monotonic timestamp of the previous local avatar rig XPBD step (s-1111).
+    pub(super) last_avatar_rig_step: Option<Instant>,
+    /// Last observed [`SharedState::avatar_rig_clear_epoch`] on this surface (s-1111).
+    pub(super) last_avatar_rig_clear_epoch: u64,
 }
 
 impl SceneGpu {
@@ -369,6 +375,9 @@ impl SceneGpu {
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
             coedit_presence_buf: HashMap::new(),
+            avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool::new(),
+            last_avatar_rig_step: None,
+            last_avatar_rig_clear_epoch: 0,
         })
     }
 }

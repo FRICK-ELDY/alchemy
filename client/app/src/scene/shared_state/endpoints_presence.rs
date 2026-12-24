@@ -102,6 +102,8 @@ impl SharedState {
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
         *self.zenoh_connect.lock().unwrap_or_else(|p| p.into_inner()) = ep.zenoh_connect.clone();
         self.clear_pending_textures_for_endpoint_switch();
+        self.bump_avatar_rig_clear_epoch();
+        self.set_local_xr_avatar_anchors(None);
         std::env::set_var("AUTH_URL", &ep.auth_url);
         std::env::set_var("WORLD_URL", &ep.world_url);
         std::env::set_var("ASSETS_URL", &ep.assets_url);
@@ -197,6 +199,33 @@ impl SharedState {
         if let Ok(mut slot) = self.eye_pose_cache.lock() {
             *slot = None;
         }
+    }
+
+    /// Monotonic epoch signalling surfaces to release all local avatar secondary-bone rigs (s-1111).
+    pub fn avatar_rig_clear_epoch(&self) -> u64 {
+        self.avatar_rig_clear_epoch.load(Ordering::Acquire)
+    }
+
+    /// Signal all surfaces to clear their client-local [`crate::scene::avatar_rig::AvatarRigPool`] (s-1111).
+    pub fn bump_avatar_rig_clear_epoch(&self) {
+        self.avatar_rig_clear_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// Store or clear the latest XR-tracked local avatar world anchors (s-1111).
+    pub fn set_local_xr_avatar_anchors(
+        &self,
+        anchors: Option<crate::scene::avatar_rig::LocalXrAvatarAnchors>,
+    ) {
+        if let Ok(mut slot) = self.local_xr_avatar_anchors.lock() {
+            *slot = anchors;
+        }
+    }
+
+    /// Read the latest XR-tracked local avatar world anchors, if active (s-1111).
+    pub fn local_xr_avatar_anchors(
+        &self,
+    ) -> Option<crate::scene::avatar_rig::LocalXrAvatarAnchors> {
+        self.local_xr_avatar_anchors.lock().ok().and_then(|g| *g)
     }
 
     /// Stash a decoded `PresenceState` that arrived before Manifest attested `host_pub` (s-828).
