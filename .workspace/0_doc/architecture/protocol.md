@@ -30,6 +30,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 | `DEFAULT_MOVE_SPEED`（host / Settings 表示の共有既定） | client 永続設定・仮想キーボード編集 |
 | `PresenceState`（`sub`→user_root entity）+ `InputEvent.leave` + liveliness キーヘルパ（x0019 / x0022） | DoS 天井超の動的スケール / WAN liveliness ACL |
 | `item_ref::ItemRef`（x0055）— CAS `blake3` スポーン参照草案（serde JSON · `schema_version=1` · `kind` tag · **常に小文字 hex**）。正規経路は `blake3` / `decode_json` / `Deserialize`。**PROTOCOL_PIN 非 bump**（ワイヤ未載荷） | `repo@rev`（→ x0063）；Manifest / Frame / Intent 載荷；spawn / Grant 実行；struct literal の無検証組み立て |
+| `MESH_RENDERER_MATERIALS = 700`（s-1103）— `MeshRenderer` 新帯域（`k = 7`・`700..=799`）の `u64` LE `ComponentRef` 配列（最大 `MAX_MESH_MATERIAL_SLOTS = 16`・空配列許可・8B 非倍数／上限超過は fail-closed 拒否；`PROTOCOL_PIN` 非 bump・凍結帯域 `MESH_RENDERER_MATERIAL = 64` 維持） | 17 スロット以上の単一メッシュ対応；`PROTOCOL_PIN` バンプ |
 | Room AEAD AAD v2（x007e）: `alchemy/aead/v2\|{room_id}\|{epoch}\|{kind}` + `open_current_or_prev` | 3 世代以上の dual-open；参加者間の鍵 forward 秘匿 |
 
 ## メッセージ

@@ -172,28 +172,27 @@ pub(super) fn resolve_shader_root_mode(
 }
 
 /// Register a `Material` component's Dual-AST shader entry and resolved per-material
-/// instance (s-1050) into the CPU material table's Dual-AST maps.
+/// instance (s-1050 / s-1103) into the CPU material table's Dual-AST maps.
+/// Returns `true` when `shader_root_cid` extracted cleanly and `mat_cid` was registered.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn register_dual_ast_material(
+pub(super) fn register_dual_ast_instance(
     dual_ast_shaders: &mut std::collections::HashMap<u64, DualAstShaderEntry>,
     dual_ast_materials: &mut std::collections::HashMap<u64, DualAstMaterialInstance>,
-    entity_dual_ast: &mut std::collections::HashMap<u32, u64>,
     scene: &SceneStore,
-    entity_id: u32,
     mat_cid: u64,
     shader_root_cid: u64,
     overrides: &MaterialDynamicParams,
-) {
+) -> bool {
     if let std::collections::hash_map::Entry::Vacant(e) = dual_ast_shaders.entry(shader_root_cid) {
         if let Some(entry) = extract_dual_ast_shader_entry(scene, shader_root_cid) {
             e.insert(entry);
         }
     }
     let Some(entry) = dual_ast_shaders.get(&shader_root_cid) else {
-        return;
+        return false;
     };
     dual_ast_materials.entry(mat_cid).or_insert_with(|| {
         resolve_dual_ast_material_instance(scene, shader_root_cid, entry, overrides)
     });
-    entity_dual_ast.insert(entity_id, mat_cid);
+    true
 }

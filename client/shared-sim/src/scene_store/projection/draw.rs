@@ -18,7 +18,10 @@ use super::resolve::{
 /// `HALF_EXTENT` via [`entity_projected_draw_half_extent`] (not this fallback).
 pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "removed";
 
-fn renderer_asset_refs(store: &SceneStore, renderer_id: ComponentId) -> Option<(u64, u64)> {
+fn renderer_asset_refs(
+    store: &SceneStore,
+    renderer_id: ComponentId,
+) -> Option<(u64, u64, Option<&[u8]>)> {
     let rec = store.component(renderer_id)?;
     match rec.kind {
         ComponentKind::MeshRenderer => {
@@ -33,23 +36,61 @@ fn renderer_asset_refs(store: &SceneStore, renderer_id: ComponentId) -> Option<(
                 Some(PropValue::ComponentRef(r)) => *r,
                 _ => 0,
             };
-            Some((mesh, material))
+            let materials_raw = match store
+                .component_property(renderer_id, edit_field_id::MESH_RENDERER_MATERIALS)
+            {
+                Some(PropValue::Bytes(b)) => Some(b.as_slice()),
+                _ => None,
+            };
+            Some((mesh, material, materials_raw))
         }
         _ => None,
     }
 }
 
-/// Resolve an enabled [`ComponentRole::Renderer`] on `owner` into [`ResolvedRendererView`] (s-770).
+/// Resolve an enabled [`ComponentRole::Renderer`] on `owner` into [`ResolvedRendererView`] (s-770 / s-1103).
 ///
 /// Mesh / Material must be **explicit** non-zero `ComponentRef`s (s-734) whose targets resolve
 /// fail-closed under `ComponentRole::Mesh` and `ComponentRole::Material` respectively.
+/// When `MESH_RENDERER_MATERIALS` (700) is present, each slot is resolved fail-closed under
+/// `ComponentRole::Material`. If neither `MESH_RENDERER_MATERIALS` nor legacy
+/// `MESH_RENDERER_MATERIAL` (64) yields at least one valid material reference, returns `None`
+/// (preserving the `s-734` no-draw contract).
 pub fn entity_renderer_view(store: &SceneStore, owner: EntityId) -> Option<ResolvedRendererView> {
     let renderer_id =
         entity_first_enabled_component_by_role(store, owner, Some(ComponentRole::Renderer))?;
-    let (mesh_ref, mat_ref) = renderer_asset_refs(store, renderer_id)?;
+    let (mesh_ref, legacy_mat_ref, materials_raw) = renderer_asset_refs(store, renderer_id)?;
     let mesh_id = resolve_component_ref_by_role(store, Some(ComponentRole::Mesh), mesh_ref)?;
-    let material_id = resolve_component_ref_by_role(store, Some(ComponentRole::Material), mat_ref)?;
     let mesh = mesh_asset_view(store, mesh_id)?;
+
+    let mut material_slots = [None; alchemy_protocol::MAX_MESH_MATERIAL_SLOTS];
+    let mut material_slot_count: u8 = 0;
+    let mut first_valid_slot: Option<ComponentId> = None;
+
+    if let Some(raw) = materials_raw {
+        if let Some(refs) = alchemy_protocol::decode_component_ref_list(raw) {
+            material_slot_count = refs.len() as u8;
+            for (idx, raw_ref) in refs.into_iter().enumerate() {
+                if let Some(cid) =
+                    resolve_component_ref_by_role(store, Some(ComponentRole::Material), raw_ref)
+                {
+                    if material_asset_view(store, cid).is_some() {
+                        material_slots[idx] = Some(cid);
+                        if first_valid_slot.is_none() {
+                            first_valid_slot = Some(cid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let material_id = match first_valid_slot {
+        Some(cid) => cid,
+        None => {
+            resolve_component_ref_by_role(store, Some(ComponentRole::Material), legacy_mat_ref)?
+        }
+    };
     let material = material_asset_view(store, material_id)?;
     Some(ResolvedRendererView {
         renderer_id,
@@ -57,6 +98,8 @@ pub fn entity_renderer_view(store: &SceneStore, owner: EntityId) -> Option<Resol
         material_id,
         mesh,
         material,
+        material_slots,
+        material_slot_count,
     })
 }
 

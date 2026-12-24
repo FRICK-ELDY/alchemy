@@ -73,6 +73,10 @@ pub(super) fn push_component_field_row(
         super::dynamic_shader_params::push_dynamic_shader_params_rows(view, m, ctx);
         return;
     }
+    if matches!(ctx.field.kind, FieldValueKind::ComponentRefList { .. }) {
+        super::mesh_material_slots::push_mesh_material_slots_rows(view, m, ctx);
+        return;
+    }
     let binding = comp_field_binding(
         ctx.comp_index as u16,
         ctx.field_index as u16,
@@ -96,7 +100,9 @@ pub(super) fn push_component_field_row(
         FieldValueKind::TriggerPulse => {
             push_trigger_pulse_row(view, m, ctx, binding);
         }
-        FieldValueKind::MaterialDynamicParams => unreachable!(),
+        FieldValueKind::MaterialDynamicParams | FieldValueKind::ComponentRefList { .. } => {
+            unreachable!()
+        }
         _ => {
             let Some((desc, value)) = field_spec_to_property_row(ctx.field, binding, &resolved)
             else {

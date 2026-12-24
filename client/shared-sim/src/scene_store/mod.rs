@@ -74,7 +74,7 @@ mod trash;
 pub use duplicate::{
     apply_duplicate_plan, apply_duplicate_plan_sparse, duplicate_subtree_in_store,
     export_subtree_prefab, export_subtree_prefab_document, prop_value_from_spawn_proto,
-    prop_value_to_spawn_proto, remap_prop_value, remap_subtree_prefab,
+    prop_value_to_spawn_proto, remap_prop_value, remap_prop_value_for_field, remap_subtree_prefab,
     remap_subtree_with_fixed_map, subtree_prefab_from_edit_spawn_prefab, DuplicateIdRemap,
     DuplicatePlan, ExternalRefPolicy, PrefabComponent, PrefabNode, PrefabNodeTrs, SubtreePrefab,
     SubtreePrefabDocument,

@@ -10,7 +10,7 @@ use alchemy_shared_sim::{ComponentKind, ComponentSpec, FieldValueKind, PropValue
 use super::super::super::binding::{
     decode_attach_category_slot, decode_attach_kind_disc, decode_inspector_binding,
     InspectorSection, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE,
-    COMP_HEADER_ENABLED, COMP_HEADER_REMOVE,
+    COMP_HEADER_ENABLED, COMP_HEADER_REMOVE, MESH_MATERIAL_SLOT_SUB_ADD,
 };
 use super::super::super::frame_view::{resolve_component_field, FrameViewPair, InspectorDraft};
 use super::super::bindings::attach_browser_subcategories_capped;
@@ -300,6 +300,98 @@ impl SpatialLensState {
                     held_ref,
                     self.read_only,
                 )
+            }
+            InspectorSection::MeshMaterialSlot => {
+                if self.read_only {
+                    return (false, None);
+                }
+                let Some(comp) = frame
+                    .scene
+                    .entity_components(eid)
+                    .nth(dec.comp_slot as usize)
+                else {
+                    return (false, None);
+                };
+                if !comp.attached || comp.kind != ComponentKind::MeshRenderer {
+                    return (false, None);
+                }
+                let slot_idx = dec.field_idx as usize;
+                match dec.sub_slot {
+                    COMP_FIELD_SUB_PRIMARY => {
+                        let Some(held) = held_ref else {
+                            return (false, None);
+                        };
+                        let action = self.try_apply_held_ref_at_binding_with_pending(
+                            binding, held, frame, pending,
+                        );
+                        (action.is_some(), action)
+                    }
+                    COMP_FIELD_SUB_CLEAR => {
+                        if slot_idx >= alchemy_protocol::MAX_MESH_MATERIAL_SLOTS {
+                            return (false, None);
+                        }
+                        let mut slots =
+                            super::super::inspector_fields::mesh_material_slots::resolve_mesh_material_slots(
+                                &frame.scene,
+                                pending,
+                                self.draft.as_ref(),
+                                eid,
+                                comp.id,
+                            );
+                        if slots.get(slot_idx).copied().unwrap_or(0) == 0 {
+                            return (false, None);
+                        }
+                        slots[slot_idx] = 0;
+                        let Some(value) =
+                            super::super::inspector_fields::mesh_material_slots::encode_mesh_material_slots_value(
+                                &slots,
+                            )
+                        else {
+                            return (false, None);
+                        };
+                        (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS,
+                                value,
+                            }),
+                        )
+                    }
+                    MESH_MATERIAL_SLOT_SUB_ADD => {
+                        let mut slots =
+                            super::super::inspector_fields::mesh_material_slots::resolve_mesh_material_slots(
+                                &frame.scene,
+                                pending,
+                                self.draft.as_ref(),
+                                eid,
+                                comp.id,
+                            );
+                        let next_len = slots.len().max(1) + 1;
+                        if next_len > alchemy_protocol::MAX_MESH_MATERIAL_SLOTS {
+                            return (false, None);
+                        }
+                        slots.resize(next_len, 0);
+                        let Some(value) =
+                            super::super::inspector_fields::mesh_material_slots::encode_mesh_material_slots_value(
+                                &slots,
+                            )
+                        else {
+                            return (false, None);
+                        };
+                        (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS,
+                                value,
+                            }),
+                        )
+                    }
+                    _ => (false, None),
+                }
             }
             _ => (false, None),
         }

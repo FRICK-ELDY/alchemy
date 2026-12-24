@@ -411,3 +411,170 @@ fn export_rejects_missing_and_trashed_subtrees() {
     assert!(export_subtree_prefab(&store, 10).is_none());
     assert!(export_subtree_prefab(&store, 40).is_none());
 }
+
+#[test]
+fn duplicate_remaps_mesh_renderer_materials_array_elements_for_keep_and_clear() {
+    let mut store = SceneStore::new();
+    // External entity 99 with external Material component 990.
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(1),
+            node: 99,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(2),
+            component_id: 990,
+            owner: 99,
+            kind: ComponentKind::Material,
+        })
+        .is_success());
+
+    // Subtree root 10 with internal Material 101, LilToonMaterial 102, MeshRenderer 103.
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: ts(3),
+            node: 10,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(4),
+            component_id: 101,
+            owner: 10,
+            kind: ComponentKind::Material,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(5),
+            component_id: 102,
+            owner: 10,
+            kind: ComponentKind::LilToonMaterial,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: ts(6),
+            component_id: 103,
+            owner: 10,
+            kind: ComponentKind::MeshRenderer,
+        })
+        .is_success());
+    let encoded_slots = match alchemy_protocol::encode_component_ref_list(&[101, 0, 990, 102]) {
+        Some(b) => b,
+        None => panic!("valid 4-slot material ref list must encode"),
+    };
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(7),
+            component_id: 103,
+            prop_key: alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS,
+            value: PropValue::Bytes(encoded_slots),
+        })
+        .is_success());
+
+    let prefab = match export_subtree_prefab(&store, 10) {
+        Some(p) => p,
+        None => panic!("subtree 10 must export"),
+    };
+
+    // Policy Keep: internal 101/102 remapped, 0 preserved, external 990 kept.
+    let mut next_e = 500u32;
+    let mut next_c = 5000u64;
+    let plan_keep = match remap_subtree_prefab(
+        &prefab,
+        None,
+        || {
+            let e = next_e;
+            next_e += 1;
+            Some(e)
+        },
+        || {
+            let c = next_c;
+            next_c += 1;
+            Some(c)
+        },
+        ExternalRefPolicy::Keep,
+        ts(20),
+    ) {
+        Some(p) => p,
+        None => panic!("plan_keep must succeed"),
+    };
+    let cid_map: std::collections::HashMap<u64, u64> =
+        plan_keep.remap.component_map.iter().copied().collect();
+    let new_101 = cid_map[&101];
+    let new_102 = cid_map[&102];
+    let new_103 = cid_map[&103];
+    let mr_keep = match plan_keep
+        .components
+        .iter()
+        .find(|c| c.component_id == new_103)
+    {
+        Some(c) => c,
+        None => panic!("remapped MeshRenderer must exist"),
+    };
+    let keep_bytes = match mr_keep
+        .props
+        .iter()
+        .find(|(k, _)| *k == alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS)
+    {
+        Some((_, PropValue::Bytes(b))) => b.as_slice(),
+        other => panic!("expected Bytes for MESH_RENDERER_MATERIALS, got {other:?}"),
+    };
+    assert_eq!(
+        alchemy_protocol::decode_component_ref_list(keep_bytes),
+        Some(vec![new_101, 0, 990, new_102])
+    );
+
+    // Policy Clear: internal 101/102 remapped, 0 preserved, external 990 cleared to 0.
+    let mut next_e2 = 600u32;
+    let mut next_c2 = 6000u64;
+    let plan_clear = match remap_subtree_prefab(
+        &prefab,
+        None,
+        || {
+            let e = next_e2;
+            next_e2 += 1;
+            Some(e)
+        },
+        || {
+            let c = next_c2;
+            next_c2 += 1;
+            Some(c)
+        },
+        ExternalRefPolicy::Clear,
+        ts(21),
+    ) {
+        Some(p) => p,
+        None => panic!("plan_clear must succeed"),
+    };
+    let cid_map2: std::collections::HashMap<u64, u64> =
+        plan_clear.remap.component_map.iter().copied().collect();
+    let new2_101 = cid_map2[&101];
+    let new2_102 = cid_map2[&102];
+    let new2_103 = cid_map2[&103];
+    let mr_clear = match plan_clear
+        .components
+        .iter()
+        .find(|c| c.component_id == new2_103)
+    {
+        Some(c) => c,
+        None => panic!("remapped MeshRenderer must exist"),
+    };
+    let clear_bytes = match mr_clear
+        .props
+        .iter()
+        .find(|(k, _)| *k == alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS)
+    {
+        Some((_, PropValue::Bytes(b))) => b.as_slice(),
+        other => panic!("expected Bytes for MESH_RENDERER_MATERIALS, got {other:?}"),
+    };
+    assert_eq!(
+        alchemy_protocol::decode_component_ref_list(clear_bytes),
+        Some(vec![new2_101, 0, 0, new2_102])
+    );
+}

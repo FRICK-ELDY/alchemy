@@ -190,6 +190,28 @@ impl SceneGpu {
             .material_table
             .cpu
             .resolve_entity_dual_ast_material(entity_id)?;
+        self.resolve_ready_dual_ast_by_cid(mat_cid)
+    }
+
+    /// Submesh-slot variant of [`Self::resolve_ready_dual_ast`] (s-1103).
+    #[inline]
+    pub(super) fn resolve_ready_dual_ast_slot(
+        &self,
+        entity_id: u32,
+        slot_idx: usize,
+    ) -> Option<(WgslHash, ComponentId)> {
+        let mat_cid = self
+            .material_table
+            .cpu
+            .resolve_entity_slot_dual_ast_material(entity_id, slot_idx)?;
+        self.resolve_ready_dual_ast_by_cid(mat_cid)
+    }
+
+    #[inline]
+    fn resolve_ready_dual_ast_by_cid(
+        &self,
+        mat_cid: ComponentId,
+    ) -> Option<(WgslHash, ComponentId)> {
         let instance = self.material_table.cpu.dual_ast_materials().get(&mat_cid)?;
         let entry = self
             .material_table

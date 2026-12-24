@@ -578,3 +578,114 @@ fn s1053_extract_glb_materials_enforces_decode_budget_and_rejects_malformed() {
         extract_glb_materials_with_budget(b"not-a-glb-header-at-all", &mut std_budget).is_err()
     );
 }
+
+fn build_multi_primitive_glb(prim_material_indices: &[usize]) -> Vec<u8> {
+    // 3 vertices (1 triangle) = 36 bytes of f32 positions, shared per primitive via separate accessors.
+    let mut bin = Vec::new();
+    let tri_verts: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for v in &tri_verts {
+        for c in v {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let idx_offset = bin.len();
+    for i in [0u16, 1, 2] {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let max_mat = prim_material_indices.iter().copied().max().unwrap_or(0);
+    let materials_json: Vec<String> = (0..=max_mat)
+        .map(|i| format!(r#"{{"name":"Mat{i}"}}"#))
+        .collect();
+    let prims_json: Vec<String> = prim_material_indices
+        .iter()
+        .map(|&m| format!(r#"{{"attributes":{{"POSITION":0}},"indices":1,"material":{m}}}"#))
+        .collect();
+
+    let json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}},
+                {{"buffer": 0, "byteOffset": {}, "byteLength": 6, "target": 34963}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+            ],
+            "materials": [{}],
+            "meshes": [{{"primitives": [{}]}}]
+        }}"#,
+        bin.len(),
+        idx_offset,
+        materials_json.join(","),
+        prims_json.join(","),
+    );
+    let mut json_bytes = json.into_bytes();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&total_len.to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    out.extend_from_slice(&bin);
+    out
+}
+
+#[test]
+fn s1103_multi_primitive_glb_decodes_submeshes_and_enforces_slot_limit() -> anyhow::Result<()> {
+    // 3 primitives targeting material slots [0, 2, 1].
+    let glb = build_multi_primitive_glb(&[0, 2, 1]);
+    let mesh = load_mesh_from_glb(&glb)?;
+    assert_eq!(mesh.positions.len(), 9);
+    assert_eq!(mesh.indices.len(), 9);
+    assert_eq!(mesh.submeshes.len(), 3);
+    assert_eq!(mesh.submeshes[0].index_offset, 0);
+    assert_eq!(mesh.submeshes[0].index_count, 3);
+    assert_eq!(mesh.submeshes[0].material_slot_index, 0);
+    assert_eq!(mesh.submeshes[1].index_offset, 3);
+    assert_eq!(mesh.submeshes[1].index_count, 3);
+    assert_eq!(mesh.submeshes[1].material_slot_index, 2);
+    assert_eq!(mesh.submeshes[2].index_offset, 6);
+    assert_eq!(mesh.submeshes[2].index_count, 3);
+    assert_eq!(mesh.submeshes[2].material_slot_index, 1);
+    // Combined indices offset each primitive by base_vertex (0, 3, 6).
+    assert_eq!(&mesh.indices[0..3], &[0, 1, 2]);
+    assert_eq!(&mesh.indices[3..6], &[3, 4, 5]);
+    assert_eq!(&mesh.indices[6..9], &[6, 7, 8]);
+
+    // Exactly MAX_MESH_MATERIAL_SLOTS (16) primitives succeeds.
+    let slots_16: Vec<usize> = (0..alchemy_protocol::MAX_MESH_MATERIAL_SLOTS).collect();
+    let glb_16 = build_multi_primitive_glb(&slots_16);
+    let mesh_16 = load_mesh_from_glb(&glb_16)?;
+    assert_eq!(
+        mesh_16.submeshes.len(),
+        alchemy_protocol::MAX_MESH_MATERIAL_SLOTS
+    );
+
+    // 17 primitives (> MAX_MESH_MATERIAL_SLOTS) fails closed.
+    let slots_17: Vec<usize> = (0..=alchemy_protocol::MAX_MESH_MATERIAL_SLOTS).collect();
+    let glb_17 = build_multi_primitive_glb(&slots_17);
+    assert!(load_mesh_from_glb(&glb_17).is_err());
+
+    // Material slot index >= MAX_MESH_MATERIAL_SLOTS (e.g., 16) fails closed even with 1 primitive.
+    let glb_bad_mat_idx = build_multi_primitive_glb(&[alchemy_protocol::MAX_MESH_MATERIAL_SLOTS]);
+    assert!(load_mesh_from_glb(&glb_bad_mat_idx).is_err());
+
+    // Vertex budget is enforced cumulatively across primitives.
+    let mut tight_budget = AssetDecodeBudget::for_test(1024 * 1024, 1024 * 1024, 6, 100, 100);
+    assert!(load_mesh_from_glb_with_budget(&glb, &mut tight_budget).is_err());
+
+    Ok(())
+}

@@ -173,6 +173,9 @@ pub mod edit_field_id {
     /// `<= 1024` B, empty = no overrides · s-1050).
     pub const MATERIAL_DYNAMIC_PARAMS: u32 = 101;
 
+    // --- MeshRenderer post-s-769 component band (ComponentKind = 7 → band 700..=799; s-1103) ---
+    /// MeshRenderer submesh material `ComponentRef` array (`N × u64` LE, `N <= MAX_MESH_MATERIAL_SLOTS`).
+    pub const MESH_RENDERER_MATERIALS: u32 = 700;
     // --- BoxCollider post-s-769 component band (ComponentKind = 8 → band 800..=899; s-883) ---
     /// BoxCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).
     pub const BOX_COLLIDER_OFFSET: u32 = 800;

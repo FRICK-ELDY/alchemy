@@ -145,10 +145,19 @@ impl MaterialTableGpu {
         true
     }
 
-    /// Return `(is_toon, dynamic_offset_bytes)` for `entity_id`.
+    /// Return `(is_toon, dynamic_offset_bytes)` for `entity_id` (primary slot).
     #[inline]
     pub fn resolve_entity_offset(&self, entity_id: u32) -> (bool, u32) {
         match self.cpu.resolve_entity(entity_id) {
+            EntityMaterialSlot::Pbs(slot) => (false, slot * self.stride),
+            EntityMaterialSlot::Toon(slot) => (true, slot * self.stride),
+        }
+    }
+
+    /// Return `(is_toon, dynamic_offset_bytes)` for `(entity_id, submesh_slot_idx)` (s-1103).
+    #[inline]
+    pub fn resolve_entity_slot_offset(&self, entity_id: u32, slot_idx: usize) -> (bool, u32) {
+        match self.cpu.resolve_entity_slot(entity_id, slot_idx) {
             EntityMaterialSlot::Pbs(slot) => (false, slot * self.stride),
             EntityMaterialSlot::Toon(slot) => (true, slot * self.stride),
         }

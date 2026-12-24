@@ -243,6 +243,7 @@ mod pending_world_mesh_tests {
             uv0: vec![[0.0, 0.0]],
             indices: vec![0, 0, 0],
             base_color: None,
+            submeshes: Vec::new(),
             radius,
         }
     }

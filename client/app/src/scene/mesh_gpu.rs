@@ -185,20 +185,119 @@ pub(super) fn create_srgb_texture_bind_group(
     .map(|(bg, _)| bg)
 }
 
-/// GPU buffers for one remounted world GLB (#354 / s-1044).
+/// One uploaded submesh draw range and optional embedded `baseColorTexture` (s-1103).
+pub(super) struct GpuWorldSubmesh {
+    pub(super) index_offset: u32,
+    pub(super) index_count: u32,
+    pub(super) material_slot_index: u32,
+    pub(super) base_color_bg: Option<wgpu::BindGroup>,
+    /// Raw sRGB view of this submesh's GLB `baseColorTexture` for Toon `@group(1)` binding.
+    pub(super) base_color_view: Option<wgpu::TextureView>,
+    /// Non-zero monotonic cache ID identifying `base_color_view` (`0` when untextured).
+    pub(super) base_color_tex_id: u64,
+}
+
+/// GPU buffers for one remounted world GLB (#354 / s-1044 / s-1103).
 pub(super) struct GpuWorldMesh {
     pub(super) vertex_buffer: wgpu::Buffer,
     pub(super) index_buffer: wgpu::Buffer,
     pub(super) index_count: u32,
     pub(super) radius: f32,
-    pub(super) base_color_bg: Option<wgpu::BindGroup>,
-    /// Raw sRGB view of the GLB `baseColorTexture` for Toon `@group(1)` binding (s-1044).
-    pub(super) base_color_view: Option<wgpu::TextureView>,
-    /// Non-zero monotonic cache ID identifying `base_color_view` (`0` when untextured · s-1044).
-    pub(super) base_color_tex_id: u64,
+    /// Per-primitive submesh draw ranges and optional embedded textures (always `>= 1` when `index_count > 0`).
+    pub(super) submeshes: Vec<GpuWorldSubmesh>,
     /// Tracks whether the source `CpuMesh` carried `base_color` so a rejected/oversized GPU
     /// texture upload does not trigger repeated re-upload attempts on subsequent polls.
     pub(super) has_source_base_color: bool,
+}
+
+/// Upload a [`CpuMesh`] (including all per-primitive submeshes and embedded `baseColorTexture`s)
+/// into a [`GpuWorldMesh`] (s-1103).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn upload_gpu_world_mesh(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    material_bgl: &wgpu::BindGroupLayout,
+    base_color_sampler: &wgpu::Sampler,
+    material_pbs_buffer: &wgpu::Buffer,
+    mesh: &CpuMesh,
+    next_glb_tex_id: &mut u64,
+) -> GpuWorldMesh {
+    let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(device, mesh);
+    // Deduplicate GPU texture / BindGroup uploads when multiple submeshes share the same
+    // decoded `Arc<CpuRgbaImage>` (s-1103; bounded by `MAX_MESH_MATERIAL_SLOTS = 16`).
+    let mut uploaded_cache: Vec<(usize, wgpu::BindGroup, wgpu::TextureView, u64)> = Vec::new();
+    let mut upload_tex = |img: Option<&std::sync::Arc<crate::mesh::CpuRgbaImage>>| {
+        let Some(im) = img else {
+            return (None, None, 0);
+        };
+        let key = std::sync::Arc::as_ptr(im) as usize;
+        if let Some((_, bg, view, id)) = uploaded_cache.iter().find(|(k, _, _, _)| *k == key) {
+            return (Some(bg.clone()), Some(view.clone()), *id);
+        }
+        let uploaded = create_srgb_texture_and_bind_group(
+            device,
+            queue,
+            material_bgl,
+            base_color_sampler,
+            material_pbs_buffer,
+            im.width,
+            im.height,
+            &im.pixels,
+            "world-mesh-base-color",
+        );
+        match uploaded {
+            Some((bg, view)) => {
+                let id = *next_glb_tex_id;
+                *next_glb_tex_id = next_glb_tex_id.wrapping_add(1).max(1);
+                uploaded_cache.push((key, bg.clone(), view.clone(), id));
+                (Some(bg), Some(view), id)
+            }
+            None => (None, None, 0),
+        }
+    };
+
+    let mut submeshes = Vec::new();
+    if !mesh.submeshes.is_empty() {
+        submeshes.reserve(mesh.submeshes.len());
+        for sub in &mesh.submeshes {
+            if sub.index_count == 0 {
+                continue;
+            }
+            let (base_color_bg, base_color_view, base_color_tex_id) =
+                upload_tex(sub.base_color.as_ref());
+            submeshes.push(GpuWorldSubmesh {
+                index_offset: sub.index_offset,
+                index_count: sub.index_count,
+                material_slot_index: sub.material_slot_index,
+                base_color_bg,
+                base_color_view,
+                base_color_tex_id,
+            });
+        }
+    } else if index_count > 0 {
+        let (base_color_bg, base_color_view, base_color_tex_id) =
+            upload_tex(mesh.base_color.as_ref());
+        submeshes.push(GpuWorldSubmesh {
+            index_offset: 0,
+            index_count,
+            material_slot_index: 0,
+            base_color_bg,
+            base_color_view,
+            base_color_tex_id,
+        });
+    }
+
+    let has_source_base_color =
+        mesh.base_color.is_some() || mesh.submeshes.iter().any(|s| s.base_color.is_some());
+
+    GpuWorldMesh {
+        vertex_buffer,
+        index_buffer,
+        index_count,
+        radius: mesh.radius.max(1e-3),
+        submeshes,
+        has_source_base_color,
+    }
 }
 
 /// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes

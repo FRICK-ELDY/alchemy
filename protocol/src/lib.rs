@@ -113,9 +113,10 @@ pub use asset_uri::{
 };
 
 pub use edit_field::{
-    blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
-    decode_f32, decode_f32x3, decode_f64, decode_flags, decode_node_name, decode_quat_f64,
-    decode_ui_text, encode_bool_u8, encode_color_rgba, encode_component_ref, encode_entity_ref,
+    blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref,
+    decode_component_ref_list, decode_entity_ref, decode_f32, decode_f32x3, decode_f64,
+    decode_flags, decode_node_name, decode_quat_f64, decode_ui_text, encode_bool_u8,
+    encode_color_rgba, encode_component_ref, encode_component_ref_list, encode_entity_ref,
     encode_f32, encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64,
     encode_ui_text, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_component_ref,
     hash_entity_ref, hash_f32, hash_f64, hash_flags, hash_quat_f64, is_formula_field_id,
@@ -125,14 +126,15 @@ pub use edit_field::{
     is_shader_node_field_id, is_shader_root_field_id, is_static_mesh_field_id,
     is_texture_2d_field_id, is_transform_field_id, is_ui_field_id,
     is_valid_material_dynamic_param_name, is_valid_material_dynamic_params_bytes,
-    is_valid_node_name, is_valid_ui_text, known_field_id, pos_field_axis, scale_field_axis,
-    MATERIAL_DYNAMIC_PARAMS_HEADER_BYTES, MATERIAL_DYNAMIC_PARAMS_MAGIC,
-    MATERIAL_DYNAMIC_PARAMS_VERSION, MATERIAL_DYNAMIC_PARAM_TAG_COLOR,
-    MATERIAL_DYNAMIC_PARAM_TAG_FLOAT, MATERIAL_DYNAMIC_PARAM_TAG_TEXTURE_REF,
-    MATERIAL_DYNAMIC_PARAM_TAG_VEC4, MAX_EDIT_BATCH_OPS, MAX_MATERIAL_DYNAMIC_PARAMS_BYTES,
-    MAX_MATERIAL_DYNAMIC_PARAM_ENTRIES, MAX_MATERIAL_DYNAMIC_PARAM_NAME_BYTES, MAX_NODE_NAME_BYTES,
-    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
-    MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    is_valid_mesh_material_slots_bytes, is_valid_node_name, is_valid_ui_text, known_field_id,
+    pos_field_axis, scale_field_axis, MATERIAL_DYNAMIC_PARAMS_HEADER_BYTES,
+    MATERIAL_DYNAMIC_PARAMS_MAGIC, MATERIAL_DYNAMIC_PARAMS_VERSION,
+    MATERIAL_DYNAMIC_PARAM_TAG_COLOR, MATERIAL_DYNAMIC_PARAM_TAG_FLOAT,
+    MATERIAL_DYNAMIC_PARAM_TAG_TEXTURE_REF, MATERIAL_DYNAMIC_PARAM_TAG_VEC4, MAX_EDIT_BATCH_OPS,
+    MAX_MATERIAL_DYNAMIC_PARAMS_BYTES, MAX_MATERIAL_DYNAMIC_PARAM_ENTRIES,
+    MAX_MATERIAL_DYNAMIC_PARAM_NAME_BYTES, MAX_MESH_MATERIAL_SLOTS, MAX_MESH_MATERIAL_SLOTS_BYTES,
+    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
+    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, MAX_UI_TEXT_BYTES, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 pub use edit_field_ids::{

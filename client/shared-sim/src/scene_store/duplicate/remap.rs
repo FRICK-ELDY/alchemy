@@ -38,6 +38,9 @@ pub struct DuplicatePlan {
 
 /// Rewrite [`PropValue::EntityRef`] and [`PropValue::ComponentRef`] according to
 /// the remap tables and [`ExternalRefPolicy`].
+///
+/// For field-key-aware remapping (e.g. `MESH_RENDERER_MATERIALS` `ComponentRef` byte arrays),
+/// use [`remap_prop_value_for_field`].
 pub fn remap_prop_value(
     value: &PropValue,
     entity_lookup: &HashMap<EntityId, EntityId>,
@@ -69,6 +72,45 @@ pub fn remap_prop_value(
         }
         other => other.clone(),
     }
+}
+
+/// Field-aware variant of [`remap_prop_value`] that also remaps each `u64` LE `ComponentRef`
+/// element in `edit_field_id::MESH_RENDERER_MATERIALS` (700) according to `component_lookup`
+/// and [`ExternalRefPolicy`] (s-1103).
+pub fn remap_prop_value_for_field(
+    prop_key: u32,
+    value: &PropValue,
+    entity_lookup: &HashMap<EntityId, EntityId>,
+    component_lookup: &HashMap<ComponentId, ComponentId>,
+    policy: ExternalRefPolicy,
+) -> PropValue {
+    if prop_key == alchemy_protocol::edit_field_id::MESH_RENDERER_MATERIALS {
+        if let PropValue::Bytes(raw) = value {
+            let Some(refs) = alchemy_protocol::decode_component_ref_list(raw) else {
+                // Fail-closed: malformed or over-limit byte payload is normalized to an empty slot list.
+                return PropValue::Bytes(Vec::new());
+            };
+            let remapped: Vec<u64> = refs
+                .into_iter()
+                .map(|cid| {
+                    if cid == 0 {
+                        0
+                    } else if let Some(&new_cid) = component_lookup.get(&cid) {
+                        new_cid
+                    } else {
+                        match policy {
+                            ExternalRefPolicy::Keep => cid,
+                            ExternalRefPolicy::Clear => 0,
+                        }
+                    }
+                })
+                .collect();
+            return PropValue::Bytes(
+                alchemy_protocol::encode_component_ref_list(&remapped).unwrap_or_default(),
+            );
+        }
+    }
+    remap_prop_value(value, entity_lookup, component_lookup, policy)
 }
 
 struct RemapTables {
@@ -125,7 +167,13 @@ fn build_plan_from_maps(
 
         let mut props = Vec::with_capacity(node.props.len());
         for (prop_key, val) in &node.props {
-            let mapped = remap_prop_value(val, &entity_lookup, &component_lookup, policy);
+            let mapped = remap_prop_value_for_field(
+                *prop_key,
+                val,
+                &entity_lookup,
+                &component_lookup,
+                policy,
+            );
             ops.push(CrdtOp::SetProperty {
                 ts,
                 node: new_id,
@@ -163,7 +211,13 @@ fn build_plan_from_maps(
 
         let mut props = Vec::with_capacity(comp.props.len());
         for (prop_key, val) in &comp.props {
-            let mapped = remap_prop_value(val, &entity_lookup, &component_lookup, policy);
+            let mapped = remap_prop_value_for_field(
+                *prop_key,
+                val,
+                &entity_lookup,
+                &component_lookup,
+                policy,
+            );
             ops.push(CrdtOp::SetComponentProperty {
                 ts,
                 component_id: new_cid,

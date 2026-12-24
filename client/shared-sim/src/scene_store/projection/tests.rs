@@ -2032,3 +2032,73 @@ fn s884_canvas_drive_fails_closed_on_invalid_targets_and_cross_object_root() {
     assert_eq!(canvas_driven_target_collider_id(&store, 10), Some(11));
     assert_eq!(canvas_driven_target_collider_id(&store, 15), None);
 }
+
+#[test]
+fn mesh_renderer_materials_slot_resolution_s734_and_fallback() {
+    let mut store = SceneStore::new();
+    spawn(&mut store, 10, 1);
+    attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
+    attach(&mut store, 3, 2, 10, ComponentKind::Material);
+    attach(&mut store, 4, 3, 10, ComponentKind::LilToonMaterial);
+    attach(&mut store, 5, 4, 10, ComponentKind::MeshRenderer);
+    set_component_ref(&mut store, 6, 4, edit_field_id::MESH_RENDERER_MESH, 1);
+
+    // 1) s-734 no-draw contract: both MESH_RENDERER_MATERIALS and MESH_RENDERER_MATERIAL unset -> None.
+    assert!(entity_renderer_view(&store, 10).is_none());
+
+    // 2) MESH_RENDERER_MATERIALS all-zero / wrong-role (BoxMesh=1) and legacy 64 unset -> None (s-734).
+    let bad_slots = match alchemy_protocol::encode_component_ref_list(&[0, 1, 9999]) {
+        Some(b) => b,
+        None => panic!("must encode"),
+    };
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(7),
+            component_id: 4,
+            prop_key: edit_field_id::MESH_RENDERER_MATERIALS,
+            value: PropValue::Bytes(bad_slots),
+        })
+        .is_success());
+    assert!(entity_renderer_view(&store, 10).is_none());
+
+    // 3) Legacy MESH_RENDERER_MATERIAL (64) backward compatibility when 700 has no valid slots.
+    set_component_ref(&mut store, 8, 4, edit_field_id::MESH_RENDERER_MATERIAL, 2);
+    let legacy_view = match entity_renderer_view(&store, 10) {
+        Some(v) => v,
+        None => panic!("legacy material 64 should resolve"),
+    };
+    assert_eq!(legacy_view.material_id, 2);
+    assert_eq!(legacy_view.material_ref_for_slot(0), Some(2));
+    assert_eq!(legacy_view.material_ref_for_slot(5), Some(2));
+
+    // 4) Valid multi-slot MESH_RENDERER_MATERIALS: [0, wrong-role(1), Material(2), LilToonMaterial(3)].
+    // First valid slot is 2; slot 0/1/out-of-range fall back to primary (2), slot 3 resolves to 3.
+    let mixed_slots = match alchemy_protocol::encode_component_ref_list(&[0, 1, 2, 3]) {
+        Some(b) => b,
+        None => panic!("must encode"),
+    };
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: ts(9),
+            component_id: 4,
+            prop_key: edit_field_id::MESH_RENDERER_MATERIALS,
+            value: PropValue::Bytes(mixed_slots),
+        })
+        .is_success());
+    let view = match entity_renderer_view(&store, 10) {
+        Some(v) => v,
+        None => panic!("mixed multi-slot view should resolve"),
+    };
+    assert_eq!(view.material_id, 2);
+    assert_eq!(view.material_slot_count, 4);
+    assert_eq!(view.material_slots[0], None);
+    assert_eq!(view.material_slots[1], None);
+    assert_eq!(view.material_slots[2], Some(2));
+    assert_eq!(view.material_slots[3], Some(3));
+    assert_eq!(view.material_ref_for_slot(0), Some(2));
+    assert_eq!(view.material_ref_for_slot(1), Some(2));
+    assert_eq!(view.material_ref_for_slot(2), Some(2));
+    assert_eq!(view.material_ref_for_slot(3), Some(3));
+    assert_eq!(view.material_ref_for_slot(15), Some(2));
+    assert_eq!(view.material_ref_for_slot(99), Some(2));
+}

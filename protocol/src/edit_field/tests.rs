@@ -235,14 +235,14 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (100..=199, 800..=3499, 3600..=3699, 3800..=3999, 4100..=4199).
+    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4199).
     assert!(!known_field_id(0));
     for id in 1..=4200 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
                     || edit_field_id::is_in_component_band(1, id)
-                    || (8u16..=34u16).any(|k| edit_field_id::is_in_component_band(k, id))
+                    || (7u16..=34u16).any(|k| edit_field_id::is_in_component_band(k, id))
                     || edit_field_id::is_in_component_band(36, id)
                     || edit_field_id::is_in_component_band(37, id)
                     || edit_field_id::is_in_component_band(38, id)
@@ -579,4 +579,83 @@ fn node_browser_band_4100_to_4199_and_domain_validation() {
     ));
     assert!(!crate::node_browser_domain::is_valid(2));
     assert!(!crate::node_browser_domain::is_valid(u32::MAX));
+}
+
+#[test]
+fn mesh_renderer_materials_band_700_and_codec_bounds() {
+    // ComponentKind::MeshRenderer = 7 -> band 700..=799; MESH_RENDERER_MATERIALS = 700 (s-1103).
+    assert_eq!(
+        edit_field_id::component_field_id(7, 0),
+        Some(edit_field_id::MESH_RENDERER_MATERIALS)
+    );
+    assert_eq!(edit_field_id::MESH_RENDERER_MATERIALS, 700);
+    assert!(edit_field_id::is_in_component_band(
+        7,
+        edit_field_id::MESH_RENDERER_MATERIALS
+    ));
+    assert!(!edit_field_id::is_legacy_frozen(
+        edit_field_id::MESH_RENDERER_MATERIALS
+    ));
+    assert!(is_procedural_box_field_id(
+        edit_field_id::MESH_RENDERER_MATERIALS
+    ));
+    assert!(known_field_id(edit_field_id::MESH_RENDERER_MATERIALS));
+    // Legacy frozen MESH_RENDERER_MATERIAL = 64 stays intact.
+    assert!(edit_field_id::is_legacy_frozen(
+        edit_field_id::MESH_RENDERER_MATERIAL
+    ));
+    assert!(known_field_id(edit_field_id::MESH_RENDERER_MATERIAL));
+
+    // Unassigned offsets 701..=799 fail closed.
+    for unassigned in 701u32..=799 {
+        assert!(
+            !known_field_id(unassigned),
+            "unassigned MeshRenderer field_id {unassigned} must fail closed"
+        );
+        assert!(!is_procedural_box_field_id(unassigned));
+    }
+
+    // Empty array is valid.
+    let empty_bytes = match encode_component_ref_list(&[]) {
+        Some(b) => b,
+        None => panic!("empty component ref list must encode"),
+    };
+    assert!(empty_bytes.is_empty());
+    assert!(is_valid_mesh_material_slots_bytes(&empty_bytes));
+    assert_eq!(decode_component_ref_list(&empty_bytes), Some(vec![]));
+
+    // 1 slot and MAX_MESH_MATERIAL_SLOTS (16) slots roundtrip cleanly.
+    let one = [42u64];
+    let one_bytes = match encode_component_ref_list(&one) {
+        Some(b) => b,
+        None => panic!("single-slot list must encode"),
+    };
+    assert_eq!(one_bytes.len(), 8);
+    assert_eq!(decode_component_ref_list(&one_bytes), Some(one.to_vec()));
+
+    let max_refs: Vec<u64> = (1..=(MAX_MESH_MATERIAL_SLOTS as u64)).collect();
+    let max_bytes = match encode_component_ref_list(&max_refs) {
+        Some(b) => b,
+        None => panic!("MAX_MESH_MATERIAL_SLOTS list must encode"),
+    };
+    assert_eq!(max_bytes.len(), MAX_MESH_MATERIAL_SLOTS_BYTES);
+    assert!(is_valid_mesh_material_slots_bytes(&max_bytes));
+    assert_eq!(decode_component_ref_list(&max_bytes), Some(max_refs));
+
+    // Over-limit (> MAX_MESH_MATERIAL_SLOTS) fails closed on both encode and decode.
+    let over_refs = vec![1u64; MAX_MESH_MATERIAL_SLOTS + 1];
+    assert!(encode_component_ref_list(&over_refs).is_none());
+    let over_bytes = vec![0u8; (MAX_MESH_MATERIAL_SLOTS + 1) * 8];
+    assert!(!is_valid_mesh_material_slots_bytes(&over_bytes));
+    assert!(decode_component_ref_list(&over_bytes).is_none());
+
+    // Non-multiple of 8 bytes fails closed.
+    for bad_len in [1usize, 4, 7, 9, 15, MAX_MESH_MATERIAL_SLOTS_BYTES - 1] {
+        let bad = vec![0u8; bad_len];
+        assert!(
+            !is_valid_mesh_material_slots_bytes(&bad),
+            "len {bad_len} must fail closed"
+        );
+        assert!(decode_component_ref_list(&bad).is_none());
+    }
 }

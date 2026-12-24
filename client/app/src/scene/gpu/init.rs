@@ -12,8 +12,8 @@ use anyhow::Result;
 
 use crate::mesh::CpuMesh;
 use crate::scene::{
-    create_srgb_texture_and_bind_group, create_srgb_texture_bind_group, world_mesh_buffers,
-    GpuWorldMesh, MeshVertex, SharedState, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY,
+    create_srgb_texture_bind_group, GpuWorldMesh, MeshVertex, SharedState, Uniforms,
+    INITIAL_DRAW_UNIFORM_CAPACITY,
 };
 
 use super::draw_prepare::MeshLodCache;
@@ -288,41 +288,16 @@ impl SceneGpu {
         let mut next_glb_tex_id = 1u64;
         if !empty_shell {
             // Non-empty boot mesh (tests / rare): treat as anonymous key so draw can fall back.
-            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
-            let uploaded = mesh.base_color.as_ref().and_then(|img| {
-                create_srgb_texture_and_bind_group(
-                    &device,
-                    &queue,
-                    &material_bgl,
-                    &base_color_sampler,
-                    &material_table.pbs_buffer,
-                    img.width,
-                    img.height,
-                    &img.pixels,
-                    "world-mesh-base-color",
-                )
-            });
-            let (base_color_bg, base_color_view, base_color_tex_id) = match uploaded {
-                Some((bg, view)) => {
-                    let id = next_glb_tex_id;
-                    next_glb_tex_id = next_glb_tex_id.wrapping_add(1).max(1);
-                    (Some(bg), Some(view), id)
-                }
-                None => (None, None, 0),
-            };
-            world_meshes.insert(
-                String::new(),
-                GpuWorldMesh {
-                    vertex_buffer,
-                    index_buffer,
-                    index_count,
-                    radius: mesh.radius.max(1e-3),
-                    base_color_bg,
-                    base_color_view,
-                    base_color_tex_id,
-                    has_source_base_color: mesh.base_color.is_some(),
-                },
+            let gpu_mesh = crate::scene::upload_gpu_world_mesh(
+                &device,
+                &queue,
+                &material_bgl,
+                &base_color_sampler,
+                &material_table.pbs_buffer,
+                mesh,
+                &mut next_glb_tex_id,
             );
+            world_meshes.insert(String::new(), gpu_mesh);
         }
 
         let (quad_vertex_buffer, quad_index_buffer, quad_index_count) =

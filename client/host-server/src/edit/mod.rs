@@ -47,6 +47,8 @@ mod formula_tests;
 mod lil_toon_tests;
 mod listener;
 #[cfg(test)]
+mod mesh_renderer_materials_tests;
+#[cfg(test)]
 mod node_browser_spawn_tests;
 mod ops;
 mod prefab;
