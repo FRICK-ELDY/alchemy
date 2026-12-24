@@ -73,7 +73,8 @@ defmodule World.Rooms.Scene.Storage do
        %{
          "revision" => packed,
          "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
-         "entries" => scene_entries(scene) ++ scene_entries(overlay),
+         "entries" =>
+           Enum.map(scene_entries(scene) ++ scene_entries(overlay), &with_entry_defaults/1),
          "components" => scene_components(scene)
        }}
     else
@@ -363,6 +364,15 @@ defmodule World.Rooms.Scene.Storage do
 
   defp cas_packed_update_result({:error, error}, _room_id, context),
     do: storage_error(error, context)
+
+  defp with_entry_defaults(entry) when is_map(entry) do
+    entry
+    |> Map.put_new("name", "")
+    |> Map.put_new("active", true)
+    |> Map.put_new("edit_scope_owner_sub", "")
+  end
+
+  defp with_entry_defaults(entry), do: entry
 
   defp parse_nonneg_int(id) do
     case Integer.parse(id) do

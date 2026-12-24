@@ -41,6 +41,7 @@ fn shader_diff_two_phase_apply_acl_lock_soft_lease_and_wgsl_emit() -> anyhow::Re
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let pop_key = SigningKey::from_bytes(&[9u8; 32]);
     let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key.clone(), "owner-sub".into());

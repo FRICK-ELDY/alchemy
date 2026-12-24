@@ -95,6 +95,32 @@ impl LiveEditLedger {
         true
     }
 
+    /// Restore persisted sparse node attributes (`NODE_NAME`, `NODE_ACTIVE`,
+    /// `EDIT_SCOPE_OWNER_SUB`) on a seeded canonical entry (s-1104).
+    pub fn seed_entry_meta(&mut self, entity_id: u32, meta: &crate::room_token::SceneEntryMeta) {
+        if !meta.name.is_empty() {
+            let _ = self.apply_set_field(
+                entity_id,
+                edit_field_id::NODE_NAME,
+                PropValue::Bytes(meta.name.as_bytes().to_vec()),
+            );
+        }
+        if !meta.active {
+            let _ = self.apply_set_field(
+                entity_id,
+                edit_field_id::NODE_ACTIVE,
+                PropValue::Bool(false),
+            );
+        }
+        if !meta.edit_scope_owner_sub.is_empty() {
+            let _ = self.apply_set_field(
+                entity_id,
+                edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                PropValue::Bytes(meta.edit_scope_owner_sub.as_bytes().to_vec()),
+            );
+        }
+    }
+
     /// Seed or overwrite including creative parent (x00b8 boot / scene install).
     /// Returns `false` if seed or props apply fails.
     ///
@@ -248,6 +274,9 @@ impl LiveEditLedger {
         for d in &patches.duplicates {
             self.session_duplicates.remove(&d.entry.entity_id);
             self.duplicate_committed_poses.remove(&d.entry.entity_id);
+        }
+        for c in &patches.created_nodes {
+            self.session_created_nodes.remove(&c.entry.entity_id);
         }
         for &eid in saved_overlays {
             self.overlay_entity_ids.remove(&eid);

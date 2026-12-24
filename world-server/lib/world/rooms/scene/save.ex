@@ -6,8 +6,8 @@ defmodule World.Rooms.Scene.Save do
   - Empty overlay + empty patches stays idempotent (no CAS / no revision change — x00b7).
   - Non-empty saves verify canonical despawn ACL via `World.Verifier.verify_ripple/3` (`:save`)
     before mutating entries, apply patches in deterministic order (despawn → spawn →
-    duplicate → parent/field), and commit canonical advance + overlay reset (`rev → 0`,
-    entries `[]`) in one packed CAS.
+    created_nodes → duplicate → parent/field), and commit canonical advance + overlay reset
+    (`rev → 0`, entries `[]`) in one packed CAS.
 
   Non-guarantees: HTTP writer authorization (`World.Rooms.ensure_active_host/2` and
   `World.Rooms.ensure_scene_writer/2` remain the caller's responsibility).
@@ -177,12 +177,13 @@ defmodule World.Rooms.Scene.Save do
          parents: parents,
          fields: fields,
          spawns: spawns,
+         created_nodes: created_nodes,
          duplicates: duplicates,
          despawns: despawns,
          components: components
        }) do
     overlay_entries == [] and parents == [] and fields == [] and spawns == [] and
-      duplicates == [] and despawns == [] and is_nil(components)
+      created_nodes == [] and duplicates == [] and despawns == [] and is_nil(components)
   end
 
   defp meta_actor_sub(meta) when is_map(meta) do
@@ -230,6 +231,7 @@ defmodule World.Rooms.Scene.Save do
       parents: parents,
       fields: fields,
       spawns: spawns,
+      created_nodes: created_nodes,
       duplicates: duplicates,
       despawns: despawns,
       components: components,
@@ -245,15 +247,26 @@ defmodule World.Rooms.Scene.Save do
          merged_entries = Storage.scene_entries(merged),
          # P1-2: permission gate before mutating entries (owner-only canonical despawn).
          :ok <- ensure_save_ripple(room_id, room, actor_sub, despawns),
-         # x00b9: despawn before spawn so deleted entities are removed before new spawns apply.
+         # x00b9 / s-1104: despawn -> spawn -> created_nodes -> duplicates -> parents -> fields.
          {:ok, after_despawns} <- SavePatches.apply_save_despawns(merged_entries, despawns),
          {:ok, after_spawns} <- SavePatches.apply_save_spawns(after_despawns, spawns),
-         # S12: verify duplicate provenance against pre-despawn room entries + authorized spawns
-         # so arbitrary unauthenticated blake3 injection is impossible.
+         {:ok, after_created} <-
+           SavePatches.apply_save_created_nodes(after_spawns, created_nodes),
+         # S12 / s-1104: verify duplicate provenance against pre-despawn room entries +
+         # authorized spawns + non-CAS created_nodes so arbitrary blake3 injection is impossible.
          {:ok, after_duplicates} <-
-           SavePatches.apply_save_duplicates(after_spawns, duplicates, merged_entries ++ spawns),
+           SavePatches.apply_save_duplicates(
+             after_created,
+             duplicates,
+             merged_entries ++ spawns ++ created_nodes
+           ),
          {:ok, patched_entries} <-
            SavePatches.apply_save_patches(after_duplicates, parents, fields),
+         # s-1104: when `components` is explicitly supplied, fail-closed on any orphan
+         # owner_entity_id. When omitted alongside `despawns`, prune components whose owner
+         # was removed so canonical never retains orphan components.
+         {:ok, next_components} <-
+           resolve_next_components(components, merged, patched_entries),
          # s-1102: verify standalone asset_tickets (e.g. independent Texture2D PNG blobs) via
          # World.SpawnTicket before merging their hashes into allowed_room_blake3s.
          {:ok, claimed_asset_tickets} <- authorize_save_asset_tickets(asset_tickets, room_id),
@@ -267,7 +280,7 @@ defmodule World.Rooms.Scene.Save do
          next_scene =
            merged
            |> Map.put("entries", patched_entries)
-           |> maybe_put_components(components),
+           |> maybe_put_components(next_components),
          :ok <-
            room_id
            |> Storage.cas_set_scene_and_cleared_overlay(canon_exp, overlay_exp, next_scene)
@@ -275,6 +288,32 @@ defmodule World.Rooms.Scene.Save do
          {:ok, fresh} <- fetch_room(room_id, :save_overlay_to_canonical) do
       Storage.compose_room_scene(fresh)
     end
+  end
+
+  defp resolve_next_components(nil, merged, entries) when is_list(entries) do
+    live_ids = MapSet.new(entries, &Storage.entry_entity_id/1)
+    existing = Storage.scene_components(merged)
+
+    pruned =
+      Enum.filter(existing, fn c ->
+        owner = Map.get(c, "owner_entity_id") || Map.get(c, :owner_entity_id)
+        MapSet.member?(live_ids, owner)
+      end)
+
+    if length(pruned) == length(existing), do: {:ok, nil}, else: {:ok, pruned}
+  end
+
+  defp resolve_next_components(components, _merged, entries)
+       when is_list(components) and is_list(entries) do
+    live_ids = MapSet.new(entries, &Storage.entry_entity_id/1)
+
+    all_exist? =
+      Enum.all?(components, fn c ->
+        owner = Map.get(c, "owner_entity_id") || Map.get(c, :owner_entity_id)
+        MapSet.member?(live_ids, owner)
+      end)
+
+    if all_exist?, do: {:ok, components}, else: {:error, :invalid_entry}
   end
 
   defp verify_fields_blake3_provenance(fields, allowed) when is_list(fields) do

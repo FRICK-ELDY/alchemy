@@ -328,6 +328,7 @@ fn coeditor_editing_privileged_formula_downgrades_ring1_acl_end_to_end() -> Resu
         components: vec![],
         owner_sub: Some("host-sub".into()),
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let control_rate = SharedControlRate::new_shared();
     let force_reseal = Arc::new(AtomicBool::new(false));

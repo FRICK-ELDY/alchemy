@@ -118,6 +118,7 @@ fn test_loop_from_parts(
             locomotion: None,
             owner_sub: None,
             components: vec![],
+            entry_meta: Default::default(),
         })),
         force_reseal: Arc::new(AtomicBool::new(false)),
         world_url: "http://127.0.0.1:9".into(),

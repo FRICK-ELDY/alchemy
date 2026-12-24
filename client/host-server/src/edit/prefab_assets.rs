@@ -226,6 +226,7 @@ mod tests {
             components: vec![],
             owner_sub: None,
             locomotion: None,
+            entry_meta: Default::default(),
         }));
         let actor = 11u64;
         let future_exp = now_unix_secs().unwrap_or(0) + 300;
@@ -381,6 +382,7 @@ mod tests {
             components: vec![],
             owner_sub: None,
             locomotion: None,
+            entry_meta: Default::default(),
         };
         let patches =
             save::save_patches_from_ledger(&led, &scene, &std::collections::HashMap::new());

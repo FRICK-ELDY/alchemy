@@ -189,6 +189,7 @@ fn host_accepts_s1002_box_row_prefab_with_exact_world_positions_and_rejects_atom
         components: vec![],
         owner_sub: Some("owner-sub".into()),
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     let demo = demo_entries_for_test();

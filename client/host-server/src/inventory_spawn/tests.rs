@@ -12,6 +12,7 @@ fn empty_scene(revision: u64) -> RoomScene {
         locomotion: None,
         owner_sub: None,
         components: vec![],
+        entry_meta: Default::default(),
     }
 }
 

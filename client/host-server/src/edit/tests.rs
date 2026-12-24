@@ -1271,6 +1271,7 @@ fn duplicate_subtree_allocates_remap_and_rolls_back_cleanly() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
 
     let dup_op = EditDuplicate {
@@ -1360,6 +1361,7 @@ fn duplicate_subtree_allocates_remap_and_rolls_back_cleanly() {
             components: vec![],
             owner_sub: None,
             locomotion: None,
+            entry_meta: Default::default(),
         };
         let mut live_poses = std::collections::HashMap::new();
         live_poses.insert(
@@ -1465,6 +1467,7 @@ fn create_node_and_restore_from_trash_roundtrip_conflict_and_gc() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let mk_prop = |seq: u64, op: Op| {
         let mut p = EditProposal {
@@ -1610,6 +1613,7 @@ fn spawn_prefab_clears_external_refs_and_requires_ticket_for_mesh() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let pop_key = generate_signing_key();
     let http_auth = SharedHostHttpAuth::new("host".into(), pop_key.clone(), "sub".into());
@@ -1765,13 +1769,15 @@ fn spawn_prefab_clears_external_refs_and_requires_ticket_for_mesh() {
         ));
     assert!(alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(&bad_name).is_none());
 
-    // Session-created nodes must not emit bogus Save patches or orphan components.
+    // s-1104: Session-created nodes emit `created_nodes` patches with their components
+    // (no bogus `parents`/`fields` diffs, and every component owner is in `created_nodes`).
     let save_scene = RoomScene {
         revision: 1,
         entries: vec![],
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     };
     let patches = {
         let led = live.lock().unwrap();
@@ -1779,7 +1785,17 @@ fn spawn_prefab_clears_external_refs_and_requires_ticket_for_mesh() {
     };
     assert!(patches.parents.is_empty());
     assert!(patches.fields.is_empty());
-    assert!(patches.components.is_none());
+    assert!(!patches.created_nodes.is_empty());
+    let created_ids: std::collections::HashSet<u32> = patches
+        .created_nodes
+        .iter()
+        .map(|c| c.entry.entity_id)
+        .collect();
+    if let Some(ref comps) = patches.components {
+        assert!(comps
+            .iter()
+            .all(|c| created_ids.contains(&c.owner_entity_id)));
+    }
 }
 
 #[test]
@@ -1792,6 +1808,7 @@ fn batch_transaction_atomic_apply_and_rollback_on_failure() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     {
         let mut led = live.lock().unwrap();
@@ -1878,6 +1895,7 @@ fn s14_grab_soft_lease_rejects_peer_edits_on_self_and_descendants_and_releases_o
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let actor_a: u64 = 101;
     let actor_b: u64 = 202;
@@ -2610,6 +2628,7 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     for (op_id, fid, bytes) in [
         (
@@ -3284,6 +3303,7 @@ fn static_mesh_batch_and_spawn_prefab_provenance_and_canonicalization() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
 
     // 1) Batch attempting SetField(BLAKE3, foreign) + SetField(STATIC_MESH_ASSET_URI, foreign)
@@ -3544,6 +3564,7 @@ fn s888_context_radial_acl_coeditor_spawn_and_privileged_plan_a_via_process_prop
         owner_sub: Some("host_owner".into()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     {
@@ -3898,6 +3919,7 @@ fn s888_context_radial_marker_immutability_and_spawn_prefab_bypass_rejected() ->
         owner_sub: Some("host_owner".into()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     {
@@ -4159,6 +4181,7 @@ fn s888_context_radial_reparent_hijack_and_batch_bypass_rejected() -> Result<()>
         owner_sub: Some("host_owner".into()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     {
@@ -4404,6 +4427,7 @@ fn s888_context_radial_batch_create_reparent_and_privileged_owner_rewrite_reject
         owner_sub: Some("host_owner".into()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     {
@@ -4724,6 +4748,7 @@ fn s884_rejects_direct_edit_set_field_on_canvas_driven_box_collider() -> Result<
         owner_sub: Some("host_owner".into()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let batch_items = vec![
         BatchSubOp::SetField(EditSetField {

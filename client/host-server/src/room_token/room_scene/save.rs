@@ -5,7 +5,8 @@ use super::super::http_pop_client::{request_path, with_pop};
 use super::fetch::{
     cas_backoff, fetch_expected_revision, is_duplicate_blake3, is_scene_revision_conflict,
     is_scene_writer_forbidden, is_spawn_ticket_forbidden, scene_error_code, scene_from_response,
-    shared_revision, RoomScene, SceneComponentRecord, SceneResponseJson, MAX_SCENE_CAS_ATTEMPTS,
+    shared_revision, RoomScene, SceneComponentRecord, SceneEntryMeta, SceneResponseJson,
+    MAX_SCENE_CAS_ATTEMPTS,
 };
 use alchemy_protocol::wire_crypto::SigningKey;
 use anyhow::anyhow;
@@ -46,12 +47,14 @@ impl std::error::Error for SceneSaveError {
     }
 }
 
-/// Live deltas folded into Save (x00b8 / x00b9 / S8 / S12 / s-1102). Empty = overlay-only merge (or no-op).
+/// Live deltas folded into Save (x00b8 / x00b9 / S8 / S12 / s-1102 / s-1104). Empty = overlay-only merge (or no-op).
 #[derive(Debug, Clone, Default)]
 pub struct SceneSavePatches {
     pub parents: Vec<SceneParentPatch>,
     pub fields: Vec<SceneFieldPatch>,
     pub spawns: Vec<SceneSpawnPatch>,
+    /// Non-CAS session-created nodes (`EditCreateNode` / `EditSpawnPrefab`, excluding volatile UI · s-1104).
+    pub created_nodes: Vec<SceneCreatedNodePatch>,
     /// In-room session duplicates verified by world-server against existing room entries (S12).
     pub duplicates: Vec<SceneDuplicatePatch>,
     pub despawns: Vec<u32>,
@@ -59,6 +62,15 @@ pub struct SceneSavePatches {
     pub components: Option<Vec<SceneComponentRecord>>,
     /// Standalone SpawnTickets authorizing independent non-mesh blobs (e.g. `Texture2D` PNGs · s-1102).
     pub asset_tickets: Vec<SceneAssetTicketPatch>,
+}
+
+/// Non-CAS session-created node folded into Save (`blake3 == ""` · s-1104).
+#[derive(Debug, Clone)]
+pub struct SceneCreatedNodePatch {
+    pub entry: alchemy_protocol::SceneEntry,
+    pub name: String,
+    pub active: bool,
+    pub edit_scope_owner_sub: String,
 }
 
 /// Standalone SpawnTicket pairing for a non-mesh blob (e.g. `Texture2D` · s-1102).
@@ -74,7 +86,7 @@ pub struct SceneParentPatch {
     pub parent_entity_id: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SceneFieldPatch {
     pub entity_id: u32,
     pub flags: Option<u32>,
@@ -83,20 +95,35 @@ pub struct SceneFieldPatch {
     pub b: Option<f32>,
     pub a: Option<f32>,
     pub blake3: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+    pub qx: Option<f64>,
+    pub qy: Option<f64>,
+    pub qz: Option<f64>,
+    pub qw: Option<f64>,
+    pub sx: Option<f64>,
+    pub sy: Option<f64>,
+    pub sz: Option<f64>,
+    pub name: Option<String>,
+    pub active: Option<bool>,
+    pub edit_scope_owner_sub: Option<String>,
 }
 
-/// Host-local spawn folded into Save (x00b9); world verifies `spawn_ticket`.
+/// Host-local spawn folded into Save (x00b9 / s-1104); world verifies `spawn_ticket`.
 #[derive(Debug, Clone)]
 pub struct SceneSpawnPatch {
     pub entry: alchemy_protocol::SceneEntry,
     pub spawn_ticket: String,
+    pub meta: SceneEntryMeta,
 }
 
-/// Host-local in-room duplicate folded into Save (S12); world verifies `source_entity_id`.
+/// Host-local in-room duplicate folded into Save (S12 / s-1104); world verifies `source_entity_id`.
 #[derive(Debug, Clone)]
 pub struct SceneDuplicatePatch {
     pub entry: alchemy_protocol::SceneEntry,
     pub source_entity_id: u32,
+    pub meta: SceneEntryMeta,
 }
 
 /// x00b7 / x00b8 / x00b9: merge session_overlay into canonical, apply optional
@@ -184,6 +211,39 @@ fn save_overlay_to_canonical_once(
             if let Some(ref blake3) = f.blake3 {
                 m.insert("blake3".into(), serde_json::json!(blake3));
             }
+            if let Some(x) = f.x {
+                m.insert("x".into(), serde_json::json!(x));
+            }
+            if let Some(y) = f.y {
+                m.insert("y".into(), serde_json::json!(y));
+            }
+            if let Some(z) = f.z {
+                m.insert("z".into(), serde_json::json!(z));
+            }
+            if let (Some(qx), Some(qy), Some(qz), Some(qw)) = (f.qx, f.qy, f.qz, f.qw) {
+                m.insert("qx".into(), serde_json::json!(qx));
+                m.insert("qy".into(), serde_json::json!(qy));
+                m.insert("qz".into(), serde_json::json!(qz));
+                m.insert("qw".into(), serde_json::json!(qw));
+            }
+            if let Some(sx) = f.sx {
+                m.insert("sx".into(), serde_json::json!(sx));
+            }
+            if let Some(sy) = f.sy {
+                m.insert("sy".into(), serde_json::json!(sy));
+            }
+            if let Some(sz) = f.sz {
+                m.insert("sz".into(), serde_json::json!(sz));
+            }
+            if let Some(ref name) = f.name {
+                m.insert("name".into(), serde_json::json!(name));
+            }
+            if let Some(active) = f.active {
+                m.insert("active".into(), serde_json::json!(active));
+            }
+            if let Some(ref owner_sub) = f.edit_scope_owner_sub {
+                m.insert("edit_scope_owner_sub".into(), serde_json::json!(owner_sub));
+            }
             serde_json::Value::Object(m)
         })
         .collect();
@@ -212,6 +272,9 @@ fn save_overlay_to_canonical_once(
                 "a": e.a,
                 "flags": e.flags,
                 "parent_entity_id": e.parent_entity_id,
+                "name": s.meta.name,
+                "active": s.meta.active,
+                "edit_scope_owner_sub": s.meta.edit_scope_owner_sub,
             })
         })
         .collect();
@@ -227,6 +290,40 @@ fn save_overlay_to_canonical_once(
         "spawns": spawns,
         "despawns": despawns,
     });
+    if !patches.created_nodes.is_empty() {
+        let created_nodes: Vec<serde_json::Value> = patches
+            .created_nodes
+            .iter()
+            .map(|c| {
+                let e = &c.entry;
+                serde_json::json!({
+                    "entity_id": e.entity_id,
+                    "blake3": "",
+                    "half_extent": e.half_extent,
+                    "x": e.x,
+                    "y": e.y,
+                    "z": e.z,
+                    "qx": e.qx,
+                    "qy": e.qy,
+                    "qz": e.qz,
+                    "qw": e.qw,
+                    "sx": e.sx,
+                    "sy": e.sy,
+                    "sz": e.sz,
+                    "r": e.r,
+                    "g": e.g,
+                    "b": e.b,
+                    "a": e.a,
+                    "flags": e.flags,
+                    "parent_entity_id": e.parent_entity_id,
+                    "name": c.name,
+                    "active": c.active,
+                    "edit_scope_owner_sub": c.edit_scope_owner_sub,
+                })
+            })
+            .collect();
+        body["created_nodes"] = serde_json::json!(created_nodes);
+    }
     if !patches.duplicates.is_empty() {
         let duplicates: Vec<serde_json::Value> = patches
             .duplicates
@@ -254,6 +351,9 @@ fn save_overlay_to_canonical_once(
                     "a": e.a,
                     "flags": e.flags,
                     "parent_entity_id": e.parent_entity_id,
+                    "name": d.meta.name,
+                    "active": d.meta.active,
+                    "edit_scope_owner_sub": d.meta.edit_scope_owner_sub,
                 })
             })
             .collect();

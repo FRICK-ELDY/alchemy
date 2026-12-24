@@ -1,7 +1,7 @@
 ---
 id: s-1104
 slug: room-save-component-and-node-persistence
-status: planned
+status: done
 area: [world, host, shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-788, s-814, s-1102]
