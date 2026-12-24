@@ -26,11 +26,13 @@ mod ref_grab;
 mod session;
 mod shared_slot;
 mod tick;
+mod xr_text_apply;
 
 #[cfg(test)]
 pub use rebase::append_rebased_panels;
 pub use ref_grab::HeldRefReleaseOutcome;
 pub use session::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
+pub use xr_text_apply::{XrTextApplyKind, XrTextApplyPayload, XrTextApplyPublishResult};
 
 #[cfg(test)]
 mod tests;

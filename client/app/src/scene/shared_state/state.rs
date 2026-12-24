@@ -231,6 +231,10 @@ pub struct SharedState {
     pub pending_hierarchy_select: Mutex<Option<u32>>,
     /// Local-authored `EditCommit` queue consumed by `SpatialLens` Formula two-phase Apply (s-912).
     pub formula_apply_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
+    /// Local-authored `EditCommit` queue consumed by XR `SpatialLens` Formula / Shader two-phase Apply (s-1113).
+    pub xr_formula_apply_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
+    /// Transport publish outcomes for XR Formula / Shader two-phase Apply returned to XR `SpatialLens` (s-1113).
+    pub xr_text_apply_publish_results: Mutex<Vec<crate::spatial_lens::XrTextApplyPublishResult>>,
     /// Local-authored `EditCommit` queue consumed by Optional-Profile AI box-row approval tracking (s-1002).
     #[cfg(feature = "ai-experimental")]
     pub ai_box_row_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
@@ -473,6 +477,8 @@ impl SharedState {
             pending_parent_reparent_ops: Mutex::new(HashMap::new()),
             pending_hierarchy_select: Mutex::new(None),
             formula_apply_commits: Mutex::new(Vec::new()),
+            xr_formula_apply_commits: Mutex::new(Vec::new()),
+            xr_text_apply_publish_results: Mutex::new(Vec::new()),
             #[cfg(feature = "ai-experimental")]
             ai_box_row_commits: Mutex::new(Vec::new()),
             volatile_visual_overrides: Mutex::new(VolatileVisualOverrides::default()),

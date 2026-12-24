@@ -437,4 +437,50 @@ impl App {
             log::warn!("inspector edit publish failed: {err}");
         }
     }
+
+    /// Publish an XR-prepared Formula / Shader two-phase Apply payload and return the outcome (s-1113).
+    pub(in crate::surface::desktop) fn dispatch_xr_text_apply(
+        &self,
+        request_id: u64,
+        kind: crate::spatial_lens::XrTextApplyKind,
+        phase_b: bool,
+        payload: crate::spatial_lens::XrTextApplyPayload,
+    ) {
+        let result = match self.zenoh.as_ref() {
+            Some(zenoh) => match payload {
+                crate::spatial_lens::XrTextApplyPayload::PhaseASpawnPrefab(spawn_prefab) => {
+                    crate::spatial_lens::inspector_edit::publish_formula_spawn_prefab(
+                        &self.shared,
+                        zenoh,
+                        spawn_prefab,
+                    )
+                    .map_err(|err| err.to_string())
+                }
+                crate::spatial_lens::XrTextApplyPayload::PhaseBBatch(ops) => {
+                    crate::spatial_lens::inspector_edit::publish_formula_batch(
+                        &self.shared,
+                        zenoh,
+                        ops,
+                    )
+                    .map_err(|err| err.to_string())
+                }
+            },
+            None => Err(if phase_b {
+                "Zenoh disconnected before Phase B".to_owned()
+            } else {
+                "Zenoh disconnected".to_owned()
+            }),
+        };
+        if let Ok(mut queue) = self.shared.xr_text_apply_publish_results.lock() {
+            if queue.len() >= 64 {
+                queue.remove(0);
+            }
+            queue.push(crate::spatial_lens::XrTextApplyPublishResult {
+                request_id,
+                kind,
+                phase_b,
+                result,
+            });
+        }
+    }
 }

@@ -45,6 +45,10 @@ impl XrFrameCore {
         spatial_laser_cfg: &InteractionLaserConfig,
         shared: &SharedState,
     ) -> LensStepOutput {
+        // Drain XR Formula / Shader two-phase Apply publish results and EditCommits even when
+        // the Lens panel is closed or returning from a hotswitch yield (s-1113).
+        self.drain_xr_text_apply_results_and_commits(shared);
+
         // Sync room-shared SceneInspector Slot once before gating `lens_active` so peer-spawned
         // inspector panels appear immediately in XR too without duplicate per-frame sync (s-886).
         let frame = FrameViewPair::new(
@@ -139,9 +143,7 @@ impl XrFrameCore {
                 spatial_laser_cfg,
             );
             if !cmds.is_empty() {
-                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
-                    q.extend(cmds);
-                }
+                self.route_xr_lens_commands(cmds, &frame, shared);
             }
             // S14: OpenXR two-hand scale/rotate & 3D Gizmo laser drag in world space.
             // Collect selected targets once and share across both paths.

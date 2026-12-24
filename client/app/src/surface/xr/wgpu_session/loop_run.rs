@@ -248,6 +248,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         hotswitch.tick(&shared.presentation, std::time::Instant::now());
         frame_core.pre_frame(&shared);
+        frame_core.sync_catalog_thumbnails(&shared);
 
         if !session_running {
             frame_core.push_dash_logic(&shared);
