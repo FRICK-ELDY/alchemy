@@ -17,6 +17,9 @@ pub struct DriveNodeDto {
     #[serde(default)]
     #[allow(dead_code)]
     pub blake3: Option<String>,
+    /// Populated when promoted to a Spatial VCS repository (`kind == "vcs_repo"`, s-1105).
+    #[serde(default)]
+    pub vcs_repo_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

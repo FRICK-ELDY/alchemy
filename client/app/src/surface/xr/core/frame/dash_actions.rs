@@ -434,6 +434,9 @@ impl XrFrameCore {
             | UiAction::InventoryTakeOut
             | UiAction::InventoryPutBack
             | UiAction::InventoryDespawn
+            | UiAction::InventoryVcsPromote
+            | UiAction::InventoryVcsCommit
+            | UiAction::InventoryVcsPush
             | UiAction::RoomSaveChanges) => {
                 enqueue_inventory_peer(&mut self.ui, shared, action);
             }

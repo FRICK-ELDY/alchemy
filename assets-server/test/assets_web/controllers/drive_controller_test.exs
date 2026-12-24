@@ -7,6 +7,8 @@ defmodule AssetsWeb.DriveControllerTest do
   alias Assets.Prefab.Payload
   alias Assets.Repo
   alias Assets.TestAuthHelpers
+  alias Assets.Vcs
+  alias Assets.Vcs.Cert
 
   @sub_a "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   @sub_b "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -357,5 +359,38 @@ defmodule AssetsWeb.DriveControllerTest do
     assert body["subtree"]["root_entity_id"] == 10
     assert length(body["subtree"]["nodes"]) == 2
     assert length(body["subtree"]["components"]) == 1
+  end
+
+  test "drive nodes response includes vcs_repo_id (null before promote, id after promote)", %{
+    conn: conn,
+    signer: signer
+  } do
+    Cert.install_test_key!()
+    {:ok, mesh, _} = Blobs.upload(@sub_a, "vcs-list-mesh", "application/octet-stream")
+    {:ok, payload} = Payload.new(1, [%{local_id: "c0", blake3: mesh.blake3, trs: nil}])
+    {:ok, node} = Drive.save_prefab(@sub_a, "VcsListPrefab", payload)
+
+    before_conn =
+      conn
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> get("/api/v1/drive/nodes")
+
+    assert %{"nodes" => before_nodes} = json_response(before_conn, 200)
+    before_item = Enum.find(before_nodes, &(&1["node_id"] == node.node_id))
+    assert before_item["kind"] == "prefab"
+    assert Map.has_key?(before_item, "vcs_repo_id")
+    assert before_item["vcs_repo_id"] == nil
+
+    {:ok, %{repo: repo}} = Vcs.promote_prefab(@sub_a, node.node_id)
+
+    after_conn =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> get("/api/v1/drive/nodes")
+
+    assert %{"nodes" => after_nodes} = json_response(after_conn, 200)
+    after_item = Enum.find(after_nodes, &(&1["node_id"] == node.node_id))
+    assert after_item["kind"] == "vcs_repo"
+    assert after_item["vcs_repo_id"] == repo.repo_id
   end
 end

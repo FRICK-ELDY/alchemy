@@ -165,6 +165,11 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::InventoryTakeOut
         | WidgetId::InventoryPutBack
         | WidgetId::InventoryDespawn
+        | WidgetId::InventoryVcsPromote
+        | WidgetId::InventoryVcsBranchField
+        | WidgetId::InventoryVcsMessageField
+        | WidgetId::InventoryVcsCommit
+        | WidgetId::InventoryVcsPush
         | WidgetId::InventoryRow0
         | WidgetId::InventoryRow1
         | WidgetId::InventoryRow2

@@ -320,4 +320,90 @@ defmodule AssetsWeb.VcsControllerTest do
 
     assert %{"error" => "too_large"} = json_response(oversized, 413)
   end
+
+  test "promote_vcs promotes owner prefab and is idempotent (s-1105)", %{
+    conn: conn,
+    signer: signer
+  } do
+    {node, _} = build_prefab("promote-ok")
+
+    first =
+      conn
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> post("/api/v1/drive/nodes/#{node.node_id}/promote_vcs")
+
+    assert %{
+             "repo_id" => repo_id,
+             "default_branch" => "main",
+             "head_commit_hash" => head1,
+             "node" => %{
+               "node_id" => nid,
+               "kind" => "vcs_repo",
+               "vcs_repo_id" => node_repo_id
+             }
+           } = json_response(first, 200)
+
+    assert nid == node.node_id
+    assert is_binary(repo_id) and repo_id != ""
+    assert node_repo_id == repo_id
+    assert byte_size(head1) == 64
+
+    second =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> post("/api/v1/drive/nodes/#{node.node_id}/promote_vcs")
+
+    assert %{
+             "repo_id" => ^repo_id,
+             "default_branch" => "main",
+             "head_commit_hash" => ^head1,
+             "node" => %{"kind" => "vcs_repo", "vcs_repo_id" => ^repo_id}
+           } = json_response(second, 200)
+  end
+
+  test "promote_vcs rejects unauthenticated, non-owner, non-prefab, and missing grant (s-1105)",
+       %{
+         conn: conn,
+         signer: signer
+       } do
+    {prefab, mesh} = build_prefab("promote-deny")
+    {:ok, folder} = Drive.create_folder(@sub_a, "folder-not-prefab")
+    {:ok, blob_node} = Drive.create_blob(@sub_a, "blob-not-prefab", mesh.blake3)
+
+    unauth = post(conn, "/api/v1/drive/nodes/#{prefab.node_id}/promote_vcs")
+    assert unauth.status == 401
+
+    other_owner =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_b)
+      |> post("/api/v1/drive/nodes/#{prefab.node_id}/promote_vcs")
+
+    assert %{"error" => "not_found"} = json_response(other_owner, 404)
+
+    folder_resp =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> post("/api/v1/drive/nodes/#{folder.node_id}/promote_vcs")
+
+    assert %{"error" => "not_prefab"} = json_response(folder_resp, 422)
+
+    blob_resp =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> post("/api/v1/drive/nodes/#{blob_node.node_id}/promote_vcs")
+
+    assert %{"error" => "not_prefab"} = json_response(blob_resp, 422)
+
+    grant =
+      Assets.Repo.get_by!(Assets.Blobs.BlobGrant, grantee_sub: @sub_a, blake3: mesh.blake3)
+
+    {:ok, _} = Assets.Repo.delete(grant)
+
+    no_grant =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> post("/api/v1/drive/nodes/#{prefab.node_id}/promote_vcs")
+
+    assert %{"error" => "no_grant"} = json_response(no_grant, 403)
+  end
 end

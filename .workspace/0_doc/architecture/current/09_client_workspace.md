@@ -12,7 +12,7 @@ client/
 ├── zenoh-connect/      # Zenoh セッション open 共通
 ├── trust/              # Manifest/Presence 信頼ゲート
 ├── ui-core/ · ui-text/ # Dash 用 UI 基盤
-├── vcs-store/          # ローカル Spatial VCS（app 未リンク）
+├── vcs-store/          # ローカル Spatial VCS（app 結線済み・s-1105）
 ├── audio-core/         # 音声 DSP 安全コア（純ロジック）
 ├── audio-io/           # デバイス I/O（cpal）+ Opus 境界
 ├── voice-clip/         # 通報用 RAM 60 秒リング + 下書き
@@ -59,6 +59,7 @@ flowchart TB
     core --> app
     zc --> app & host & trust & probe
     trust --> app
+    vcs --> app
     uiCore --> app & uiText
     uiText --> app
     audCore --> audIo & vBus & app
@@ -103,7 +104,7 @@ flowchart LR
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |
 | `ui-core/` | Dash 非依存の決定的 UI view |
 | `ui-text/` | フォント atlas / shaper（`ui-core` 上） |
-| `vcs-store/` | ローカル VCS + assets push クライアント |
+| `vcs-store/` | ローカル VCS + assets promote/negotiate/push クライアント（`redirects(0)`・timeout・`repo_id` 検証；`app` 結線済み・s-1105） |
 | `audio-core/` | 音声 DSP の安全側（ハードリミッタ・ジッタバッファ・VAD/DTX・距離減衰・パーソナルスペース・ミキサー）。`forbid(unsafe_code)`・外部依存なし・ホットパスは割り当てなし |
 | `audio-io/` | OS デバイス（`cpal`）と Opus（`opus`）をフレーム境界（48 kHz・20 ms）に閉じる。デバイス変更で送信を止める transmit gate、ヘッドレス用 `NullAudioBackend` |
 | `voice-clip/` | 通報用の RAM 専用リング（直近 60 秒）と明示下書き（最大 5 分）。ディスク・ネットワーク I/O を持たない |

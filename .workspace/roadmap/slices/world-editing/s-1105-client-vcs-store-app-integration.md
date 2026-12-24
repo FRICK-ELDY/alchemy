@@ -1,7 +1,7 @@
 ---
 id: s-1105
 slug: client-vcs-store-app-integration
-status: planned
+status: done
 area: [client, assets, docs]
 surface: [desktop, vr]
 depends_on: [x00cd, x00ce, s-1101]
@@ -30,14 +30,14 @@ depends_on: [x00cd, x00ce, s-1101]
 
 ## 完了条件
 
-- [ ] `assets-server/lib/assets_web/{router.ex,controllers/{drive_controller.ex,vcs_controller.ex}}` に Prefab 昇格エンドポイント（owner 限定・冪等・非オーナー／非 Prefab 拒否）と `DriveController` 応答の `vcs_repo_id` が追加され、Elixir ConnCase テストが緑
-- [ ] `client/vcs-store/src/remote.rs` の `HttpRemote` が `redirects(0)`・connect/read タイムアウト・`repo_id` パスセグメント検証を満たし、3xx 拒否・パストラバーサル拒否の単体テストが緑
-- [ ] `client/Cargo.toml`（`[workspace.dependencies]`）および `client/app/Cargo.toml`（`workspace = true`）が `alchemy-vcs-store` をリンクし、新規外部依存なし・`cargo deny` 緑でビルドできる
-- [ ] `client/app/src/vcs/`（例: `store_path.rs` / `convert.rs` / `worker.rs`）が二層分割・500 行以下で実装され、`(operator_id, account_sub)` 隔離・決定論的 `TreeChildSpec` 変換・非同期昇格／Commit／Push・世代フェンス遅着破棄を提供する
-- [ ] `s-1101` Assets ランタイムゲート停止中・未認証・不正 `repo_id`／ブランチ名・`429 push_in_flight`・`409 cas_mismatch`/`not_fast_forward`/`frozen`・`404 not_found`・`422 author_mismatch`/`missing_blob`・`403`・`413`・`RemoteTipMismatch`・`TrackingUpdateFailed` の fail-closed 挙動と秘密非露出を自動テストで固定している
-- [ ] Inventory 詳細 UI（Desktop + XR peer 委譲境界）から昇格・Commit・Push を起動し結果・エラーを表示できること、および既存の `take_out` / `put_back` / Context Radial Save が回帰しないことをテストで検証している
-- [ ] `architecture/assets-server.md`・`architecture/client.md`・`architecture/trust-boundary.md`・`architecture/current/{05_assets_server,09_client_workspace,10_client_app}.md`（`vcs-store` の `app` 依存矢印と昇格ルート追加を含む）をコードと同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`mix format` / `mix test` / `cargo fmt` / `clippy --all-targets -D warnings` / 全関連テストが通る
+- [x] `assets-server/lib/assets_web/{router.ex,controllers/{drive_controller.ex,vcs_controller.ex}}` に Prefab 昇格エンドポイント（owner 限定・冪等・非オーナー／非 Prefab 拒否）と `DriveController` 応答の `vcs_repo_id` が追加され、Elixir ConnCase テストが緑
+- [x] `client/vcs-store/src/remote.rs` の `HttpRemote` が `redirects(0)`・connect/read タイムアウト・`repo_id` パスセグメント検証を満たし、3xx 拒否・パストラバーサル拒否の単体テストが緑
+- [x] `client/Cargo.toml`（`[workspace.dependencies]`）および `client/app/Cargo.toml`（`workspace = true`）が `alchemy-vcs-store` をリンクし、新規外部依存なし・`cargo deny` 緑でビルドできる
+- [x] `client/app/src/vcs/`（例: `store_path.rs` / `convert.rs` / `worker.rs`）が二層分割・500 行以下で実装され、`(operator_id, account_sub)` 隔離・決定論的 `TreeChildSpec` 変換・非同期昇格／Commit／Push・世代フェンス遅着破棄を提供する
+- [x] `s-1101` Assets ランタイムゲート停止中・未認証・不正 `repo_id`／ブランチ名・`429 push_in_flight`・`409 cas_mismatch`/`not_fast_forward`/`frozen`・`404 not_found`・`422 author_mismatch`/`missing_blob`・`403`・`413`・`RemoteTipMismatch`・`TrackingUpdateFailed` の fail-closed 挙動と秘密非露出を自動テストで固定している
+- [x] Inventory 詳細 UI（Desktop + XR peer 委譲境界）から昇格・Commit・Push を起動し結果・エラーを表示できること、および既存の `take_out` / `put_back` / Context Radial Save が回帰しないことをテストで検証している
+- [x] `architecture/assets-server.md`・`architecture/client.md`・`architecture/trust-boundary.md`・`architecture/current/{05_assets_server,09_client_workspace,10_client_app}.md`（`vcs-store` の `app` 依存矢印と昇格ルート追加を含む）をコードと同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`mix format` / `mix test` / `cargo fmt` / `clippy --all-targets -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

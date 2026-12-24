@@ -7,7 +7,7 @@ use alchemy_protocol::vcs_object::{self, hash_from_hex, hash_to_hex, Commit, Tre
 use super::Store;
 use crate::error::VcsStoreError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeChildSpec {
     pub local_id: String,
     pub blake3_hex: String,

@@ -32,6 +32,7 @@ pub(in crate::surface::desktop) fn clear_operator_runtime_caches(
     clear_worlds_catalog(ui, shared);
     ui.state.inventory_nodes.clear();
     ui.state.inventory_selected = None;
+    ui.state.inventory_vcs.clear();
     ui.state.scene_meshes.clear();
     ui.state.scene_selected.clear();
     ui.state.inventory_status.clear();
