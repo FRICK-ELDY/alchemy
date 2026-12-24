@@ -27,6 +27,7 @@ defmodule WorldWeb.RoomAuthHelpers do
   alias World.Rooms
   alias World.Rooms.CatalogPreview
   alias World.TosVersion
+  alias World.Verifier
 
   # Atoms that Room Token / host auth paths pass through to FallbackController unchanged.
   # Anything else on those paths is treated as a Room Token verify failure (logged, 401).
@@ -36,7 +37,9 @@ defmodule WorldWeb.RoomAuthHelpers do
     :room_mismatch,
     :room_not_found,
     :invalid_room_id,
-    :storage_error
+    :storage_error,
+    :ripple_rejected,
+    :ripple_verification_failed
   ]
 
   @doc false
@@ -175,6 +178,33 @@ defmodule WorldWeb.RoomAuthHelpers do
       {:error, reason}
     else
       {:error, {:invalid_room_token, log_ctx, reason}}
+    end
+  end
+
+  @doc false
+  def verify_room_snapshot_ripple(room_id, actor_sub, operation, diff, params) do
+    with {:ok, room} <- Rooms.get(room_id) do
+      projected = Rooms.lease_view_public(room)
+
+      ctx =
+        diff
+        |> Map.merge(%{
+          operation: operation,
+          actor_sub: actor_sub,
+          owner_sub: room.owner_sub,
+          editor_subs: Rooms.editor_subs(room),
+          active_host_sub: projected.active_host_sub
+        })
+        |> maybe_put_op_chain_hash(params)
+
+      Verifier.check_ripple(room_id, :room_snapshot, ctx)
+    end
+  end
+
+  defp maybe_put_op_chain_hash(ctx, params) when is_map(params) do
+    case Map.get(params, "op_chain_hash") do
+      hash when is_binary(hash) and hash != "" -> Map.put(ctx, :op_chain_hash, hash)
+      _ -> ctx
     end
   end
 end

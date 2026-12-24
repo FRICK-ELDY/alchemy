@@ -44,6 +44,7 @@ defmodule World.Rooms.RoomKey do
 
   alias World.Rooms.Room
   alias World.Rooms.RoomKeyGrace
+  alias World.Verifier
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -59,10 +60,24 @@ defmodule World.Rooms.RoomKey do
   """
   @spec rotate_room_key(room_id(), owner_sub()) ::
           {:ok, non_neg_integer() | :noop}
-          | {:error, :invalid_room_id | :not_found | :forbidden_host | storage_error()}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :ripple_rejected
+             | :ripple_verification_failed
+             | storage_error()}
   def rotate_room_key(room_id, sub) when is_binary(room_id) and is_binary(sub) do
     with {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- owner_matches(room, sub) do
+         :ok <- owner_matches(room, sub),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :rotate_room_key,
+             actor_sub: sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             room_key_epoch: room.room_key_epoch
+           }) do
       do_rotate_room_key(room)
     end
   end
@@ -83,6 +98,8 @@ defmodule World.Rooms.RoomKey do
              | :invalid_target
              | :invalid_denied
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate kick_sub(room_id, owner_sub, target_sub), to: World.Rooms.RoomKey.DenyList
 
@@ -95,6 +112,8 @@ defmodule World.Rooms.RoomKey do
              | :forbidden_host
              | :invalid_denied
              | :invalid_revision
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate set_denied_subs(room_id, owner_sub, subs), to: World.Rooms.RoomKey.DenyList
 
@@ -126,6 +145,8 @@ defmodule World.Rooms.RoomKey do
              | :forbidden_host
              | :invalid_content_rating
              | :rating_demote_forbidden
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   defdelegate promote_content_rating(room_id, sub, rating), to: World.Rooms.RoomKey.PolicyRotate
 

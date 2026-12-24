@@ -115,7 +115,7 @@ flowchart TB
         attest["host_attestation.ex"]
         spawn["spawn_ticket.ex<br/>assets JWT 消費"]
         auri["asset_uri.ex<br/>alch:// 検証・place_hashes 連携（s-814）"]
-        ver["verifier/<br/>RippleEngine Behaviour<br/>DefaultRippleEngine<br/>（Save が verify_ripple 本番呼び出し）"]
+        ver["verifier/<br/>RippleEngine Behaviour<br/>DefaultRippleEngine<br/>（:save / :room_snapshot / :ownership / :grant 配線済み）"]
         pop["http_pop/"]
     end
 
@@ -148,11 +148,11 @@ guest `POST …/tokens` 成功時は Room Token / Allocation に加え **`wt_tic
 | 置く（OSS） | 置かない（Proprietary / ライセンス境界） |
 |:---|:---|
 | `verifier/ripple_engine.ex` Behaviour | ライブ Frame Spot-Check |
-| `default_ripple_engine.ex`（Save: owner のみ canonical despawn） | Proprietary 閾値ヒューリスティック |
+| `default_ripple_engine.ex`（`:save` / `:room_snapshot` / `:ownership` / `:grant` の OSS 権限・不変条件を fail-closed 検証） | Proprietary 閾値ヒューリスティック |
 | `noop_ripple_engine.ex`（常時 `:ok`・テスト／置換用） | |
 | schema / ManifestSeal / サイズ門番・Save の `components` 全置換・duplicate 出所・**s-814 / s-1102** `StaticMesh`（`19`/`1900`）・`Texture2D`（`38`/`3800`）の `alch://` URI 構文正規化と未承認 `blake3` 混入防止（独立 `Texture2D` 用 `asset_tickets` の `World.SpawnTicket` 検証含む）および `fields` パッチ `blake3` 出所検査（`World.AssetUri` / `PlaceHashes.from_scene/1` 連携、HTTP パス側） | |
 
-**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`:room_snapshot` / `:ownership` / `:grant` の `verify_ripple/3` は未配線。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/archive/2026-12-12/improvement-plan-2026-12-12.md)）。
+**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側。**s-1117**: `:save` / `:room_snapshot`（canonical scene entry 更新・ManifestSeal 発行）/ `:ownership`（部屋設定・deny-list・鍵ローテ・host succession）/ `:grant`（Room Token / Allocation・PlaceRead 発行）の 4 種すべてが `World.Verifier.verify_ripple/3` へ配線済み（`{:reject, _}` → 422、`{:error, _}` → 500、副作用前検証）。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/archive/2026-12-12/improvement-plan-2026-12-12.md)）。
 
 ---
 
