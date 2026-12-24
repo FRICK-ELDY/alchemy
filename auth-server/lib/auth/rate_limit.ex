@@ -32,7 +32,11 @@ defmodule Auth.RateLimit do
     verify_email_ip: {:verify_email, :ip},
     verify_email_ip_short: {:verify_email, :ip, :short},
     social_mutate_ip: {:social_mutate, :ip},
-    social_mutate_user: {:social_mutate, :user}
+    social_mutate_user: {:social_mutate, :user},
+    social_read_ip: {:social_read, :ip},
+    social_read_ip_short: {:social_read, :ip, :short},
+    social_read_user: {:social_read, :user},
+    social_read_user_short: {:social_read, :user, :short}
   ]
 
   @type limit_config :: AlchemyRateLimit.limit_config()

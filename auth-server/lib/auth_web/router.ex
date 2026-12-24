@@ -61,13 +61,12 @@ defmodule AuthWeb.Router do
     delete "/friends/:user_id", SocialController, :unfriend
   end
 
-  # x0152: bounded "which of these peers are my friends" read (personal-space shield).
-  # Not under `:rate_limited`: that bucket is the shared Follow / Friendship **mutate** budget
-  # (30/min per user, 60/min per IP) and a polling read must not eat it. Same precedent as
-  # `GET /auth/me` / `/auth/tos`: authenticated, ≤64 ids, one friend-list query. No dedicated
-  # request-rate bucket yet (known gap, listed under "does not guarantee" in trust-boundary.md).
+  # x0152 / s-1124: bounded "which of these peers are my friends" read (personal-space shield).
+  # Uses `:rate_limited` after `:authenticated` with the dedicated `:social_read` bucket
+  # (IP + authenticated user, short + long windows) so polling bursts are throttled independently
+  # without consuming the `:social_mutate` Follow / Friendship budget.
   scope "/api/v1/social", AuthWeb do
-    pipe_through [:api, :authenticated]
+    pipe_through [:api, :authenticated, :rate_limited]
 
     post "/friends/check", SocialController, :check_friends
   end

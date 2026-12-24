@@ -1,7 +1,7 @@
 ---
 id: s-1124
 slug: auth-friends-check-read-ratelimit
-status: planned
+status: done
 area: [auth]
 ---
 

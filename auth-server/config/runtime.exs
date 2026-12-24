@@ -537,6 +537,30 @@ if config_env() == :prod or (config_env() != :test and rate_limit_env_present?) 
         limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_SOCIAL_MUTATE_USER_LIMIT", 30),
         period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_SOCIAL_MUTATE_USER_PERIOD_MS", 60_000)
       }
+    },
+    social_read: %{
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_SOCIAL_READ_IP_LIMIT",
+          "AUTH_RATE_LIMIT_SOCIAL_READ_IP_PERIOD_MS",
+          180,
+          60_000,
+          "AUTH_RATE_LIMIT_SOCIAL_READ_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_SOCIAL_READ_IP_SHORT_PERIOD_MS",
+          45,
+          10_000
+        ),
+      user:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_SOCIAL_READ_USER_LIMIT",
+          "AUTH_RATE_LIMIT_SOCIAL_READ_USER_PERIOD_MS",
+          90,
+          60_000,
+          "AUTH_RATE_LIMIT_SOCIAL_READ_USER_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_SOCIAL_READ_USER_SHORT_PERIOD_MS",
+          20,
+          10_000
+        )
     }
   }
 
