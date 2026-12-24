@@ -57,6 +57,8 @@ pub(crate) fn seed_live_edit_ledger(
                 e.entity_id,
                 e.parent_entity_id
             );
+        } else if let Some(meta) = scene.entry_meta.get(&e.entity_id) {
+            led.seed_entry_meta(e.entity_id, meta);
         }
     }
     led.seed_components(&scene.components);

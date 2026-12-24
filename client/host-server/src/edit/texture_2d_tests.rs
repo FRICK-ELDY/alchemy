@@ -223,6 +223,7 @@ fn texture_2d_batch_and_spawn_prefab_enforce_provenance_and_canonicalize_uri() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let actor = 9u64;
 

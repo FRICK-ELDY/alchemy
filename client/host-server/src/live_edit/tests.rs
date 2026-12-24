@@ -818,6 +818,7 @@ fn clear_save_pending_matching_preserves_concurrent_entries() {
                 ..Default::default()
             },
             source_entity_id: 40,
+            meta: Default::default(),
         }],
         ..Default::default()
     };

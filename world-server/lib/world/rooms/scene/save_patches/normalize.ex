@@ -35,7 +35,15 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
       normalize_mesh_entry: 1
     ]
 
+  alias World.Rooms.Scene.SavePatches.CreatedNode
   alias World.Rooms.Scene.SavePatches.Duplicate
+
+  # s-1104: volatile session UI component kinds (SceneInspector=29, ContextRadialRoot=30,
+  # NodeBrowser=41) must never be persisted into canonical Room Save.
+  @volatile_ui_component_kinds [29, 30, 41]
+  @field_scale_max 1000.0
+  @max_node_name_bytes 64
+  @max_owner_sub_bytes 128
 
   @doc """
   Validate and normalize all Save patch groups from a raw map payload.
@@ -45,6 +53,10 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
     with {:ok, parents} <- normalize_parent_patches(patch_field(patches, "parents", :parents, [])),
          {:ok, fields} <- normalize_field_patches(patch_field(patches, "fields", :fields, [])),
          {:ok, spawns} <- normalize_spawn_patches(patch_field(patches, "spawns", :spawns, [])),
+         {:ok, created_nodes} <-
+           CreatedNode.normalize_created_node_patches(
+             patch_field(patches, "created_nodes", :created_nodes, [])
+           ),
          {:ok, duplicates} <-
            Duplicate.normalize_duplicate_patches(
              patch_field(patches, "duplicates", :duplicates, [])
@@ -62,6 +74,7 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
          parents: parents,
          fields: fields,
          spawns: spawns,
+         created_nodes: created_nodes,
          duplicates: duplicates,
          despawns: despawns,
          components: components,
@@ -114,6 +127,7 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
     if pos_int_le?(cid, 0xFFFFFFFFFFFFFFFF) and
          pos_int_le?(owner, 0xFFFFFFFF) and
          pos_int_le?(kind, 0xFFFF) and
+         kind not in @volatile_ui_component_kinds and
          is_boolean(enabled) do
       :ok
     else
@@ -267,7 +281,10 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
          {:ok, base} <- normalize_mesh_entry(item),
          {:ok, flags} <- optional_spawn_u32(item, "flags", :flags, 0),
          {:ok, parent_entity_id} <-
-           optional_spawn_u32(item, "parent_entity_id", :parent_entity_id, 0) do
+           optional_spawn_u32(item, "parent_entity_id", :parent_entity_id, 0),
+         {:ok, name} <- CreatedNode.normalize_optional_name(item),
+         {:ok, active} <- CreatedNode.normalize_optional_active(item),
+         {:ok, owner_sub} <- CreatedNode.normalize_optional_owner_sub(item) do
       {:ok,
        base
        |> Map.put("entity_id", entity_id)
@@ -276,7 +293,10 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
        |> Map.put("r", entry_float(item, "r", :r, base["r"]))
        |> Map.put("g", entry_float(item, "g", :g, base["g"]))
        |> Map.put("b", entry_float(item, "b", :b, base["b"]))
-       |> Map.put("a", entry_float(item, "a", :a, base["a"]))}
+       |> Map.put("a", entry_float(item, "a", :a, base["a"]))
+       |> Map.put("name", name)
+       |> Map.put("active", active)
+       |> Map.put("edit_scope_owner_sub", owner_sub)}
     end
   end
 
@@ -312,8 +332,91 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
          {:ok, patch} <- maybe_put_patch_float(patch, item, "r", :r),
          {:ok, patch} <- maybe_put_patch_float(patch, item, "g", :g),
          {:ok, patch} <- maybe_put_patch_float(patch, item, "b", :b),
-         {:ok, patch} <- maybe_put_patch_float(patch, item, "a", :a) do
+         {:ok, patch} <- maybe_put_patch_float(patch, item, "a", :a),
+         {:ok, patch} <- maybe_put_patch_float(patch, item, "x", :x),
+         {:ok, patch} <- maybe_put_patch_float(patch, item, "y", :y),
+         {:ok, patch} <- maybe_put_patch_float(patch, item, "z", :z),
+         {:ok, patch} <- maybe_put_patch_quat(patch, item),
+         {:ok, patch} <- maybe_put_patch_scale(patch, item, "sx", :sx),
+         {:ok, patch} <- maybe_put_patch_scale(patch, item, "sy", :sy),
+         {:ok, patch} <- maybe_put_patch_scale(patch, item, "sz", :sz),
+         {:ok, patch} <- maybe_put_patch_utf8(patch, item, "name", :name, @max_node_name_bytes),
+         {:ok, patch} <- maybe_put_patch_bool(patch, item, "active", :active),
+         {:ok, patch} <-
+           maybe_put_patch_utf8(
+             patch,
+             item,
+             "edit_scope_owner_sub",
+             :edit_scope_owner_sub,
+             @max_owner_sub_bytes
+           ) do
       maybe_put_patch_blake3(patch, item)
+    end
+  end
+
+  defp maybe_put_patch_quat(patch, item) do
+    raw = [
+      patch_map_get(item, "qx", :qx),
+      patch_map_get(item, "qy", :qy),
+      patch_map_get(item, "qz", :qz),
+      patch_map_get(item, "qw", :qw)
+    ]
+
+    cond do
+      Enum.all?(raw, &(&1 == :absent)) ->
+        {:ok, patch}
+
+      Enum.all?(raw, &(is_number(&1) and abs(&1) <= 1.0e6)) ->
+        [qx, qy, qz, qw] = Enum.map(raw, &(&1 * 1.0))
+        norm_sq = qx * qx + qy * qy + qz * qz + qw * qw
+
+        if norm_sq > 1.0e-12 do
+          {:ok,
+           patch
+           |> Map.put(:qx, qx)
+           |> Map.put(:qy, qy)
+           |> Map.put(:qz, qz)
+           |> Map.put(:qw, qw)}
+        else
+          {:error, :invalid_entry}
+        end
+
+      true ->
+        {:error, :invalid_entry}
+    end
+  end
+
+  defp maybe_put_patch_scale(patch, item, str_key, atom_key) do
+    case patch_map_get(item, str_key, atom_key) do
+      :absent ->
+        {:ok, patch}
+
+      v when is_number(v) and v > 0.0 and v <= @field_scale_max ->
+        {:ok, Map.put(patch, atom_key, v * 1.0)}
+
+      _ ->
+        {:error, :invalid_entry}
+    end
+  end
+
+  defp maybe_put_patch_utf8(patch, item, str_key, atom_key, max_bytes) do
+    case patch_map_get(item, str_key, atom_key) do
+      :absent ->
+        {:ok, patch}
+
+      v ->
+        case CreatedNode.validate_utf8_no_ctrl(v, max_bytes) do
+          {:ok, s} -> {:ok, Map.put(patch, atom_key, s)}
+          {:error, _} -> {:error, :invalid_entry}
+        end
+    end
+  end
+
+  defp maybe_put_patch_bool(patch, item, str_key, atom_key) do
+    case patch_map_get(item, str_key, atom_key) do
+      :absent -> {:ok, patch}
+      v when is_boolean(v) -> {:ok, Map.put(patch, atom_key, v)}
+      _ -> {:error, :invalid_entry}
     end
   end
 

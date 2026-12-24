@@ -154,6 +154,19 @@ defmodule World.Rooms.Scene.SavePatches.Apply do
           |> maybe_put_entry_key(patch, :b, "b")
           |> maybe_put_entry_key(patch, :a, "a")
           |> maybe_put_entry_key(patch, :blake3, "blake3")
+          |> maybe_put_entry_key(patch, :x, "x")
+          |> maybe_put_entry_key(patch, :y, "y")
+          |> maybe_put_entry_key(patch, :z, "z")
+          |> maybe_put_entry_key(patch, :qx, "qx")
+          |> maybe_put_entry_key(patch, :qy, "qy")
+          |> maybe_put_entry_key(patch, :qz, "qz")
+          |> maybe_put_entry_key(patch, :qw, "qw")
+          |> maybe_put_entry_key(patch, :sx, "sx")
+          |> maybe_put_entry_key(patch, :sy, "sy")
+          |> maybe_put_entry_key(patch, :sz, "sz")
+          |> maybe_put_entry_key(patch, :name, "name")
+          |> maybe_put_entry_key(patch, :active, "active")
+          |> maybe_put_entry_key(patch, :edit_scope_owner_sub, "edit_scope_owner_sub")
 
         {:ok, List.replace_at(entries, idx, entry)}
     end

@@ -134,12 +134,12 @@ defmodule WorldWeb.RoomSceneController do
   end
 
   @doc """
-  x00b7 / x00b8 / x00b9: merge session_overlay into canonical, fold optional
-  `spawns` / `despawns` / `parents` / `fields`, clear overlay (host Room Token +
-  active host + owner/editor scene writer). SpawnTicket for each spawn is claimed
-  here before packed CAS (x00b5 ownership; live overlay append no longer required).
+  x00b7 / x00b8 / x00b9 / s-1104: merge session_overlay into canonical, fold optional
+  `spawns` / `created_nodes` / `duplicates` / `despawns` / `parents` / `fields` /
+  `components` / `asset_tickets`, clear overlay (host Room Token + active host +
+  owner/editor scene writer). SpawnTicket for each spawn is claimed here before packed CAS.
 
-  Body: `%{"expected_revision" => packed int, "spawns"?, "despawns"?, "parents"?, "fields"?}`.
+  Body: `%{"expected_revision" => packed int, "spawns"?, "created_nodes"?, "duplicates"?, "despawns"?, "parents"?, "fields"?, "components"?, "asset_tickets"?}`.
   Empty overlay + empty patches is idempotent. Returned scene is **composed**.
   """
   def create_scene_save(conn, %{"room_id" => room_id} = params) do
@@ -159,6 +159,7 @@ defmodule WorldWeb.RoomSceneController do
            "parents" => Map.get(params, "parents") || [],
            "fields" => Map.get(params, "fields") || [],
            "spawns" => strip_spawn_tickets(spawns_raw),
+           "created_nodes" => Map.get(params, "created_nodes") || [],
            "duplicates" => Map.get(params, "duplicates") || [],
            "despawns" => Map.get(params, "despawns") || [],
            "components" => Map.get(params, "components"),

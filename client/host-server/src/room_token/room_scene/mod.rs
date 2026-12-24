@@ -26,10 +26,10 @@ mod tests;
 pub use fetch::{append_local_scene_entry, remove_local_scene_entry};
 pub use fetch::{
     fetch_room_scene, install_shared_scene_if_newer, RoomScene, SceneComponentPropRecord,
-    SceneComponentRecord,
+    SceneComponentRecord, SceneEntryMeta,
 };
 pub use overlay::{append_room_scene_entry, delete_room_scene_entry};
 pub use save::{
-    save_overlay_to_canonical, SceneAssetTicketPatch, SceneDuplicatePatch, SceneFieldPatch,
-    SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch,
+    save_overlay_to_canonical, SceneAssetTicketPatch, SceneCreatedNodePatch, SceneDuplicatePatch,
+    SceneFieldPatch, SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch,
 };
