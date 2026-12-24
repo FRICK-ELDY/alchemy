@@ -433,13 +433,13 @@ impl SceneGpu {
                         mesh_slot,
                     });
                 }
-            } else if let Some((wgsl_hash, shader_root_cid)) = self.resolve_ready_dual_ast(id) {
+            } else if let Some((wgsl_hash, material_cid)) = self.resolve_ready_dual_ast(id) {
                 self.draw_cache
                     .dual_ast_box_draws
                     .push(PreparedDualAstBoxDraw {
                         uniform_offset,
                         wgsl_hash,
-                        shader_root_cid,
+                        material_cid,
                         presence_mode,
                         mesh_slot,
                     });

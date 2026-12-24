@@ -29,11 +29,13 @@
 //!
 //! # Non-guarantees
 //! - Does not support multi-material submesh slot arrays per mesh.
-//! - Does not apply per-material dynamic Dual-AST parameter overrides (s-1050).
 
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 
-use super::dual_ast::{extract_dual_ast_shader_entry, DualAstShaderEntry};
+use super::dual_ast::{
+    register_dual_ast_material, resolve_shader_root_mode, DualAstMaterialInstance,
+    DualAstShaderEntry,
+};
 use super::lil_toon::LilToonTextureSlots;
 use super::sync_key::{MaterialSyncKey, ToonPipelineVariant};
 
@@ -63,8 +65,10 @@ pub struct MaterialTableCpu {
     toon_texture_slots: Vec<LilToonTextureSlots>,
     toon_pipeline_variants: Vec<ToonPipelineVariant>,
     entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
+    /// Maps draw target `entity_id -> material ComponentId` when routed to a valid Dual-AST shader.
     entity_dual_ast: std::collections::HashMap<u32, u64>,
     dual_ast_shaders: std::collections::HashMap<u64, DualAstShaderEntry>,
+    dual_ast_materials: std::collections::HashMap<u64, DualAstMaterialInstance>,
     /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040).
     /// Maps draw target `entity_id -> (material_owner_entity_id, material_component_id)`.
     scratch_winning: std::collections::HashMap<u32, (u32, u64)>,
@@ -87,6 +91,7 @@ impl Default for MaterialTableCpu {
             entity_slots: std::collections::HashMap::new(),
             entity_dual_ast: std::collections::HashMap::new(),
             dual_ast_shaders: std::collections::HashMap::new(),
+            dual_ast_materials: std::collections::HashMap::new(),
             scratch_winning: std::collections::HashMap::new(),
             scratch_renderer_seen: std::collections::HashSet::new(),
             scratch_owners: Vec::new(),
@@ -155,7 +160,17 @@ impl MaterialTableCpu {
 
     /// Resolve the Dual-AST `ShaderRoot` `ComponentId` for `entity_id`, if valid (s-1049).
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn resolve_entity_dual_ast_root(&self, entity_id: u32) -> Option<u64> {
+        let mat_cid = self.entity_dual_ast.get(&entity_id).copied()?;
+        self.dual_ast_materials
+            .get(&mat_cid)
+            .map(|inst| inst.shader_root_cid)
+    }
+
+    /// Resolve the Dual-AST `Material` `ComponentId` for `entity_id`, if valid (s-1050).
+    #[inline]
+    pub fn resolve_entity_dual_ast_material(&self, entity_id: u32) -> Option<u64> {
         self.entity_dual_ast.get(&entity_id).copied()
     }
 
@@ -163,6 +178,12 @@ impl MaterialTableCpu {
     #[inline]
     pub fn dual_ast_shaders(&self) -> &std::collections::HashMap<u64, DualAstShaderEntry> {
         &self.dual_ast_shaders
+    }
+
+    /// All currently active Dual-AST material instances keyed by `Material` `ComponentId` (s-1050).
+    #[inline]
+    pub fn dual_ast_materials(&self) -> &std::collections::HashMap<u64, DualAstMaterialInstance> {
+        &self.dual_ast_materials
     }
 
     #[inline]
@@ -197,7 +218,7 @@ impl MaterialTableCpu {
         use alchemy_protocol::edit_field_id;
         use alchemy_shared_sim::{
             lookup_field_spec, resolve_component_ref_by_role, ComponentKind, ComponentRole,
-            PropValue, ShaderMode, SHADER_ROOT_SCHEMA_VERSION_V1,
+            PropValue, ShaderMode,
         };
 
         let volatile_rev = emissive_overrides.map_or(0, |(rev, _)| rev);
@@ -220,14 +241,14 @@ impl MaterialTableCpu {
         self.entity_slots.clear();
         self.entity_dual_ast.clear();
         self.dual_ast_shaders.clear();
+        self.dual_ast_materials.clear();
 
         let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
         let pending_ref = pending.unwrap_or(&empty_pending);
 
         let spec_shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER);
         let spec_shader_ref = lookup_field_spec(edit_field_id::MATERIAL_SHADER_REF);
-        let spec_shader_mode = lookup_field_spec(edit_field_id::SHADER_ROOT_MODE);
-        let spec_shader_schema_ver = lookup_field_spec(edit_field_id::SHADER_ROOT_SCHEMA_VERSION);
+        let spec_dynamic_params = lookup_field_spec(edit_field_id::MATERIAL_DYNAMIC_PARAMS);
         let spec_metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC);
         let spec_roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS);
         let spec_emissive = lookup_field_spec(edit_field_id::MATERIAL_EMISSIVE_RGBA);
@@ -318,43 +339,26 @@ impl MaterialTableCpu {
                 );
                 match resolved {
                     super::lil_toon::ResolvedLilToonSlot::Toon(toon) => {
-                        if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
-                            let slot = self.toon_slots.len() as u32;
-                            self.toon_slots.push(toon);
-                            self.toon_texture_slots.push(tex_slots);
-                            self.toon_pipeline_variants.push(variant);
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Toon(slot));
-                        } else {
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Toon(0));
-                        }
+                        self.push_toon_slot(entity_id, toon, tex_slots, variant);
                     }
                     super::lil_toon::ResolvedLilToonSlot::Pbs(pbs) => {
-                        if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
-                            let slot = self.pbs_slots.len() as u32;
-                            self.pbs_slots.push(pbs);
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Pbs(slot));
-                        } else {
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Pbs(0));
-                        }
+                        self.push_pbs_slot(entity_id, pbs);
                     }
                     super::lil_toon::ResolvedLilToonSlot::DualAst {
                         shader_root_cid,
                         fallback_pbs,
                     } => {
-                        if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
-                            let slot = self.pbs_slots.len() as u32;
-                            self.pbs_slots.push(fallback_pbs);
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Pbs(slot));
-                        } else {
-                            self.entity_slots
-                                .insert(entity_id, EntityMaterialSlot::Pbs(0));
-                        }
-                        self.register_dual_ast_root(scene, entity_id, shader_root_cid);
+                        self.push_pbs_slot(entity_id, fallback_pbs);
+                        register_dual_ast_material(
+                            &mut self.dual_ast_shaders,
+                            &mut self.dual_ast_materials,
+                            &mut self.entity_dual_ast,
+                            scene,
+                            entity_id,
+                            mat_cid,
+                            shader_root_cid,
+                            &alchemy_shared_sim::MaterialDynamicParams::default(),
+                        );
                     }
                 }
                 continue;
@@ -366,36 +370,28 @@ impl MaterialTableCpu {
                 Some(PropValue::ComponentRef(r)) => r,
                 _ => 0,
             };
-            let resolved_shader = (shader_ref != 0)
-                .then(|| {
-                    resolve_component_ref_by_role(scene, Some(ComponentRole::Shader), shader_ref)
-                })
-                .flatten()
-                .and_then(|shader_cid| {
-                    let shader_rec = scene.component(shader_cid)?;
-                    if shader_rec.kind != ComponentKind::ShaderRoot {
-                        return None;
-                    }
-                    let schema_ver =
-                        match resolve_field(shader_rec.owner, shader_cid, spec_shader_schema_ver) {
-                            Some(PropValue::U32(v)) => v,
-                            _ => return None,
-                        };
-                    if schema_ver != SHADER_ROOT_SCHEMA_VERSION_V1 {
-                        return None;
-                    }
-                    let mode_raw =
-                        match resolve_field(shader_rec.owner, shader_cid, spec_shader_mode) {
-                            Some(PropValue::U32(m)) => m,
-                            _ => return None,
-                        };
-                    ShaderMode::from_u32(mode_raw).map(|m| (shader_cid, m))
-                });
+            let resolved_shader = resolve_shader_root_mode(scene, shader_ref, &resolve_field);
             let use_toon = match resolved_shader {
                 Some((_, ShaderMode::LilToon)) => true,
                 Some((_, ShaderMode::Pbs)) => false,
                 Some((shader_cid, ShaderMode::DualAst)) => {
-                    self.register_dual_ast_root(scene, entity_id, shader_cid);
+                    let overrides = match resolve_field(mat_owner, mat_cid, spec_dynamic_params) {
+                        Some(PropValue::Bytes(raw)) => {
+                            alchemy_shared_sim::MaterialDynamicParams::decode(&raw)
+                                .unwrap_or_default()
+                        }
+                        _ => alchemy_shared_sim::MaterialDynamicParams::default(),
+                    };
+                    register_dual_ast_material(
+                        &mut self.dual_ast_shaders,
+                        &mut self.dual_ast_materials,
+                        &mut self.entity_dual_ast,
+                        scene,
+                        entity_id,
+                        mat_cid,
+                        shader_cid,
+                        &overrides,
+                    );
                     false
                 }
                 None => matches!(
@@ -440,59 +436,61 @@ impl MaterialTableCpu {
                 .unwrap_or([1.0, 1.0, 1.0, 1.0]);
 
             if use_toon {
-                if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
-                    let slot = self.toon_slots.len() as u32;
-                    let toon = MaterialToonUniform {
-                        base_color_factor,
-                        emissive_factor,
-                        ..Default::default()
-                    }
-                    .sanitized();
-                    self.toon_slots.push(toon);
-                    self.toon_texture_slots.push(LilToonTextureSlots::default());
-                    self.toon_pipeline_variants
-                        .push(ToonPipelineVariant::legacy_default());
-                    self.entity_slots
-                        .insert(entity_id, EntityMaterialSlot::Toon(slot));
-                } else {
-                    self.entity_slots
-                        .insert(entity_id, EntityMaterialSlot::Toon(0));
+                let toon = MaterialToonUniform {
+                    base_color_factor,
+                    emissive_factor,
+                    ..Default::default()
                 }
-            } else if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
-                let slot = self.pbs_slots.len() as u32;
+                .sanitized();
+                self.push_toon_slot(
+                    entity_id,
+                    toon,
+                    LilToonTextureSlots::default(),
+                    ToonPipelineVariant::legacy_default(),
+                );
+            } else {
                 let pbs = MaterialPbsUniform {
                     base_color_factor,
                     emissive_factor,
                     pbr_params: [metallic, roughness, 1.0, 1.0],
                 }
                 .sanitized();
-                self.pbs_slots.push(pbs);
-                self.entity_slots
-                    .insert(entity_id, EntityMaterialSlot::Pbs(slot));
-            } else {
-                self.entity_slots
-                    .insert(entity_id, EntityMaterialSlot::Pbs(0));
+                self.push_pbs_slot(entity_id, pbs);
             }
         }
 
         true
     }
 
-    fn register_dual_ast_root(
+    fn push_pbs_slot(&mut self, entity_id: u32, pbs: MaterialPbsUniform) {
+        let slot = if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
+            let s = self.pbs_slots.len() as u32;
+            self.pbs_slots.push(pbs);
+            s
+        } else {
+            0
+        };
+        self.entity_slots
+            .insert(entity_id, EntityMaterialSlot::Pbs(slot));
+    }
+
+    fn push_toon_slot(
         &mut self,
-        scene: &alchemy_shared_sim::SceneStore,
         entity_id: u32,
-        shader_root_cid: u64,
+        toon: MaterialToonUniform,
+        tex_slots: LilToonTextureSlots,
+        variant: ToonPipelineVariant,
     ) {
-        if let std::collections::hash_map::Entry::Vacant(e) =
-            self.dual_ast_shaders.entry(shader_root_cid)
-        {
-            if let Some(entry) = extract_dual_ast_shader_entry(scene, shader_root_cid) {
-                e.insert(entry);
-            }
-        }
-        if self.dual_ast_shaders.contains_key(&shader_root_cid) {
-            self.entity_dual_ast.insert(entity_id, shader_root_cid);
-        }
+        let slot = if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
+            let s = self.toon_slots.len() as u32;
+            self.toon_slots.push(toon);
+            self.toon_texture_slots.push(tex_slots);
+            self.toon_pipeline_variants.push(variant);
+            s
+        } else {
+            0
+        };
+        self.entity_slots
+            .insert(entity_id, EntityMaterialSlot::Toon(slot));
     }
 }

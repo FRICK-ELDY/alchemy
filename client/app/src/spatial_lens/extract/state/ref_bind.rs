@@ -213,6 +213,20 @@ impl SpatialLensState {
         held: HeldRefGrab,
         frame: &FrameViewPair,
     ) -> Option<InspectorAction> {
+        let empty = alchemy_client_core::pending_edits::PendingEditOverlay::default();
+        self.try_apply_held_ref_at_binding_with_pending(binding, held, frame, &empty)
+    }
+
+    /// Variant of [`Self::try_apply_held_ref_at_binding`] that threads the live
+    /// `PendingEditOverlay` so dynamic shader parameters resolve under the full 4-tier overlay
+    /// without clobbering uncommitted sibling parameter edits (s-1050).
+    pub fn try_apply_held_ref_at_binding_with_pending(
+        &self,
+        binding: u32,
+        held: HeldRefGrab,
+        frame: &FrameViewPair,
+        pending: &alchemy_client_core::pending_edits::PendingEditOverlay,
+    ) -> Option<InspectorAction> {
         if self.read_only || binding == 0 {
             return None;
         }
@@ -221,6 +235,34 @@ impl SpatialLensState {
             return None;
         }
         let dec = decode_inspector_binding(binding)?;
+        if dec.section == InspectorSection::DynamicShaderParam {
+            if dec.sub_slot != COMP_FIELD_SUB_PRIMARY
+                || dec.field_idx < super::super::super::binding::DYNAMIC_SHADER_TEX_FIELD_BASE
+            {
+                return None;
+            }
+            let tex_idx = (dec.field_idx
+                - super::super::super::binding::DYNAMIC_SHADER_TEX_FIELD_BASE)
+                as usize;
+            let comp = frame
+                .scene
+                .entity_components(eid)
+                .nth(dec.comp_slot as usize)?;
+            if !comp.attached || comp.kind != ComponentKind::Material {
+                return None;
+            }
+            let schema = super::super::inspector_fields::dynamic_shader_params::resolve_material_shader_schema(
+                &frame.scene,
+                pending,
+                None,
+                eid,
+                comp.id,
+            )?;
+            let decl = schema.textures.get(tex_idx)?;
+            return super::dynamic_param_scrub::apply_held_ref_to_dynamic_tex(
+                eid, comp.id, &decl.name, held, frame, pending,
+            );
+        }
         if dec.section != InspectorSection::ComponentField || dec.sub_slot != COMP_FIELD_SUB_PRIMARY
         {
             return None;

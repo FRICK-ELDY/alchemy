@@ -39,6 +39,15 @@ impl SpatialLensState {
                 _ => None,
             };
         }
+        if dec.section == InspectorSection::DynamicShaderParam {
+            return super::dynamic_param_scrub::dynamic_param_scalar_value(
+                eid,
+                dec,
+                frame,
+                pending,
+                self.draft.as_ref(),
+            );
+        }
         if dec.section != InspectorSection::ComponentField {
             return None;
         }
@@ -178,6 +187,23 @@ impl SpatialLensState {
                 base_value,
                 current_value: clamped,
             });
+            return true;
+        }
+        if dec.section == InspectorSection::DynamicShaderParam {
+            let Some(draft) = super::dynamic_param_scrub::next_dynamic_param_draft(
+                self.draft.as_ref(),
+                eid,
+                dec,
+                binding,
+                frame,
+                pending,
+                base_value,
+                start_u,
+                du_px,
+            ) else {
+                return false;
+            };
+            self.draft = Some(draft);
             return true;
         }
         if dec.section != InspectorSection::ComponentField {
@@ -461,6 +487,9 @@ impl SpatialLensState {
                 } else {
                     None
                 }
+            }
+            InspectorDraft::DynamicShaderParam { .. } => {
+                super::dynamic_param_scrub::finish_dynamic_param_draft_enum(draft)
             }
             _ => None,
         }

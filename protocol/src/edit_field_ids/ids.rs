@@ -165,10 +165,13 @@ pub mod edit_field_id {
     /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
     pub const BOX_COLLIDER_SIZE: u32 = 65;
 
-    // --- Material post-s-769 component band (ComponentKind = 1 → band 100..=199; s-1041) ---
+    // --- Material post-s-769 component band (ComponentKind = 1 → band 100..=199; s-1041 / s-1050) ---
     /// Material shader `ComponentRef` (`u64` LE; `0` = unset / fallback to `MATERIAL_SHADER`,
     /// accepts `ComponentRole::Shader` · s-1041).
     pub const MATERIAL_SHADER_REF: u32 = 100;
+    /// Material typed dynamic shader parameter overrides (canonical binary pack `ADPM` v1,
+    /// `<= 1024` B, empty = no overrides · s-1050).
+    pub const MATERIAL_DYNAMIC_PARAMS: u32 = 101;
 
     // --- BoxCollider post-s-769 component band (ComponentKind = 8 → band 800..=899; s-883) ---
     /// BoxCollider local center Offset (`3×f32` LE meters, each finite; default `[0, 0, 0]`).

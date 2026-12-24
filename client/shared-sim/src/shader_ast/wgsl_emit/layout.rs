@@ -8,12 +8,13 @@
 //! - Non-finite defaults fail closed to `0.0` in [`ShaderUniformLayout::pack_default_bytes`].
 //!
 //! Non-guarantees:
-//! - Per-material dynamic parameter overrides (see s-1050).
+//! - GPU uniform buffer / bind group uploads (see `client/app/src/scene/gpu/dual_ast_pipeline.rs`).
 
 #![forbid(unsafe_code)]
 
 use std::fmt::Write;
 
+use super::super::dynamic_params::{pack_dual_ast_uniform_bytes, MaterialDynamicParams};
 use super::super::schema::ShaderParamSchema;
 use super::super::types::ShaderValueType;
 
@@ -115,6 +116,14 @@ impl ShaderUniformLayout {
             }
         }
         buf
+    }
+
+    /// Pack parameter values into a little-endian GPU uniform byte buffer of length
+    /// [`Self::total_size`], applying matching finite entries from `overrides` and falling
+    /// back to defaults for missing/mismatched keys (unknown keys ignored fail-closed · s-1050).
+    #[must_use]
+    pub fn pack_with_overrides(&self, overrides: &MaterialDynamicParams) -> Vec<u8> {
+        pack_dual_ast_uniform_bytes(self, overrides)
     }
 
     /// Emit the WGSL `struct DualAstParams { ... }` declaration with explicit 4-byte padding

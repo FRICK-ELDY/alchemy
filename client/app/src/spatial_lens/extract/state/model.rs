@@ -11,7 +11,8 @@ use alchemy_shared_sim::{CategoryPathChildren, ComponentKind, PropValue};
 use glam::{Mat4, Vec3};
 
 use super::super::super::binding::{
-    decode_inspector_binding, InspectorSection, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    decode_inspector_binding, InspectorSection, DYNAMIC_SHADER_TEX_FIELD_BASE, SLOT_ATTR_ROT,
+    SLOT_ATTR_SCALE,
 };
 use super::super::super::frame_view::{FrameViewPair, HierarchyTreeRow, InspectorDraft};
 use super::super::super::lod::update_panel_lod;
@@ -178,11 +179,12 @@ pub struct InspectorScalarScrub {
     pub base_value: f32,
 }
 
-/// True when `binding` is a ComponentField or Rotation/Scale Float slider binding (S7).
+/// True when `binding` is a ComponentField, DynamicShaderParam value, or Rotation/Scale Float slider binding (S7 / s-1050).
 pub fn is_inspector_scalar_binding(binding: u32) -> bool {
     if let Some(dec) = decode_inspector_binding(binding) {
         return match dec.section {
             InspectorSection::ComponentField => true,
+            InspectorSection::DynamicShaderParam => dec.field_idx < DYNAMIC_SHADER_TEX_FIELD_BASE,
             InspectorSection::SlotAttr => matches!(dec.field_idx, SLOT_ATTR_ROT | SLOT_ATTR_SCALE),
             _ => false,
         };

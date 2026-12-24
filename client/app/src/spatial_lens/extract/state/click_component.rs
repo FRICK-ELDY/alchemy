@@ -291,6 +291,16 @@ impl SpatialLensState {
                 }
                 (false, None)
             }
+            InspectorSection::DynamicShaderParam => {
+                super::dynamic_param_scrub::handle_dynamic_tex_click(
+                    eid,
+                    dec,
+                    frame,
+                    pending,
+                    held_ref,
+                    self.read_only,
+                )
+            }
             _ => (false, None),
         }
     }

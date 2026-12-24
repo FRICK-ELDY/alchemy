@@ -10,8 +10,8 @@ use alchemy_protocol::{
     EditAttachComponent, EditOp, EditProposal, EditSetField,
 };
 use alchemy_shared_sim::{
-    shader_asset_view, ComponentKind, RoomSnapshot, ShaderAssetView, ShaderMode,
-    SHADER_ROOT_SCHEMA_VERSION_V1,
+    shader_asset_view, ComponentKind, DynamicParamValue, MaterialDynamicParams, RoomSnapshot,
+    ShaderAssetView, ShaderMode, SHADER_ROOT_SCHEMA_VERSION_V1,
 };
 
 fn make_proposal(op_id: u64, op: Op) -> EditProposal {
@@ -221,4 +221,99 @@ fn shader_root_and_material_shader_ref_require_edit_scene_capability() {
             "EDIT_SCENE must be allowed for op #{idx}"
         );
     }
+}
+
+#[test]
+fn material_dynamic_params_set_field_validation_and_snapshot_roundtrip() {
+    let live = new_shared_live_edit();
+    {
+        let Ok(mut led) = live.lock() else {
+            panic!("ledger lock poisoned");
+        };
+        assert!(led.note_spawn_with_parent(1, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        assert!(led
+            .apply_attach_component(1, 3601, ComponentKind::Material)
+            .is_success());
+        assert!(led
+            .apply_attach_component(1, 3602, ComponentKind::ShaderRoot)
+            .is_success());
+    }
+    let actor = actor_id_from_sub("alice");
+
+    // 1) Reject malformed binary pack and oversized payload with PAYLOAD.
+    for (op_id, bad_bytes) in [
+        (100u64, b"NOT_ADPM".to_vec()),
+        (
+            101,
+            vec![0u8; alchemy_protocol::MAX_MATERIAL_DYNAMIC_PARAMS_BYTES + 1],
+        ),
+    ] {
+        let sf = EditSetField {
+            entity_id: 1,
+            component_id: 3601,
+            field_id: edit_field_id::MATERIAL_DYNAMIC_PARAMS,
+            value: bad_bytes,
+            expected_value_hash: vec![],
+        };
+        let p = make_proposal(op_id, Op::SetField(sf.clone()));
+        let Ok((Some(c), None)) = apply_set_field(&p, sf, &live, actor) else {
+            panic!("expected commit reply for invalid MATERIAL_DYNAMIC_PARAMS");
+        };
+        assert!(!c.accepted);
+        assert_eq!(c.reject_reason, edit_reject::PAYLOAD);
+    }
+
+    // 2) Reject applying MATERIAL_DYNAMIC_PARAMS to non-Material component (ShaderRoot) with OP_UNSUPPORTED.
+    let sf_wrong_kind = EditSetField {
+        entity_id: 1,
+        component_id: 3602,
+        field_id: edit_field_id::MATERIAL_DYNAMIC_PARAMS,
+        value: vec![],
+        expected_value_hash: vec![],
+    };
+    let p_wrong = make_proposal(102, Op::SetField(sf_wrong_kind.clone()));
+    let Ok((Some(c_wrong), None)) = apply_set_field(&p_wrong, sf_wrong_kind, &live, actor) else {
+        panic!("expected commit reply for wrong component kind");
+    };
+    assert!(!c_wrong.accepted);
+    assert_eq!(c_wrong.reject_reason, edit_reject::OP_UNSUPPORTED);
+
+    // 3) Accept canonical pack and preserve across RoomSnapshot roundtrip.
+    let mut params = MaterialDynamicParams::new();
+    assert!(params
+        .set("roughness", DynamicParamValue::Float(0.25))
+        .is_ok());
+    assert!(params
+        .set("tint", DynamicParamValue::Color([0.9, 0.2, 0.1, 1.0]))
+        .is_ok());
+    assert!(params
+        .set("albedo_tex", DynamicParamValue::TextureRef(9001))
+        .is_ok());
+    let Ok(encoded) = params.encode() else {
+        panic!("encoding valid MaterialDynamicParams must succeed");
+    };
+    let sf_ok = EditSetField {
+        entity_id: 1,
+        component_id: 3601,
+        field_id: edit_field_id::MATERIAL_DYNAMIC_PARAMS,
+        value: encoded.clone(),
+        expected_value_hash: vec![],
+    };
+    let p_ok = make_proposal(103, Op::SetField(sf_ok.clone()));
+    let Ok((Some(c_ok), None)) = apply_set_field(&p_ok, sf_ok, &live, actor) else {
+        panic!("expected commit reply for valid MATERIAL_DYNAMIC_PARAMS");
+    };
+    assert!(c_ok.accepted);
+
+    let proto = {
+        let Ok(led) = live.lock() else {
+            panic!("ledger lock poisoned");
+        };
+        RoomSnapshot::from_scene_store(led.store(), led.tip, 1, [0u8; 32]).to_proto()
+    };
+    let restored = RoomSnapshot::from_proto(&proto).to_scene_store();
+    assert_eq!(
+        restored.component_property(3601, edit_field_id::MATERIAL_DYNAMIC_PARAMS),
+        Some(&PropValue::Bytes(encoded))
+    );
 }

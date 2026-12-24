@@ -267,7 +267,7 @@ impl SceneGpu {
                 let Some(pso) = self.dual_ast_pso_cache.get_ready(&draw.wgsl_hash) else {
                     continue;
                 };
-                let Some(binding) = self.dual_ast_bindings.get(&draw.shader_root_cid) else {
+                let Some(binding) = self.dual_ast_bindings.get(&draw.material_cid) else {
                     continue;
                 };
                 let index_count = bind_primitive(&mut pass, &mut bound_primitive, draw.mesh_slot);

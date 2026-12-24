@@ -66,6 +66,8 @@ mod tests_async_pso;
 #[cfg(test)]
 mod tests_dual_ast_sync;
 #[cfg(test)]
+mod tests_dynamic_params;
+#[cfg(test)]
 mod tests_lil_toon;
 #[cfg(test)]
 mod tests_lil_toon_alpha_outline;

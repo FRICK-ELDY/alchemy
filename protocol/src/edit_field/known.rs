@@ -12,6 +12,7 @@ pub fn is_material_or_light_field_id(field_id: u32) -> bool {
             | edit_field_id::MATERIAL_ROUGHNESS
             | edit_field_id::MATERIAL_EMISSIVE_RGBA
             | edit_field_id::MATERIAL_SHADER_REF
+            | edit_field_id::MATERIAL_DYNAMIC_PARAMS
             | edit_field_id::LIGHT_KIND
             | edit_field_id::LIGHT_COLOR_RGBA
             | edit_field_id::LIGHT_RANGE

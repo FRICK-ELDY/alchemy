@@ -42,6 +42,8 @@ pub enum InspectorSection {
     SlotAttr = 1,
     ComponentHeader = 2,
     ComponentField = 3,
+    /// Dynamic Dual-AST shader parameter rows generated from `ShaderParamSchema` (s-1050).
+    DynamicShaderParam = 4,
 }
 
 impl InspectorSection {
@@ -52,6 +54,7 @@ impl InspectorSection {
             1 => Some(Self::SlotAttr),
             2 => Some(Self::ComponentHeader),
             3 => Some(Self::ComponentField),
+            4 => Some(Self::DynamicShaderParam),
             _ => None,
         }
     }
@@ -403,6 +406,32 @@ pub const fn comp_field_binding(comp_slot: u16, field_idx: u16, sub_slot: u8) ->
         InspectorSection::ComponentField,
         comp_slot,
         field_idx,
+        sub_slot,
+    )
+}
+
+/// First `field_idx` reserved for `Texture2D` slots inside [`InspectorSection::DynamicShaderParam`]
+/// (`0..64` = value params, `64..` = texture slots · s-1050).
+pub const DYNAMIC_SHADER_TEX_FIELD_BASE: u16 = 64;
+
+/// Helper: encode a dynamic Dual-AST value parameter binding (`Float` / `Color` / `Vec4` · s-1050).
+#[inline]
+pub const fn dynamic_shader_param_binding(comp_slot: u16, param_idx: u16, sub_slot: u8) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::DynamicShaderParam,
+        comp_slot,
+        param_idx,
+        sub_slot,
+    )
+}
+
+/// Helper: encode a dynamic Dual-AST `Texture2D` slot binding (`Primary` / `Clear` · s-1050).
+#[inline]
+pub const fn dynamic_shader_tex_binding(comp_slot: u16, tex_idx: u16, sub_slot: u8) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::DynamicShaderParam,
+        comp_slot,
+        DYNAMIC_SHADER_TEX_FIELD_BASE.saturating_add(tex_idx),
         sub_slot,
     )
 }
