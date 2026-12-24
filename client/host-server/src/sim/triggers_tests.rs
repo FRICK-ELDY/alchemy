@@ -334,7 +334,8 @@ fn host_contact_and_gaze_pipeline_respects_ring1_rate_limit_locked_and_deleted_e
     let mut gazed = Vec::new();
 
     // Baseline tick: looking away & not touching -> 0 effects.
-    world.set_user_root_pose_for_test(0, [0.0, 20.0, 0.0], [0.0, 0.7071, 0.0, 0.7071]);
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    world.set_user_root_pose_for_test(0, [0.0, 20.0, 0.0], [0.0, q, 0.0, q]);
     kernel.collect_active_trigger_targets(led.store(), &mut c_targets, &mut g_targets);
     world.collect_contacted_entities_into(&occupied, occupied.len(), &c_targets, &mut contacted);
     world.collect_gazed_entities_into(&occupied, occupied.len(), &g_targets, &mut gazed);

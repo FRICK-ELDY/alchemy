@@ -118,18 +118,17 @@ impl DualAstKernel {
                 continue;
             }
             match self.compiled_formula.ops[idx] {
-                FormulaOp::OnContactEnter | FormulaOp::OnContactExit => {
+                FormulaOp::OnContactEnter | FormulaOp::OnContactExit
                     if contact_out.len() < MAX_TRIGGER_ENTITIES_PER_TICK
-                        && !contact_out.contains(&target)
-                    {
-                        contact_out.push(target);
-                    }
+                        && !contact_out.contains(&target) =>
+                {
+                    contact_out.push(target);
                 }
-                FormulaOp::OnGazeEnter | FormulaOp::OnGazeExit => {
-                    if gaze_out.len() < MAX_TRIGGER_ENTITIES_PER_TICK && !gaze_out.contains(&target)
-                    {
-                        gaze_out.push(target);
-                    }
+                FormulaOp::OnGazeEnter | FormulaOp::OnGazeExit
+                    if gaze_out.len() < MAX_TRIGGER_ENTITIES_PER_TICK
+                        && !gaze_out.contains(&target) =>
+                {
+                    gaze_out.push(target);
                 }
                 _ => {}
             }
