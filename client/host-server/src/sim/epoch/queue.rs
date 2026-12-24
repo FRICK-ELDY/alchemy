@@ -181,15 +181,16 @@ impl PhysicsWorld {
     }
 
     /// Remap Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] entity IDs to dense
-    /// `SimArena` row indices via `self.entity_rows` and enqueue them for application
-    /// **after** Carry-Over + Sheet sync inside [`Self::step_dt`] (S26).
+    /// `SimArena` row indices via `self.wire_to_local` and enqueue them for application
+    /// **after** Carry-Over + Sheet sync inside [`Self::step_dt`] (S26 / s-1123).
     ///
     /// Conflict: queued patches **win** over the same-tick
     /// `sync_dirty_sheet_to_arena_work` write on overlapping columns (see module
     /// table). Within the batch, Arena last-write-wins; TELEPORT is sticky OR.
     ///
-    /// Unknown or out-of-range entity IDs are skipped fail-closed so high wire IDs
-    /// (e.g. `user_root` `0x1000_0000`) can never resize the dense Arena.
+    /// Reserved IDs (`SLOT_ABSENT`, `TRASH_ENTITY_ID`), unmapped/over-cap IDs,
+    /// inconsistent wire↔local entries, and out-of-range rows are skipped fail-closed
+    /// so high wire IDs (e.g. `user_root` `0x1000_0000`) can never resize the dense Arena.
     /// Returns the number of patches actually queued (skipped IDs excluded).
     pub fn apply_sim_patches(&mut self, patches: &[alchemy_shared_sim::SimPatch]) -> usize {
         use alchemy_shared_sim::SimPatch;
@@ -197,30 +198,28 @@ impl PhysicsWorld {
         for &patch in patches {
             let remapped = match patch {
                 SimPatch::AllocateSlot { slot, parent } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
-                    let p_row =
-                        parent.and_then(|pid| self.entity_rows.get(&pid).map(|ph| ph.row_id));
+                    let p_row = parent.and_then(|pid| self.resolve_wire_to_local(pid));
                     SimPatch::AllocateSlot {
-                        slot: h.row_id,
+                        slot: row_id,
                         parent: p_row,
                     }
                 }
                 SimPatch::FreeSlot { slot } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
-                    SimPatch::FreeSlot { slot: h.row_id }
+                    SimPatch::FreeSlot { slot: row_id }
                 }
                 SimPatch::SetParent { slot, parent } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
-                    let p_row =
-                        parent.and_then(|pid| self.entity_rows.get(&pid).map(|ph| ph.row_id));
+                    let p_row = parent.and_then(|pid| self.resolve_wire_to_local(pid));
                     SimPatch::SetParent {
-                        slot: h.row_id,
+                        slot: row_id,
                         parent: p_row,
                     }
                 }
@@ -231,11 +230,11 @@ impl PhysicsWorld {
                     scale,
                     teleport,
                 } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
                     SimPatch::SetLocalTransform {
-                        slot: h.row_id,
+                        slot: row_id,
                         pos,
                         rot,
                         scale,
@@ -243,21 +242,21 @@ impl PhysicsWorld {
                     }
                 }
                 SimPatch::SetAttachedBits { slot, add, remove } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
                     SimPatch::SetAttachedBits {
-                        slot: h.row_id,
+                        slot: row_id,
                         add,
                         remove,
                     }
                 }
                 SimPatch::SetEnabledBits { slot, add, remove } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
                     SimPatch::SetEnabledBits {
-                        slot: h.row_id,
+                        slot: row_id,
                         add,
                         remove,
                     }
@@ -268,11 +267,11 @@ impl PhysicsWorld {
                     offset,
                     corner_radius,
                 } => {
-                    let Some(&h) = self.entity_rows.get(&slot) else {
+                    let Some(row_id) = self.resolve_wire_to_local(slot) else {
                         continue;
                     };
                     SimPatch::SetProceduralBounds {
-                        slot: h.row_id,
+                        slot: row_id,
                         half_extents,
                         offset,
                         corner_radius,

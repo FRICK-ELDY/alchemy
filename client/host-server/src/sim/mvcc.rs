@@ -293,15 +293,24 @@ impl PhysicsWorld {
             .expect("x00b1: wire dirty slot 0 in range for capacity-1 accumulator");
     }
 
+    /// Populate `mvcc.entity_of[local]` via `self.wire_to_local` reverse lookup (O(1) per row,
+    /// zero allocations; fail-closed on unmapped/reserved/inconsistent slots · s-1123).
     pub(super) fn sync_wire_entity_of(&mut self) {
         let Some(mvcc) = self.mvcc.as_mut() else {
             return;
         };
         mvcc.entity_of.fill(0);
-        for (&entity_id, handle) in &self.entity_rows {
-            let row = handle.row_id as usize;
-            if row < ENTITIES_PER_PAGE {
-                mvcc.entity_of[row] = entity_id;
+        let n = self.world.curr.len().min(ENTITIES_PER_PAGE);
+        for local in 0..n {
+            let local_id = local as alchemy_shared_sim::LocalSlotId;
+            let Some(wire) = self.wire_to_local.wire_of(local_id) else {
+                continue;
+            };
+            if self.wire_to_local.wire_to_local(wire) != Some(local_id) {
+                continue;
+            }
+            if let Some(entity_id) = alchemy_shared_sim::entity_id_from_wire(wire) {
+                mvcc.entity_of[local] = entity_id;
             }
         }
     }

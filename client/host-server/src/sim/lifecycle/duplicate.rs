@@ -18,6 +18,14 @@ impl PhysicsWorld {
         if plan.remap.entity_map.is_empty() || plan.nodes.len() != plan.remap.entity_map.len() {
             return Err("empty or mismatched duplicate plan");
         }
+        if self
+            .wire_to_local
+            .len()
+            .saturating_add(plan.remap.entity_map.len())
+            > self.wire_to_local.max_entries()
+        {
+            return Err("wire_to_local capacity exceeded");
+        }
 
         let mut new_ids: HashSet<u32> = HashSet::with_capacity(plan.remap.entity_map.len());
         let mut sources: Vec<(u32, u32, bool, Option<usize>)> =
@@ -31,6 +39,7 @@ impl PhysicsWorld {
             {
                 return Err("invalid duplicate entity id");
             }
+            self.can_bind_wire_entity(new_id)?;
             if !new_ids.insert(new_id) {
                 return Err("duplicate target entity id");
             }
@@ -170,7 +179,11 @@ impl PhysicsWorld {
             if self.component_authored_entities.contains(&old_id) {
                 self.component_authored_entities.insert(new_id);
             }
-            self.entity_rows.insert(new_id, handle);
+            if self.register_entity_row(new_id, handle).is_err() {
+                let _ = self.world.curr.tombstone(handle);
+                self.rollback_duplicate_entities(&plan.remap.entity_map);
+                return Err("wire_to_local bind failed");
+            }
             self.ensure_topo_len();
             if row < self.local_transforms.len() {
                 self.local_transforms[row] = self.world.curr.world_transforms[row];
@@ -224,7 +237,7 @@ impl PhysicsWorld {
             self.empty_nodes.remove(&new_id);
             self.component_projected_boxes.remove(&new_id);
             self.component_authored_entities.remove(&new_id);
-            if let Some(handle) = self.entity_rows.remove(&new_id) {
+            if let Some(handle) = self.unregister_entity_row(new_id) {
                 self.rigid_body_rows.remove(&handle.row_id);
                 let _ = self.world.curr.tombstone(handle);
             }

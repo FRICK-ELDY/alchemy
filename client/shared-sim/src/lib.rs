@@ -11,7 +11,7 @@
 //! (x00dd / x00de / x00df / x00e0); [`slot_undo`] ↔ Scene Store (x00e1);
 //! [`SoftLease`] edit lock (x00e2); logical delete via [`TRASH_ENTITY_ID`] +
 //! [`TrashStore`] GC (x00e3; host Save still projects `pending_despawns`);
-//! 3-layer IDs + [`WireToLocal`] skeleton (x00e4; edit/PROTOCOL_PIN still
+//! 3-layer IDs + capped 3-tier [`WireToLocal`] (x00e4 / S26 / s-1123; edit/PROTOCOL_PIN still
 //! `entity_id: u32`); [`SequencedOp`] / op_chain fold + [`RoomSnapshot`] 枠 (x00e5);
 //! [`avatar_rig::AvatarRigBuffer`] secondary-bone XPBD outside Scene Store slots
 //! (x00e8; host tick unwired);
@@ -28,8 +28,7 @@
 //! MVCC gate x00a6–x00a9 + Phase 2 app x00aa–x00ac are in [`sim_pages`] / client;
 //! SoA inertia SIMD (x00a5) is not on the tick path yet; SoftLease↔grab mediation
 //! lives in host-server (this crate exposes SoftLease primitives); full StableUuid
-//! wire/Save cutover; host/SceneStore live ownership of [`WireToLocal`] (skeleton
-//! only · S26); `…/snapshot` / `…/sim_state` transport replacement.
+//! wire/Save cutover; `…/snapshot` / `…/sim_state` transport replacement.
 
 #![forbid(unsafe_code)]
 
@@ -94,7 +93,8 @@ pub use ids::{
     entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, make_peer_component_id,
     stable_from_entity_id, stable_uuid_from_bytes, stable_uuid_to_bytes, wire_from_entity_id,
     IdMapError, LocalSlotId, StableUuid, WireSlotId, WireToLocal, ROOT_UUID, SLOT_ABSENT,
-    TRASH_ENTITY_ID, TRASH_UUID,
+    TRASH_ENTITY_ID, TRASH_UUID, USER_ROOT_BAND_LEN, USER_ROOT_BAND_START,
+    WIRE_TO_LOCAL_DEFAULT_MAX_ENTRIES, WIRE_TO_LOCAL_DENSE_LIMIT,
 };
 pub use node_catalog::{
     catalog_entries, complete_dsl_symbols, complete_dsl_symbols_from, dsl_templates,
