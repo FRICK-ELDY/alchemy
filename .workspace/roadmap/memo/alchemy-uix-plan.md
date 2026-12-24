@@ -202,8 +202,8 @@ Context Radial（Wave 5 / [s-870](../slices/world-editing/s-870-context-radial-l
 
 | 段階 | 内容 | 主変更境界 |
 |:---|:---|:---|
-| **Step 1: Phase B コンポーネント整備** | `TextField`（OS IME・仮想キーボード連携）、`ModalOverlay`、`GridLayout` / `ContentSizeFitter` をローカル UIX へ追加 | `shared-sim/scene_store` · `world_ui` · `surface/{desktop,xr}` |
-| **Step 2: Dash ページ群の段階移植** | 軽量タブ（`settings` / `exit` / `room`）→ 一覧・認証タブ（`worlds` / `inventory` / `home`）→ `chrome`・オンボーディング・通報／入室モーダルの順でローカル `SceneStore` + `UixEngine` へ置換（`UiAction` 契約維持） | `system_ui/dash/` · `world_ui` |
+| **Step 1: Phase B コンポーネント整備**（**s-1119 完了**） | `TextField`（OS IME・仮想キーボード・パスワードマスク・制御文字サニタイズ連携）、`ModalOverlay`（最前面描画＋背後貫通遮断）、`GridLayout` / `ContentSizeFitter` をローカル UIX へ追加 | `protocol` · `shared-sim/scene_store` · `world_ui` · `surface/{desktop,xr}` |
+| **Step 2: Dash ページ群の段階移植**（先行 3 タブ **s-1119 完了**、残り `s-1120`） | 軽量タブ（`settings` / `exit` / `room`・**s-1119 で `DashUixPages` 経由 `UixEngine` 化済み**）→ 一覧・認証タブ（`worlds` / `inventory` / `home`）→ `chrome`・オンボーディング・通報／入室モーダルの順でローカル `SceneStore` + `UixEngine` へ置換（`UiAction` 契約維持） | `system_ui/dash/` · `world_ui` |
 | **Step 3: `AdaptedLayout` 廃止** | `system_ui` の `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` / `paint/` 手書き描画経路を削除し、描画を UIX + `spatial_lens` へ一本化（スライス frontmatter に `retires: [system_ui/AdaptedLayout]` を明記） | `system_ui/` · `surface/{desktop,xr}` · `architecture/current/10_client_app.md` |
 
 ### 8.2 `AdaptedLayout` 引退条件（すべて満たすまで削除しない）

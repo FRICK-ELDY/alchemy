@@ -103,6 +103,8 @@ pub struct SystemUi {
     page_view: AdaptedLayout,
     /// Kind currently baked into `page_view` (None when cleared).
     page_view_kind: Option<PageOverlayKind>,
+    /// Local `world_ui` UIX host for Phase B migrated Dash tabs (`Settings` / `Exit` / `Room` · s-1119).
+    uix_pages: dash::DashUixPages,
     /// Official virtual keyboard board paint (x0101). Empty when hidden.
     keyboard_view: AdaptedLayout,
     pub(crate) keyboard: VirtualKeyboardState,
@@ -165,6 +167,7 @@ impl SystemUi {
             popup_view: AdaptedLayout::default(),
             page_view: AdaptedLayout::default(),
             page_view_kind: None,
+            uix_pages: dash::DashUixPages::new(),
             keyboard_view: AdaptedLayout::default(),
             keyboard: VirtualKeyboardState::default(),
             candidates_view: AdaptedLayout::default(),

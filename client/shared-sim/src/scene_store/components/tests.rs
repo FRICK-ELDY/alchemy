@@ -51,6 +51,10 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::LilToonMaterial,
         ComponentKind::FluxTool,
         ComponentKind::NodeBrowser,
+        ComponentKind::TextField,
+        ComponentKind::ModalOverlay,
+        ComponentKind::GridLayout,
+        ComponentKind::ContentSizeFitter,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -116,7 +120,17 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(41),
         Some(ComponentKind::NodeBrowser)
     );
-    assert_eq!(ComponentKind::from_u16(42), None);
+    assert_eq!(ComponentKind::from_u16(42), Some(ComponentKind::TextField));
+    assert_eq!(
+        ComponentKind::from_u16(43),
+        Some(ComponentKind::ModalOverlay)
+    );
+    assert_eq!(ComponentKind::from_u16(44), Some(ComponentKind::GridLayout));
+    assert_eq!(
+        ComponentKind::from_u16(45),
+        Some(ComponentKind::ContentSizeFitter)
+    );
+    assert_eq!(ComponentKind::from_u16(46), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -605,6 +619,10 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::LilToonMaterial, ComponentRole::Material),
         (ComponentKind::FluxTool, ComponentRole::Marker),
         (ComponentKind::NodeBrowser, ComponentRole::Ui),
+        (ComponentKind::TextField, ComponentRole::Ui),
+        (ComponentKind::ModalOverlay, ComponentRole::Ui),
+        (ComponentKind::GridLayout, ComponentRole::Ui),
+        (ComponentKind::ContentSizeFitter, ComponentRole::Ui),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -2242,4 +2260,155 @@ fn s909_formula_root_and_node_specs_logic_rev_and_packed_zero_projection() {
         rev8 > rev7,
         "Detach FormulaNode must advance logic_mutation_rev"
     );
+}
+
+#[test]
+fn s1119_uix_phase_b_components_validation_and_sanitize() {
+    use alchemy_protocol::encode_bool_u8;
+
+    let expected = [
+        (
+            ComponentKind::TextField,
+            42u16,
+            "TextField",
+            &["UI", "Interaction"][..],
+        ),
+        (
+            ComponentKind::ModalOverlay,
+            43,
+            "ModalOverlay",
+            &["UI", "Interaction"],
+        ),
+        (
+            ComponentKind::GridLayout,
+            44,
+            "GridLayout",
+            &["UI", "Layout"],
+        ),
+        (
+            ComponentKind::ContentSizeFitter,
+            45,
+            "ContentSizeFitter",
+            &["UI", "Layout"],
+        ),
+    ];
+    for (kind, disc, title, path) in expected {
+        assert_eq!(kind.as_u16(), disc);
+        let spec = ComponentSpec::lookup(kind);
+        assert_eq!(spec.title, title);
+        assert_eq!(spec.category_path, path);
+        assert_eq!(spec.role, ComponentRole::Ui);
+        assert_eq!(spec.category, ComponentCategory::UI);
+        for field in spec.fields {
+            let def = field.default_prop();
+            assert!(
+                (field.validate)(&def),
+                "default must validate for {}",
+                field.field_id
+            );
+            let Some(enc) = field.encode(&def) else {
+                panic!("encode default failed for {}", field.field_id);
+            };
+            assert_eq!(field.decode_and_validate(&enc), Some(def));
+        }
+    }
+
+    // TextField: control char rejection, max bytes, max chars range, sanitize helper.
+    let Some(tf_text) = lookup_field_spec(edit_field_id::TEXT_FIELD_TEXT) else {
+        panic!("missing TEXT_FIELD_TEXT");
+    };
+    assert_eq!(
+        tf_text.decode_and_validate(b"hello world"),
+        Some(PropValue::Bytes(b"hello world".to_vec()))
+    );
+    assert!(tf_text.decode_and_validate(b"bad\nline").is_none());
+    assert!(tf_text.decode_and_validate(b"bad\0nul").is_none());
+    assert!(tf_text.decode_and_validate(b"bad\ttab").is_none());
+    assert!(tf_text.decode_and_validate(&[0xff, 0xfe]).is_none());
+    assert!(tf_text
+        .decode_and_validate(&vec![b'a'; TEXT_FIELD_MAX_BYTES + 1])
+        .is_none());
+
+    assert_eq!(sanitize_text_field_input("ab\r\nc\0\td\x7fef", 5), "abcde");
+    assert_eq!(
+        sanitize_text_field_input("日本語\nテスト\t文字列", 5),
+        "日本語テス"
+    );
+    assert_eq!(sanitize_text_field_input("abcdef", 0), "");
+
+    let Some(tf_max) = lookup_field_spec(edit_field_id::TEXT_FIELD_MAX_CHARS) else {
+        panic!("missing TEXT_FIELD_MAX_CHARS");
+    };
+    assert!(tf_max.decode_and_validate(&encode_flags(0)).is_none());
+    assert_eq!(
+        tf_max.decode_and_validate(&encode_flags(1)),
+        Some(PropValue::U32(1))
+    );
+    assert!(tf_max
+        .decode_and_validate(&encode_flags(TEXT_FIELD_MAX_CHARS_CEILING + 1))
+        .is_none());
+
+    // ModalOverlay: active/close bools, Z-order ceiling.
+    let Some(mo_z) = lookup_field_spec(edit_field_id::MODAL_OVERLAY_Z_ORDER) else {
+        panic!("missing MODAL_OVERLAY_Z_ORDER");
+    };
+    assert_eq!(
+        mo_z.decode_and_validate(&encode_flags(MODAL_OVERLAY_MAX_Z_ORDER)),
+        Some(PropValue::U32(MODAL_OVERLAY_MAX_Z_ORDER))
+    );
+    assert!(mo_z
+        .decode_and_validate(&encode_flags(MODAL_OVERLAY_MAX_Z_ORDER + 1))
+        .is_none());
+    let Some(mo_active) = lookup_field_spec(edit_field_id::MODAL_OVERLAY_ACTIVE) else {
+        panic!("missing MODAL_OVERLAY_ACTIVE");
+    };
+    assert_eq!(
+        mo_active.decode_and_validate(&encode_bool_u8(false)),
+        Some(PropValue::Bool(false))
+    );
+    assert!(mo_active.decode_and_validate(&[2]).is_none());
+
+    // GridLayout: cell size & gaps, columns ceiling, align enum.
+    let Some(gl_cell) = lookup_field_spec(edit_field_id::GRID_LAYOUT_CELL_SIZE) else {
+        panic!("missing GRID_LAYOUT_CELL_SIZE");
+    };
+    assert!(gl_cell
+        .decode_and_validate(&encode_color_rgba([120.0, 80.0, 8.0, 8.0]))
+        .is_some());
+    assert!(gl_cell
+        .decode_and_validate(&encode_color_rgba([0.0, 80.0, 8.0, 8.0]))
+        .is_none());
+    assert!(gl_cell
+        .decode_and_validate(&encode_color_rgba([120.0, f32::NAN, 8.0, 8.0]))
+        .is_none());
+    assert!(gl_cell
+        .decode_and_validate(&encode_color_rgba([120.0, 80.0, -1.0, 8.0]))
+        .is_none());
+    let Some(gl_cols) = lookup_field_spec(edit_field_id::GRID_LAYOUT_COLUMNS) else {
+        panic!("missing GRID_LAYOUT_COLUMNS");
+    };
+    assert_eq!(
+        gl_cols.decode_and_validate(&encode_flags(GRID_LAYOUT_MAX_COLUMNS)),
+        Some(PropValue::U32(GRID_LAYOUT_MAX_COLUMNS))
+    );
+    assert!(gl_cols
+        .decode_and_validate(&encode_flags(GRID_LAYOUT_MAX_COLUMNS + 1))
+        .is_none());
+
+    // ContentSizeFitter: horizontal/vertical fit modes.
+    for fid in [
+        edit_field_id::CONTENT_SIZE_FITTER_HORIZONTAL,
+        edit_field_id::CONTENT_SIZE_FITTER_VERTICAL,
+    ] {
+        let Some(spec) = lookup_field_spec(fid) else {
+            panic!("missing ContentSizeFitter field {fid}");
+        };
+        for m in 0..=2u32 {
+            assert_eq!(
+                spec.decode_and_validate(&encode_flags(m)),
+                Some(PropValue::U32(m))
+            );
+        }
+        assert!(spec.decode_and_validate(&encode_flags(3)).is_none());
+    }
 }
