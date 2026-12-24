@@ -3,10 +3,6 @@
 use alchemy_ui_core::{NodeKey, PanelSize, TabItem, TabState, UiBuilder, UiFrame};
 use alchemy_ui_text::DefaultShaper;
 
-use super::super::super::paint::{append_adapted_layout, AdaptedLayout, AdaptedViewBuilder};
-use super::super::super::ui_bridge::{
-    adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
-};
 use super::super::super::voice_ui::MicVoiceMode;
 use super::super::*;
 use super::hud::{FPS_SLOT_W, METER_H, METER_W};
@@ -81,11 +77,7 @@ impl TopBarHudLayout {
 /// `popup` so pack can draw them **after** the page board (page would occlude chrome-only paint).
 /// Dynamic indicators (clock, FPS, voice meter) live in [`build_chrome_hud_view`] so 1–10 Hz
 /// updates never invalidate the retained static chrome + page layer (#574).
-pub(crate) fn build_chrome_view(
-    out: &mut AdaptedLayout,
-    popup: &mut AdaptedLayout,
-    state: &mut DashState,
-) {
+pub(crate) fn build_chrome_view(out: &mut DashLayer, popup: &mut DashLayer, state: &mut DashState) {
     popup.clear();
     if !state.open {
         out.clear();
@@ -115,9 +107,9 @@ pub(crate) fn build_chrome_view(
 
     // Scene dim / opaque shell behind floating chrome.
     {
-        let mut backdrop = AdaptedLayout::default();
+        let mut backdrop = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut backdrop);
+            let mut view = DashLayerBuilder::new(&mut backdrop);
             let canvas = Rect::new(0.0, 0.0, w, h);
             if float_bars {
                 view.push_rect(canvas, STEP1_SCENE_DIM);
@@ -140,18 +132,18 @@ pub(crate) fn build_chrome_view(
             ui.bar(NodeKey::new(20)).height(TOP_H).pad_x(3).show(|_| {});
         }
         apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-        let mut top = AdaptedLayout::default();
-        adapted_from_ui_frame(&frame, &map, &mut top);
-        offset_adapted_layout(&mut top, edge_dp, edge_dp);
+        let mut top = DashLayer::default();
+        dash_layer_from_ui_frame(&frame, &map, &mut top);
+        offset_dash_layer(&mut top, edge_dp, edge_dp);
 
-        let mut voice = AdaptedLayout::default();
+        let mut voice = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut voice);
+            let mut view = DashLayerBuilder::new(&mut voice);
             mic_menu_anchor_x = paint_voice_cluster_static(&mut view, state, &hud);
             place_top_right_chrome(&mut view, state, &hud);
         }
-        append_adapted_layout(&mut top, &voice);
-        append_adapted_layout(out, &top);
+        append_dash_layer(&mut top, &voice);
+        append_dash_layer(out, &top);
     }
 
     if show_bottom_tabs {
@@ -211,11 +203,11 @@ pub(crate) fn build_chrome_view(
                 });
         }
         apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-        let mut bottom = AdaptedLayout::default();
-        adapted_from_ui_frame(&frame, &map, &mut bottom);
+        let mut bottom = DashLayer::default();
+        dash_layer_from_ui_frame(&frame, &map, &mut bottom);
         let bottom_y = h - edge_dp - BOTTOM_H;
-        offset_adapted_layout(&mut bottom, edge_dp, bottom_y);
-        append_adapted_layout(out, &bottom);
+        offset_dash_layer(&mut bottom, edge_dp, bottom_y);
+        append_dash_layer(out, &bottom);
     }
 
     let modal_blocks_popup = state.room.session_enter_active
@@ -230,17 +222,17 @@ pub(crate) fn build_chrome_view(
     }
     if state.mic_mode_menu_open {
         // Popup layer (packed after page): dismiss/rows must not sit under the center board.
-        let mut view = AdaptedViewBuilder::new(popup);
+        let mut view = DashLayerBuilder::new(popup);
         paint_mic_mode_menu(&mut view, state, mic_menu_anchor_x, edge_dp, w, h);
     }
 
     if state.room.session_enter_active {
-        let mut enter = AdaptedLayout::default();
+        let mut enter = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut enter);
+            let mut view = DashLayerBuilder::new(&mut enter);
             push_session_enter_overlay(&mut view, state, w, h);
         }
-        append_adapted_layout(out, &enter);
+        append_dash_layer(out, &enter);
     }
 }
 
@@ -261,7 +253,7 @@ pub(super) fn with_alpha(c: Color, a: f32) -> Color {
 /// Static voice icons (mic mode button + speaker); dynamic meter lives in [`build_chrome_hud_view`].
 /// Returns the mic button x (menu anchor).
 fn paint_voice_cluster_static(
-    view: &mut AdaptedViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     hud: &TopBarHudLayout,
 ) -> f32 {
@@ -283,7 +275,7 @@ fn paint_voice_cluster_static(
 /// Absolute icons (Settings / shield) intentionally match each other: tint-only feedback
 /// (no UiBuilder Hot). Settings hit is larger than the gear glyph for comfort.
 fn place_top_right_chrome(
-    voice: &mut AdaptedViewBuilder<'_>,
+    voice: &mut DashLayerBuilder<'_>,
     state: &DashState,
     hud: &TopBarHudLayout,
 ) {
@@ -329,7 +321,7 @@ fn place_top_right_chrome(
 ///
 /// Omits full-canvas dim wash, locked bottom tabs, mic/speaker/shield, and Settings gear so the
 /// garden stays unobstructed and no hidden pre-auth controls retain hit targets.
-fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32, h: f32) {
+fn build_welcome_chrome_view(out: &mut DashLayer, state: &DashState, w: f32, h: f32) {
     use alchemy_ui_core::ButtonVariant;
 
     out.clear();
@@ -369,17 +361,17 @@ fn build_welcome_chrome_view(out: &mut AdaptedLayout, state: &DashState, w: f32,
             });
     }
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-    let mut top = AdaptedLayout::default();
-    adapted_from_ui_frame(&frame, &map, &mut top);
-    offset_adapted_layout(&mut top, bar.x, bar.y);
-    append_adapted_layout(out, &top);
+    let mut top = DashLayer::default();
+    dash_layer_from_ui_frame(&frame, &map, &mut top);
+    offset_dash_layer(&mut top, bar.x, bar.y);
+    append_dash_layer(out, &top);
 
     if state.room.session_enter_active {
-        let mut enter = AdaptedLayout::default();
+        let mut enter = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut enter);
+            let mut view = DashLayerBuilder::new(&mut enter);
             push_session_enter_overlay(&mut view, state, w, h);
         }
-        append_adapted_layout(out, &enter);
+        append_dash_layer(out, &enter);
     }
 }

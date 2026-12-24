@@ -1,6 +1,6 @@
 //! Chrome / page / keyboard view rebuild and dash pack assembly.
 //!
-//! Guarantees: hit rects and paint prims are baked from the same `AdaptedLayout` per rebuild.
+//! Guarantees: hit rects and paint prims are baked from the same `DashLayer` + `UixEngine` per rebuild.
 //! Non-guarantees: GPU upload is done by `SpatialLensGpu`.
 
 use super::*;
@@ -23,10 +23,26 @@ impl SystemUi {
         self.state.clamp_organizing_scroll();
         self.state.clamp_step1_scroll();
         self.state.clamp_page_scroll();
+        if !self.state.open {
+            self.chrome_view.clear();
+            self.popup_view.clear();
+            self.hud_view.clear();
+            self.page_view.clear();
+            self.page_view_kind = None;
+            self.uix_pages.clear_all();
+            self.state.reset_page_scroll();
+            self.sync_keyboard_from_focus();
+            self.sync_candidates_view();
+            return;
+        }
         // Heal itself lives in build_chrome_view; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
         build_chrome_view(&mut self.chrome_view, &mut self.popup_view, &mut self.state);
+        self.uix_pages
+            .sync_chrome(&self.state, &self.chrome_view, None);
+        self.uix_pages
+            .sync_popup(&self.state, &self.popup_view, None);
         self.chrome_view_epoch = self.chrome_view_epoch.saturating_add(1);
         build_chrome_hud_view(&mut self.hud_view, &self.state);
         self.hud_view_epoch = self.hud_view_epoch.saturating_add(1);
@@ -50,14 +66,15 @@ impl SystemUi {
                     self.state.reset_page_scroll();
                 }
                 self.state.clamp_page_scroll();
-                self.state.connection.ime_preedit_paint = self.ime_preedit.clone();
-                build_page_view(&mut self.page_view, &self.state, kind);
-                if dash::is_uix_migrated_page(kind) {
-                    self.uix_pages
-                        .sync_page(kind, &self.state, &self.page_view, None);
+                // P0-1: never mirror IME preedit into DashState while a secret field is focused.
+                if self.focus_is_secret() {
+                    self.state.connection.ime_preedit_paint.clear();
                 } else {
-                    self.uix_pages.clear();
+                    self.state.connection.ime_preedit_paint = self.ime_preedit.clone();
                 }
+                build_page_view(&mut self.page_view, &self.state, kind);
+                self.uix_pages
+                    .sync_page(kind, &self.state, &self.page_view, None);
                 self.page_view_kind = Some(kind);
                 self.page_view_epoch = self.page_view_epoch.saturating_add(1);
             }
@@ -188,7 +205,7 @@ impl SystemUi {
     }
 
     /// Shared ref to dynamic top-bar HUD overlay for XR Dash pack (#574).
-    pub fn dash_hud_ref(&self) -> Option<&AdaptedLayout> {
+    pub fn dash_hud_ref(&self) -> Option<&DashLayer> {
         (!self.hud_view.paint.prims.is_empty()).then_some(&self.hud_view)
     }
 
@@ -198,9 +215,9 @@ impl SystemUi {
     pub(super) fn dash_pack_mut(
         &mut self,
     ) -> (
-        &mut AdaptedLayout,
-        Option<&mut AdaptedLayout>,
-        Option<&mut AdaptedLayout>,
+        &mut DashLayer,
+        Option<&mut DashLayer>,
+        Option<&mut DashLayer>,
     ) {
         let has_page = !self.page_view.paint.prims.is_empty();
         // Popup must carry paint (not hit-only): empty paint would skip pack and desync hit.
@@ -221,13 +238,7 @@ impl SystemUi {
     }
 
     /// Shared refs for XR Dash pack (no in-place snap). KB packs separately via [`Self::keyboard_overlay`].
-    pub fn dash_pack_ref(
-        &self,
-    ) -> (
-        &AdaptedLayout,
-        Option<&AdaptedLayout>,
-        Option<&AdaptedLayout>,
-    ) {
+    pub fn dash_pack_ref(&self) -> (&DashLayer, Option<&DashLayer>, Option<&DashLayer>) {
         (
             &self.chrome_view,
             (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view),

@@ -21,7 +21,7 @@ fn left_rail_handle_budget(width: f32) -> usize {
 
 /// Push affiliation summary into the Home / MainHub left profile rail.
 pub(super) fn push_left_pane_affiliation(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x: f32,
     mut y: f32,
@@ -123,7 +123,7 @@ pub(super) fn main_pane_affiliation_height(state: &DashState) -> f32 {
 ///
 /// Always reachable on both wide and narrow viewports (when the left rail is collapsed).
 pub(super) fn push_main_pane_affiliation(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x: f32,
     mut y: f32,

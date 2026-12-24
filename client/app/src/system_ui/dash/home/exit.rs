@@ -2,13 +2,13 @@
 
 use super::super::*;
 
-pub(crate) fn build_exit_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_exit_view(out: &mut DashLayer, state: &DashState) {
     let body = page_body_rect(state);
     let pad = 20.0_f32.min(body.w * 0.08);
     let cx = body.x + pad;
     let cy0 = body.y + pad;
     let cw = (body.w - pad * 2.0).max(1.0);
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, body);
     view.with_clip(body, |view| {
         view.push_label(

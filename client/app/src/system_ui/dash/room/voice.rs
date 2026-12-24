@@ -19,7 +19,7 @@ pub(crate) fn voice_peer_row_index(id: WidgetId) -> Option<usize> {
 /// One labelled button; `hit` registers only when `enabled` (disabled buttons stay inert).
 #[allow(clippy::too_many_arguments)] // plain paint helper: id + rect + label + colours
 fn push_voice_button(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     id: WidgetId,
     rect: Rect,
@@ -84,7 +84,7 @@ pub(super) fn voice_content_height(state: &DashState, cw: f32) -> f32 {
 /// Stacks Row A / B / C cleanly below 560dp so controls never overflow horizontally and
 /// paints all bounded peer rows + footer inside the scrollable Room viewport.
 pub(super) fn build_voice_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

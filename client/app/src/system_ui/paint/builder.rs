@@ -2,12 +2,12 @@
 
 use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
 
+#[cfg(test)]
 use crate::spatial_lens::glass::TEXT;
 
-use super::super::layout::{Color, Rect, WidgetId};
+use super::super::layout::{Color, Rect};
 use super::model::{
-    rect_xywh, to_ui_color, AdaptedHit, AdaptedLayout, DirectNumberRun, DrawMeta, LabelRun,
-    LabelText,
+    rect_xywh, to_ui_color, AdaptedLayout, DirectNumberRun, DrawMeta, LabelRun, LabelText,
 };
 
 /// Thin host-side builder for [`AdaptedLayout`] paint + optional hits (Dash / Context · x0100).
@@ -126,12 +126,6 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
     }
 
-    pub fn push_icon(&mut self, rect: Rect, name: &'static str) {
-        // Default chrome tone (mapped icons used to force TEXT at pack · x0141).
-        let t = TEXT.rgba;
-        self.push_icon_colored(rect, name, Color::rgba(t[0], t[1], t[2], t[3]));
-    }
-
     /// Icon with explicit tint and explicit `binding_id` (0 = decorative for Spatial Lens).
     pub fn push_icon_bound(
         &mut self,
@@ -173,42 +167,8 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
     }
 
-    /// Icon with explicit tint (locked tabs use MUTED · x0141).
-    pub fn push_icon_colored(&mut self, rect: Rect, name: &'static str, color: Color) {
-        let rect = match self.clip_rect(rect) {
-            Some(rect) => rect,
-            None => return,
-        };
-        let key = self.next_key();
-        let start = self.out.paint.prims.len() as u32;
-        self.out.paint.prims.push(PaintPrim {
-            key,
-            kind: PaintKind::GlyphRun,
-            rect: rect_xywh(rect),
-            color: to_ui_color(color),
-            radius_dp: 0.0,
-            border_dp: 0.0,
-            interactive_control: false,
-            base_color: to_ui_color(color),
-        });
-        self.out
-            .paint
-            .extras
-            .push(alchemy_ui_core::PaintExtra::None);
-        self.out.meta.push(DrawMeta {
-            clip: self.clip.map(rect_xywh),
-            icon: Some(name),
-            ..Default::default()
-        });
-        self.out.paint.ranges.push(PrimRange {
-            key,
-            start,
-            count: 1,
-        });
-    }
-
-    /// Official Alchemy mark (full-color ImageQuad · x0137).
-    #[allow(dead_code)] // Step1 uses UiBuilder::brand_mark; kept for AdaptedViewBuilder pages/tests.
+    /// Official Alchemy mark (full-color ImageQuad · x0137; tests only after s-1120 Dash UIX migration).
+    #[cfg(test)]
     pub fn push_brand_mark(&mut self, rect: Rect) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
@@ -233,40 +193,6 @@ impl<'a> AdaptedViewBuilder<'a> {
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             brand_mark: true,
-            ..Default::default()
-        });
-        self.out.paint.ranges.push(PrimRange {
-            key,
-            start,
-            count: 1,
-        });
-    }
-
-    /// Dynamic catalog thumbnail quad sampled from `@binding(8)` `thumbnail_atlas` (s-992).
-    pub fn push_thumbnail(&mut self, rect: Rect, uv: [f32; 4]) {
-        let rect = match self.clip_rect(rect) {
-            Some(rect) => rect,
-            None => return,
-        };
-        let key = self.next_key();
-        let start = self.out.paint.prims.len() as u32;
-        self.out.paint.prims.push(PaintPrim {
-            key,
-            kind: PaintKind::Rect,
-            rect: rect_xywh(rect),
-            color: TEXT,
-            radius_dp: 0.0,
-            border_dp: 0.0,
-            interactive_control: false,
-            base_color: TEXT,
-        });
-        self.out
-            .paint
-            .extras
-            .push(alchemy_ui_core::PaintExtra::None);
-        self.out.meta.push(DrawMeta {
-            clip: self.clip.map(rect_xywh),
-            thumbnail_uv: Some(uv),
             ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
@@ -406,17 +332,6 @@ impl<'a> AdaptedViewBuilder<'a> {
             key,
             start,
             count: 1,
-        });
-    }
-
-    pub fn register_hit(&mut self, widget: WidgetId, rect: Rect) {
-        let rect = match self.clip_rect(rect) {
-            Some(rect) => rect,
-            None => return,
-        };
-        self.out.hits.push(AdaptedHit {
-            widget,
-            rect: rect_xywh(rect),
         });
     }
 

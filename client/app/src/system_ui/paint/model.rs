@@ -1,6 +1,8 @@
 //! Paint layout data model, append composition, and canvas/board coordinate helpers.
 
-use alchemy_ui_core::{Color as UiColor, NodeKey, PaintList, PrimRange};
+#[cfg(test)]
+use alchemy_ui_core::PrimRange;
+use alchemy_ui_core::{Color as UiColor, NodeKey, PaintList};
 
 use super::super::layout::{Color, Rect, WidgetId};
 
@@ -93,6 +95,7 @@ impl AdaptedLayout {
 }
 
 /// Append `src` into `dst`, rebasing paint keys so the combined layout stays unique.
+#[cfg(test)]
 pub fn append_adapted_layout(dst: &mut AdaptedLayout, src: &AdaptedLayout) {
     debug_assert_eq!(
         src.paint.prims.len(),
@@ -152,6 +155,7 @@ pub fn snap_xywh_pixels(rect: &mut [f32; 4]) {
 }
 
 /// Align paint rects, clips, and hit rects to integer canvas pixels for Desktop.
+#[cfg(test)]
 pub fn snap_adapted_layout_pixels(adapted: &mut AdaptedLayout) {
     for prim in &mut adapted.paint.prims {
         snap_xywh_pixels(&mut prim.rect);

@@ -30,8 +30,8 @@ mod welcome;
 use super::*;
 use crate::prefs::content_rating::AgeTier;
 use crate::spatial_lens::InteractionLaserConfig;
+use crate::system_ui::dash::DashLayer;
 use crate::system_ui::layout::Rect;
-use crate::system_ui::paint::AdaptedLayout;
 
 fn page_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
     ui.page_overlay()?
@@ -66,12 +66,12 @@ fn scroll_settings_until_hit(ui: &mut SystemUi, id: WidgetId) {
 }
 
 fn chrome_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
-    let in_layout = |layout: &AdaptedLayout| layout.hits.iter().any(|hit| hit.widget == id);
+    let in_layout = |layout: &DashLayer| layout.hits.iter().any(|hit| hit.widget == id);
     ui.chrome_overlay().is_some_and(in_layout) || ui.popup_overlay().is_some_and(in_layout)
 }
 
 fn chrome_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
-    let from = |layout: &AdaptedLayout| {
+    let from = |layout: &DashLayer| {
         layout.hits.iter().find(|hit| hit.widget == id).map(|hit| {
             let [x, y, w, h] = hit.rect;
             Rect::new(x, y, w, h)

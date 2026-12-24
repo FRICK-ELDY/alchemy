@@ -322,12 +322,11 @@ fn burst_resize_coalesces_to_single_relayout_and_clears_stale_hits() {
         Some(p) => p,
         None => panic!("physical_to_logical failed"),
     };
+    let actual_hit = ui.hit_test_with_rect(new_lx, new_ly);
     assert!(
-        matches!(
-            ui.hit_test_with_rect(new_lx, new_ly),
-            Some((WidgetId::TabSettings, _))
-        ),
-        "expected TabSettings at new top-right ({new_lx},{new_ly})"
+        matches!(actual_hit, Some((WidgetId::TabSettings, _))),
+        "expected TabSettings at new top-right ({new_lx},{new_ly}), got {actual_hit:?} (uix rect={:?})",
+        ui.uix_pages.widget_rect(WidgetId::TabSettings),
     );
     assert_corners_and_center_round_trip(&snap1, "burst-resize-final");
 }

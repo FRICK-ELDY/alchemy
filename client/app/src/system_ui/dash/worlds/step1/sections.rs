@@ -6,7 +6,7 @@ use super::view::step1_widget_key;
 
 pub(super) fn paint_preset_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
-    map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    map: &mut crate::system_ui::dash::NodeWidgetMap,
     state: &DashState,
     narrow: bool,
     selected: bool,
@@ -94,7 +94,7 @@ pub(super) fn paint_preset_row(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_recent_row(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
-    map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    map: &mut crate::system_ui::dash::NodeWidgetMap,
     state: &DashState,
     index: usize,
     list_w: f32,
@@ -235,7 +235,7 @@ pub(super) fn paint_recent_row(
 
 pub(super) fn paint_direct_section(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
-    map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    map: &mut crate::system_ui::dash::NodeWidgetMap,
     state: &DashState,
     list_w: f32,
     narrow: bool,
@@ -352,7 +352,7 @@ pub(super) fn paint_direct_section(
 
 fn paint_advanced_fields(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
-    map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    map: &mut crate::system_ui::dash::NodeWidgetMap,
     state: &DashState,
     list_w: f32,
     narrow: bool,

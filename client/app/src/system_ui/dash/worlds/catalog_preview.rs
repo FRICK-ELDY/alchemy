@@ -93,7 +93,7 @@ pub(super) fn format_catalog_row(
 
 /// Paint one catalog row clipped strictly to `rect` with thumbnail slot and hit registration.
 pub(super) fn paint_catalog_row(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     id: WidgetId,
     rect: Rect,

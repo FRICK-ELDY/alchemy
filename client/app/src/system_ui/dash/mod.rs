@@ -7,7 +7,7 @@
 //!
 //! x0053: logical fields live in [`SharedDashLogic`] (SharedState); hover / canvas /
 //! `hotswitch_available` / derived `hotswitch_label` stay per-surface. Chrome / enter /
-//! page paint+hit are [`AdaptedLayout`] (x00ff); Context radial is also Adapted (x0100).
+//! page paint+hit run through [`DashLayer`] + local `world_ui::UixEngine` (s-1120).
 //!
 //! **x010c / x011a split:** tab views → [`worlds`] / [`room`] / [`inventory`] / [`settings`],
 //! layout pure fns → [`metrics`], state → [`state`], chrome → [`chrome`], Home/Exit → [`home`].
@@ -24,6 +24,7 @@ mod room;
 mod settings;
 mod state;
 mod tos;
+pub(crate) mod uix_layer;
 mod uix_pages;
 mod worlds;
 
@@ -46,7 +47,13 @@ pub use self::state::{
     RoomSubTab, SettingsCategory, SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME,
     SESSION_NAME_MAX,
 };
-pub(crate) use self::uix_pages::{is_uix_migrated_page, DashUixPages};
+#[cfg(test)]
+pub(crate) use self::uix_layer::DashHit;
+pub(crate) use self::uix_layer::{
+    append_dash_layer, apply_host_interaction, dash_layer_from_ui_frame, offset_dash_layer,
+    snap_dash_layer_pixels, DashLayer, DashLayerBuilder, NodeWidgetMap,
+};
+pub(crate) use self::uix_pages::DashUixPages;
 pub(crate) use self::worlds::active_resume_room;
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -72,7 +79,6 @@ pub(crate) use self::worlds::{
 };
 use super::facet::{facet_of, DashRoot, FacetId};
 use super::layout::{Color, Rect, WidgetId};
-use super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::prefs::access_level::AccessLevel;
 use crate::prefs::content_rating::ContentRating;
 #[allow(unused_imports)]
@@ -133,153 +139,9 @@ fn field_value(state: &DashState, field: HomeField) -> String {
     }
 }
 
-// Chrome / enter live in build_chrome_view (x00ff) via AdaptedViewBuilder (paint · x0100).
-type PageViewBuilder<'a> = AdaptedViewBuilder<'a>;
-
-trait PageViewDashExt {
-    /// G0 outer shell board (radius xl / soft glow · x0135).
-    fn push_shell(&mut self, rect: Rect, color: Color);
-
-    /// Center content board: shell when floating chrome, else flat fill (x0142).
-    fn push_center_board(&mut self, state: &DashState, rect: Rect);
-
-    /// G0 card panel (radius 8 / border 1 · x0130).
-    fn push_card(&mut self, rect: Rect, color: Color);
-
-    /// G0 card with selection edge (cyan border · x0130).
-    #[allow(dead_code)] // Settings/Home still; Step1 uses UiBuilder list_row/card_ex.
-    fn push_card_selected(&mut self, rect: Rect, color: Color);
-
-    /// G0 control / field / button (radius 6 / border 1 · x0130).
-    fn push_control(&mut self, rect: Rect, color: Color);
-
-    /// Home text fields (G0 control · x0131).
-    #[allow(clippy::too_many_arguments)]
-    fn push_field(
-        &mut self,
-        state: &DashState,
-        x: f32,
-        y: f32,
-        w: f32,
-        label: &str,
-        field: HomeField,
-        id: WidgetId,
-    ) -> f32;
-}
-
-impl PageViewDashExt for AdaptedViewBuilder<'_> {
-    fn push_shell(&mut self, rect: Rect, color: Color) {
-        self.push_rect_styled(
-            rect,
-            color,
-            Some(crate::spatial_lens::glass::shell_payload(false)),
-            Some(shell_border_packed()),
-        );
-    }
-
-    fn push_center_board(&mut self, state: &DashState, rect: Rect) {
-        if state.connection.shell.float_chrome_bars() {
-            self.push_shell(rect, BG);
-        } else {
-            self.push_rect(rect, Color::rgba(0.12, 0.13, 0.16, 1.0));
-        }
-    }
-
-    fn push_card(&mut self, rect: Rect, color: Color) {
-        self.push_rect_styled(
-            rect,
-            color,
-            Some(crate::spatial_lens::glass::card_payload()),
-            Some(shell_border_packed()),
-        );
-    }
-
-    #[allow(dead_code)]
-    fn push_card_selected(&mut self, rect: Rect, color: Color) {
-        self.push_rect_styled(
-            rect,
-            color,
-            Some(crate::spatial_lens::glass::card_selected_payload()),
-            Some(crate::spatial_lens::glass::select_ring_border_packed()),
-        );
-    }
-
-    fn push_control(&mut self, rect: Rect, color: Color) {
-        self.push_rect_styled(
-            rect,
-            color,
-            Some(crate::spatial_lens::glass::control_payload()),
-            Some(shell_border_packed()),
-        );
-    }
-
-    fn push_field(
-        &mut self,
-        state: &DashState,
-        x: f32,
-        y: f32,
-        w: f32,
-        label: &str,
-        field: HomeField,
-        id: WidgetId,
-    ) -> f32 {
-        let h = 40.0;
-        let field_err = state.home_field_error_for(field);
-        self.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
-        let r = Rect::new(x, y + 16.0, w, h);
-        let focused = state.connection.home_focus == Some(field);
-        let selected = focused && state.connection.field_select_all;
-        let base = if selected {
-            FIELD_SELECT
-        } else if focused {
-            FIELD_FOCUS
-        } else if field_err.is_some() {
-            // Soft highlight so the failing control is findable without shouting (#527).
-            Color::rgba(0.42, 0.22, 0.22, 1.0)
-        } else {
-            FIELD
-        };
-        self.push_control(r, state.interact(id, base));
-        let mut shown = field_value(state, field);
-        if focused && !state.connection.ime_preedit_paint.is_empty() {
-            shown.push_str(&state.connection.ime_preedit_paint);
-        }
-        let placeholder_text = match field {
-            HomeField::Birthday => Some("YYYY-MM-DD"),
-            HomeField::SessionName => Some(DEFAULT_SESSION_NAME),
-            _ => None,
-        };
-        let placeholder = placeholder_text.is_some() && shown.is_empty() && !focused;
-        if shown.is_empty() {
-            shown = if focused {
-                "_".into()
-            } else {
-                placeholder_text.unwrap_or("").into()
-            };
-        } else if focused && !selected {
-            shown.push('_');
-        }
-        let color = if placeholder { MUTED } else { TEXT };
-        self.push_label(
-            Rect::new(x + 10.0, y + 26.0, w - 20.0, 20.0),
-            &shown,
-            color,
-            1.5,
-        );
-        self.register_hit(id, r);
-        let mut next_y = y + 16.0 + h + 10.0;
-        if let Some(err) = field_err {
-            // Keep the hint inside the column width; do not overlap the next label.
-            self.push_label(Rect::new(x, next_y - 2.0, w, 12.0), err, DANGER, 0.85);
-            next_y += 14.0;
-        }
-        next_y
-    }
-}
-
 /// Shared scrollbar painter (outside content clip so the thumb stays visible · s-979).
 pub(super) fn push_scrollbar(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     bar: self::metrics::SettingsScrollbarGeom,
     track_id: WidgetId,
@@ -374,7 +236,7 @@ pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
     }
 }
 
-pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: PageOverlayKind) {
+pub(crate) fn build_page_view(out: &mut DashLayer, state: &DashState, kind: PageOverlayKind) {
     match kind {
         PageOverlayKind::Settings => build_settings_view(out, state),
         PageOverlayKind::Exit => build_exit_view(out, state),

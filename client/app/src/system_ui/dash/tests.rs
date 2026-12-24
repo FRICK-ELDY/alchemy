@@ -2,20 +2,20 @@ use super::metrics::laser_show_reset_widths;
 use super::*;
 use alchemy_ui_core::PaintKind;
 
-fn settings_view(state: &DashState) -> AdaptedLayout {
-    let mut view = AdaptedLayout::default();
+fn settings_view(state: &DashState) -> DashLayer {
+    let mut view = DashLayer::default();
     build_settings_view(&mut view, state);
     view
 }
 
-fn home_view(state: &DashState, step2: bool) -> AdaptedLayout {
-    let mut view = AdaptedLayout::default();
+fn home_view(state: &DashState, step2: bool) -> DashLayer {
+    let mut view = DashLayer::default();
     build_home_view(&mut view, state, step2);
     view
 }
 
-fn exit_view(state: &DashState) -> AdaptedLayout {
-    let mut view = AdaptedLayout::default();
+fn exit_view(state: &DashState) -> DashLayer {
+    let mut view = DashLayer::default();
     build_exit_view(&mut view, state);
     view
 }
@@ -52,8 +52,8 @@ fn open_exit_tab_has_exit_hits() {
         },
         ..Default::default()
     };
-    let mut chrome = AdaptedLayout::default();
-    let mut popup = AdaptedLayout::default();
+    let mut chrome = DashLayer::default();
+    let mut popup = DashLayer::default();
     build_chrome_view(&mut chrome, &mut popup, &mut state);
     let view = exit_view(&state);
     assert!(view
@@ -80,8 +80,8 @@ fn open_home_tab_has_submit() {
         },
         ..Default::default()
     };
-    let mut chrome = AdaptedLayout::default();
-    let mut popup = AdaptedLayout::default();
+    let mut chrome = DashLayer::default();
+    let mut popup = DashLayer::default();
     build_chrome_view(&mut chrome, &mut popup, &mut state);
     let view = home_view(&state, false);
     assert!(view
@@ -310,8 +310,8 @@ fn logged_in_hub_focus_cycle_does_not_touch_login_fields() {
 #[test]
 fn closed_has_no_hits() {
     let mut closed = DashState::default();
-    let mut chrome = AdaptedLayout::default();
-    let mut popup = AdaptedLayout::default();
+    let mut chrome = DashLayer::default();
+    let mut popup = DashLayer::default();
     build_chrome_view(&mut chrome, &mut popup, &mut closed);
     assert!(chrome.hits.is_empty());
     assert!(chrome.paint.prims.is_empty());
@@ -332,8 +332,8 @@ fn rebuild_heals_stale_room_tab_highlight() {
         },
         ..Default::default()
     };
-    let mut chrome = AdaptedLayout::default();
-    let mut popup = AdaptedLayout::default();
+    let mut chrome = DashLayer::default();
+    let mut popup = DashLayer::default();
     build_chrome_view(&mut chrome, &mut popup, &mut state);
     assert_eq!(state.tab, DashTab::Home);
     assert_eq!(state.room_sub_tab, RoomSubTab::Settings);
@@ -461,7 +461,7 @@ fn hover_exit_button_changes_draw_color() {
         .find(|hit| hit.widget == id)
         .map(|hit| hit.rect)
         .expect("exit button hit");
-    let color_at = |view: &AdaptedLayout| {
+    let color_at = |view: &DashLayer| {
         view.paint
             .prims
             .iter()
@@ -1021,13 +1021,13 @@ fn xr_apply_chrome_echoes_room_save_enable_and_status() {
     assert!(xr.room_save_hit_enabled());
 }
 
-fn room_view(state: &DashState) -> AdaptedLayout {
-    let mut view = AdaptedLayout::default();
+fn room_view(state: &DashState) -> DashLayer {
+    let mut view = DashLayer::default();
     build_room_view(&mut view, state);
     view
 }
 
-fn has_room_save_hit(view: &AdaptedLayout) -> bool {
+fn has_room_save_hit(view: &DashLayer) -> bool {
     view.hits
         .iter()
         .any(|hit| hit.widget == WidgetId::RoomSaveChanges)

@@ -104,7 +104,7 @@ impl XrFrameCore {
                 };
                 let (bw, bh) = keyboard_board_size();
                 let prim_start = self.ui_upload_prims.len() as u32;
-                self.dash_pack.pack_board(
+                let h = crate::system_ui::paint::pack_board_layout(
                     kb,
                     KB_CANVAS_W,
                     KB_CANVAS_H,
@@ -113,10 +113,11 @@ impl XrFrameCore {
                     keyboard_board_world_matrix(head_pos, head_orient),
                     1,
                     prim_start,
+                    &mut self.dash_pack.tier2_boards,
+                    &mut self.dash_pack.prims,
+                    &mut self.dash_pack.spans,
                 );
-                if let Some(h) = self.dash_pack.header.take() {
-                    self.ui_upload_headers.push(h);
-                }
+                self.ui_upload_headers.push(h);
                 self.ui_upload_prims
                     .extend_from_slice(&self.dash_pack.prims);
             }
@@ -128,7 +129,7 @@ impl XrFrameCore {
                 let (bw, bh) = candidates_board_size();
                 let prim_start = self.ui_upload_prims.len() as u32;
                 let panel_index = self.ui_upload_headers.len() as u16;
-                self.dash_pack.pack_board(
+                let h = crate::system_ui::paint::pack_board_layout(
                     cand,
                     CAND_CANVAS_W,
                     CAND_CANVAS_H,
@@ -137,10 +138,11 @@ impl XrFrameCore {
                     candidates_board_world_matrix(head_pos, head_orient),
                     panel_index,
                     prim_start,
+                    &mut self.dash_pack.tier2_boards,
+                    &mut self.dash_pack.prims,
+                    &mut self.dash_pack.spans,
                 );
-                if let Some(h) = self.dash_pack.header.take() {
-                    self.ui_upload_headers.push(h);
-                }
+                self.ui_upload_headers.push(h);
                 self.ui_upload_prims
                     .extend_from_slice(&self.dash_pack.prims);
             }
@@ -185,7 +187,7 @@ impl XrFrameCore {
                 let (bw, bh) = keyboard_board_size();
                 let prim_start = self.ui_upload_prims.len() as u32;
                 let panel_index = self.ui_upload_headers.len() as u16;
-                self.dash_pack.pack_board(
+                let h = crate::system_ui::paint::pack_board_layout(
                     &self.lens_keyboard_view,
                     KB_CANVAS_W,
                     KB_CANVAS_H,
@@ -194,10 +196,11 @@ impl XrFrameCore {
                     keyboard_board_world_matrix(head_pos, head_orient),
                     panel_index,
                     prim_start,
+                    &mut self.dash_pack.tier2_boards,
+                    &mut self.dash_pack.prims,
+                    &mut self.dash_pack.spans,
                 );
-                if let Some(h) = self.dash_pack.header.take() {
-                    self.ui_upload_headers.push(h);
-                }
+                self.ui_upload_headers.push(h);
                 self.ui_upload_prims
                     .extend_from_slice(&self.dash_pack.prims);
             }

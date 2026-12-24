@@ -45,14 +45,14 @@ fn create_narrow_content_height(state: &DashState) -> f32 {
 }
 
 pub(super) fn build_home_create_view(
-    out: &mut AdaptedLayout,
+    out: &mut DashLayer,
     state: &DashState,
     cx: f32,
     cy0: f32,
     cw: f32,
     ch: f32,
 ) {
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     let panel = Rect::new(cx, cy0, cw, ch);
     view.push_center_board(state, panel);
 
@@ -148,7 +148,7 @@ pub(super) fn build_home_create_view(
 }
 
 fn build_home_create_narrow(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x: f32,
     y0: f32,
@@ -306,7 +306,7 @@ fn build_home_create_narrow(
 }
 
 fn build_home_create_wide(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x0: f32,
     body_y: f32,

@@ -127,7 +127,7 @@ pub(in super::super) fn auth_focus_y_range(state: &DashState) -> Option<(f32, f3
 }
 
 fn push_focusable_control(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
     id: WidgetId,
@@ -147,7 +147,7 @@ fn push_focusable_control(
 }
 
 /// Build the signed-out authentication page (`Step2Auth` or signed-out `DashTab::Home`).
-pub(super) fn build_auth_view(out: &mut AdaptedLayout, state: &DashState, step2: bool) {
+pub(super) fn build_auth_view(out: &mut DashLayer, state: &DashState, step2: bool) {
     let panel = auth_panel_rect(state);
     let viewport = auth_scroll_viewport_rect(state);
     let content_h = auth_scroll_content_height(state);
@@ -155,7 +155,7 @@ pub(super) fn build_auth_view(out: &mut AdaptedLayout, state: &DashState, step2:
     let scroll = state.auth_scroll.clamp(0.0, max_scroll);
     let scrollbar = settings_scrollbar_geom(viewport, content_h, scroll);
 
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, panel);
 
     // 1. Pinned header (title, Change server / Back, server name, Login/Register tabs, status).
@@ -218,7 +218,7 @@ pub(super) fn build_auth_view(out: &mut AdaptedLayout, state: &DashState, step2:
     });
 }
 
-fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: Rect) {
+fn paint_auth_header(view: &mut DashLayerBuilder<'_>, state: &DashState, panel: Rect) {
     let locale = state.locale;
     let x = panel.x + HOME_PANE_PAD;
     let inner_w = (panel.w - HOME_PANE_PAD * 2.0).max(1.0);
@@ -318,7 +318,7 @@ fn paint_auth_header(view: &mut PageViewBuilder<'_>, state: &DashState, panel: R
     );
 }
 
-fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mut y: f32, w: f32) {
+fn paint_auth_body(view: &mut DashLayerBuilder<'_>, state: &DashState, x: f32, mut y: f32, w: f32) {
     let locale = state.locale;
     if state.connection.home_affiliation.is_operator_mismatch() {
         y = push_main_pane_affiliation(view, state, x, y, w);
@@ -426,7 +426,12 @@ fn paint_auth_body(view: &mut PageViewBuilder<'_>, state: &DashState, x: f32, mu
     }
 }
 
-fn paint_auth_footer(view: &mut PageViewBuilder<'_>, state: &DashState, step2: bool, footer: Rect) {
+fn paint_auth_footer(
+    view: &mut DashLayerBuilder<'_>,
+    state: &DashState,
+    step2: bool,
+    footer: Rect,
+) {
     let locale = state.locale;
     let x = footer.x + HOME_PANE_PAD;
     let inner_w = (footer.w - HOME_PANE_PAD * 2.0).max(1.0);

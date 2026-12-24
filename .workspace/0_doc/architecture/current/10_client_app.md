@@ -143,7 +143,7 @@ flowchart LR
     worlds & room -->|"HTTPS"| servers["auth / world / assets"]
 ```
 
-> **並走と引退方針（s-947 / s-1119）:** `system_ui`（`AdaptedLayout` 手書き描画）と `world_ui`（UIX `UixEngine`）は現状並走している。Context Radial（s-870）および Dash 先行 3 タブ（`settings` / `exit` / `room`・s-1119）は UIX へ移行済みであり、残る Dash 全画面の UIX 化と `AdaptedLayout` 廃止（Phase B Step 2 後半〜Step 3 / `s-1120`）の移行順・引退条件・目標レビュー期日（`2027-06-30`）は [`alchemy-uix-plan.md` §8](../../../roadmap/memo/alchemy-uix-plan.md#8-phase-b--system_uiadaptedlayout-uix-移行順と引退条件) を正本とする。
+> **UIX 一本化と旧系統引退（s-947 / s-1119 / s-1120）:** Context Radial（s-870）および Dash 全画面（`settings` / `exit` / `room` / `worlds` / `inventory` / `home` / `chrome` / オンボーディング / 各種確認・通報・入室モーダル）は `dash/uix_layer/`（`DashLayer` / `DashLayerBuilder`）＋ `dash/uix_pages/`（`DashUixPages`・`chrome`/`page`/`popup` 3 層のローカル `SceneStore` + `world_ui::UixEngine`）へ一本化済みであり、`system_ui/dash/`・`system_ui/dash_panel/` から旧 `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` および旧 `ui_bridge.rs` を完全除去した。Dash 外ツール・非 Dash オーバーレイ（`spatial_lens/`・`code_editor/`・`node_browser/`・`hud_{help,toast}.rs`・`virtual_keyboard/paint.rs`・`nameplate/mod.rs`・`ime_candidates.rs`・`system_ui/overlay_ime.rs`）が依存する最小描画プリミティブのみ `system_ui/paint/`（`pack_slices_to_gpu` / `board_pack.rs`）へ隔離残置している。詳細は [`alchemy-uix-plan.md` §8](../../../roadmap/memo/alchemy-uix-plan.md#8-phase-b--system_uiadaptedlayout-uix-移行順と引退条件) を正本とする。
 
 ---
 
