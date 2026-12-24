@@ -19,6 +19,7 @@ defmodule Assets.Blobs.Fetch do
 
   alias Assets.Blobs.BlobGrant
   alias Assets.Blobs.CasObject
+  alias Assets.Blobs.PublicRead
   alias Assets.CAS
   alias Assets.CAS.S3, as: CasS3
   alias Assets.Metrics
@@ -57,6 +58,66 @@ defmodule Assets.Blobs.Fetch do
     result
   end
 
+  @doc """
+  Resolve blob for an external federated HTTP GET without local User Bearer (s-1116).
+
+  Guarantees:
+  - Evaluates authorization **before** inspecting `CasObject` so unauthorized callers
+    never learn blob existence.
+  - Accepts only (1) an explicitly configured `PublicRead` blob (evaluated first so
+    in-room clients carrying their home World's `X-Alchemy-Place-Read` can still fetch
+    opted-in public blobs from peers without registering that World), or (2) an approved
+    federated World `PlaceRead` JWT covering `blake3`.
+  - Never returns a 302 redirect (clients fetching external authorities enforce `redirects(0)`).
+  """
+  @spec fetch_federated(String.t(), keyword()) ::
+          {:ok, binary(), CasObject.t()}
+          | {:error, :unauthorized | :forbidden | :not_found | :storage_unavailable}
+  def fetch_federated(blake3, opts \\ [])
+
+  def fetch_federated(blake3, opts) when is_binary(blake3) and is_list(opts) do
+    t0 = System.monotonic_time(:millisecond)
+    place_read = Keyword.get(opts, :place_read)
+
+    result =
+      with :ok <- authorize_federated_read(blake3, place_read) do
+        case Repo.get(CasObject, String.downcase(blake3)) do
+          nil -> {:error, :not_found}
+          %CasObject{} = object -> fetch_federated_object(object, object.blake3)
+        end
+      end
+
+    Metrics.observe_ms(:cas_get_last_ms, System.monotonic_time(:millisecond) - t0)
+    record_fetch_metrics(result)
+    result
+  end
+
+  defp authorize_federated_read(blake3, place_read) do
+    cond do
+      # Explicit public-read opt-in (ASSETS_PUBLIC_READ_BLAKE3S) takes precedence on the
+      # credential-free federated path so in-room clients carrying their home World's
+      # X-Alchemy-Place-Read can still fetch opted-in public blobs from peers that have
+      # not registered that World in federated_worlds. (Invalid Authorization Bearer is
+      # already rejected with 401 by AuthenticateBlobRead before reaching here.)
+      PublicRead.public?(blake3) ->
+        :ok
+
+      is_binary(place_read) and byte_size(place_read) > 0 ->
+        PlaceRead.authorize_federated_blake3(place_read, blake3)
+
+      true ->
+        {:error, :unauthorized}
+    end
+  end
+
+  defp fetch_federated_object(object, blake3) do
+    case Application.fetch_env!(:assets, :cas_backend) do
+      :local -> fetch_local(object, blake3)
+      # External clients enforce redirects(0); do not emit S3 presigned redirects on federated GET.
+      :s3 -> {:error, :forbidden}
+    end
+  end
+
   defp authorize_and_fetch(%CasObject{} = object, blake3, auth_sub, place_read) do
     cond do
       has_blob_grant?(auth_sub, blake3) ->
@@ -86,6 +147,7 @@ defmodule Assets.Blobs.Fetch do
   defp record_fetch_metrics({:redirect, _, _}), do: Metrics.inc(:cas_get_total)
   # Expected authz denial is not an infra/get error.
   defp record_fetch_metrics({:error, :forbidden}), do: :ok
+  defp record_fetch_metrics({:error, :unauthorized}), do: :ok
 
   # Storage faults are a subset of `cas_get_errors_total` (existing alerts keep firing);
   # `cas_get_storage_errors_total` separates retryable I/O faults from permanent misses.

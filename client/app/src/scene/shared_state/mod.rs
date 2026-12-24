@@ -6,6 +6,7 @@
 
 mod display_frame;
 mod endpoints_presence;
+mod federation;
 mod grab_prediction;
 mod intent_session;
 mod reconcile;

@@ -1,12 +1,13 @@
-//! Authenticated `Texture2D` `alch://` URI gate, bounded HTTP fetch, BLAKE3 verification,
-//! and background `AssetDecodeBudget`-gated PNG → RGBA8 decoding (s-1102).
+//! `Texture2D` `alch://` URI gate, bounded HTTP fetch, BLAKE3 verification,
+//! and background `AssetDecodeBudget`-gated PNG → RGBA8 decoding (s-1102 / s-1116).
 //!
 //! Guarantees:
-//! - Only `alch://[authority]/blob/<64-hex>` URIs whose authority is omitted or matches the
-//!   connected `assets_url` host (via [`super::asset_uri_authority_allowed`]) ever perform HTTP
-//!   requests; foreign authorities, non-`alch://` schemes, and malformed URIs fail closed with
-//!   zero network traffic.
-//! - Automatic Bearer sends are gated by [`AssetsOperatorGate`].
+//! - Only `alch://[authority]/blob/<64-hex>` URIs targeting the connected `assets_url` host or
+//!   an operator-approved external HTTPS authority (via [`resolve_asset_uri_target`]) ever perform
+//!   HTTP requests; unlisted authorities, non-`alch://` schemes, and malformed URIs fail closed
+//!   with zero network traffic.
+//! - Connected-site fetches gate automatic Bearer sends with [`AssetsOperatorGate`]; external
+//!   authority fetches are credential-free (no `Authorization` / `Cookie`) with `redirects(0)`.
 //! - Downloaded payloads are read up to `MAX_INPUT_BYTES + 1`, digest-verified against the URI's
 //!   `blake3` hex, and decoded into [`DecodedTextureRgba`] under [`AssetDecodeBudget`] on the
 //!   background worker thread (never blocking the 90–120 Hz render thread).
@@ -17,6 +18,7 @@
 
 use std::io::Read;
 
+use crate::api::federation::AllowedAssetAuthority;
 use crate::api::operator::AssetsOperatorGate;
 use crate::asset_decode_budget::{AssetDecodeBudget, MAX_INPUT_BYTES};
 use crate::material::{
@@ -24,7 +26,10 @@ use crate::material::{
 };
 use crate::mesh::verify_blake3;
 
-use super::{asset_uri_authority_allowed, assets_http_agent};
+use super::assets_http_agent;
+use super::external::{
+    fetch_external_blob_bytes, resolve_asset_uri_target, AssetUriTarget, ExternalFetchError,
+};
 
 /// Classified failure reason for `Texture2D` validation, download, verification, or decode (s-1102).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,37 +73,6 @@ impl std::fmt::Display for TextureFetchError {
 
 impl std::error::Error for TextureFetchError {}
 
-/// Fail-closed authority and syntax gate for a `Texture2D` `alch://` URI (s-1102).
-///
-/// Returns the canonical lowercase 64-hex `blake3` digest on success.
-pub(crate) fn validate_texture2d_uri(
-    uri: &str,
-    connected_assets_url: &str,
-) -> Result<String, TextureFetchError> {
-    let trimmed = uri.trim();
-    if trimmed.is_empty() {
-        return Err(TextureFetchError::RejectedUri("empty URI".into()));
-    }
-    match alchemy_protocol::parse_asset_uri(trimmed) {
-        Ok(alchemy_protocol::AssetUriRef::Blob {
-            authority,
-            blake3_hex,
-        }) => {
-            if !asset_uri_authority_allowed(authority, connected_assets_url) {
-                return Err(TextureFetchError::RejectedUri(format!(
-                    "authority `{}` is not permitted for connected assets_url",
-                    authority.unwrap_or_default()
-                )));
-            }
-            Ok(blake3_hex.to_ascii_lowercase())
-        }
-        Ok(alchemy_protocol::AssetUriRef::Empty) => {
-            Err(TextureFetchError::RejectedUri("empty asset URI".into()))
-        }
-        Err(err) => Err(TextureFetchError::RejectedUri(err.to_string())),
-    }
-}
-
 /// Verify `expected_blake3_hex` and decode PNG bytes into RGBA8 under `budget` (s-1102).
 pub(crate) fn verify_and_decode_texture2d_bytes(
     bytes: &[u8],
@@ -120,6 +94,7 @@ pub(crate) fn verify_and_decode_texture2d_bytes(
 ///
 /// Fails closed with zero HTTP traffic on invalid/external-authority URIs, blocked operator gate,
 /// or missing bearer token.
+#[cfg(test)]
 pub(crate) fn fetch_texture2d_rgba_checked(
     gate: &AssetsOperatorGate,
     connected_assets_url: &str,
@@ -127,40 +102,86 @@ pub(crate) fn fetch_texture2d_rgba_checked(
     auth_token: &str,
     place_read: Option<&str>,
 ) -> Result<DecodedTextureRgba, TextureFetchError> {
-    let blake3_hex = validate_texture2d_uri(uri, connected_assets_url)?;
-    if let Err(blocked) = gate.check_bearer_send(connected_assets_url) {
-        return Err(TextureFetchError::OperatorGateBlocked(blocked.to_string()));
-    }
-    if auth_token.trim().is_empty() {
-        return Err(TextureFetchError::MissingAuth);
-    }
-
-    let base = connected_assets_url.trim_end_matches('/');
-    let url = format!("{base}/api/v1/blobs/{blake3_hex}");
-    let authz = format!("Bearer {auth_token}");
-    let mut req = assets_http_agent().get(&url).set("authorization", &authz);
-    if let Some(token) = place_read.filter(|t| !t.is_empty()) {
-        req = req.set("x-alchemy-place-read", token);
-    }
-    let resp = req
-        .call()
-        .map_err(|e| TextureFetchError::Http(e.to_string()))?;
-
-    let mut limited = resp
-        .into_reader()
-        .take((MAX_INPUT_BYTES as u64).saturating_add(1));
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|e| TextureFetchError::Http(format!("read body: {e}")))?;
-
-    let mut budget = AssetDecodeBudget::standard();
-    verify_and_decode_texture2d_bytes(
-        &bytes,
-        &blake3_hex,
-        TEXTURE_CACHE_DEFAULT_MAX_EDGE,
-        &mut budget,
+    fetch_texture2d_rgba_checked_with_allowlist(
+        gate,
+        connected_assets_url,
+        &[],
+        uri,
+        auth_token,
+        place_read,
     )
+}
+
+/// Fetch, BLAKE3-verify, and decode one `Texture2D` asset from either connected `assets-server`
+/// (authenticated) or an operator-approved external authority (credential-free, `redirects(0)`,
+/// `blake3` verified, `AssetDecodeBudget` enforced; s-1116).
+pub(crate) fn fetch_texture2d_rgba_checked_with_allowlist(
+    gate: &AssetsOperatorGate,
+    connected_assets_url: &str,
+    allowed_external: &[AllowedAssetAuthority],
+    uri: &str,
+    auth_token: &str,
+    place_read: Option<&str>,
+) -> Result<DecodedTextureRgba, TextureFetchError> {
+    match resolve_asset_uri_target(uri, connected_assets_url, allowed_external)
+        .map_err(TextureFetchError::RejectedUri)?
+    {
+        AssetUriTarget::ConnectedAssets { blake3_hex } => {
+            if let Err(blocked) = gate.check_bearer_send(connected_assets_url) {
+                return Err(TextureFetchError::OperatorGateBlocked(blocked.to_string()));
+            }
+            if auth_token.trim().is_empty() {
+                return Err(TextureFetchError::MissingAuth);
+            }
+
+            let base = connected_assets_url.trim_end_matches('/');
+            let url = format!("{base}/api/v1/blobs/{blake3_hex}");
+            let authz = format!("Bearer {auth_token}");
+            let mut req = assets_http_agent().get(&url).set("authorization", &authz);
+            if let Some(token) = place_read.filter(|t| !t.is_empty()) {
+                req = req.set("x-alchemy-place-read", token);
+            }
+            let resp = req
+                .call()
+                .map_err(|e| TextureFetchError::Http(e.to_string()))?;
+
+            let mut limited = resp
+                .into_reader()
+                .take((MAX_INPUT_BYTES as u64).saturating_add(1));
+            let mut bytes = Vec::new();
+            limited
+                .read_to_end(&mut bytes)
+                .map_err(|e| TextureFetchError::Http(format!("read body: {e}")))?;
+
+            let mut budget = AssetDecodeBudget::standard();
+            verify_and_decode_texture2d_bytes(
+                &bytes,
+                &blake3_hex,
+                TEXTURE_CACHE_DEFAULT_MAX_EDGE,
+                &mut budget,
+            )
+        }
+        AssetUriTarget::ExternalAllowed {
+            base_url,
+            blake3_hex,
+            ..
+        } => {
+            // Credential-free external fetch (no User Bearer Authorization, redirects(0));
+            // input-size cap and blake3 verification are already enforced inside.
+            let bytes = fetch_external_blob_bytes(&base_url, &blake3_hex, place_read).map_err(
+                |e| match e {
+                    ExternalFetchError::Http(msg) => TextureFetchError::Http(msg),
+                    ExternalFetchError::InputTooLarge { actual, max } => {
+                        TextureFetchError::InputTooLarge { actual, max }
+                    }
+                    ExternalFetchError::Blake3Mismatch => TextureFetchError::Blake3Mismatch,
+                },
+            )?;
+            let mut budget = AssetDecodeBudget::standard();
+            decode_texture2d_rgba(&bytes, TEXTURE_CACHE_DEFAULT_MAX_EDGE, &mut budget)
+                .map_err(TextureFetchError::Decode)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +216,25 @@ mod tests {
         assert!(
             matches!(res, Err(TextureFetchError::RejectedUri(_))),
             "unknown external authority must fail closed without HTTP, got {res:?}"
+        );
+
+        // Even with a non-empty allowlist, unlisted authorities still fail closed without HTTP.
+        let allowlist = vec![AllowedAssetAuthority {
+            authority: "assets.mori.example".into(),
+            scheme: "https".into(),
+            operator_id: None,
+        }];
+        let res_with_list = fetch_texture2d_rgba_checked_with_allowlist(
+            &gate,
+            "https://assets.example.com",
+            &allowlist,
+            &foreign_uri,
+            "secret-bearer",
+            None,
+        );
+        assert!(
+            matches!(res_with_list, Err(TextureFetchError::RejectedUri(_))),
+            "unlisted authority with non-empty allowlist must fail closed, got {res_with_list:?}"
         );
     }
 

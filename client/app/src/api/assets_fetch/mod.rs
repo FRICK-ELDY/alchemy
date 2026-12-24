@@ -20,14 +20,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+mod external;
 mod texture;
 mod thumbnail;
-pub(crate) use texture::fetch_texture2d_rgba_checked;
+pub(crate) use external::{resolve_asset_uri_target, AssetUriTarget};
+pub(crate) use texture::fetch_texture2d_rgba_checked_with_allowlist;
 pub(crate) use thumbnail::{
     fetch_catalog_thumbnail_rgba_checked, validate_catalog_thumbnail_uri, ThumbnailFetchError,
     THUMBNAIL_TILE_RGBA_BYTES, THUMBNAIL_TILE_SIZE,
 };
 
+use crate::api::federation::AllowedAssetAuthority;
 use crate::api::operator::AssetsOperatorGate;
 
 use crate::asset_decode_budget::{AssetDecodeBudget, MAX_INPUT_BYTES};
@@ -38,9 +41,9 @@ use crate::place_read;
 use crate::scene::SharedState;
 
 /// Assets blob GET: connect bound (hung TCP / dead assets).
-const ASSETS_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const ASSETS_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Assets blob GET: read bound (cancels stalled body / R2 transfer — x0048).
-const ASSETS_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const ASSETS_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn assets_http_agent() -> ureq::Agent {
     // Follow 302 → R2 presigned GET (x001d). ureq strips Authorization on cross-host redirect.
@@ -212,7 +215,9 @@ pub(crate) fn asset_uri_authority_allowed(authority: Option<&str>, assets_url: &
 
 /// Authenticated `StaticMesh` `alch://` URI download gated by [`AssetsOperatorGate`] (s-1101).
 ///
-/// Fails closed with zero HTTP requests when the runtime Assets operator gate blocks Bearer sends.
+/// Fails closed with zero HTTP requests when the runtime Assets operator gate blocks Bearer sends
+/// or when the URI targets an unapproved external authority.
+#[cfg(test)]
 pub(crate) fn load_auth_mesh_for_asset_uri_checked(
     gate: &AssetsOperatorGate,
     assets_url: &str,
@@ -220,53 +225,101 @@ pub(crate) fn load_auth_mesh_for_asset_uri_checked(
     auth_token: &str,
     place_read: Option<&str>,
 ) -> AuthMeshLoad {
-    if let Err(blocked) = gate.check_bearer_send(assets_url) {
-        let status = format!("Asset download blocked — {blocked}");
-        log::warn!("{status}");
-        return AuthMeshLoad::Placeholder {
-            mesh: placeholder_error_mesh(),
-            status,
-        };
+    load_auth_mesh_for_asset_uri_checked_with_allowlist(
+        gate,
+        assets_url,
+        &[],
+        uri,
+        auth_token,
+        place_read,
+    )
+}
+
+/// `StaticMesh` `alch://` URI download supporting both connected `assets_url` (authenticated)
+/// and operator-approved external authorities (credential-free, `redirects(0)`, `blake3` verified; s-1116).
+pub(crate) fn load_auth_mesh_for_asset_uri_checked_with_allowlist(
+    gate: &AssetsOperatorGate,
+    assets_url: &str,
+    allowed_external: &[AllowedAssetAuthority],
+    uri: &str,
+    auth_token: &str,
+    place_read: Option<&str>,
+) -> AuthMeshLoad {
+    match resolve_asset_uri_target(uri, assets_url, allowed_external) {
+        Ok(AssetUriTarget::ConnectedAssets { blake3_hex }) => {
+            if let Err(blocked) = gate.check_bearer_send(assets_url) {
+                let status = format!("Asset download blocked — {blocked}");
+                log::warn!("{status}");
+                return AuthMeshLoad::Placeholder {
+                    mesh: placeholder_error_mesh(),
+                    status,
+                };
+            }
+            load_auth_mesh(assets_url, &blake3_hex, auth_token, place_read)
+        }
+        Ok(AssetUriTarget::ExternalAllowed {
+            authority,
+            base_url,
+            blake3_hex,
+        }) => load_external_mesh(&authority, &base_url, &blake3_hex, place_read),
+        Err(reason) => {
+            let status = format!("Asset URI rejected ({reason}) — placeholder");
+            log::warn!("{status} (connected assets_url={assets_url})");
+            AuthMeshLoad::Placeholder {
+                mesh: placeholder_error_mesh(),
+                status,
+            }
+        }
     }
-    load_auth_mesh_for_asset_uri(assets_url, uri, auth_token, place_read)
+}
+
+/// Download, BLAKE3-verify, and decode one `StaticMesh` GLB from an approved external authority
+/// without sending connected-site User Bearer `Authorization` or following redirects (s-1116).
+fn load_external_mesh(
+    authority: &str,
+    base_url: &str,
+    blake3_hex: &str,
+    place_read: Option<&str>,
+) -> AuthMeshLoad {
+    match external::fetch_external_blob_bytes(base_url, blake3_hex, place_read) {
+        Ok(bytes) => match load_mesh_from_glb(&bytes) {
+            Ok(mesh) => {
+                log::info!(
+                    "downloaded external StaticMesh from `{authority}` ({} bytes, blake3 verified)",
+                    bytes.len()
+                );
+                AuthMeshLoad::Ready(mesh)
+            }
+            Err(err) => placeholder_from_err("External asset GLB decode failed", &err),
+        },
+        Err(err) => {
+            placeholder_from_err("External asset download failed", &anyhow::Error::new(err))
+        }
+    }
 }
 
 /// Authenticated `StaticMesh` `alch://` URI download with fail-closed authority gate (s-814).
 ///
 /// Never performs an HTTP request when the URI is invalid or targets an authority other than
 /// the connected `assets_url` host (returns a distinct placeholder without fixture fallback).
+#[cfg(test)]
 fn load_auth_mesh_for_asset_uri(
     assets_url: &str,
     uri: &str,
     auth_token: &str,
     place_read: Option<&str>,
 ) -> AuthMeshLoad {
-    match alchemy_protocol::parse_asset_uri(uri) {
-        Ok(alchemy_protocol::AssetUriRef::Blob {
-            authority,
-            blake3_hex,
-        }) => {
-            if !asset_uri_authority_allowed(authority, assets_url) {
-                let status = format!(
-                    "Asset URI authority `{}` is not permitted — placeholder",
-                    authority.unwrap_or_default()
-                );
-                log::warn!("{status} (connected assets_url={assets_url})");
-                return AuthMeshLoad::Placeholder {
-                    mesh: placeholder_error_mesh(),
-                    status,
-                };
-            }
-            let hex = blake3_hex.to_ascii_lowercase();
-            load_auth_mesh(assets_url, &hex, auth_token, place_read)
+    match resolve_asset_uri_target(uri, assets_url, &[]) {
+        Ok(AssetUriTarget::ConnectedAssets { blake3_hex }) => {
+            load_auth_mesh(assets_url, &blake3_hex, auth_token, place_read)
         }
-        Ok(alchemy_protocol::AssetUriRef::Empty) => AuthMeshLoad::Placeholder {
+        Ok(AssetUriTarget::ExternalAllowed { .. }) => AuthMeshLoad::Placeholder {
             mesh: placeholder_error_mesh(),
-            status: "StaticMesh Asset URI is empty — placeholder".to_string(),
+            status: "Asset URI authority is not permitted — placeholder".into(),
         },
-        Err(err) => AuthMeshLoad::Placeholder {
+        Err(reason) => AuthMeshLoad::Placeholder {
             mesh: placeholder_error_mesh(),
-            status: format!("Invalid Asset URI ({err}) — placeholder"),
+            status: format!("Asset URI rejected ({reason}) — placeholder"),
         },
     }
 }
@@ -384,81 +437,4 @@ pub(crate) fn load_unauth_home_mesh() -> AuthMeshLoad {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn load_unauth_home_mesh_loads_coin_or_placeholder() {
-        // Fixture present in client/fixtures during unit tests.
-        let out = load_unauth_home_mesh();
-        assert!(matches!(
-            out,
-            AuthMeshLoad::Ready(_) | AuthMeshLoad::Placeholder { .. }
-        ));
-    }
-
-    #[test]
-    fn asset_uri_authority_gate_allows_relative_and_connected_host_only() {
-        assert!(asset_uri_authority_allowed(
-            None,
-            "https://assets.example.com"
-        ));
-        assert!(asset_uri_authority_allowed(None, "http://127.0.0.1:4002/"));
-        assert!(asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "https://assets.example.com:8443/prefix"
-        ));
-        assert!(asset_uri_authority_allowed(
-            Some("ASSETS.EXAMPLE.COM"),
-            "https://assets.example.com"
-        ));
-        // Unknown external domain must be rejected (no Bearer leak / IP grabber).
-        assert!(!asset_uri_authority_allowed(
-            Some("evil.example.org"),
-            "https://assets.example.com"
-        ));
-        assert!(!asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "http://127.0.0.1:4002"
-        ));
-        // Malformed / userinfo / bad port / trailing-garbage IPv6 assets_url fails closed.
-        assert!(!asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "https://user@assets.example.com"
-        ));
-        assert!(!asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "ftp://assets.example.com"
-        ));
-        assert!(!asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "https://assets.example.com:notaport"
-        ));
-        assert!(asset_uri_authority_allowed(
-            Some("assets.example.com"),
-            "HTTPS://assets.example.com:443/"
-        ));
-        assert_eq!(extract_http_url_host("http://[::1]foo"), None);
-        assert_eq!(extract_http_url_host("http://[::1]:4002"), Some("::1"));
-    }
-
-    #[test]
-    fn load_auth_mesh_for_asset_uri_rejects_external_authority_without_http() {
-        let uri = "alch://evil.example.org/blob/fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
-        let out = load_auth_mesh_for_asset_uri(
-            "https://assets.example.com",
-            uri,
-            "secret-bearer-token",
-            None,
-        );
-        match out {
-            AuthMeshLoad::Placeholder { status, .. } => {
-                assert!(
-                    status.contains("not permitted"),
-                    "unexpected status: {status}"
-                );
-            }
-            AuthMeshLoad::Ready(_) => panic!("external authority must fail closed"),
-        }
-    }
-}
+mod tests;

@@ -268,6 +268,7 @@ fn main() -> Result<()> {
         pre_connect_probe_gen: AtomicU64::new(0),
         boot_restore: api::operator::BootRestoreGate::new(),
         assets_operator_gate: api::operator::AssetsOperatorGate::new(),
+        federated_asset_authorities: Mutex::new(Vec::new()),
         look: Mutex::new(Default::default()),
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),

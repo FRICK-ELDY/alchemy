@@ -27,53 +27,84 @@ defmodule AssetsWeb.BlobController do
   end
 
   def show(conn, %{"blake3" => blake3}) do
-    opts =
-      case get_req_header(conn, "x-alchemy-place-read") do
-        [token] when byte_size(token) > 0 -> [place_read: token]
-        _ -> []
-      end
+    opts = place_read_opts(conn)
 
-    case Blobs.fetch(blake3, conn.assigns.auth_sub, opts) do
-      {:ok, data, blob} ->
-        # x008b / P2-3: never echo CasObject.mime as Content-Type (first-writer
-        # squatting / XSS foothold). Display mime stays on Manifest / client.
-        conn
-        |> put_resp_content_type("application/octet-stream", nil)
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("x-alchemy-blake3", blob.blake3)
-        |> send_resp(200, data)
+    conn
+    |> fetch_for_caller(blake3, opts)
+    |> render_fetch_result(conn, opts)
+  end
 
-      {:redirect, url, blob} ->
-        # nosniff on the 302 itself does not constrain the S3 object Content-Type
-        # (non-guarantee / x008b). Harmless echo for intermediaries that copy headers.
-        conn
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("x-alchemy-blake3", blob.blake3)
-        |> redirect(external: url)
-
-      {:error, :not_found} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "not_found"})
-
-      {:error, :forbidden} ->
-        conn
-        |> put_status(:forbidden)
-        |> json(%{error: "forbidden"})
-
-      {:error, :storage_unavailable} ->
-        # Not a miss: the local store failed to read. 503 invites a retry, but transient vs
-        # persistent faults are not distinguished (e.g. a permission misconfig will not heal).
-        conn
-        |> put_resp_header("retry-after", "5")
-        |> put_status(:service_unavailable)
-        |> json(%{error: "storage_unavailable"})
-
-      {:error, :presign_failed} ->
-        conn
-        |> put_status(:internal_server_error)
-        |> json(%{error: "presign_failed"})
+  defp place_read_opts(conn) do
+    case get_req_header(conn, "x-alchemy-place-read") do
+      [token] when byte_size(token) > 0 -> [place_read: token]
+      _ -> []
     end
+  end
+
+  defp fetch_for_caller(%{assigns: %{auth_sub: auth_sub}}, blake3, opts)
+       when is_binary(auth_sub) do
+    Blobs.fetch(blake3, auth_sub, opts)
+  end
+
+  defp fetch_for_caller(_conn, blake3, opts) do
+    Blobs.fetch_federated(blake3, opts)
+  end
+
+  defp render_fetch_result({:ok, data, blob}, conn, _opts) do
+    # x008b / P2-3: never echo CasObject.mime as Content-Type (first-writer
+    # squatting / XSS foothold). Display mime stays on Manifest / client.
+    conn
+    |> put_resp_content_type("application/octet-stream", nil)
+    |> put_resp_header("x-content-type-options", "nosniff")
+    |> put_resp_header("x-alchemy-blake3", blob.blake3)
+    |> send_resp(200, data)
+  end
+
+  defp render_fetch_result({:redirect, url, blob}, conn, _opts) do
+    # nosniff on the 302 itself does not constrain the S3 object Content-Type
+    # (non-guarantee / x008b). Harmless echo for intermediaries that copy headers.
+    conn
+    |> put_resp_header("x-content-type-options", "nosniff")
+    |> put_resp_header("x-alchemy-blake3", blob.blake3)
+    |> redirect(external: url)
+  end
+
+  defp render_fetch_result({:error, :unauthorized}, conn, opts) do
+    error_code =
+      if Keyword.has_key?(opts, :place_read),
+        do: "invalid_federated_place_read",
+        else: "missing_auth_token"
+
+    conn
+    |> put_status(:unauthorized)
+    |> json(%{error: error_code})
+  end
+
+  defp render_fetch_result({:error, :not_found}, conn, _opts) do
+    conn
+    |> put_status(:not_found)
+    |> json(%{error: "not_found"})
+  end
+
+  defp render_fetch_result({:error, :forbidden}, conn, _opts) do
+    conn
+    |> put_status(:forbidden)
+    |> json(%{error: "forbidden"})
+  end
+
+  defp render_fetch_result({:error, :storage_unavailable}, conn, _opts) do
+    # Not a miss: the local store failed to read. 503 invites a retry, but transient vs
+    # persistent faults are not distinguished (e.g. a permission misconfig will not heal).
+    conn
+    |> put_resp_header("retry-after", "5")
+    |> put_status(:service_unavailable)
+    |> json(%{error: "storage_unavailable"})
+  end
+
+  defp render_fetch_result({:error, :presign_failed}, conn, _opts) do
+    conn
+    |> put_status(:internal_server_error)
+    |> json(%{error: "presign_failed"})
   end
 
   defp read_and_upload(conn) do

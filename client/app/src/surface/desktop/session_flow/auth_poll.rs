@@ -311,6 +311,7 @@ fn apply_auth_outcome(
             result,
             mine_only,
             federated_exhibits,
+            allowed_asset_authorities,
         } => {
             // Stale completion after logout / account switch — drop payload.
             if ui.state.connection.home_logged_in_as.is_none() {
@@ -334,6 +335,7 @@ fn apply_auth_outcome(
                     if !mine_only {
                         ui.state.room.federated_exhibits = federated_exhibits;
                     }
+                    shared.set_federated_asset_authorities(allowed_asset_authorities);
                     if ui.state.room.worlds_in_room {
                         let cur_room = shared.get_room_id();
                         if let Some(owner_sub) = ui
@@ -381,6 +383,7 @@ fn apply_auth_outcome(
                     ui.state.room.home_resume_room = None;
                     ui.state.room.federated_exhibits.clear();
                     ui.state.room.federation_visit_confirm = None;
+                    shared.clear_federated_asset_authorities();
                     ui.state.room.worlds_status = "Sign-in expired - sign in again".into();
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
@@ -398,6 +401,7 @@ fn apply_auth_outcome(
                     ui.state.room.home_resume_room = None;
                     ui.state.room.federated_exhibits.clear();
                     ui.state.room.federation_visit_confirm = None;
+                    shared.clear_federated_asset_authorities();
                     ui.state.room.worlds_status = format!("Catalog failed: {err}");
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();

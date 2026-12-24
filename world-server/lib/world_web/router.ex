@@ -48,6 +48,9 @@ defmodule WorldWeb.Router do
 
     # s-1115: A-side authenticated client read of cached federated exhibits (ETS-only)
     get "/federation/exhibits", FederationController, :index
+
+    # s-1116: A-side authenticated client read of approved external Assets authorities (default [])
+    get "/federation/asset-authorities", FederationController, :asset_authorities
   end
 
   # s-1115: B-side dedicated S2S exhibit export (separate from /internal/* and user Bearer)

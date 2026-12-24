@@ -20,7 +20,8 @@ use std::thread;
 use anyhow::{Context, Result};
 
 use crate::api::assets_fetch::{
-    asset_uri_authority_allowed, fetch_texture2d_rgba_checked, try_place_read_for_mesh,
+    fetch_texture2d_rgba_checked_with_allowlist, resolve_asset_uri_target, try_place_read_for_mesh,
+    AssetUriTarget,
 };
 use crate::material::TEXTURE_CACHE_DEFAULT_MAX_ENTRIES;
 use crate::scene::{SharedState, TextureFetchJob};
@@ -48,44 +49,43 @@ fn texture_fetch_loop(shared: Arc<SharedState>, rx: mpsc::Receiver<TextureFetchJ
             continue;
         }
         let assets_url = shared.get_assets_url();
-        // Defense-in-depth authority gate BEFORE `try_place_read_for_mesh` so foreign-authority
-        // Texture2D URIs never even trigger a PlaceRead HTTP call to world-server.
-        let parsed_authority = match alchemy_protocol::parse_asset_uri(&job.uri) {
-            Ok(alchemy_protocol::AssetUriRef::Blob { authority, .. }) => authority,
-            _ => {
-                log::warn!("Texture2D fetch rejected invalid URI: {}", job.uri);
+        let allowed_external = shared.get_federated_asset_authorities();
+        // Defense-in-depth authority gate BEFORE `try_place_read_for_mesh` so unapproved
+        // external-authority Texture2D URIs never even trigger a PlaceRead HTTP call to world-server.
+        let target = match resolve_asset_uri_target(&job.uri, &assets_url, &allowed_external) {
+            Ok(t) => t,
+            Err(reason) => {
+                log::warn!(
+                    "Texture2D URI rejected ({reason}): {} (connected assets_url={assets_url})",
+                    job.uri
+                );
                 shared.try_mark_texture_fetch_failed(job.key, job_gen);
                 continue;
             }
         };
-        if !asset_uri_authority_allowed(parsed_authority, &assets_url) {
-            log::warn!(
-                "Texture2D URI authority `{}` is not permitted (connected assets_url={assets_url})",
-                parsed_authority.unwrap_or_default()
-            );
-            shared.try_mark_texture_fetch_failed(job.key, job_gen);
-            continue;
-        }
-        if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
-            log::warn!("Texture2D fetch blocked by operator gate: {blocked}");
-            shared.try_mark_texture_fetch_failed(job.key, job_gen);
-            continue;
-        }
         let access = shared
             .auth
             .lock()
             .ok()
             .and_then(|g| g.access_token.clone())
             .unwrap_or_default();
-        if access.is_empty() {
-            log::warn!("Texture2D fetch skipped: missing access token");
-            shared.try_mark_texture_fetch_failed(job.key, job_gen);
-            continue;
+        if matches!(target, AssetUriTarget::ConnectedAssets { .. }) {
+            if let Err(blocked) = shared.check_assets_bearer_allowed(&assets_url) {
+                log::warn!("Texture2D fetch blocked by operator gate: {blocked}");
+                shared.try_mark_texture_fetch_failed(job.key, job_gen);
+                continue;
+            }
+            if access.is_empty() {
+                log::warn!("Texture2D fetch skipped: missing access token");
+                shared.try_mark_texture_fetch_failed(job.key, job_gen);
+                continue;
+            }
         }
         let place = try_place_read_for_mesh(&shared);
-        match fetch_texture2d_rgba_checked(
+        match fetch_texture2d_rgba_checked_with_allowlist(
             &shared.assets_operator_gate,
             &assets_url,
+            &allowed_external,
             &job.uri,
             &access,
             place.as_deref(),

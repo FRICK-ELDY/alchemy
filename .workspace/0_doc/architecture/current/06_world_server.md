@@ -72,6 +72,8 @@ flowchart TB
 - B 側展示エクスポート `GET /api/v1/federation/export/exhibits` は専用 S2S 資格情報（`x-alchemy-federation-operator-id` / `x-alchemy-federation-token`、SHA-256 ハッシュ保管・定数時間比較・ログ非出力；既存 `/internal/*`・User Bearer 非流用）で保護し、最小 8 フィールド（`operator_id` / `operator_name` / `exhibit_id` / `title`［≤64文字サニタイズ］ / `entry_endpoint` / `content_rating="all_ages"` / `updated_at` / `expires_at`）のみ返す。
 - A 側 `World.Federation.Fetcher` はバックグラウンド定期取得（既定 60 秒間隔・3 秒タイムアウト・`redirect: false`・展開後 64 KiB 上限・相手ごと最大 20 件・`entry_endpoint` 承認済みオリジン一致検証・TTL ≤ 5 分・失敗時指数バックオフ）で独立 ETS `:world_federation_exhibit_cache` に保持し（`rooms` 行へ混入しない）、`GET /api/v1/federation/exhibits`（User Bearer 認証必須）は ETS のみを読むため相手拠点ダウン中も通常 `GET /api/v1/rooms` を一切待たせない。A 側 `suspended` / `receive_exhibits=false` で即時パージ、B 側同意解除／`publish_exhibits=false` で 403/除外により次回取得または TTL 経過後に確実消去。
 
+**s-1116（外部 Assets authority 許可リスト配布）**: `federation_peers` に `asset_authority`（nullable）・`allow_external_assets`（既定 `false`）と `World.Federation.AssetAuthority` を追加し、認証済み `GET /api/v1/federation/asset-authorities`（`FederationController.asset_authorities/2`、既定 `[]`、未認証 `GET /api/v1/operator` の 4 フィールド契約は非変更）で承認済み（`allow_external_assets == true` ∧ `suspended == false`）の正規化済み公開 DNS authority（`scheme: "https"`）のみを配布する。私設網・IP リテラル・ポート・単一ラベル・予約 TLD（`.local` / `.localhost` / `.internal` / `.lan` / `.home` / `.arpa` 等）は登録時・配布時の双方で fail-closed 拒否する。
+
 ```mermaid
 flowchart TB
     subgraph userJwt["Bearer User JWT"]

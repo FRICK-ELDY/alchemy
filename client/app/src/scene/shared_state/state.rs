@@ -145,6 +145,9 @@ pub struct SharedState {
     pub boot_restore: crate::api::operator::BootRestoreGate,
     /// Generation-fenced runtime Assets Bearer send gate scoped by `(auth_url, world_url, assets_url)` (s-1101).
     pub assets_operator_gate: crate::api::operator::AssetsOperatorGate,
+    /// Operator-approved external Assets authorities fetched from connected `world-server` (s-1116).
+    /// Cleared immediately on endpoint switch / logout so stale allowlists never survive site change.
+    pub federated_asset_authorities: Mutex<Vec<crate::api::federation::AllowedAssetAuthority>>,
     pub look: Mutex<CameraLook>,
     pub intent: Mutex<MoveIntent>,
     /// XR ↔ Desktop present ownership (x0053). Desktop-only keeps `vr_active=false`.
@@ -437,6 +440,7 @@ impl SharedState {
             pre_connect_probe_gen: AtomicU64::new(0),
             boot_restore: crate::api::operator::BootRestoreGate::new(),
             assets_operator_gate: crate::api::operator::AssetsOperatorGate::new(),
+            federated_asset_authorities: Mutex::new(Vec::new()),
             look: Mutex::new(CameraLook::default()),
             intent: Mutex::new(MoveIntent::default()),
             presentation: crate::surface::PresentationGate::default(),

@@ -102,6 +102,7 @@ impl SharedState {
         *self.assets_url.lock().unwrap_or_else(|p| p.into_inner()) = ep.assets_url.clone();
         *self.zenoh_connect.lock().unwrap_or_else(|p| p.into_inner()) = ep.zenoh_connect.clone();
         self.clear_pending_textures_for_endpoint_switch();
+        self.clear_federated_asset_authorities();
         self.bump_avatar_rig_clear_epoch();
         self.set_local_xr_avatar_anchors(None);
         std::env::set_var("AUTH_URL", &ep.auth_url);

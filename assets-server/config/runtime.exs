@@ -170,6 +170,36 @@ if config_env() != :test do
   if Enum.any?(operator_env, fn {_k, v} -> not is_nil(v) and v != "" end) do
     config :assets, :operator, operator_env
   end
+
+  # s-1116: operator-approved federated World ledger & explicit public-read blake3 allowlist.
+  # `:test` ignores shell env so ExUnit expectations stay pinned to config.exs (default []).
+  case System.get_env("ASSETS_FEDERATED_WORLDS_JSON") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Jason.decode(raw) do
+        {:ok, list} when is_list(list) ->
+          config :assets, federated_worlds: list
+
+        _ ->
+          raise "ASSETS_FEDERATED_WORLDS_JSON must be a JSON array of federated world objects."
+      end
+  end
+
+  case System.get_env("ASSETS_PUBLIC_READ_BLAKE3S") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      list =
+        raw
+        |> String.split(",", trim: true)
+        |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+        |> Enum.reject(&(&1 == ""))
+
+      config :assets, public_read_blake3s: list
+  end
 end
 
 # x0075: same as world MANIFEST_SEAL_HASH_BIN — readable in test (CI) and runtime.
@@ -304,6 +334,14 @@ if config_env() != :test do
           limit: rate_limit_env_integer.("ASSETS_RATE_LIMIT_OPERATOR_INFO_IP_LIMIT", 60),
           period_ms:
             rate_limit_env_integer.("ASSETS_RATE_LIMIT_OPERATOR_INFO_IP_PERIOD_MS", 60_000)
+        }
+      },
+      # s-1116: unauthenticated/federated external blob GET (IP only)
+      blob_get_unauth: %{
+        ip: %{
+          limit: rate_limit_env_integer.("ASSETS_RATE_LIMIT_BLOB_GET_UNAUTH_IP_LIMIT", 120),
+          period_ms:
+            rate_limit_env_integer.("ASSETS_RATE_LIMIT_BLOB_GET_UNAUTH_IP_PERIOD_MS", 60_000)
         }
       }
     }

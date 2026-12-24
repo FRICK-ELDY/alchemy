@@ -1,6 +1,7 @@
 defmodule World.Federation do
   @moduledoc """
-  Exhibit Federation facade (B->A exhibit catalog exchange, s-1115).
+  Exhibit Federation facade (B->A exhibit catalog exchange, s-1115) and
+  operator-approved external Assets authority distribution (s-1116).
 
   Guarantees:
   - Explicit operator-managed peer ledger (`World.Federation.Ledger`) with all flags OFF by default.
@@ -8,11 +9,15 @@ defmodule World.Federation do
     `public` + `all_ages` + `allow_federated_exhibit == true` rooms.
   - A-side background fetcher (`World.Federation.Fetcher`) and independent ETS cache
     (`World.Federation.ExhibitCache`) that never blocks `/api/v1/rooms` or pollutes `rooms`.
-  - Unilateral immediate stop on A-side (`suspend_peer/1` or `receive_exhibits: false`).
+  - Unilateral immediate stop on A-side (`suspend_peer/1`, `receive_exhibits: false`, or
+    `allow_external_assets: false`).
+  - Fail-closed public DNS authority allowlist distribution (`list_allowed_asset_authorities/0`)
+    rejecting private networks, IP literals, ports, and reserved TLDs at both registration
+    and distribution time.
 
   Non-guarantees:
   - Cross-operator identity / OIDC / external JWT acceptance (P2+ scope).
-  - Automatic discovery (WebFinger), Zenoh bridging, or external asset fetching (`s-1116`).
+  - Automatic discovery (WebFinger), Zenoh bridging, or arbitrary user-supplied URL fetching.
   """
 
   alias World.Federation.ExhibitCache
@@ -22,6 +27,7 @@ defmodule World.Federation do
 
   defdelegate list_peers(), to: Ledger
   defdelegate list_receivable_peers(), to: Ledger
+  defdelegate list_allowed_asset_authorities(), to: Ledger
   defdelegate get_peer(operator_id), to: Ledger
   defdelegate upsert_peer(attrs), to: Ledger
   defdelegate set_flags(operator_id, flags), to: Ledger
