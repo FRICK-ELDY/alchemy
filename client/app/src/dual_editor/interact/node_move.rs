@@ -60,7 +60,9 @@ impl DualEditorInteraction {
     /// Build a 3D Bezier preview wire for the active wire drag, if any.
     pub fn preview_wire(&self) -> Option<PreviewWire> {
         let drag = self.drag_wire?;
-        let warning = matches!(drag.validation, Some(Err(_)));
+        let warning = drag
+            .validation
+            .is_some_and(super::WireDragValidation::is_err);
         let (start, end) = match drag.anchor {
             WireDragAnchor::Output(_) => (drag.anchor_world_pos, drag.tip_world_pos),
             WireDragAnchor::Input(_) => (drag.tip_world_pos, drag.anchor_world_pos),
@@ -68,6 +70,7 @@ impl DualEditorInteraction {
         let (p0, p1, p2, p3) =
             compute_bezier_controls(start, drag.anchor_rot, end, drag.anchor_rot)?;
         Some(PreviewWire {
+            domain: drag.domain,
             lane: drag.lane,
             value_type: drag.value_type,
             p0,

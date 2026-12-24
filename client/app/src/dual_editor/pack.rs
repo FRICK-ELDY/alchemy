@@ -21,9 +21,9 @@ use alchemy_shared_sim::SceneStore;
 use glam::Vec3;
 
 use super::colors::{
-    op_port_layout, value_type_accent_rgba, value_type_color_rgba, warning_color_rgba,
-    NodeWarningFlags, WireLane, CARD_BG_RGBA, CARD_BORDER_NORMAL_RGBA, FEEDBACK_COLOR_RGBA,
-    IMPULSE_ACCENT_RGBA, IMPULSE_COLOR_RGBA, LABEL_TEXT_RGBA,
+    dual_value_type_accent_rgba, dual_value_type_color_rgba, warning_color_rgba, NodeWarningFlags,
+    WireLane, CARD_BG_RGBA, CARD_BORDER_NORMAL_RGBA, FEEDBACK_COLOR_RGBA, IMPULSE_ACCENT_RGBA,
+    IMPULSE_COLOR_RGBA, LABEL_TEXT_RGBA,
 };
 use super::extract::{
     extract_unpacked_graph_with_display_cache, DisplayValueCache, ExtractedNode, ExtractedWire,
@@ -180,6 +180,7 @@ impl DualEditorPacker {
             self.last_sig = Some(DirtySignature {
                 visible: false,
                 logic_mutation_rev: store.logic_mutation_rev(),
+                shader_mutation_rev: store.shader_mutation_rev(),
                 store_len: store.len(),
                 pose_hash: 0,
                 node_count: 0,
@@ -192,8 +193,8 @@ impl DualEditorPacker {
         let preview_wire = interaction.and_then(DualEditorInteraction::preview_wire);
         let last_feedback = interaction.and_then(|i| i.last_feedback);
 
-        // Fast O(1) zero-alloc path when no Unpacked nodes exist and the scene logic graph
-        // has not mutated since the previous frame (Packed worlds / regular worlds).
+        // Fast O(1) zero-alloc path when no Unpacked nodes exist and neither logic nor shader
+        // graph has mutated since the previous frame (Packed worlds / regular worlds).
         if preview_override.is_none()
             && preview_wire.is_none()
             && last_feedback.is_none()
@@ -202,6 +203,7 @@ impl DualEditorPacker {
                 prev.visible
                     && prev.node_count == 0
                     && prev.logic_mutation_rev == store.logic_mutation_rev()
+                    && prev.shader_mutation_rev == store.shader_mutation_rev()
                     && prev.store_len == store.len()
             })
         {
@@ -224,6 +226,7 @@ impl DualEditorPacker {
         }
         if let Some(pw) = preview_wire {
             extracted.wires.push(ExtractedWire {
+                domain: pw.domain,
                 src_component_id: 0,
                 dst_component_id: 0,
                 dst_port: alchemy_shared_sim::dual_ast::FormulaInputPort::DataIn(0),
@@ -298,7 +301,7 @@ impl DualEditorPacker {
         if right.length_squared() < 1e-6 || up.length_squared() < 1e-6 {
             return;
         }
-        let type_color = value_type_color_rgba(node.value_type);
+        let type_color = dual_value_type_color_rgba(node.value_type);
         let warn_color = warning_color_rgba(node.warnings);
         let border_rgba = warn_color.unwrap_or(CARD_BORDER_NORMAL_RGBA);
         let header_rgba = warn_color.unwrap_or(type_color);
@@ -322,7 +325,7 @@ impl DualEditorPacker {
         }
 
         // 2. Port dots.
-        let layout = op_port_layout(node.op);
+        let layout = node.port_layout;
         let dot_diam = PORT_DOT_RADIUS_M * 2.0 * s;
         for slot in 0..layout.data_inputs {
             let p = port_world_pos(
@@ -388,8 +391,8 @@ impl DualEditorPacker {
         }
         let (color_rgba, accent_rgba, half_width, lane_f, mut flags) = match wire.lane {
             WireLane::Dataflow => (
-                value_type_color_rgba(wire.value_type),
-                value_type_accent_rgba(wire.value_type),
+                dual_value_type_color_rgba(wire.value_type),
+                dual_value_type_accent_rgba(wire.value_type),
                 DATAFLOW_WIRE_HALF_WIDTH_M,
                 0.0,
                 0u32,

@@ -13,10 +13,11 @@
 #![forbid(unsafe_code)]
 
 use alchemy_shared_sim::dual_ast::{FormulaInputPort, FormulaOutputPort};
+use alchemy_shared_sim::shader_ast::ShaderInputPort;
 use alchemy_shared_sim::{ComponentId, EntityId, SceneStore};
 use glam::Vec3;
 
-use super::colors::op_port_layout;
+use super::colors::DualNodeDomain;
 use super::extract::{extract_unpacked_graph_with_override, ExtractedDualGraph, ExtractedNode};
 use super::pose::{
     data_input_port_local, data_output_port_local, impulse_input_port_local,
@@ -66,11 +67,20 @@ impl DualEditorPort {
             Self::DataOut | Self::ImpulseOut | Self::ImpulseOutAlt => None,
         }
     }
+
+    #[inline]
+    pub const fn as_shader_input(self) -> Option<ShaderInputPort> {
+        match self {
+            Self::DataIn(slot) => Some(ShaderInputPort::DataIn(slot)),
+            Self::DataOut | Self::ImpulseIn | Self::ImpulseOut | Self::ImpulseOutAlt => None,
+        }
+    }
 }
 
 /// Result of ray-picking an Unpacked spatial node card or one of its ports.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DualEditorHit {
+    pub domain: DualNodeDomain,
     pub component_id: ComponentId,
     pub owner_entity_id: EntityId,
     pub root_entity_id: EntityId,
@@ -144,7 +154,7 @@ pub fn pick_in_extracted(extracted: &ExtractedDualGraph, ray: Ray) -> Option<Dua
 }
 
 fn pick_node_ports(node: &ExtractedNode, ray: Ray) -> Option<DualEditorHit> {
-    let layout = op_port_layout(node.op);
+    let layout = node.port_layout;
     let s = node.pose.scale;
     let radius = PORT_DOT_RADIUS_M * PORT_PICK_RADIUS_SCALE * s;
     let mut best: Option<DualEditorHit> = None;
@@ -154,6 +164,7 @@ fn pick_node_ports(node: &ExtractedNode, ray: Ray) -> Option<DualEditorHit> {
         if let Some(t) = ray_sphere_hit(ray, center, radius) {
             if best.is_none_or(|cur| t < cur.t) {
                 best = Some(DualEditorHit {
+                    domain: node.domain,
                     component_id: node.component_id,
                     owner_entity_id: node.owner_entity_id,
                     root_entity_id: node.root_entity_id,
@@ -216,6 +227,7 @@ fn pick_node_body(node: &ExtractedNode, ray: Ray) -> Option<DualEditorHit> {
     let half_h = CARD_HEIGHT_M * 0.5 * s;
     if lx.abs() <= half_w && ly.abs() <= half_h {
         Some(DualEditorHit {
+            domain: node.domain,
             component_id: node.component_id,
             owner_entity_id: node.owner_entity_id,
             root_entity_id: node.root_entity_id,
@@ -254,9 +266,10 @@ fn ray_is_valid(ray: Ray) -> bool {
     ray.origin.is_finite() && ray.dir.is_finite() && ray.dir.length_squared() > 1e-6
 }
 
-/// Result of ray-picking a 3D Bezier wire connecting two Unpacked `FormulaNode` ports (s-1060).
+/// Result of ray-picking a 3D Bezier wire connecting two Unpacked node ports (s-1060, s-1052).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DualEditorWireHit {
+    pub domain: DualNodeDomain,
     pub src_component_id: ComponentId,
     pub dst_component_id: ComponentId,
     pub dst_owner_entity_id: EntityId,
@@ -327,6 +340,7 @@ pub fn pick_wire_in_extracted(
             continue;
         };
         best = Some(DualEditorWireHit {
+            domain: wire.domain,
             src_component_id: wire.src_component_id,
             dst_component_id: wire.dst_component_id,
             dst_owner_entity_id: dst_node.owner_entity_id,

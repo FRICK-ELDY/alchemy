@@ -1,16 +1,20 @@
-//! 3D Bezier wire cutting, input port disconnect, and `s-905` `HeldRefGrab` node binding (s-914 / s-1060).
+//! 3D Bezier wire cutting, input port disconnect, and `s-905` `HeldRefGrab` node binding
+//! for Unpacked `FormulaNode` and `ShaderNode` graphs (s-914 / s-1060 / s-1052).
 
 #![forbid(unsafe_code)]
 
 use alchemy_shared_sim::dual_ast::{
     can_bind_external_ref, can_disconnect_port, FormulaConnectPlan, FormulaExternalRef,
-    FormulaGraph,
+    FormulaGraph, FormulaInputPort,
+};
+use alchemy_shared_sim::shader_ast::{
+    can_bind_shader_external_ref, can_disconnect_shader_port, ShaderExternalRef, ShaderInputPort,
 };
 use alchemy_shared_sim::{PropValue, SceneStore};
 
-use super::commands::is_entity_or_ancestor_locked;
+use super::commands::{is_entity_or_ancestor_locked, shader_graph_for_root};
 use super::{DualEditorCommand, DualEditorFeedback, DualEditorInteraction, DualEditorRejectReason};
-use crate::dual_editor::colors::WireLane;
+use crate::dual_editor::colors::{DualNodeDomain, WireLane};
 use crate::dual_editor::extract::extract_unpacked_graph_with_override;
 use crate::dual_editor::pick::{pick_in_extracted, pick_wire_in_extracted, DualEditorHitKind};
 use crate::dual_editor::pose::PoseSource;
@@ -18,10 +22,7 @@ use crate::spatial_lens::extract::{GrabbedRefPayload, HeldRefGrab};
 use crate::world_hit::Ray;
 
 impl DualEditorInteraction {
-    /// Cut a 3D Bezier wire intersected by `ray` with one action (clears target input port to `0`; s-1060).
-    ///
-    /// For `WireLane::Feedback` (`SetVar -> StateVar`), specifically disconnects `hit.src_component_id`
-    /// so multiple `SetVar` writers targeting the same `StateVar` only cut the aimed wire.
+    /// Cut a 3D Bezier wire intersected by `ray` with one action (clears target input port to `0`; s-1060, s-1052).
     pub fn try_cut_wire_at_ray(
         &mut self,
         store: &SceneStore,
@@ -43,6 +44,35 @@ impl DualEditorInteraction {
             });
             return None;
         }
+        if hit.domain == DualNodeDomain::Shader {
+            let FormulaInputPort::DataIn(slot) = hit.dst_port else {
+                return None;
+            };
+            let sgraph = shader_graph_for_root(store, hit.dst_root_entity_id)?;
+            let plan = can_disconnect_shader_port(
+                &sgraph,
+                hit.dst_component_id,
+                ShaderInputPort::DataIn(slot),
+            )?;
+            if is_entity_or_ancestor_locked(store, plan.target_entity_id)
+                || is_entity_or_ancestor_locked(store, hit.dst_root_entity_id)
+            {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::Locked,
+                    target_component_id: Some(plan.target_component_id),
+                    world_pos: hit.world_point,
+                });
+                return None;
+            }
+            self.last_feedback = None;
+            return Some(DualEditorCommand::SetComponentField {
+                entity_id: plan.target_entity_id,
+                component_id: plan.target_component_id,
+                field_id: plan.field_id,
+                value: PropValue::ComponentRef(0),
+            });
+        }
+
         let plan = if hit.lane == WireLane::Feedback {
             let writer = graph.find_node(hit.src_component_id)?;
             if writer.target_component != hit.dst_component_id {
@@ -73,7 +103,7 @@ impl DualEditorInteraction {
         Some(plan_to_disconnect_command(&graph, plan))
     }
 
-    /// Disconnect an existing wire on an Unpacked input port under `ray`.
+    /// Disconnect an existing wire on an Unpacked input port under `ray` (Formula or Shader).
     pub fn try_disconnect_port_at_ray(
         &mut self,
         store: &SceneStore,
@@ -90,7 +120,6 @@ impl DualEditorInteraction {
         let DualEditorHitKind::Port(port) = hit.kind else {
             return None;
         };
-        let input_port = port.as_input()?;
         if read_only {
             self.last_feedback = Some(DualEditorFeedback {
                 reason: DualEditorRejectReason::ReadOnly,
@@ -99,6 +128,30 @@ impl DualEditorInteraction {
             });
             return None;
         }
+        if hit.domain == DualNodeDomain::Shader {
+            let shader_in = port.as_shader_input()?;
+            let sgraph = shader_graph_for_root(store, hit.root_entity_id)?;
+            let plan = can_disconnect_shader_port(&sgraph, hit.component_id, shader_in)?;
+            if is_entity_or_ancestor_locked(store, plan.target_entity_id)
+                || is_entity_or_ancestor_locked(store, hit.root_entity_id)
+            {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::Locked,
+                    target_component_id: Some(hit.component_id),
+                    world_pos: hit.world_point,
+                });
+                return None;
+            }
+            self.last_feedback = None;
+            return Some(DualEditorCommand::SetComponentField {
+                entity_id: plan.target_entity_id,
+                component_id: plan.target_component_id,
+                field_id: plan.field_id,
+                value: PropValue::ComponentRef(0),
+            });
+        }
+
+        let input_port = port.as_input()?;
         let plan = can_disconnect_port(&graph, hit.component_id, input_port)?;
         if is_entity_or_ancestor_locked(store, plan.target_entity_id)
             || is_entity_or_ancestor_locked(store, hit.root_entity_id)
@@ -114,7 +167,7 @@ impl DualEditorInteraction {
         Some(plan_to_disconnect_command(&graph, plan))
     }
 
-    /// Apply a `s-905` [`HeldRefGrab`] onto an Unpacked `FormulaNode` hit by `ray` (Primary interact).
+    /// Apply a `s-905` [`HeldRefGrab`] onto an Unpacked `FormulaNode` or `ShaderNode` hit by `ray`.
     ///
     /// Fail-closed on `read_only`, `SCENE_FLAG_LOCKED`, incompatible ref type, or Logic self-rewrite.
     pub fn try_apply_held_ref_at_ray(
@@ -149,6 +202,43 @@ impl DualEditorInteraction {
             });
             return None;
         }
+
+        if hit.domain == DualNodeDomain::Shader {
+            let sgraph = shader_graph_for_root(store, hit.root_entity_id)?;
+            let shader_ref = match held.payload {
+                GrabbedRefPayload::Entity { entity_id } => ShaderExternalRef::Entity(entity_id),
+                GrabbedRefPayload::Component {
+                    owner_entity_id,
+                    component_id,
+                    kind,
+                } => ShaderExternalRef::Component {
+                    owner_entity_id,
+                    component_id,
+                    kind,
+                },
+            };
+            return match can_bind_shader_external_ref(store, &sgraph, hit.component_id, shader_ref)
+            {
+                Ok(plan) => {
+                    self.last_feedback = None;
+                    Some(DualEditorCommand::SetComponentField {
+                        entity_id: plan.target_entity_id,
+                        component_id: plan.target_component_id,
+                        field_id: plan.field_id,
+                        value: plan.value,
+                    })
+                }
+                Err(reject) => {
+                    self.last_feedback = Some(DualEditorFeedback {
+                        reason: DualEditorRejectReason::ShaderExternalRef(reject),
+                        target_component_id: Some(hit.component_id),
+                        world_pos: hit.world_point,
+                    });
+                    None
+                }
+            };
+        }
+
         let external_ref = match held.payload {
             GrabbedRefPayload::Entity { entity_id } => FormulaExternalRef::Entity(entity_id),
             GrabbedRefPayload::Component {

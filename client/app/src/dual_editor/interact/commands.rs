@@ -4,14 +4,46 @@
 
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::{edit_field_id, hash_f64, EditOp, EditSetField, SCENE_FLAG_LOCKED};
+use alchemy_shared_sim::shader_ast::ShaderGraph;
 use alchemy_shared_sim::{ComponentKind, EntityId, PropValue, SceneStore};
 
 use super::{DualEditorCommand, NODE_MOVE_POS_EPS};
 
-/// Build a Pack / Unpack (`FORMULA_ROOT_UNPACKED`) toggle command for `root_entity_id`.
+/// Build a Pack / Unpack toggle command for `root_entity_id` (`FormulaRoot` or `ShaderRoot`, s-914 / s-1052).
 ///
-/// Returns `None` fail-closed when `read_only`, entity is locked, or no live `FormulaRoot` exists.
+/// Prefers `FormulaRoot` when both exist on the same entity; falls back to `ShaderRoot` otherwise.
+/// Returns `None` fail-closed when `read_only`, entity is locked, or no live `FormulaRoot` / `ShaderRoot` exists.
 pub fn build_toggle_pack_unpack_command(
+    store: &SceneStore,
+    root_entity_id: EntityId,
+    read_only: bool,
+) -> Option<DualEditorCommand> {
+    if read_only || root_entity_id == 0 || !store.is_live(root_entity_id) {
+        return None;
+    }
+    if is_entity_or_ancestor_locked(store, root_entity_id) {
+        return None;
+    }
+    if let Some(root_comp) = store
+        .entity_components(root_entity_id)
+        .find(|c| c.kind == ComponentKind::FormulaRoot && c.attached)
+    {
+        let current = matches!(
+            root_comp.property(edit_field_id::FORMULA_ROOT_UNPACKED),
+            Some(PropValue::Bool(true))
+        );
+        return Some(DualEditorCommand::SetComponentField {
+            entity_id: root_entity_id,
+            component_id: root_comp.id,
+            field_id: edit_field_id::FORMULA_ROOT_UNPACKED,
+            value: PropValue::Bool(!current),
+        });
+    }
+    build_toggle_shader_pack_unpack_command(store, root_entity_id, read_only)
+}
+
+/// Build a Pack / Unpack (`SHADER_ROOT_UNPACKED`) toggle command for a `ShaderRoot` (s-1052).
+fn build_toggle_shader_pack_unpack_command(
     store: &SceneStore,
     root_entity_id: EntityId,
     read_only: bool,
@@ -24,15 +56,15 @@ pub fn build_toggle_pack_unpack_command(
     }
     let root_comp = store
         .entity_components(root_entity_id)
-        .find(|c| c.kind == ComponentKind::FormulaRoot && c.attached)?;
+        .find(|c| c.kind == ComponentKind::ShaderRoot && c.attached)?;
     let current = matches!(
-        root_comp.property(edit_field_id::FORMULA_ROOT_UNPACKED),
+        root_comp.property(edit_field_id::SHADER_ROOT_UNPACKED),
         Some(PropValue::Bool(true))
     );
     Some(DualEditorCommand::SetComponentField {
         entity_id: root_entity_id,
         component_id: root_comp.id,
-        field_id: edit_field_id::FORMULA_ROOT_UNPACKED,
+        field_id: edit_field_id::SHADER_ROOT_UNPACKED,
         value: PropValue::Bool(!current),
     })
 }
@@ -124,4 +156,18 @@ pub(super) fn is_entity_or_ancestor_locked(store: &SceneStore, entity_id: Entity
         }
     }
     true
+}
+
+/// Extract the [`ShaderGraph`] owned by `root_entity_id` (first live enabled attached `ShaderRoot`).
+pub(super) fn shader_graph_for_root(
+    store: &SceneStore,
+    root_entity_id: EntityId,
+) -> Option<ShaderGraph> {
+    if root_entity_id == 0 || !store.is_live(root_entity_id) {
+        return None;
+    }
+    let root_comp = store
+        .entity_components(root_entity_id)
+        .find(|c| c.kind == ComponentKind::ShaderRoot && c.attached && c.enabled)?;
+    ShaderGraph::from_scene_store(store, root_comp.id)
 }

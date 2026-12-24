@@ -1,14 +1,4 @@
-//! Unpacked `FormulaRoot` / `FormulaNode` extraction, warning detection, and wire synthesis (s-913).
-//!
-//! Guarantees:
-//! - Read-only over [`SceneStore`] (Zero-SubSlot: never mutates or creates Entities/Components).
-//! - Packed roots (`FORMULA_ROOT_UNPACKED == false`) emit zero nodes and zero wires.
-//! - Respects [`MAX_LOGIC_NODES_PER_TICK`] budget strictly.
-//!
-//! Non-guarantees:
-//! - 3D pose math and Bezier control-point computation (see [`super::pose`]).
-//! - Live 60Hz `ElapsedTime`/`DeltaTime` evaluation on `FormulaOp::Display` cards (local display
-//!   observation evaluates a static snapshot at `now_sec = 0.0, dt = 0.0`).
+//! Unpacked `FormulaRoot` / `FormulaNode` extraction and wire synthesis (s-913).
 
 #![forbid(unsafe_code)]
 
@@ -20,83 +10,22 @@ use alchemy_shared_sim::dual_ast::{
     FormulaValue, FormulaValueType, MAX_LOGIC_NODES_PER_TICK,
 };
 use alchemy_shared_sim::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
-use glam::Vec3;
 
-use super::colors::{op_port_layout, NodeWarningFlags, WireLane};
-use super::pose::{
-    compute_bezier_controls, data_input_port_local, data_output_port_local,
-    impulse_input_port_local, impulse_output_port_local, impulse_output_port_local_slot,
-    port_world_pos, resolve_node_pose, NodeWorldPose, PoseSource,
+use super::{next_slot, push_wire, DisplayValueCache, ExtractedNode, ExtractedWire};
+use crate::dual_editor::colors::{
+    op_port_layout, DualNodeDomain, DualValueType, NodeWarningFlags, WireLane,
+};
+use crate::dual_editor::pose::{
+    data_input_port_local, data_output_port_local, impulse_input_port_local,
+    impulse_output_port_local, impulse_output_port_local_slot, port_world_pos, resolve_node_pose,
+    PoseSource,
 };
 
-/// Extracted Unpacked node ready for instance packing.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExtractedNode {
-    pub component_id: ComponentId,
-    pub owner_entity_id: EntityId,
-    pub root_entity_id: EntityId,
-    pub name: String,
-    pub op: FormulaOp,
-    pub value_type: FormulaValueType,
-    pub pose: NodeWorldPose,
-    pub warnings: NodeWarningFlags,
-    /// Read-only observed value for `FormulaOp::Display` nodes (`None` for all other ops; s-1057).
-    pub display_value: Option<FormulaValue>,
-}
-
-/// Extracted non-coplanar 3D cubic Bezier wire between two Unpacked node ports.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ExtractedWire {
-    pub src_component_id: ComponentId,
-    pub dst_component_id: ComponentId,
-    pub dst_port: FormulaInputPort,
-    pub lane: WireLane,
-    pub value_type: FormulaValueType,
-    pub p0: Vec3,
-    pub p1: Vec3,
-    pub p2: Vec3,
-    pub p3: Vec3,
-    pub warning: bool,
-}
-
-/// Extracted Unpacked spatial graph snapshot.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ExtractedDualGraph {
-    pub nodes: Vec<ExtractedNode>,
-    pub wires: Vec<ExtractedWire>,
-}
-
-/// Extract all Unpacked `FormulaNode` cards and non-coplanar 3D wires from `store`.
-pub fn extract_unpacked_graph(
+pub(super) fn extract_formula_nodes(
     store: &SceneStore,
     pose_source: PoseSource<'_>,
-) -> ExtractedDualGraph {
-    extract_unpacked_graph_with_override(store, pose_source, None).1
-}
-
-/// Extract the [`FormulaGraph`] and Unpacked spatial graph with an optional volatile world-position
-/// override applied **before** wire control points are synthesized (s-914).
-pub fn extract_unpacked_graph_with_override(
-    store: &SceneStore,
-    pose_source: PoseSource<'_>,
-    preview_override: Option<(EntityId, Vec3)>,
-) -> (FormulaGraph, ExtractedDualGraph) {
-    extract_unpacked_graph_with_display_cache(store, pose_source, preview_override, None)
-}
-
-/// Reusable cache of read-only `FormulaOp::Display` values keyed by `(mutation_rev, store_len)`.
-pub type DisplayValueCache = (Option<(u64, usize)>, BTreeMap<ComponentId, FormulaValue>);
-
-/// Same as [`extract_unpacked_graph_with_override`], optionally reusing a caller-owned `Display`
-/// evaluation cache keyed by `(store.mutation_rev(), store.len())` so steady frames with
-/// Unpacked `Display` nodes avoid recompiling the Dataflow program every frame while still
-/// refreshing on external component mutations (`ReadComponentField -> Display`; s-1057).
-pub fn extract_unpacked_graph_with_display_cache(
-    store: &SceneStore,
-    pose_source: PoseSource<'_>,
-    preview_override: Option<(EntityId, Vec3)>,
     display_cache: Option<&mut DisplayValueCache>,
-) -> (FormulaGraph, ExtractedDualGraph) {
+) -> (FormulaGraph, Vec<ExtractedNode>) {
     let graph = FormulaGraph::from_scene_store(store);
 
     let mut unpacked_roots: BTreeSet<EntityId> = BTreeSet::new();
@@ -120,7 +49,11 @@ pub fn extract_unpacked_graph_with_display_cache(
         }
     }
     if unpacked_roots.is_empty() {
-        return (graph, ExtractedDualGraph::default());
+        if let Some((key, cache)) = display_cache {
+            *key = None;
+            cache.clear();
+        }
+        return (graph, Vec::new());
     }
 
     let cycle_set: BTreeSet<ComponentId> = graph.cycle_nodes.iter().copied().collect();
@@ -182,14 +115,17 @@ pub fn extract_unpacked_graph_with_display_cache(
         }
 
         nodes.push(ExtractedNode {
+            domain: DualNodeDomain::Formula,
             component_id: gnode.component_id,
             owner_entity_id: gnode.owner_entity_id,
             root_entity_id: gnode.root_entity_id,
             name: gnode.name.clone(),
-            op: gnode.op,
-            value_type: gnode.value_type,
+            op_label: gnode.op.as_str(),
+            value_type: DualValueType::Formula(gnode.value_type),
+            port_layout: op_port_layout(gnode.op),
             pose,
             warnings,
+            is_formula_display: gnode.op == FormulaOp::Display,
             display_value: display_values.get(&gnode.component_id).copied(),
         });
     }
@@ -222,45 +158,34 @@ pub fn extract_unpacked_graph_with_display_cache(
                     _ => String::new(),
                 };
                 nodes.push(ExtractedNode {
+                    domain: DualNodeDomain::Formula,
                     component_id: comp.id,
                     owner_entity_id: child_eid,
                     root_entity_id: root_eid,
                     name,
-                    op: FormulaOp::Const,
-                    value_type: FormulaValueType::F32,
+                    op_label: FormulaOp::Const.as_str(),
+                    value_type: DualValueType::Formula(FormulaValueType::F32),
+                    port_layout: op_port_layout(FormulaOp::Const),
                     pose,
                     warnings: NodeWarningFlags::QUARANTINED,
+                    is_formula_display: false,
                     display_value: None,
                 });
             }
         }
     }
 
-    nodes.sort_unstable_by_key(|n| n.component_id);
-    if let Some((eid, pos)) = preview_override {
-        if pos.is_finite() {
-            for node in &mut nodes {
-                if node.owner_entity_id == eid {
-                    node.pose.pos = pos;
-                }
-            }
-        }
-    }
-    let wires = extract_wires(&graph, &nodes);
-    (graph, ExtractedDualGraph { nodes, wires })
+    (graph, nodes)
 }
 
-fn next_slot(counters: &mut BTreeMap<EntityId, usize>, root_eid: EntityId) -> usize {
-    let entry = counters.entry(root_eid).or_insert(0);
-    let idx = *entry;
-    *entry += 1;
-    idx
-}
-
-fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<ExtractedWire> {
+pub(super) fn extract_formula_wires(
+    graph: &FormulaGraph,
+    nodes: &[ExtractedNode],
+) -> Vec<ExtractedWire> {
     let node_by_cid: BTreeMap<ComponentId, usize> = nodes
         .iter()
         .enumerate()
+        .filter(|(_, n)| n.domain == DualNodeDomain::Formula)
         .map(|(i, n)| (n.component_id, i))
         .collect();
     let mut wires: Vec<ExtractedWire> = Vec::new();
@@ -270,7 +195,7 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
             continue;
         };
         let dst = &nodes[dst_idx];
-        let dst_layout = op_port_layout(dst.op);
+        let dst_layout = dst.port_layout;
         let df_inputs: &[ComponentId] = match gnode.op {
             FormulaOp::ReadComponentField | FormulaOp::OnButtonPress => &[],
             _ => &[gnode.in_a, gnode.in_b, gnode.in_c],
@@ -304,12 +229,11 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
         if gnode.impulse_in != 0 {
             if let Some(&src_idx) = node_by_cid.get(&gnode.impulse_in) {
                 let src = &nodes[src_idx];
-                let src_layout = op_port_layout(src.op);
                 let p0 = port_world_pos(
                     src.pose,
                     impulse_output_port_local_slot(
                         gnode.impulse_in_slot,
-                        src_layout.impulse_outputs,
+                        src.port_layout.impulse_outputs,
                         src.pose.scale,
                     ),
                 );
@@ -350,40 +274,13 @@ fn extract_wires(graph: &FormulaGraph, nodes: &[ExtractedNode]) -> Vec<Extracted
             dst,
             FormulaInputPort::ImpulseIn,
             WireLane::Feedback,
-            state_var.value_type,
+            DualValueType::Formula(state_var.value_type),
             p0,
             p3,
         );
     }
 
     wires
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_wire(
-    wires: &mut Vec<ExtractedWire>,
-    src: &ExtractedNode,
-    dst: &ExtractedNode,
-    dst_port: FormulaInputPort,
-    lane: WireLane,
-    value_type: FormulaValueType,
-    p0: Vec3,
-    p3: Vec3,
-) {
-    if let Some((p0, p1, p2, p3)) = compute_bezier_controls(p0, src.pose.rot, p3, dst.pose.rot) {
-        wires.push(ExtractedWire {
-            src_component_id: src.component_id,
-            dst_component_id: dst.component_id,
-            dst_port,
-            lane,
-            value_type,
-            p0,
-            p1,
-            p2,
-            p3,
-            warning: !src.warnings.is_empty() || !dst.warnings.is_empty(),
-        });
-    }
 }
 
 fn has_missing_reference(store: &SceneStore, gnode: &FormulaGraphNode) -> bool {

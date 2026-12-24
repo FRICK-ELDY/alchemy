@@ -12,7 +12,11 @@
 #![forbid(unsafe_code)]
 
 use alchemy_shared_sim::dual_ast::MAX_LOGIC_NODES_PER_TICK;
+use alchemy_shared_sim::shader_ast::MAX_SHADER_NODES;
 use bytemuck::{Pod, Zeroable};
+
+/// Combined per-frame spatial node budget across Unpacked `FormulaRoot` and `ShaderRoot` graphs (s-1052).
+pub const MAX_DUAL_EDITOR_NODES: usize = MAX_LOGIC_NODES_PER_TICK + MAX_SHADER_NODES;
 
 /// Number of linear segments tessellated per cubic Bezier wire ribbon in the vertex shader.
 pub const WIRE_SEGMENTS: u32 = 16;
@@ -20,11 +24,11 @@ pub const WIRE_SEGMENTS: u32 = 16;
 pub const WIRE_VERTICES_PER_INSTANCE: u32 = WIRE_SEGMENTS * 6;
 
 /// Maximum card + port dot + warning badge instances (1 card + up to 6 ports + 1 badge per node).
-pub const MAX_NODE_CARD_INSTANCES: usize = MAX_LOGIC_NODES_PER_TICK * 8;
-/// Maximum 3D Bezier wire ribbon instances (up to 3 data + 1 impulse + 1 feedback per node).
-pub const MAX_WIRE_INSTANCES: usize = MAX_LOGIC_NODES_PER_TICK * 5;
+pub const MAX_NODE_CARD_INSTANCES: usize = MAX_DUAL_EDITOR_NODES * 8;
+/// Maximum 3D Bezier wire ribbon instances (up to 4 data or 3 data + 1 impulse + 1 feedback per node).
+pub const MAX_WIRE_INSTANCES: usize = MAX_DUAL_EDITOR_NODES * 5;
 /// Maximum MSDF glyph instances (up to 48 ASCII glyphs per node).
-pub const MAX_LABEL_GLYPH_INSTANCES: usize = MAX_LOGIC_NODES_PER_TICK * 48;
+pub const MAX_LABEL_GLYPH_INSTANCES: usize = MAX_DUAL_EDITOR_NODES * 48;
 
 /// Instance kind constants stored in [`GpuNodeCardInstance::kind_flags`].
 pub const CARD_KIND_BODY: u32 = 0;
