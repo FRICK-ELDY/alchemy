@@ -160,8 +160,12 @@ impl SharedState {
         if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
             enqueued.clear();
         }
+        if let Ok(mut tx) = self.texture_fetch_tx.lock() {
+            *tx = None;
+        }
         // GPU unload is surface-owned; bump + clear remounted/status + empty shell under one lock (x007d).
         self.finish_leave_empty_shell();
+        self.clear_pending_textures_and_bump_epoch();
         if let Ok(mut token) = self.liveliness.lock() {
             *token = None;
         }
@@ -204,6 +208,7 @@ impl SharedState {
             enqueued.clear();
         }
         self.invalidate_remount_for_host_generation();
+        self.clear_pending_textures_and_bump_epoch();
         if let Ok(mut seal) = self.last_world_seal.lock() {
             *seal = None;
         }

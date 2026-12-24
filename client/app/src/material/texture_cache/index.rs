@@ -11,8 +11,6 @@ struct CacheEntry<V> {
 }
 
 /// GPU-independent deterministic LRU + VRAM ceiling index keyed by [`TextureCacheKey`] (s-1042).
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 pub struct TextureCacheIndex<V> {
     entries: HashMap<TextureCacheKey, CacheEntry<V>>,
     access_clock: u64,
@@ -21,8 +19,6 @@ pub struct TextureCacheIndex<V> {
     max_vram_bytes: usize,
 }
 
-// 未結線 (s-1042): s-1044 で lilToon テクスチャスロット描画パスへ結線
-#[allow(dead_code)]
 impl<V> TextureCacheIndex<V> {
     /// Create a new bounded LRU index.
     #[must_use]
@@ -36,6 +32,7 @@ impl<V> TextureCacheIndex<V> {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
@@ -48,6 +45,7 @@ impl<V> TextureCacheIndex<V> {
         self.entries.is_empty()
     }
 
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn total_vram_bytes(&self) -> usize {
@@ -84,6 +82,7 @@ impl<V> TextureCacheIndex<V> {
     }
 
     /// Look up `key`, refreshing its LRU timestamp on hit.
+    #[cfg(test)]
     pub fn get_mut(&mut self, key: &TextureCacheKey) -> Option<&V> {
         if !self.touch(key) {
             return None;
@@ -133,13 +132,6 @@ impl<V> TextureCacheIndex<V> {
             },
         );
         true
-    }
-
-    /// Remove a single entry if present.
-    pub fn remove(&mut self, key: &TextureCacheKey) -> Option<V> {
-        let removed = self.entries.remove(key)?;
-        self.total_vram_bytes = self.total_vram_bytes.saturating_sub(removed.vram_bytes);
-        Some(removed.value)
     }
 
     /// Evict all cached entries and reset VRAM accounting.

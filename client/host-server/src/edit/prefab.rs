@@ -7,6 +7,7 @@
 use super::acl::op_blocked_by_protection_lock_locked;
 use super::commit::{reject_commit, reject_soft_lease, OpKind, ReadyEdit};
 use super::ops::{max_scene_entity_id, spawn_world_reject_reason, MAX_DUPLICATE_OFFSET_M};
+use super::prefab_assets::validate_prefab_asset_uris;
 use crate::inventory_spawn::compensate_overlay_spawn_delete;
 use crate::live_edit::{ReadyLiveEdit, SharedLiveEdit};
 use crate::room_token::{append_room_scene_entry, RoomScene, SharedHostHttpAuth};
@@ -104,66 +105,21 @@ pub(super) fn apply_spawn_prefab_with_author(
         ));
     }
 
-    // s-814 / s-1042: Prevent ownership laundering via StaticMesh / Texture2D components embedded in SpawnPrefab.
-    // Every non-empty asset blake3 must either already exist in the room SceneStore or be
-    // covered by a mesh child in the same Prefab (which undergoes SpawnTicket verification below).
+    // s-814 / s-1042 / s-1102: Prevent ownership laundering via StaticMesh / Texture2D components
+    // embedded in SpawnPrefab. Standalone Texture2D blobs require a matching SpawnTicket.
     {
         let led = live_edit
             .lock()
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
-        let tip = led.tip;
-        for comp in &doc.prefab.components {
-            let expected_uri_field = match comp.kind {
-                alchemy_shared_sim::ComponentKind::StaticMesh => {
-                    alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
-                }
-                alchemy_shared_sim::ComponentKind::Texture2D => {
-                    alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
-                }
-                _ => continue,
-            };
-            for (prop_key, value) in &comp.props {
-                if *prop_key != expected_uri_field {
-                    continue;
-                }
-                let PropValue::Bytes(raw) = value else {
-                    return Ok((
-                        Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
-                        None,
-                    ));
-                };
-                let Ok(uri) = core::str::from_utf8(raw.as_slice()) else {
-                    return Ok((
-                        Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
-                        None,
-                    ));
-                };
-                match alchemy_protocol::parse_asset_uri(uri) {
-                    Ok(alchemy_protocol::AssetUriRef::Empty) => {}
-                    Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) => {
-                        let covered_by_prefab_ticket = mesh_children
-                            .iter()
-                            .any(|(_, b, _)| b.eq_ignore_ascii_case(blake3_hex));
-                        if !covered_by_prefab_ticket
-                            && !alchemy_shared_sim::scene_contains_blob_blake3(
-                                led.store(),
-                                blake3_hex,
-                            )
-                        {
-                            return Ok((
-                                Some(reject_commit(proposal, edit_reject::AUTH, tip)),
-                                None,
-                            ));
-                        }
-                    }
-                    Err(_) => {
-                        return Ok((
-                            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
-                            None,
-                        ));
-                    }
-                }
-            }
+        if let Err(reason) = validate_prefab_asset_uris(
+            &doc.prefab.components,
+            &mesh_children,
+            led.store(),
+            &led.pending_asset_tickets,
+            room_id,
+            &p.spawn_ticket,
+        ) {
+            return Ok((Some(reject_commit(proposal, reason, led.tip)), None));
         }
     }
 
@@ -273,63 +229,33 @@ pub(super) fn apply_spawn_prefab_with_author(
         }
     }
 
-    // s-814 / s-1042: Re-verify non-ticketed StaticMesh / Texture2D blake3 provenance under the final lock
-    // to close any TOCTOU window between the pre-HTTP check and commit.
-    let mut asset_uri_auth_failed = false;
-    for comp in &doc.prefab.components {
-        let expected_uri_field = match comp.kind {
-            alchemy_shared_sim::ComponentKind::StaticMesh => {
-                alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+    // s-814 / s-1042 / s-1102: Re-verify StaticMesh / Texture2D blake3 provenance under the final
+    // lock to close any TOCTOU window between the pre-HTTP check and commit.
+    let standalone_texture_blake3s = match validate_prefab_asset_uris(
+        &doc.prefab.components,
+        &mesh_children,
+        led.store(),
+        &led.pending_asset_tickets,
+        room_id,
+        &p.spawn_ticket,
+    ) {
+        Ok(list) => list,
+        Err(reason) => {
+            drop(led);
+            for eid in registered_world_ids.into_iter().rev() {
+                compensate_overlay_spawn_delete(
+                    world_url,
+                    room_id,
+                    http_auth,
+                    shared_scene,
+                    live_edit,
+                    None,
+                    eid,
+                );
             }
-            alchemy_shared_sim::ComponentKind::Texture2D => {
-                alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
-            }
-            _ => continue,
-        };
-        for (prop_key, value) in &comp.props {
-            if *prop_key != expected_uri_field {
-                continue;
-            }
-            if let PropValue::Bytes(raw) = value {
-                if let Ok(uri) = core::str::from_utf8(raw.as_slice()) {
-                    if let Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) =
-                        alchemy_protocol::parse_asset_uri(uri)
-                    {
-                        let covered_by_prefab_ticket = mesh_children
-                            .iter()
-                            .any(|(_, b, _)| b.eq_ignore_ascii_case(blake3_hex));
-                        if !covered_by_prefab_ticket
-                            && !alchemy_shared_sim::scene_contains_blob_blake3(
-                                led.store(),
-                                blake3_hex,
-                            )
-                        {
-                            asset_uri_auth_failed = true;
-                            break;
-                        }
-                    }
-                }
-            }
+            return Ok((Some(reject_commit(proposal, reason, tip)), None));
         }
-        if asset_uri_auth_failed {
-            break;
-        }
-    }
-    if asset_uri_auth_failed {
-        drop(led);
-        for eid in registered_world_ids.into_iter().rev() {
-            compensate_overlay_spawn_delete(
-                world_url,
-                room_id,
-                http_auth,
-                shared_scene,
-                live_edit,
-                None,
-                eid,
-            );
-        }
-        return Ok((Some(reject_commit(proposal, edit_reject::AUTH, tip)), None));
-    }
+    };
 
     let Some(plan) = led.prepare_spawn_prefab(&doc, p.parent_entity_id, &fixed_mesh_ids, max_eid)
     else {
@@ -407,6 +333,7 @@ pub(super) fn apply_spawn_prefab_with_author(
 
     let mut commit_proposal = proposal.clone();
     let parent_entity_id = p.parent_entity_id;
+    let standalone_ticket = p.spawn_ticket.clone();
     let mut committed = p;
     committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
                                     // s-814 / s-1042: align broadcast EditSpawnPrefab StaticMesh / Texture2D URI bytes with canonical SceneStore form.
@@ -463,6 +390,11 @@ pub(super) fn apply_spawn_prefab_with_author(
         author,
         true,
     );
+    let mut asset_ticket_undo = Vec::with_capacity(standalone_texture_blake3s.len());
+    for b3 in standalone_texture_blake3s {
+        let prev = led.note_pending_asset_ticket(&b3, standalone_ticket.clone());
+        asset_ticket_undo.push((b3, prev));
+    }
     let _ = led.try_acquire_soft_lease(plan.remap.root_entity_id, actor_id);
     Ok((
         None,
@@ -473,6 +405,7 @@ pub(super) fn apply_spawn_prefab_with_author(
             offset,
             metas,
             registered_world_ids,
+            asset_ticket_undo,
             lease_holder_actor_id: actor_id,
             logic_author_undo,
         })),

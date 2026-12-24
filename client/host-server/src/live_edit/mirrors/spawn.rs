@@ -213,9 +213,20 @@ impl LiveEditLedger {
         }
     }
 
+    /// Record a standalone asset SpawnTicket (`blake3` lowercase 64-hex -> JWT) for Room Save `asset_tickets` (s-1102).
+    /// Returns the previous ticket (if any) for barrier-failure rollback.
+    pub fn note_pending_asset_ticket(
+        &mut self,
+        blake3_hex: &str,
+        spawn_ticket: String,
+    ) -> Option<String> {
+        self.pending_asset_tickets
+            .insert(blake3_hex.to_ascii_lowercase(), spawn_ticket)
+    }
+
     /// Clear only the Save-folded pending ids actually sent in `patches` (and the overlay ids
     /// snapshotted at Save start) so concurrent spawns/duplicates/despawns added during the HTTP
-    /// round-trip are never lost (S12).
+    /// round-trip are never lost (S12 / s-1102).
     pub fn clear_save_pending_matching(
         &mut self,
         patches: &crate::room_token::SceneSavePatches,
@@ -223,6 +234,16 @@ impl LiveEditLedger {
     ) {
         for s in &patches.spawns {
             self.pending_spawns.remove(&s.entry.entity_id);
+        }
+        for t in &patches.asset_tickets {
+            let key = t.blake3.to_ascii_lowercase();
+            if self
+                .pending_asset_tickets
+                .get(&key)
+                .is_some_and(|cur| cur == &t.spawn_ticket)
+            {
+                self.pending_asset_tickets.remove(&key);
+            }
         }
         for d in &patches.duplicates {
             self.session_duplicates.remove(&d.entry.entity_id);
@@ -239,12 +260,18 @@ impl LiveEditLedger {
                 self.soft_leases.clear(entity_id);
             }
         }
+        // Prune unreferenced standalone asset tickets (e.g. despawned or URI-edited before Save)
+        // so long-lived sessions cannot exhaust `MAX_PENDING_ASSET_TICKETS` (s-1102).
+        let store = &self.store;
+        self.pending_asset_tickets
+            .retain(|b3, _| alchemy_shared_sim::scene_contains_blob_blake3(store, b3));
     }
 
     /// Clear all Save-folded pending state (used in tests / full room reset).
     #[cfg(test)]
     pub fn clear_save_pending(&mut self) {
         self.pending_spawns.clear();
+        self.pending_asset_tickets.clear();
         self.overlay_entity_ids.clear();
         self.session_duplicates.clear();
         self.in_flight_duplicate_ids.clear();

@@ -30,6 +30,6 @@ pub use fetch::{
 };
 pub use overlay::{append_room_scene_entry, delete_room_scene_entry};
 pub use save::{
-    save_overlay_to_canonical, SceneDuplicatePatch, SceneFieldPatch, SceneParentPatch,
-    SceneSaveError, SceneSavePatches, SceneSpawnPatch,
+    save_overlay_to_canonical, SceneAssetTicketPatch, SceneDuplicatePatch, SceneFieldPatch,
+    SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch,
 };

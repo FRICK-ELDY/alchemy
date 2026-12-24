@@ -50,6 +50,28 @@ pub(super) fn create_dual_ast_pipeline_layout(
     )
 }
 
+/// Cache-validity key for a Dual-AST `@group(1)` binding (s-1049 / s-1102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DualAstBindingCacheKey {
+    pub(crate) wgsl_hash: WgslHash,
+    pub(crate) resident_keys: [Option<TextureCacheKey>; MAX_SHADER_TEX_SLOTS],
+    pub(crate) tex_gen: u64,
+    pub(crate) uniform_len: usize,
+}
+
+/// Pure cache-validity predicate for a Dual-AST `@group(1)` binding (s-1049 / s-1102).
+///
+/// Returns `false` whenever `GpuTextureCache::generation()` advances, resident texture keys
+/// change, WGSL hash changes, or uniform buffer length changes, triggering a bind group rebuild.
+#[inline]
+#[must_use]
+pub(crate) fn dual_ast_binding_is_current(
+    existing: &DualAstBindingCacheKey,
+    next: &DualAstBindingCacheKey,
+) -> bool {
+    existing == next
+}
+
 impl SceneGpu {
     /// Poll finished background PSO builds, enqueue new Dual-AST shaders, and refresh per-material
     /// `@group(1)` uniform buffers / bind groups when shader structure, dynamic parameter overrides,
@@ -84,11 +106,19 @@ impl SceneGpu {
             let uniform_hash = instance.uniform_hash;
 
             if let Some(existing) = self.dual_ast_bindings.get_mut(&mat_cid) {
-                let layout_and_textures_match = existing.wgsl_hash == entry.wgsl_hash
-                    && existing.resident_tex_keys == resident_keys
-                    && existing.texture_cache_gen == tex_gen
-                    && existing.uniform_bytes_len == instance.uniform_bytes.len();
-                if layout_and_textures_match {
+                let existing_key = DualAstBindingCacheKey {
+                    wgsl_hash: existing.wgsl_hash,
+                    resident_keys: existing.resident_tex_keys,
+                    tex_gen: existing.texture_cache_gen,
+                    uniform_len: existing.uniform_bytes_len,
+                };
+                let next_key = DualAstBindingCacheKey {
+                    wgsl_hash: entry.wgsl_hash,
+                    resident_keys,
+                    tex_gen,
+                    uniform_len: instance.uniform_bytes.len(),
+                };
+                if dual_ast_binding_is_current(&existing_key, &next_key) {
                     if existing.uniform_bytes_hash != uniform_hash {
                         self.queue.write_buffer(
                             &existing.uniform_buffer,
@@ -179,5 +209,78 @@ impl SceneGpu {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s1102_generation_advance_invalidates_dual_ast_and_toon_bindings() {
+        let key = TextureCacheKey::new([0x42; 32], alchemy_shared_sim::TextureColorSpace::Srgb);
+        let empty_slots = [None; MAX_SHADER_TEX_SLOTS];
+        let mut loaded_slots = [None; MAX_SHADER_TEX_SLOTS];
+        loaded_slots[0] = Some(key);
+        let hash = [0x99u8; 32];
+
+        let gen0_empty = DualAstBindingCacheKey {
+            wgsl_hash: hash,
+            resident_keys: empty_slots,
+            tex_gen: 0,
+            uniform_len: 64,
+        };
+        let gen1_loaded = DualAstBindingCacheKey {
+            wgsl_hash: hash,
+            resident_keys: loaded_slots,
+            tex_gen: 1,
+            uniform_len: 64,
+        };
+        let gen2_loaded = DualAstBindingCacheKey {
+            wgsl_hash: hash,
+            resident_keys: loaded_slots,
+            tex_gen: 2,
+            uniform_len: 64,
+        };
+
+        // Steady frame at gen 0 stays current (no bind group rebuild).
+        assert!(dual_ast_binding_is_current(&gen0_empty, &gen0_empty));
+        // After GpuTextureCache::insert_decoded_rgba bumps generation 0 -> 1 and marks key resident,
+        // DualAstPipeline detects the change and rebuilds its @group(1) bind group.
+        assert!(!dual_ast_binding_is_current(&gen0_empty, &gen1_loaded));
+        // Even with identical resident keys, generation bump alone forces refresh (e.g. clear/re-upload).
+        assert!(!dual_ast_binding_is_current(&gen1_loaded, &gen2_loaded));
+
+        // ToonBindGroupCacheIndex: before upload (not resident) -> None (1x1 fallback);
+        // after upload (resident + gen 1) -> allocates new bind group and switches from fallback.
+        let toon_slots = crate::material::LilToonTextureSlots {
+            base_color: Some(key),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::super::toon_bind_group_cache::resolve_toon_bind_group_key(
+                toon_slots,
+                |_| false,
+                0,
+                0
+            ),
+            None
+        );
+        let mut toon_cache: super::super::toon_bind_group_cache::ToonBindGroupCacheIndex<
+            &'static str,
+        > = super::super::toon_bind_group_cache::ToonBindGroupCacheIndex::new(8);
+        let Some(k1) = super::super::toon_bind_group_cache::resolve_toon_bind_group_key(
+            toon_slots,
+            |k| *k == key,
+            0,
+            1,
+        ) else {
+            panic!("expected resident ToonBindGroupKey after upload");
+        };
+        assert_eq!(
+            toon_cache.get_or_insert_with(k1, || "uploaded-tex-bg"),
+            Some(&"uploaded-tex-bg")
+        );
+        assert_eq!(toon_cache.create_count(), 1);
     }
 }

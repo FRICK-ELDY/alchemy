@@ -6,7 +6,10 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
   Guarantees:
   - Fail-closed validation of types, ranges, hex strings, and user-root entity IDs
     without touching storage.
-  - `StaticMesh.asset_uri` component properties are canonicalized via `World.AssetUri`.
+  - `StaticMesh.asset_uri` (`19`/`1900`) and `Texture2D.asset_uri` (`38`/`3800`) component
+    properties are canonicalized via `World.AssetUri`.
+  - `asset_tickets` patch entries are normalized to `{blake3, spawn_ticket}` pairs (signature
+    verification and single-use consumption stay in `World.Rooms.Scene.Save`).
 
   Non-guarantees: scene entry conflict checks, duplicate provenance verification,
   parent cycle detection, or SceneBudget byte-size enforcement.
@@ -49,7 +52,11 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
          {:ok, despawns} <-
            normalize_despawn_patches(patch_field(patches, "despawns", :despawns, [])),
          {:ok, components} <-
-           normalize_component_records(patch_field(patches, "components", :components, nil)) do
+           normalize_component_records(patch_field(patches, "components", :components, nil)),
+         {:ok, asset_tickets} <-
+           normalize_asset_ticket_patches(
+             patch_field(patches, "asset_tickets", :asset_tickets, [])
+           ) do
       {:ok,
        %{
          parents: parents,
@@ -57,7 +64,8 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
          spawns: spawns,
          duplicates: duplicates,
          despawns: despawns,
-         components: components
+         components: components,
+         asset_tickets: asset_tickets
        }}
     end
   end
@@ -139,11 +147,10 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
 
   defp normalize_component_prop(_kind, _), do: {:error, :invalid_entry}
 
-  # s-814: fail-closed StaticMesh.asset_uri validation & canonicalization on Save.
+  # s-814 / s-1102: fail-closed StaticMesh / Texture2D asset_uri validation & canonicalization on Save.
   defp normalize_typed_component_prop(kind, key, hex) do
-    if kind == World.AssetUri.kind_static_mesh() and
-         key == World.AssetUri.prop_static_mesh_asset_uri() do
-      case World.AssetUri.normalize_static_mesh_prop_hex(hex) do
+    if World.AssetUri.asset_uri_prop?(kind, key) do
+      case World.AssetUri.normalize_asset_uri_prop_hex(hex) do
         {:ok, canonical_hex} -> {:ok, %{"prop_key" => key, "value_hex" => canonical_hex}}
         {:error, _} -> {:error, :invalid_entry}
       end
@@ -151,6 +158,54 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
       {:ok, %{"prop_key" => key, "value_hex" => hex}}
     end
   end
+
+  @max_asset_ticket_patches 128
+  @max_spawn_ticket_bytes 8192
+
+  defp normalize_asset_ticket_patches(list)
+       when is_list(list) and length(list) > @max_asset_ticket_patches,
+       do: {:error, :invalid_entry}
+
+  defp normalize_asset_ticket_patches(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, {[], MapSet.new()}}, &accumulate_asset_ticket_patch/2)
+    |> finalize_asset_ticket_patches()
+  end
+
+  defp normalize_asset_ticket_patches(_), do: {:error, :invalid_entry}
+
+  defp accumulate_asset_ticket_patch(item, {:ok, {acc, seen}}) do
+    case normalize_asset_ticket_patch(item) do
+      {:ok, %{blake3: b} = patch} -> add_unique_asset_ticket_patch(patch, b, acc, seen)
+      {:error, _} = err -> {:halt, err}
+    end
+  end
+
+  defp add_unique_asset_ticket_patch(patch, b, acc, seen) do
+    if MapSet.member?(seen, b) do
+      {:halt, {:error, :invalid_entry}}
+    else
+      {:cont, {:ok, {[patch | acc], MapSet.put(seen, b)}}}
+    end
+  end
+
+  defp finalize_asset_ticket_patches({:ok, {acc, _seen}}), do: {:ok, Enum.reverse(acc)}
+  defp finalize_asset_ticket_patches({:error, _} = err), do: err
+
+  defp normalize_asset_ticket_patch(item) when is_map(item) do
+    blake3 = Map.get(item, "blake3") || Map.get(item, :blake3)
+    ticket = Map.get(item, "spawn_ticket") || Map.get(item, :spawn_ticket)
+
+    if is_binary(blake3) and byte_size(blake3) == 64 and
+         Regex.match?(~r/\A[0-9a-fA-F]{64}\z/, blake3) and
+         is_binary(ticket) and byte_size(ticket) <= @max_spawn_ticket_bytes do
+      {:ok, %{blake3: String.downcase(blake3), spawn_ticket: ticket}}
+    else
+      {:error, :invalid_entry}
+    end
+  end
+
+  defp normalize_asset_ticket_patch(_), do: {:error, :invalid_entry}
 
   defp normalize_parent_patches(list) when is_list(list) do
     list

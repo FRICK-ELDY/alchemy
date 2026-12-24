@@ -153,6 +153,10 @@ pub struct LiveEditLedger {
     /// Unsaved session spawns (Save body `spawns`); ticket kept until Save or local despawn.
     /// Live Take out uses overlay CAS instead — this map stays empty on the normal path.
     pub pending_spawns: HashMap<u32, PendingSpawn>,
+    /// Unsaved standalone asset SpawnTickets (`lowercase 64-hex blake3 -> spawn_ticket JWT`)
+    /// collected from verified `EditSpawnPrefab` independent `Texture2D` blobs (s-1102).
+    /// Forwarded in Room Save `asset_tickets` and cleared once Save succeeds.
+    pub pending_asset_tickets: HashMap<String, String>,
     /// Session overlay entity ids — registered at **overlay CAS success** (before physics).
     /// Despawn → overlay DELETE + SessionRecycled; Save / successful compensate DELETE → cleared.
     pub overlay_entity_ids: HashSet<u32>,
@@ -409,6 +413,8 @@ pub enum ReadyLiveEdit {
         metas: Vec<PrefabSpawnPhysicsMeta>,
         /// World-server overlay entity IDs registered for mesh nodes; compensated on queue/barrier fail.
         registered_world_ids: Vec<u32>,
+        /// Per-op undo log for `pending_asset_tickets` inserted by standalone `Texture2D` prefabs (s-1102).
+        asset_ticket_undo: Vec<(String, Option<String>)>,
         lease_holder_actor_id: u64,
         logic_author_undo: LogicAuthorUndo,
     },

@@ -125,6 +125,11 @@ pub struct SharedState {
     pub(crate) mesh_remount_tx: Mutex<Option<std::sync::mpsc::SyncSender<MeshRemountJob>>>,
     /// `(blake3, uri)` pairs already enqueued to `mesh_remount_tx` in the current room session (s-814).
     pub(crate) remount_enqueued_static_uris: Mutex<HashSet<(String, String)>>,
+    /// Active `texture-fetch` worker channel while joined (s-1102 live `Texture2D` enqueue).
+    pub(crate) texture_fetch_tx:
+        Mutex<Option<std::sync::mpsc::SyncSender<super::texture_fetch::TextureFetchJob>>>,
+    /// Generation-gated pending `Texture2D` uploads + deduplication / failure caches (s-1102).
+    pub pending_textures: Mutex<super::texture_fetch::PendingTextureState>,
     /// Bumped on Leave and host-generation reset so in-flight remount GET results are discarded (x007d).
     pub remount_generation: AtomicU64,
     /// Bumped on Logout / Leave discard so in-flight auth-http workers abort before
@@ -416,6 +421,8 @@ impl SharedState {
             remounted_blake3: Mutex::new(HashSet::new()),
             mesh_remount_tx: Mutex::new(None),
             remount_enqueued_static_uris: Mutex::new(HashSet::new()),
+            texture_fetch_tx: Mutex::new(None),
+            pending_textures: Mutex::new(super::texture_fetch::PendingTextureState::default()),
             remount_generation: AtomicU64::new(0),
             auth_work_epoch: AtomicU64::new(0),
             pre_connect_notice: Mutex::new(None),

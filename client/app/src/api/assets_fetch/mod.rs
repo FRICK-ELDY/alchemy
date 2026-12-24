@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+mod texture;
 mod thumbnail;
+pub(crate) use texture::fetch_texture2d_rgba_checked;
 pub(crate) use thumbnail::{
     fetch_catalog_thumbnail_rgba_checked, validate_catalog_thumbnail_uri, ThumbnailFetchError,
     THUMBNAIL_TILE_RGBA_BYTES, THUMBNAIL_TILE_SIZE,

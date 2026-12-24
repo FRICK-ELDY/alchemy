@@ -44,7 +44,7 @@ pub use pose_uniforms::{
     MAX_DRAW_UNIFORM_CAPACITY, MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
 use pose_uniforms::{scale_mul_draw_safe, MeshVertex};
-pub use shared_state::{PreConnectProbeOutcome, SharedState};
+pub use shared_state::{PendingTextureState, PreConnectProbeOutcome, SharedState, TextureFetchJob};
 
 #[cfg(test)]
 use gpu::{

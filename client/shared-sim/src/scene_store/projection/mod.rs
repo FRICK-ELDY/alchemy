@@ -65,5 +65,6 @@ pub use resolve::{
 };
 pub use shader_views::{entity_shader_asset_view, shader_asset_view};
 pub use texture_views::{
-    entity_texture_2d_asset_view, texture_2d_asset_uri, texture_2d_asset_view,
+    collect_resolved_texture_2d_requests, entity_texture_2d_asset_view, texture_2d_asset_uri,
+    texture_2d_asset_view, ResolvedTexture2DRequest,
 };

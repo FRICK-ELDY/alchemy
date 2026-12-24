@@ -161,7 +161,8 @@ defmodule WorldWeb.RoomSceneController do
            "spawns" => strip_spawn_tickets(spawns_raw),
            "duplicates" => Map.get(params, "duplicates") || [],
            "despawns" => Map.get(params, "despawns") || [],
-           "components" => Map.get(params, "components")
+           "components" => Map.get(params, "components"),
+           "asset_tickets" => Map.get(params, "asset_tickets") || []
          },
          {:ok, scene} <-
            room_id

@@ -1,18 +1,15 @@
-//! wgpu texture upload and `(blake3, color_space)` GPU cache with 1×1 fallbacks (s-1042).
-
-use crate::asset_decode_budget::AssetDecodeBudget;
+//! wgpu texture upload and `(blake3, color_space)` GPU cache with 1×1 fallbacks (s-1042 / s-1102).
 
 use super::decode::{
-    decode_texture2d_rgba, wgpu_format_for_color_space, DefaultTextureKind, TextureCacheKey,
+    wgpu_format_for_color_space, DecodedTextureRgba, DefaultTextureKind, TextureCacheKey,
     TextureDecodeError, TEXTURE_CACHE_DEFAULT_MAX_EDGE, TEXTURE_CACHE_DEFAULT_MAX_ENTRIES,
     TEXTURE_CACHE_DEFAULT_MAX_VRAM_BYTES,
 };
 use super::index::TextureCacheIndex;
 
 struct GpuTextureEntry {
-    // 未結線 (s-1042): TextureView が参照する wgpu::Texture 所有権保持
-    #[allow(dead_code)]
-    texture: wgpu::Texture,
+    // Retains wgpu::Texture ownership for the lifetime of `view`.
+    _texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
@@ -59,12 +56,13 @@ fn upload_rgba8_texture(
         },
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    GpuTextureEntry { texture, view }
+    GpuTextureEntry {
+        _texture: texture,
+        view,
+    }
 }
 
-/// `(blake3, color_space)`-keyed GPU texture cache with `AssetDecodeBudget` guard and 1×1 fallbacks (s-1042 / s-1044).
-// 未結線 (s-1042 / s-1044): バイナリ非同期 Texture2D fetch からの upload 呼び出しは後続スライスで結線
-#[allow(dead_code)]
+/// `(blake3, color_space)`-keyed GPU texture cache with `AssetDecodeBudget` guard and 1×1 fallbacks (s-1042 / s-1044 / s-1102).
 pub struct GpuTextureCache {
     default_white_srgb: GpuTextureEntry,
     default_white_linear: GpuTextureEntry,
@@ -74,8 +72,6 @@ pub struct GpuTextureCache {
     generation: u64,
 }
 
-// 未結線 (s-1042 / s-1044): バイナリ非同期 Texture2D fetch からの upload 呼び出しは後続スライスで結線
-#[allow(dead_code)]
 impl GpuTextureCache {
     /// Allocate 1×1 default fallback textures and an empty cache with production caps.
     #[must_use]
@@ -178,34 +174,41 @@ impl GpuTextureCache {
         }
     }
 
-    /// Resolve a cached view if resident (refreshing LRU), otherwise return the `fallback` 1×1 view.
-    #[must_use]
-    pub fn get_or_default(
-        &mut self,
-        key: Option<TextureCacheKey>,
-        fallback: DefaultTextureKind,
-    ) -> &wgpu::TextureView {
-        if let Some(k) = key {
-            if self.index.touch(&k) {
-                if let Some(entry) = self.index.get(&k) {
-                    return &entry.view;
-                }
-            }
-        }
-        self.default_view(fallback)
-    }
-
-    /// Return a cached view on hit without re-decoding, or decode + upload under `budget` on miss.
-    pub fn insert_encoded_bytes(
+    /// Upload a background-decoded [`DecodedTextureRgba`] directly to GPU without re-decoding (s-1102).
+    ///
+    /// Returns a cached view on hit (refreshing LRU) or validates dimensions/VRAM budget,
+    /// uploads RGBA8 pixels, inserts into the bounded LRU index, and bumps [`Self::generation`].
+    pub fn insert_decoded_rgba(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: TextureCacheKey,
-        encoded_bytes: &[u8],
-        budget: &mut AssetDecodeBudget,
+        decoded: &DecodedTextureRgba,
     ) -> Result<&wgpu::TextureView, TextureDecodeError> {
         if !self.index.touch(&key) {
-            let decoded = decode_texture2d_rgba(encoded_bytes, self.max_texture_edge, budget)?;
+            if decoded.width == 0
+                || decoded.height == 0
+                || decoded.width > self.max_texture_edge
+                || decoded.height > self.max_texture_edge
+            {
+                return Err(TextureDecodeError::DimensionsExceeded {
+                    width: decoded.width,
+                    height: decoded.height,
+                    max_edge: self.max_texture_edge,
+                });
+            }
+            let expected_rgba = (decoded.width as usize)
+                .checked_mul(decoded.height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| {
+                    TextureDecodeError::DecodeFailed("RGBA byte size overflow".into())
+                })?;
+            if decoded.rgba.len() != expected_rgba {
+                return Err(TextureDecodeError::DecodeFailed(format!(
+                    "RGBA length {} != expected {expected_rgba}",
+                    decoded.rgba.len()
+                )));
+            }
             let vram_bytes = decoded.vram_bytes();
             if !self.index.can_admit(vram_bytes) {
                 return Err(TextureDecodeError::ExpandedBytesExceeded {
@@ -237,76 +240,6 @@ impl GpuTextureCache {
                 "inserted texture entry missing".into(),
             )),
         }
-    }
-
-    /// Resolve or decode/upload `key`; fail closed to `fallback` 1×1 view on any budget/decode error.
-    pub fn resolve_or_insert_encoded_bytes(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        key: TextureCacheKey,
-        encoded_bytes: &[u8],
-        budget: &mut AssetDecodeBudget,
-        fallback: DefaultTextureKind,
-    ) -> &wgpu::TextureView {
-        if !self.index.touch(&key) {
-            match decode_texture2d_rgba(encoded_bytes, self.max_texture_edge, budget) {
-                Ok(decoded) => {
-                    let vram_bytes = decoded.vram_bytes();
-                    if !self.index.can_admit(vram_bytes) {
-                        log::warn!(
-                            "texture cache rejected upload before GPU allocation ({vram_bytes} B > cap {} B); falling back to {:?}",
-                            self.index.max_vram_bytes(),
-                            fallback
-                        );
-                    } else {
-                        let format = wgpu_format_for_color_space(key.color_space);
-                        let entry = upload_rgba8_texture(
-                            device,
-                            queue,
-                            decoded.width,
-                            decoded.height,
-                            &decoded.rgba,
-                            format,
-                            "texture-2d-cached",
-                        );
-                        if !self.index.insert(key, entry, vram_bytes) {
-                            log::warn!(
-                                "texture cache rejected upload ({vram_bytes} B > cap {} B); falling back to {:?}",
-                                self.index.max_vram_bytes(),
-                                fallback
-                            );
-                        } else {
-                            self.generation = self.generation.wrapping_add(1);
-                        }
-                    }
-                }
-                Err(err) => {
-                    log::warn!("texture decode failed ({err}); falling back to {fallback:?}");
-                }
-            }
-        }
-        self.index
-            .get(&key)
-            .map_or_else(|| self.default_view(fallback), |entry| &entry.view)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.index.len()
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn total_vram_bytes(&self) -> usize {
-        self.index.total_vram_bytes()
     }
 
     pub fn clear(&mut self) {

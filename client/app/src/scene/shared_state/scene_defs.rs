@@ -186,6 +186,7 @@ impl SharedState {
             self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
         }
         self.enqueue_static_mesh_remounts_from_store(&store);
+        self.enqueue_texture_2d_fetches_from_store(&store);
     }
 
     /// Project sparse `SceneStore` shape / mesh / grab definitions into `box_defs` and
@@ -215,6 +216,7 @@ impl SharedState {
             self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
         }
         self.enqueue_static_mesh_remounts_from_store(&store);
+        self.enqueue_texture_2d_fetches_from_store(&store);
     }
 
     /// Clear [`Self::scene_store`], [`Self::pending_edits`], and [`Self::undo_stack`] on room leave or host generation switch.
