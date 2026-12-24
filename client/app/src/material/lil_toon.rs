@@ -1,33 +1,43 @@
 //! `LilToonMaterial` field resolution into [`MaterialToonUniform`] / [`MaterialPbsUniform`]
-//! and [`LilToonTextureSlots`] (s-1043 / s-1044).
+//! and [`LilToonTextureSlots`] (s-1043 / s-1044 / s-1045).
 //!
 //! Guarantees:
 //! - Resolves committed SceneStore values, `PendingEditOverlay`, `InspectorDraft`, and
 //!   Ring 2 volatile `emissive_overrides` against `(mat_owner, mat_cid)` without PSO rebuild.
-//! - Resolves all 5 `ComponentRole::Texture` slot refs (`BaseColorTex`, `NormalTex`,
-//!   `ShadowMaskTex`, `EmissionTex`, `AlphaMaskTex`) fail-closed to `None` (1×1 fallback)
-//!   when unset, detached, disabled, non-live, wrong-role, or carrying an invalid URI.
+//! - Resolves all 6 `ComponentRole::Texture` slot refs (`BaseColorTex`, `NormalTex`,
+//!   `ShadowMaskTex`, `EmissionTex`, `AlphaMaskTex`, `MatCapTex`) fail-closed to `None`
+//!   (1×1 fallback) when unset, detached, disabled, non-live, wrong-role, or carrying an
+//!   invalid URI.
 //! - Defaults to the Toon pipeline; honors an explicit valid `LILTOON_SHADER_REF` pointing to
 //!   a live `ShaderRoot` (`ShaderMode::Pbs` / `DualAst` fall back safely to PBS).
 
-use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
+use alchemy_client_core::material::{
+    MaterialPbsUniform, MaterialToonUniform, MATCAP_BLEND_ADD, MATCAP_BLEND_MULTIPLY,
+    MATCAP_BLEND_SCREEN,
+};
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::{
     resolve_component_ref_by_role, texture_2d_asset_view, ComponentKind, ComponentRole, FieldSpec,
-    PropValue, ShaderMode, LILTOON_DEFAULT_AMBIENT_STRENGTH, LILTOON_DEFAULT_AS_UNLIT,
-    LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA, LILTOON_DEFAULT_LIGHT_MAX_LIMIT,
-    LILTOON_DEFAULT_LIGHT_MIN_LIMIT, LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
-    LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_SHADOW_2ND_BLUR,
-    LILTOON_DEFAULT_SHADOW_2ND_BORDER, LILTOON_DEFAULT_SHADOW_2ND_COLOR,
-    LILTOON_DEFAULT_SHADOW_2ND_STRENGTH, LILTOON_DEFAULT_SHADOW_BLUR,
-    LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
+    MatCapBlendMode, PropValue, ShaderMode, LILTOON_DEFAULT_AMBIENT_STRENGTH,
+    LILTOON_DEFAULT_AS_UNLIT, LILTOON_DEFAULT_BASE_COLOR, LILTOON_DEFAULT_EMISSIVE_RGBA,
+    LILTOON_DEFAULT_LIGHT_MAX_LIMIT, LILTOON_DEFAULT_LIGHT_MIN_LIMIT,
+    LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET, LILTOON_DEFAULT_MATCAP_BLEND_MODE,
+    LILTOON_DEFAULT_MATCAP_COLOR, LILTOON_DEFAULT_MATCAP_MASK_STRENGTH,
+    LILTOON_DEFAULT_MATCAP_STRENGTH, LILTOON_DEFAULT_NORMAL_SCALE, LILTOON_DEFAULT_RIM_BLUR,
+    LILTOON_DEFAULT_RIM_BORDER, LILTOON_DEFAULT_RIM_COLOR, LILTOON_DEFAULT_RIM_DIR_MASK,
+    LILTOON_DEFAULT_RIM_POWER, LILTOON_DEFAULT_RIM_SHADE_STRENGTH, LILTOON_DEFAULT_RIM_STRENGTH,
+    LILTOON_DEFAULT_SHADOW_2ND_BLUR, LILTOON_DEFAULT_SHADOW_2ND_BORDER,
+    LILTOON_DEFAULT_SHADOW_2ND_COLOR, LILTOON_DEFAULT_SHADOW_2ND_STRENGTH,
+    LILTOON_DEFAULT_SHADOW_BLUR, LILTOON_DEFAULT_SHADOW_BORDER, LILTOON_DEFAULT_SHADOW_COLOR,
     LILTOON_DEFAULT_SHADOW_MAIN_STRENGTH, LILTOON_DEFAULT_SHADOW_STRENGTH,
+    LILTOON_DEFAULT_SPECULAR_BLUR, LILTOON_DEFAULT_SPECULAR_BORDER, LILTOON_DEFAULT_SPECULAR_COLOR,
+    LILTOON_DEFAULT_SPECULAR_METALLIC, LILTOON_DEFAULT_SPECULAR_STRENGTH,
     LILTOON_MATERIAL_FIELD_SPECS, SHADER_ROOT_FIELD_SPECS, SHADER_ROOT_SCHEMA_VERSION_V1,
 };
 
 use super::texture_cache::TextureCacheKey;
 
-/// Resolved `Texture2D` cache keys for the 5 lilToon texture slots (s-1044).
+/// Resolved `Texture2D` cache keys for the 6 lilToon texture slots (s-1044 / s-1045).
 ///
 /// `None` denotes an unset, disabled, detached, wrong-role, or invalid reference that
 /// falls back safely to the slot's 1×1 default texture.
@@ -38,6 +48,7 @@ pub struct LilToonTextureSlots {
     pub shadow_mask: Option<TextureCacheKey>,
     pub emission: Option<TextureCacheKey>,
     pub alpha_mask: Option<TextureCacheKey>,
+    pub matcap: Option<TextureCacheKey>,
 }
 
 impl LilToonTextureSlots {
@@ -50,6 +61,7 @@ impl LilToonTextureSlots {
             && self.shadow_mask.is_none()
             && self.emission.is_none()
             && self.alpha_mask.is_none()
+            && self.matcap.is_none()
     }
 }
 
@@ -111,6 +123,12 @@ pub(super) fn resolve_lil_toon_slot(
     let read_f32x4 = |field_id: u32, default: [f32; 4]| -> [f32; 4] {
         match read_lil_toon(field_id) {
             Some(PropValue::F32x4(v)) => v,
+            _ => default,
+        }
+    };
+    let read_u32 = |field_id: u32, default: u32| -> u32 {
+        match read_lil_toon(field_id) {
+            Some(PropValue::U32(v)) => v,
             _ => default,
         }
     };
@@ -258,6 +276,66 @@ pub(super) fn resolve_lil_toon_slot(
         edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET,
         LILTOON_DEFAULT_MAIN_UV_SCALE_OFFSET,
     );
+    let rim_color = read_f32x4(edit_field_id::LILTOON_RIM_COLOR, LILTOON_DEFAULT_RIM_COLOR);
+    let rim_strength = read_f32(
+        edit_field_id::LILTOON_RIM_STRENGTH,
+        LILTOON_DEFAULT_RIM_STRENGTH,
+    );
+    let rim_power = read_f32(edit_field_id::LILTOON_RIM_POWER, LILTOON_DEFAULT_RIM_POWER);
+    let rim_border = read_f32(
+        edit_field_id::LILTOON_RIM_BORDER,
+        LILTOON_DEFAULT_RIM_BORDER,
+    );
+    let rim_blur = read_f32(edit_field_id::LILTOON_RIM_BLUR, LILTOON_DEFAULT_RIM_BLUR);
+    let rim_dir_mask = read_f32(
+        edit_field_id::LILTOON_RIM_DIR_MASK,
+        LILTOON_DEFAULT_RIM_DIR_MASK,
+    );
+    let rim_shade_strength = read_f32(
+        edit_field_id::LILTOON_RIM_SHADE_STRENGTH,
+        LILTOON_DEFAULT_RIM_SHADE_STRENGTH,
+    );
+    let matcap_color = read_f32x4(
+        edit_field_id::LILTOON_MATCAP_COLOR,
+        LILTOON_DEFAULT_MATCAP_COLOR,
+    );
+    let matcap_strength = read_f32(
+        edit_field_id::LILTOON_MATCAP_STRENGTH,
+        LILTOON_DEFAULT_MATCAP_STRENGTH,
+    );
+    let matcap_blend_raw = read_u32(
+        edit_field_id::LILTOON_MATCAP_BLEND_MODE,
+        LILTOON_DEFAULT_MATCAP_BLEND_MODE,
+    );
+    let matcap_blend = match MatCapBlendMode::from_u32(matcap_blend_raw) {
+        Some(MatCapBlendMode::Add) | None => MATCAP_BLEND_ADD,
+        Some(MatCapBlendMode::Multiply) => MATCAP_BLEND_MULTIPLY,
+        Some(MatCapBlendMode::Screen) => MATCAP_BLEND_SCREEN,
+    };
+    let matcap_mask_strength = read_f32(
+        edit_field_id::LILTOON_MATCAP_MASK_STRENGTH,
+        LILTOON_DEFAULT_MATCAP_MASK_STRENGTH,
+    );
+    let specular_color = read_f32x4(
+        edit_field_id::LILTOON_SPECULAR_COLOR,
+        LILTOON_DEFAULT_SPECULAR_COLOR,
+    );
+    let specular_strength = read_f32(
+        edit_field_id::LILTOON_SPECULAR_STRENGTH,
+        LILTOON_DEFAULT_SPECULAR_STRENGTH,
+    );
+    let specular_border = read_f32(
+        edit_field_id::LILTOON_SPECULAR_BORDER,
+        LILTOON_DEFAULT_SPECULAR_BORDER,
+    );
+    let specular_blur = read_f32(
+        edit_field_id::LILTOON_SPECULAR_BLUR,
+        LILTOON_DEFAULT_SPECULAR_BLUR,
+    );
+    let specular_metallic = read_f32(
+        edit_field_id::LILTOON_SPECULAR_METALLIC,
+        LILTOON_DEFAULT_SPECULAR_METALLIC,
+    );
 
     let resolve_tex = |field_id: u32| -> Option<TextureCacheKey> {
         let tex_ref = match read_lil_toon(field_id) {
@@ -277,6 +355,7 @@ pub(super) fn resolve_lil_toon_slot(
         shadow_mask: resolve_tex(edit_field_id::LILTOON_SHADOW_MASK_TEX),
         emission: resolve_tex(edit_field_id::LILTOON_EMISSION_TEX),
         alpha_mask: resolve_tex(edit_field_id::LILTOON_ALPHA_MASK_TEX),
+        matcap: resolve_tex(edit_field_id::LILTOON_MATCAP_TEX),
     };
 
     let default_toon = MaterialToonUniform::default();
@@ -288,12 +367,14 @@ pub(super) fn resolve_lil_toon_slot(
             shadow_color[2],
             shadow_strength,
         ],
+        rim_color: [rim_color[0], rim_color[1], rim_color[2], rim_power],
         emissive_factor,
-        toon_params: [
-            shadow_border,
-            shadow_blur,
-            default_toon.toon_params[2],
-            default_toon.toon_params[3],
+        toon_params: [shadow_border, shadow_blur, rim_strength, matcap_strength],
+        matcap_color: [
+            matcap_color[0],
+            matcap_color[1],
+            matcap_color[2],
+            matcap_blend,
         ],
         shade_2nd_color: [
             shadow_2nd_color[0],
@@ -314,6 +395,19 @@ pub(super) fn resolve_lil_toon_slot(
             normal_scale,
         ],
         main_uv_st,
+        rim_params: [rim_border, rim_blur, rim_dir_mask, rim_shade_strength],
+        specular_color: [
+            specular_color[0],
+            specular_color[1],
+            specular_color[2],
+            specular_strength,
+        ],
+        specular_params: [
+            specular_border,
+            specular_blur,
+            specular_metallic,
+            matcap_mask_strength,
+        ],
         ..default_toon
     }
     .sanitized();

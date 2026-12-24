@@ -234,7 +234,7 @@ pub fn is_texture_2d_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a `LilToonMaterial` component property (band `3900..=3999` · s-1043 / s-1044).
+/// True when `field_id` is a `LilToonMaterial` component property (band `3900..=3999` · s-1043 / s-1044 / s-1045).
 #[inline]
 pub fn is_lil_toon_field_id(field_id: u32) -> bool {
     matches!(
@@ -262,6 +262,23 @@ pub fn is_lil_toon_field_id(field_id: u32) -> bool {
             | edit_field_id::LILTOON_ALPHA_MASK_TEX
             | edit_field_id::LILTOON_NORMAL_SCALE
             | edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET
+            | edit_field_id::LILTOON_RIM_COLOR
+            | edit_field_id::LILTOON_RIM_STRENGTH
+            | edit_field_id::LILTOON_RIM_POWER
+            | edit_field_id::LILTOON_RIM_BORDER
+            | edit_field_id::LILTOON_RIM_BLUR
+            | edit_field_id::LILTOON_RIM_DIR_MASK
+            | edit_field_id::LILTOON_RIM_SHADE_STRENGTH
+            | edit_field_id::LILTOON_MATCAP_TEX
+            | edit_field_id::LILTOON_MATCAP_COLOR
+            | edit_field_id::LILTOON_MATCAP_STRENGTH
+            | edit_field_id::LILTOON_MATCAP_BLEND_MODE
+            | edit_field_id::LILTOON_MATCAP_MASK_STRENGTH
+            | edit_field_id::LILTOON_SPECULAR_COLOR
+            | edit_field_id::LILTOON_SPECULAR_STRENGTH
+            | edit_field_id::LILTOON_SPECULAR_BORDER
+            | edit_field_id::LILTOON_SPECULAR_BLUR
+            | edit_field_id::LILTOON_SPECULAR_METALLIC
     )
 }
 

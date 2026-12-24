@@ -7,8 +7,10 @@ use alchemy_protocol::edit_field_id;
 use super::{
     category_path_children, component_specs_with_role, lookup_field_spec, ComponentCategory,
     ComponentKind, ComponentRole, ComponentSpec, FieldValueKind, LilToonMaterialView,
-    MaterialAssetView, LILTOON_LIGHT_MAX_LIMIT_CEILING, LILTOON_MAX_NORMAL_SCALE,
-    LILTOON_MAX_UV_ST, LILTOON_MIN_SHADOW_BLUR,
+    MatCapBlendMode, MaterialAssetView, LILTOON_LIGHT_MAX_LIMIT_CEILING,
+    LILTOON_MAX_MATCAP_STRENGTH, LILTOON_MAX_NORMAL_SCALE, LILTOON_MAX_RIM_POWER,
+    LILTOON_MAX_RIM_STRENGTH, LILTOON_MAX_SPECULAR_STRENGTH, LILTOON_MAX_UV_ST,
+    LILTOON_MIN_RIM_POWER, LILTOON_MIN_SHADOW_BLUR,
 };
 use crate::scene_store::{
     entity_material_asset_view, entity_renderer_view, lil_toon_material_view, material_asset_view,
@@ -32,7 +34,7 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
     assert_eq!(spec.category, ComponentCategory::Assets);
     assert_eq!(spec.category_path, &["Assets", "Materials"]);
     assert_eq!(spec.arena_summary_bit, None);
-    assert_eq!(spec.fields.len(), 23);
+    assert_eq!(spec.fields.len(), 40);
 
     let mat_role_specs = component_specs_with_role(ComponentRole::Material);
     assert!(mat_role_specs
@@ -80,13 +82,14 @@ fn lil_toon_spec_role_category_and_wire_roundtrip() {
         }
     );
 
-    // All 5 texture slot refs accept ComponentRole::Texture only (s-1044).
+    // All 6 texture slot refs accept ComponentRole::Texture only (s-1044 / s-1045).
     for tex_field in [
         edit_field_id::LILTOON_BASE_COLOR_TEX,
         edit_field_id::LILTOON_NORMAL_TEX,
         edit_field_id::LILTOON_SHADOW_MASK_TEX,
         edit_field_id::LILTOON_EMISSION_TEX,
         edit_field_id::LILTOON_ALPHA_MASK_TEX,
+        edit_field_id::LILTOON_MATCAP_TEX,
     ] {
         let Some(tex_spec) = lookup_field_spec(tex_field) else {
             panic!("missing texture slot spec {tex_field}");
@@ -186,6 +189,79 @@ fn lil_toon_field_boundary_validation_rejects_out_of_range_and_non_finite() {
             f32::INFINITY,
         ],
     );
+    check_f32(
+        edit_field_id::LILTOON_RIM_STRENGTH,
+        &[0.0, 0.35, LILTOON_MAX_RIM_STRENGTH],
+        &[-0.1, LILTOON_MAX_RIM_STRENGTH + 0.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_RIM_POWER,
+        &[LILTOON_MIN_RIM_POWER, 4.0, LILTOON_MAX_RIM_POWER],
+        &[0.0, 0.49, LILTOON_MAX_RIM_POWER + 0.1, f32::INFINITY],
+    );
+    check_f32(
+        edit_field_id::LILTOON_RIM_BORDER,
+        &[0.0, 0.5, 1.0],
+        &[-0.01, 1.01, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_RIM_BLUR,
+        &[LILTOON_MIN_SHADOW_BLUR, 0.5, 1.0],
+        &[0.0, -0.1, 1.01, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_RIM_DIR_MASK,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_RIM_SHADE_STRENGTH,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_MATCAP_STRENGTH,
+        &[0.0, 1.0, LILTOON_MAX_MATCAP_STRENGTH],
+        &[-0.1, LILTOON_MAX_MATCAP_STRENGTH + 0.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_MATCAP_MASK_STRENGTH,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_SPECULAR_STRENGTH,
+        &[0.0, 1.0, LILTOON_MAX_SPECULAR_STRENGTH],
+        &[-0.1, LILTOON_MAX_SPECULAR_STRENGTH + 0.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_SPECULAR_BORDER,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_SPECULAR_BLUR,
+        &[LILTOON_MIN_SHADOW_BLUR, 0.1, 1.0],
+        &[0.0, -0.1, 1.1, f32::NAN],
+    );
+    check_f32(
+        edit_field_id::LILTOON_SPECULAR_METALLIC,
+        &[0.0, 0.5, 1.0],
+        &[-0.1, 1.1, f32::NAN],
+    );
+
+    // MatCap blend mode accepts 0..=2 and rejects unknown u32 values fail-closed (s-1045).
+    let Some(blend_spec) = lookup_field_spec(edit_field_id::LILTOON_MATCAP_BLEND_MODE) else {
+        panic!("missing LILTOON_MATCAP_BLEND_MODE spec");
+    };
+    for v in [0u32, 1, 2] {
+        assert!((blend_spec.validate)(&PropValue::U32(v)));
+        assert!(MatCapBlendMode::from_u32(v).is_some());
+    }
+    assert!(!(blend_spec.validate)(&PropValue::U32(3)));
+    assert!(!(blend_spec.validate)(&PropValue::U32(u32::MAX)));
+    assert!(!(blend_spec.validate)(&PropValue::F32(0.0)));
+    assert_eq!(MatCapBlendMode::from_u32(3), None);
 
     // Main UV scale/offset validates finite bounds in [-LILTOON_MAX_UV_ST, LILTOON_MAX_UV_ST].
     let Some(uv_spec) = lookup_field_spec(edit_field_id::LILTOON_MAIN_UV_SCALE_OFFSET) else {
@@ -215,6 +291,9 @@ fn lil_toon_field_boundary_validation_rejects_out_of_range_and_non_finite() {
         edit_field_id::LILTOON_BASE_COLOR,
         edit_field_id::LILTOON_SHADOW_COLOR,
         edit_field_id::LILTOON_SHADOW_2ND_COLOR,
+        edit_field_id::LILTOON_RIM_COLOR,
+        edit_field_id::LILTOON_MATCAP_COLOR,
+        edit_field_id::LILTOON_SPECULAR_COLOR,
     ] {
         let Some(spec) = lookup_field_spec(cid) else {
             panic!("missing color spec {cid}");

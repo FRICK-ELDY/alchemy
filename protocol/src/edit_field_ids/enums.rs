@@ -68,3 +68,15 @@ pub mod node_browser_domain {
         matches!(v, FORMULA | SHADER)
     }
 }
+
+/// `edit_field_id::LILTOON_MATCAP_BLEND_MODE` values (s-1045).
+pub mod matcap_blend_mode {
+    pub const ADD: u32 = 0;
+    pub const MULTIPLY: u32 = 1;
+    pub const SCREEN: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(v: u32) -> bool {
+        matches!(v, ADD | MULTIPLY | SCREEN)
+    }
+}

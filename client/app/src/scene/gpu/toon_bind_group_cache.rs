@@ -12,7 +12,7 @@
 //!   `GpuTextureCache::generation()` advances or world GLB meshes are replaced.
 //!
 //! # Non-guarantees
-//! - MatCap texture slot routing or custom sampler variations per slot (s-1045).
+//! - Custom sampler variations per texture slot.
 
 use std::collections::HashMap;
 
@@ -56,6 +56,7 @@ where
         shadow_mask: filter(slots.shadow_mask),
         emission: filter(slots.emission),
         alpha_mask: filter(slots.alpha_mask),
+        matcap: filter(slots.matcap),
     };
     let effective_glb_id = if resolved.base_color.is_some() {
         0
@@ -213,7 +214,8 @@ impl ToonBindGroupCache {
             };
             let views = ToonMaterialTextureViews {
                 base_color,
-                matcap: texture_cache.default_view(DefaultTextureKind::WhiteSrgb),
+                matcap: texture_cache
+                    .view_or_default(key.slots.matcap, DefaultTextureKind::WhiteSrgb),
                 normal: texture_cache
                     .view_or_default(key.slots.normal, DefaultTextureKind::FlatNormal),
                 shadow_mask: texture_cache

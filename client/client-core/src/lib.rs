@@ -32,8 +32,10 @@ pub use lighting::{
     LIGHT_KIND_POINT, LIGHT_KIND_SPOT, MAX_PUNCTUAL_LIGHTS,
 };
 pub use material::{
-    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_LIGHT_LIMIT, MAX_OUTLINE_WIDTH,
-    MIN_ROUGHNESS, MIN_SHADE_BLUR,
+    MaterialPbsUniform, MaterialToonUniform, MATCAP_BLEND_ADD, MATCAP_BLEND_MULTIPLY,
+    MATCAP_BLEND_SCREEN, MAX_EMISSIVE, MAX_LIGHT_LIMIT, MAX_MATCAP_INTENSITY, MAX_NORMAL_SCALE,
+    MAX_OUTLINE_WIDTH, MAX_RIM_INTENSITY, MAX_RIM_POWER, MAX_SPECULAR_STRENGTH, MAX_UV_ST,
+    MIN_RIM_POWER, MIN_ROUGHNESS, MIN_SHADE_BLUR,
 };
 pub use pending_edits::{PendingEditOp, PendingEditOverlay, MAX_PENDING_EDITS};
 pub use transport::{SpaceTransport, SubscriptionId, TransportError};

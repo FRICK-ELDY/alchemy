@@ -33,7 +33,7 @@ struct MaterialToonUniform {
     outline_color: vec4<f32>,
     // x = 1st shade_border [-1, 1], y = 1st shade_blur [0.001, 1], z = rim_intensity, w = matcap_intensity.
     toon_params: vec4<f32>,
-    // xyz = MatCap tint (Linear RGB), w = unused.
+    // xyz = MatCap tint (Linear RGB), w = MatCap blend mode (0 = Add, 1 = Multiply, 2 = Screen · s-1045).
     matcap_color: vec4<f32>,
     // xyz = 2nd shade tint (Linear RGB), w = 2nd shade strength [0, 1] (s-1043).
     shade_2nd_color: vec4<f32>,
@@ -43,6 +43,12 @@ struct MaterialToonUniform {
     lighting_params: vec4<f32>,
     // xy = main UV scale, zw = main UV offset (s-1044).
     main_uv_st: vec4<f32>,
+    // x = rim_border [0, 1], y = rim_blur [0.001, 1], z = rim_dir_mask [0, 1], w = rim_shade_strength [0, 1] (s-1045).
+    rim_params: vec4<f32>,
+    // xyz = Toon Specular tint (Linear RGB), w = specular_strength [0, 4] (s-1045).
+    specular_color: vec4<f32>,
+    // x = specular_border [0, 1], y = specular_blur [0.001, 1], z = specular_metallic [0, 1], w = matcap_mask_strength [0, 1] (s-1045).
+    specular_params: vec4<f32>,
 }
 
 struct WorldLightsUniform {
@@ -355,8 +361,19 @@ struct SurfaceToon {
     rim_color: vec3<f32>,
     rim_power: f32,
     rim_intensity: f32,
+    rim_border: f32,
+    rim_blur: f32,
+    rim_dir_mask: f32,
+    rim_shade_strength: f32,
     matcap_sample: vec3<f32>,
     matcap_intensity: f32,
+    matcap_blend_mode: f32,
+    matcap_mask_strength: f32,
+    specular_color: vec3<f32>,
+    specular_strength: f32,
+    specular_border: f32,
+    specular_blur: f32,
+    specular_metallic: f32,
     emissive: vec3<f32>,
 }
 
@@ -422,13 +439,54 @@ fn eval_toon_lighting(
     // AsUnlit blend (0 = full lit, 1 = unlit base_color).
     var color = mix(lit_color, surface.base_color, surface.as_unlit);
 
-    // Fresnel Rim light.
-    let ndotv = clamp(dot(n, v), 0.0, 1.0);
-    let rim = pow(1.0 - ndotv, surface.rim_power) * surface.rim_intensity;
-    color = color + surface.rim_color * rim;
+    // Toon Specular (Blinn-Phong N·H step + metallic tint, attenuated by AsUnlit · s-1045).
+    let half_vec = safe_normalize(dir_l + v);
+    let ndoth = clamp(dot(n, half_vec), 0.0, 1.0);
+    let spec_half_blur = max(surface.specular_blur, 0.001) * 0.5;
+    let spec_lo = clamp(surface.specular_border - spec_half_blur, 0.0, 1.0);
+    let spec_hi = max(spec_lo + 0.001, surface.specular_border + spec_half_blur);
+    let spec_step = smoothstep(spec_lo, spec_hi, ndoth);
+    let spec_lit_mask = smoothstep(-0.05, 0.05, ndotl);
+    let spec_tint = mix(
+        surface.specular_color,
+        surface.specular_color * surface.base_color,
+        surface.specular_metallic,
+    );
+    let spec_light = clamp(dir_rad_raw, vec3<f32>(0.0), vec3<f32>(light_hi));
+    color = color
+        + spec_tint
+            * spec_light
+            * (spec_step * spec_lit_mask * surface.specular_strength * (1.0 - surface.as_unlit));
 
-    // Additive MatCap highlight.
-    color = color + surface.matcap_sample * surface.matcap_intensity;
+    // Backlight Rim & RimShade (s-1045).
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    let fresnel = pow(max(1.0 - ndotv, 0.0), surface.rim_power);
+    let rim_lo = clamp(surface.rim_border, 0.0, 1.0);
+    let rim_hi = rim_lo + max(surface.rim_blur, 0.001);
+    let rim_step = smoothstep(rim_lo, rim_hi, fresnel);
+    let backlight = clamp(dot(-v, dir_l) * 0.5 + 0.5, 0.0, 1.0);
+    let rim_dir_factor = mix(1.0, backlight, surface.rim_dir_mask);
+    color = mix(color, color * surface.shade_tint, rim_step * surface.rim_shade_strength);
+    color = color + surface.rim_color * (rim_step * rim_dir_factor * surface.rim_intensity);
+
+    // MatCap 3-mode Linear blend (0 = Add, 1 = Multiply, 2 = Screen; unknown fails closed to Add · s-1045).
+    let mc_strength = clamp(surface.matcap_intensity * surface.matcap_mask_strength, 0.0, 2.0);
+    let mc_blend_w = clamp(mc_strength, 0.0, 1.0);
+    let mc = max(surface.matcap_sample, vec3<f32>(0.0));
+    let mc_mode = surface.matcap_blend_mode;
+    if (mc_mode > 0.5 && mc_mode < 1.5) {
+        color = mix(color, color * mc, mc_blend_w);
+    } else if (mc_mode >= 1.5 && mc_mode < 2.5) {
+        let base_ldr = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+        let hdr_excess = max(color - base_ldr, vec3<f32>(0.0));
+        let mc_ldr = clamp(mc, vec3<f32>(0.0), vec3<f32>(1.0));
+        let screened = vec3<f32>(1.0)
+            - (vec3<f32>(1.0) - base_ldr) * (vec3<f32>(1.0) - mc_ldr)
+            + hdr_excess;
+        color = mix(color, screened, mc_blend_w);
+    } else {
+        color = color + mc * mc_strength;
+    }
 
     return color + surface.emissive;
 }
@@ -481,8 +539,19 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     surface.rim_color = max(material_toon.rim_color.rgb, vec3<f32>(0.0));
     surface.rim_power = clamp(material_toon.rim_color.w, 0.5, 32.0);
     surface.rim_intensity = clamp(material_toon.toon_params.z, 0.0, 4.0);
+    surface.rim_border = clamp(material_toon.rim_params.x, 0.0, 1.0);
+    surface.rim_blur = clamp(material_toon.rim_params.y, 0.001, 1.0);
+    surface.rim_dir_mask = clamp(material_toon.rim_params.z, 0.0, 1.0);
+    surface.rim_shade_strength = clamp(material_toon.rim_params.w, 0.0, 1.0);
     surface.matcap_sample = matcap_linear;
     surface.matcap_intensity = clamp(material_toon.toon_params.w, 0.0, 2.0);
+    surface.matcap_blend_mode = material_toon.matcap_color.w;
+    surface.matcap_mask_strength = clamp(material_toon.specular_params.w, 0.0, 1.0);
+    surface.specular_color = clamp(material_toon.specular_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    surface.specular_strength = clamp(material_toon.specular_color.w, 0.0, 4.0);
+    surface.specular_border = clamp(material_toon.specular_params.x, 0.0, 1.0);
+    surface.specular_blur = clamp(material_toon.specular_params.y, 0.001, 1.0);
+    surface.specular_metallic = clamp(material_toon.specular_params.z, 0.0, 1.0);
     surface.emissive = max(material_toon.emissive_factor.rgb, vec3<f32>(0.0)) * emission_sample;
 
     let hdr_linear = eval_toon_lighting(surface, n, v, in.world_pos);

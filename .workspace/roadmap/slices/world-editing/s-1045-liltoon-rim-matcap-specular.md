@@ -1,7 +1,7 @@
 ---
 id: s-1045
 slug: liltoon-rim-matcap-specular
-status: planned
+status: done
 area: [protocol, shared-sim, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1044]
@@ -27,11 +27,11 @@ depends_on: [s-1044]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids.rs`・`known.rs` にリム・MatCap・光沢フィールドが帯域 `3900..=3999` 内で追加され、検証テストが緑
-- [ ] `client/client-core/src/material.rs` の `MaterialToonUniform` アラインメント／`offset_of!`／`sanitized()`（非有限値・未知 MatCap ブレンドモードの fail-closed クランプ）テストが緑
-- [ ] `client/app/src/shader_toon.wgsl` で逆光リム・リムシェード・MatCap 3 合成モード・Toon Specular が実装され、wgpu シェーダーモジュール検証テストが緑
-- [ ] `architecture/current/10_client_app.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `protocol/src/edit_field_ids.rs`・`known.rs` にリム・MatCap・光沢フィールドが帯域 `3900..=3999` 内で追加され、検証テストが緑
+- [x] `client/client-core/src/material.rs` の `MaterialToonUniform` アラインメント／`offset_of!`／`sanitized()`（非有限値・未知 MatCap ブレンドモードの fail-closed クランプ）テストが緑
+- [x] `client/app/src/shader_toon.wgsl` で逆光リム・リムシェード・MatCap 3 合成モード・Toon Specular が実装され、wgpu シェーダーモジュール検証テストが緑
+- [x] `architecture/current/10_client_app.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
