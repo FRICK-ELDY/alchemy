@@ -1,7 +1,7 @@
 ---
 id: s-1119
 slug: world-ui-phase-b-widgets-and-first-tabs
-status: planned
+status: done
 area: [shared-sim, app]
 surface: [desktop, vr]
 ---

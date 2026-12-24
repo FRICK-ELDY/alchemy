@@ -235,9 +235,9 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4199).
+    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4599).
     assert!(!known_field_id(0));
-    for id in 1..=4200 {
+    for id in 1..=4600 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
@@ -247,7 +247,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
                     || edit_field_id::is_in_component_band(37, id)
                     || edit_field_id::is_in_component_band(38, id)
                     || edit_field_id::is_in_component_band(39, id)
-                    || edit_field_id::is_in_component_band(41, id),
+                    || (41u16..=45u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }
@@ -657,5 +657,40 @@ fn mesh_renderer_materials_band_700_and_codec_bounds() {
             "len {bad_len} must fail closed"
         );
         assert!(decode_component_ref_list(&bad).is_none());
+    }
+}
+
+#[test]
+fn uix_phase_b_field_ids_and_bands() {
+    let assigned = [
+        (42u16, 0u32, edit_field_id::TEXT_FIELD_TEXT),
+        (42, 1, edit_field_id::TEXT_FIELD_PLACEHOLDER),
+        (42, 2, edit_field_id::TEXT_FIELD_MAX_CHARS),
+        (42, 3, edit_field_id::TEXT_FIELD_IS_PASSWORD),
+        (42, 4, edit_field_id::TEXT_FIELD_READ_ONLY),
+        (42, 5, edit_field_id::TEXT_FIELD_TEXT_COLOR),
+        (42, 6, edit_field_id::TEXT_FIELD_CARET_COLOR),
+        (42, 7, edit_field_id::TEXT_FIELD_SELECTION_COLOR),
+        (42, 8, edit_field_id::TEXT_FIELD_FONT_SIZE),
+        (43, 0, edit_field_id::MODAL_OVERLAY_ACTIVE),
+        (43, 1, edit_field_id::MODAL_OVERLAY_DIM_COLOR),
+        (43, 2, edit_field_id::MODAL_OVERLAY_CLOSE_ON_BACKDROP),
+        (43, 3, edit_field_id::MODAL_OVERLAY_Z_ORDER),
+        (44, 0, edit_field_id::GRID_LAYOUT_CELL_SIZE),
+        (44, 1, edit_field_id::GRID_LAYOUT_PADDING),
+        (44, 2, edit_field_id::GRID_LAYOUT_COLUMNS),
+        (44, 3, edit_field_id::GRID_LAYOUT_ALIGN),
+        (45, 0, edit_field_id::CONTENT_SIZE_FITTER_HORIZONTAL),
+        (45, 1, edit_field_id::CONTENT_SIZE_FITTER_VERTICAL),
+    ];
+    for (disc, local, fid) in assigned {
+        assert_eq!(edit_field_id::component_field_id(disc, local), Some(fid));
+        assert!(edit_field_id::is_in_component_band(disc, fid));
+        assert!(is_ui_field_id(fid));
+        assert!(known_field_id(fid));
+    }
+    for unassigned in [4209u32, 4299, 4304, 4399, 4404, 4499, 4502, 4599] {
+        assert!(!known_field_id(unassigned));
+        assert!(!is_ui_field_id(unassigned));
     }
 }
