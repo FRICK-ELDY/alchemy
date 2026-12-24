@@ -19,6 +19,7 @@ fn empty_scene(revision: u64) -> RoomScene {
         locomotion: None,
         owner_sub: None,
         components: vec![],
+        entry_meta: Default::default(),
     }
 }
 
@@ -154,6 +155,7 @@ fn scene_with(revision: u64, ids: &[u32]) -> RoomScene {
         locomotion: None,
         owner_sub: None,
         components: vec![],
+        entry_meta: Default::default(),
     }
 }
 
@@ -553,6 +555,7 @@ fn prepare_despawn_preflight_rejects_absent_sparse_before_side_effects() {
         locomotion: None,
         owner_sub: None,
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live = new_shared_live_edit();
     // Present in shared but not seeded into SceneStore → preflight fails (x0110).

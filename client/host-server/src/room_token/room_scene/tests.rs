@@ -8,6 +8,7 @@ fn scene(revision: u64, owner_sub: Option<&str>) -> RoomScene {
         locomotion: None,
         owner_sub: owner_sub.map(str::to_string),
         components: vec![],
+        entry_meta: Default::default(),
     }
 }
 

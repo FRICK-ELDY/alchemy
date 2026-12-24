@@ -28,9 +28,37 @@ pub struct SceneComponentRecord {
     pub props: Vec<SceneComponentPropRecord>,
 }
 
+/// Optional sparse node attributes persisted alongside a canonical `SceneEntry` (s-1104).
+///
+/// Kept outside `alchemy_protocol::SceneEntry` so the wire `ManifestSeal` hash stays
+/// backward-compatible while ColdStart restores `NODE_NAME`, `NODE_ACTIVE`, and
+/// `EDIT_SCOPE_OWNER_SUB`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneEntryMeta {
+    pub name: String,
+    pub active: bool,
+    pub edit_scope_owner_sub: String,
+}
+
+impl Default for SceneEntryMeta {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            active: true,
+            edit_scope_owner_sub: String::new(),
+        }
+    }
+}
+
+impl SceneEntryMeta {
+    pub fn is_default(&self) -> bool {
+        self.name.is_empty() && self.active && self.edit_scope_owner_sub.is_empty()
+    }
+}
+
 /// World-authored scene definition for a room (x0027 / x0098).
 /// Built from JSON DTOs — prost types are not serde-deserializable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RoomScene {
     pub revision: u64,
     pub entries: Vec<alchemy_protocol::SceneEntry>,
@@ -39,6 +67,12 @@ pub struct RoomScene {
     pub owner_sub: Option<String>,
     /// Persisted first-class components (S8 Save→Reload).
     pub components: Vec<SceneComponentRecord>,
+    /// Persisted sparse node attributes (`name`, `active`, `edit_scope_owner_sub` · s-1104).
+    pub entry_meta: std::collections::HashMap<u32, SceneEntryMeta>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +115,12 @@ struct SceneEntryJson {
     /// Creative hierarchy parent (x00b8). 0 / omitted = world root.
     #[serde(default)]
     parent_entity_id: u32,
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_true")]
+    active: bool,
+    #[serde(default)]
+    edit_scope_owner_sub: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,10 +157,19 @@ fn loco_mode_from_str(mode: &str) -> alchemy_protocol::LocomotionMode {
 }
 
 pub(super) fn scene_from_response(parsed: SceneResponseJson) -> RoomScene {
+    let mut entry_meta = std::collections::HashMap::new();
     let entries = parsed
         .entries
         .into_iter()
         .map(|e| {
+            let meta = SceneEntryMeta {
+                name: e.name,
+                active: e.active,
+                edit_scope_owner_sub: e.edit_scope_owner_sub,
+            };
+            if !meta.is_default() {
+                entry_meta.insert(e.entity_id, meta);
+            }
             let mut entry = alchemy_protocol::SceneEntry {
                 entity_id: e.entity_id,
                 blake3: e.blake3,
@@ -162,6 +211,7 @@ pub(super) fn scene_from_response(parsed: SceneResponseJson) -> RoomScene {
         locomotion,
         owner_sub,
         components: parsed.components,
+        entry_meta,
     }
 }
 

@@ -32,6 +32,8 @@ defmodule World.Rooms.Scene.SavePatches.Duplicate do
       entry_string: 2
     ]
 
+  alias World.Rooms.Scene.SavePatches.CreatedNode
+
   @duplicate_scale_max 1000.0
 
   @doc """
@@ -89,7 +91,10 @@ defmodule World.Rooms.Scene.SavePatches.Duplicate do
          {:ok, pos} <- normalize_duplicate_pos(item),
          {:ok, color} <- normalize_duplicate_color(item),
          {:ok, scale} <- normalize_duplicate_scale(item),
-         {:ok, quat} <- normalize_duplicate_quat(item) do
+         {:ok, quat} <- normalize_duplicate_quat(item),
+         {:ok, name} <- CreatedNode.normalize_optional_name(item),
+         {:ok, active} <- CreatedNode.normalize_optional_active(item),
+         {:ok, owner_sub} <- CreatedNode.normalize_optional_owner_sub(item) do
       {:ok,
        %{
          source_entity_id: source_entity_id,
@@ -100,7 +105,10 @@ defmodule World.Rooms.Scene.SavePatches.Duplicate do
                blake3: blake3,
                half_extent: half_extent,
                flags: flags,
-               parent_entity_id: parent_entity_id
+               parent_entity_id: parent_entity_id,
+               name: name,
+               active: active,
+               edit_scope_owner_sub: owner_sub
              },
              pos,
              color,
@@ -153,7 +161,10 @@ defmodule World.Rooms.Scene.SavePatches.Duplicate do
       "a" => a,
       "half_extent" => meta.half_extent,
       "flags" => meta.flags,
-      "parent_entity_id" => meta.parent_entity_id
+      "parent_entity_id" => meta.parent_entity_id,
+      "name" => meta.name,
+      "active" => meta.active,
+      "edit_scope_owner_sub" => meta.edit_scope_owner_sub
     }
   end
 
@@ -214,9 +225,13 @@ defmodule World.Rooms.Scene.SavePatches.Duplicate do
     with {:ok, qx} <- parse_duplicate_number(item, "qx", :qx, 0.0),
          {:ok, qy} <- parse_duplicate_number(item, "qy", :qy, 0.0),
          {:ok, qz} <- parse_duplicate_number(item, "qz", :qz, 0.0),
-         {:ok, qw} <- parse_duplicate_number(item, "qw", :qw, 1.0) do
+         {:ok, qw} <- parse_duplicate_number(item, "qw", :qw, 1.0),
+         true <- Enum.all?([qx, qy, qz, qw], &(abs(&1) <= 1.0e6)) do
       norm_sq = qx * qx + qy * qy + qz * qz + qw * qw
       if norm_sq > 1.0e-12, do: {:ok, {qx, qy, qz, qw}}, else: {:error, :invalid_entry}
+    else
+      false -> {:error, :invalid_entry}
+      err -> err
     end
   end
 

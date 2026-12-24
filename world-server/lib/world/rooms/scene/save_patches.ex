@@ -20,6 +20,7 @@ defmodule World.Rooms.Scene.SavePatches do
   """
 
   alias World.Rooms.Scene.SavePatches.Apply
+  alias World.Rooms.Scene.SavePatches.CreatedNode
   alias World.Rooms.Scene.SavePatches.Duplicate
   alias World.Rooms.Scene.SavePatches.Normalize
 
@@ -30,6 +31,11 @@ defmodule World.Rooms.Scene.SavePatches do
   @doc false
   @spec apply_save_spawns([map()], [map()]) :: {:ok, [map()]} | {:error, :invalid_entry}
   defdelegate apply_save_spawns(entries, spawns), to: Apply
+
+  @doc false
+  @spec apply_save_created_nodes([map()], [map()]) ::
+          {:ok, [map()]} | {:error, :invalid_entry | :scene_entries_exceeded}
+  defdelegate apply_save_created_nodes(entries, created_nodes), to: CreatedNode
 
   @doc false
   @spec apply_save_duplicates([map()], [map()], [map()]) ::

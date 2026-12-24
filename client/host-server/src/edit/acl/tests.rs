@@ -249,6 +249,7 @@ fn process_proposal_denies_view_only_guest_on_scene_inspector_ops_and_allows_co_
         owner_sub: Some("sub-owner".to_string()),
         locomotion: Default::default(),
         components: vec![],
+        entry_meta: Default::default(),
     }));
     let live_edit: SharedLiveEdit = Arc::new(Mutex::new(seed_inspector_and_plain_entities()));
     let control_rate = SharedControlRate::new_shared();

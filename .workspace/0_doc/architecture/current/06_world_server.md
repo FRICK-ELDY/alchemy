@@ -61,6 +61,8 @@ flowchart TB
 
 ## HTTP（`world_web/router.ex`）
 
+**s-1104**: `RoomSceneController.create_scene_save/2` と `World.Rooms.Scene.{Save,SavePatches.CreatedNode,SavePatches.Normalize,SavePatches.Apply,SavePatches.Duplicate,Storage}` が非 CAS 専用 `created_nodes`（`blake3 == ""` 強制）・後方互換スパース属性（`name` / `active` / `edit_scope_owner_sub`）・canonical 姿勢更新・揮発 UI Kind（`29`/`30`/`41`）拒否・保存後孤児 `components[].owner_entity_id` 拒否を fail-closed 適用し、適用順 `despawns` → `spawns` → `created_nodes` → `duplicates` → `parents` → `fields` で packed CAS 永続化する。
+
 **x0167**: `WorldWeb.Plugs.WebGuestStatic` — `WEB_GUEST_STATIC_DIR` が指す Guest `public/` を x015e 相当ヘッダで配信（公開入口の正本）。`/api`・`/health`・`/.well-known` 等は予約で静的に取られない。S0 のセッション秘密鍵はブラウザの RAM に留める。
 
 **s-692**: 専用の Windows 開発 Compose に限り `WorldWeb.Plugs.DevGuestLogin` が同一 Origin の固定 `POST /api/v1/auth/login` を実 Auth へ中継する。`dev` 設定でのみ有効。通常の Auth 認証と World `/tokens` のアクセス判定を使い、CSP・CORS・本番ルートは緩和しない。

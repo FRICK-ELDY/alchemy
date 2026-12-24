@@ -180,6 +180,7 @@ fn coeditor_despawn_reparent_batch_and_spawn_prefab_update_logic_authors() -> Re
         components: vec![],
         owner_sub: Some("host-sub".into()),
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let control_rate = SharedControlRate::new_shared();
     let force_reseal = Arc::new(AtomicBool::new(false));

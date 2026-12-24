@@ -39,6 +39,7 @@ fn node_browser_formula_spawn_prefab_accepted_by_host_and_visible_in_scene_store
         components: vec![],
         owner_sub: Some("owner-sub".into()),
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     let pop_key = SigningKey::from_bytes(&[7u8; 32]);
     let http_auth = SharedHostHttpAuth::new("tok".into(), pop_key.clone(), "owner-sub".into());

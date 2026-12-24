@@ -91,6 +91,7 @@ fn mesh_renderer_materials_batch_duplicate_snapshot_and_save_roundtrip() {
         components: vec![],
         owner_sub: None,
         locomotion: None,
+        entry_meta: Default::default(),
     }));
     {
         let Ok(mut led) = live.lock() else {
