@@ -72,6 +72,7 @@ impl PhysicsWorld {
         {
             return Err("restore target already live in physics");
         }
+        self.can_bind_wire_entity(entity_id)?;
         if restore_parent != 0 && !self.entity_rows.contains_key(&restore_parent) {
             return Err("restore parent missing in physics");
         }
@@ -159,7 +160,26 @@ impl PhysicsWorld {
         if backup.component_authored {
             self.component_authored_entities.insert(entity_id);
         }
-        self.entity_rows.insert(entity_id, handle);
+        if self.register_entity_row(entity_id, handle).is_err() {
+            let _ = self.world.curr.tombstone(handle);
+            if let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) {
+                self.meshes.remove(pos);
+            }
+            if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+                self.boxes.entity_ids.remove(pos);
+                self.boxes.grabbable.remove(pos);
+                self.boxes.half_extents.remove(pos);
+            }
+            self.empty_nodes.remove(&entity_id);
+            self.component_projected_boxes.remove(&entity_id);
+            self.component_authored_entities.remove(&entity_id);
+            self.rigid_body_rows.remove(&handle.row_id);
+            self.colors.remove(&entity_id);
+            self.scene_flags.remove(&entity_id);
+            self.scales.remove(&entity_id);
+            self.trashed_backups.insert(entity_id, backup);
+            return Err("wire_to_local bind failed");
+        }
         self.ensure_topo_len();
         if row < self.local_transforms.len() {
             self.local_transforms[row] = self.world.curr.world_transforms[row];
