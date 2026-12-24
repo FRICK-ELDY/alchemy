@@ -2,6 +2,8 @@ defmodule WorldWeb.RoomSceneSaveCreatedNodesTest do
   use WorldWeb.ConnCase, async: false
 
   alias World.AssetUri
+  alias World.Rooms.Scene.SavePatches
+  alias World.SceneBudget
   alias World.TestAuthHelpers
   alias World.TestSpawnTicketHelpers
 
@@ -364,12 +366,12 @@ defmodule WorldWeb.RoomSceneSaveCreatedNodesTest do
 
     # SceneBudget max_entries overflow in created_nodes -> {:error, :scene_entries_exceeded}.
     too_many =
-      for i <- 1..(World.SceneBudget.max_entries() + 1) do
+      for i <- 1..(SceneBudget.max_entries() + 1) do
         %{"entity_id" => 10_000 + i, "blake3" => "", "parent_entity_id" => 0}
       end
 
     assert {:error, :scene_entries_exceeded} =
-             World.Rooms.Scene.SavePatches.apply_save_created_nodes([], too_many)
+             SavePatches.apply_save_created_nodes([], too_many)
   end
 
   test "combined Save: created_nodes + spawns + duplicates cross-referencing in deterministic order (s-1104)",

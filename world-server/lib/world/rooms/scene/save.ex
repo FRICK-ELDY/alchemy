@@ -293,14 +293,13 @@ defmodule World.Rooms.Scene.Save do
        when is_list(components) and is_list(entries) do
     live_ids = MapSet.new(entries, &Storage.entry_entity_id/1)
 
-    if Enum.all?(components, fn c ->
-         owner = Map.get(c, "owner_entity_id") || Map.get(c, :owner_entity_id)
-         MapSet.member?(live_ids, owner)
-       end) do
-      :ok
-    else
-      {:error, :invalid_entry}
-    end
+    all_exist? =
+      Enum.all?(components, fn c ->
+        owner = Map.get(c, "owner_entity_id") || Map.get(c, :owner_entity_id)
+        MapSet.member?(live_ids, owner)
+      end)
+
+    if all_exist?, do: :ok, else: {:error, :invalid_entry}
   end
 
   defp verify_fields_blake3_provenance(fields, allowed) when is_list(fields) do
