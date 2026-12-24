@@ -244,6 +244,12 @@ pub struct RoomSession {
     pub session_enter_seen_manifest: bool,
     /// Last enter-wait detail / heartbeat log.
     pub session_enter_last_detail_at: Option<std::time::Instant>,
+    /// s-1115: cached federated exhibits from site A's `GET /api/v1/federation/exhibits`.
+    /// Kept strictly separate from `worlds_rooms` (never mixed into the local room catalog).
+    pub federated_exhibits: Vec<crate::api::federation::FederatedExhibit>,
+    /// s-1115: when set, MainHub shows the "ここから先は相手の運営です" confirmation modal
+    /// before switching endpoints via `ApplyOperatorEndpoints`.
+    pub federation_visit_confirm: Option<crate::api::federation::FederatedExhibit>,
 }
 
 impl Default for RoomSession {
@@ -288,6 +294,8 @@ impl Default for RoomSession {
             session_enter_first_frame_at: None,
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
+            federated_exhibits: Vec::new(),
+            federation_visit_confirm: None,
         }
     }
 }

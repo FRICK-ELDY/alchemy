@@ -84,6 +84,19 @@ defmodule WorldWeb.Plugs.RateLimit do
 
   defp action_for(%{method: "GET", path_info: ["api", "v1", "operator"]}), do: :operator_info
 
+  # s-1115: B-side federation exhibit export (IP rate-limited) and A-side client exhibit list
+  defp action_for(%{method: "GET", path_info: ["api", "v1", "federation", "export", "exhibits"]}),
+    do: :federation_export
+
+  defp action_for(%{method: "GET", path_info: ["api", "v1", "federation", "exhibits"]}),
+    do: :room_catalog
+
+  defp action_for(%{
+         method: "PUT",
+         path_info: ["api", "v1", "rooms", _room_id, "federated_exhibit"]
+       }),
+       do: :room_visibility
+
   defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms"]}), do: :room_create
 
   # x0153: voice report intake — IP + user, short burst window like room_token.
@@ -200,7 +213,7 @@ defmodule WorldWeb.Plugs.RateLimit do
 
   defp action_for(_conn), do: nil
 
-  defp rate_limit_keys(conn, :operator_info) do
+  defp rate_limit_keys(conn, action) when action in [:operator_info, :federation_export] do
     [{:ip, WorldWeb.ClientIp.from_conn(conn)}]
   end
 
@@ -272,10 +285,12 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp bucket(:voice_report, :ip), do: :voice_report_ip
   defp bucket(:voice_report, :user), do: :voice_report_user
   defp bucket(:operator_info, :ip), do: :operator_info_ip
+  defp bucket(:federation_export, :ip), do: :federation_export_ip
 
   defp bucket(:voice_report, :ip, :short), do: :voice_report_ip_short
   defp bucket(:voice_report, :user, :short), do: :voice_report_user_short
   defp bucket(:operator_info, :ip, :short), do: :operator_info_ip_short
+  defp bucket(:federation_export, :ip, :short), do: :federation_export_ip_short
   defp bucket(:room_token, :ip, :short), do: :room_token_ip_short
   defp bucket(:room_token, :user, :short), do: :room_token_user_short
   defp bucket(:room_catalog, :ip, :short), do: :room_catalog_ip_short

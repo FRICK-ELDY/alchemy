@@ -44,6 +44,7 @@ impl WidgetId {
             Self::SyncBadge
             | Self::SettingsPlaceholder
             | Self::SessionEnterBlocker
+            | Self::FederationVisitBlocker
             | Self::MicModeMenuDismiss => LaserCursorKind::Default,
 
             Self::MicModeOpen
@@ -259,6 +260,12 @@ impl WidgetId {
             | Self::MainMyWorldRow5
             | Self::MainMyWorldRow6
             | Self::MainMyWorldRow7
+            | Self::MainHubFedRow0
+            | Self::MainHubFedRow1
+            | Self::MainHubFedRow2
+            | Self::MainHubFedRow3
+            | Self::FederationVisitConfirm
+            | Self::FederationVisitCancel
             | Self::WorldsRefresh
             | Self::WorldsFilterAll
             | Self::WorldsFilterMine

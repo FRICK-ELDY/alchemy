@@ -91,7 +91,13 @@ config :world,
   ripple_engine: World.Verifier.DefaultRippleEngine,
   # s-966: optional self-declared operator identity (OPERATOR_ID / OPERATOR_DISPLAY_NAME /
   # OPERATOR_HANDLE_DOMAIN). nil = unset; partial or invalid config fails startup.
-  operator: nil
+  operator: nil,
+  # s-1115: Exhibit Federation (B->A) defaults (all peers manually registered, flags OFF by default).
+  federation_fetch_interval_ms: 60_000,
+  federation_exhibit_ttl_seconds: 300,
+  federation_allow_insecure_local_endpoints: false,
+  federation_public_entry_endpoint: nil,
+  federation_seed_peers: []
 
 # x010f: room_token / room_catalog carry optional `:short` (10s floor) for burst 429 (#363).
 config :world, World.RateLimit,
@@ -139,6 +145,10 @@ config :world, World.RateLimit,
     },
     # s-966: unauthenticated pre-connect operator metadata (IP only).
     operator_info: %{
+      ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
+    },
+    # s-1115: B-side S2S federated exhibit export (IP only).
+    federation_export: %{
       ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}}
     }
   }

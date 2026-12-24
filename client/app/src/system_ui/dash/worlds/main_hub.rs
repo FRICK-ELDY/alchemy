@@ -74,6 +74,9 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
         let cw = (main_w - pad * 2.0).max(1.0);
         let ch = (hub_h - pad * 2.0).max(80.0);
         build_main_hub_view_inner(view, state, cx, cy0, cw, ch);
+        if let Some(exhibit) = state.room.federation_visit_confirm.as_ref() {
+            super::federation::paint_federation_visit_modal(view, state, main, exhibit);
+        }
     });
 }
 
@@ -246,7 +249,13 @@ fn build_main_hub_participation_view(
     // Keep Join inside the content box so bottom [`HOME_PANE_PAD`] stays clear of the board edge.
     let join_gap = 8.0;
     let join_h = 36.0;
-    let list_h = (ch - (y - y0) - join_gap - join_h)
+    let has_fed = !state.room.federated_exhibits.is_empty();
+    let fed_reserve = if has_fed {
+        super::federation::FED_SECTION_H + super::federation::FED_SECTION_GAP
+    } else {
+        0.0
+    };
+    let list_h = (ch - (y - y0) - join_gap - join_h - fed_reserve)
         .max(72.0)
         .min(state.worlds_catalog_list_h());
     let list = Rect::new(cx, y, cw, list_h);
@@ -451,5 +460,10 @@ fn build_main_hub_participation_view(
             MUTED,
             1.0,
         );
+    }
+    if has_fed {
+        let fed_y = join_y + join_h + super::federation::FED_SECTION_GAP;
+        let fed_rect = Rect::new(cx, fed_y, cw, super::federation::FED_SECTION_H);
+        super::federation::paint_main_hub_federation_section(view, state, fed_rect);
     }
 }

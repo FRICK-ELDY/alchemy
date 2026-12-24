@@ -25,6 +25,8 @@ pub(in crate::surface::desktop) fn clear_worlds_catalog(ui: &mut SystemUi, share
     ui.state.room.worlds_status.clear();
     ui.state.room.worlds_catalog_state = crate::system_ui::WorldsCatalogState::Idle;
     ui.state.room.home_resume_room = None;
+    ui.state.room.federated_exhibits.clear();
+    ui.state.room.federation_visit_confirm = None;
     publish_worlds_mirror_from_ui(ui, shared);
 }
 
@@ -221,10 +223,24 @@ pub(in crate::surface::desktop) fn start_worlds_catalog_refresh(
             world::retain_rooms_for_tier(&mut rooms, tier);
             rooms
         });
+        // s-1115: fetch site A's cached federated exhibits on Participation refresh only.
+        // Failure is isolated and never disrupts the local room catalog.
+        let federated_exhibits = if !mine && result.is_ok() {
+            match crate::api::federation::list_federated_exhibits(&world_url, &access) {
+                Ok(list) => list,
+                Err(err) => {
+                    log::debug!("federated exhibits fetch skipped/failed: {err}");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
         if shared_job.auth_work_is_current(epoch) {
             let _ = tx.send(AuthJobOutcome::WorldsList {
                 result,
                 mine_only: mine,
+                federated_exhibits,
             });
         }
     });
@@ -312,6 +328,7 @@ mod tests {
                 summary("r2", "public", "owner"),
             ]),
             mine_only: false,
+            federated_exhibits: Vec::new(),
         });
         poll_auth_job(
             &mut ui,
@@ -336,6 +353,7 @@ mod tests {
         let _ = tx.send(AuthJobOutcome::WorldsList {
             result: Err(ListRoomsError::Other("503 unavailable".into())),
             mine_only: false,
+            federated_exhibits: Vec::new(),
         });
         poll_auth_job(
             &mut ui,
@@ -361,6 +379,7 @@ mod tests {
         let _ = tx.send(AuthJobOutcome::WorldsList {
             result: Err(ListRoomsError::AuthExpired),
             mine_only: false,
+            federated_exhibits: Vec::new(),
         });
         poll_auth_job(
             &mut ui,

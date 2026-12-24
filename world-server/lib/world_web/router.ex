@@ -17,6 +17,10 @@ defmodule WorldWeb.Router do
     plug WorldWeb.Plugs.InternalToken
   end
 
+  pipeline :federation_s2s do
+    plug WorldWeb.Plugs.FederationS2S
+  end
+
   scope "/api/v1", WorldWeb do
     pipe_through [:api, :user_auth, :rate_limited]
 
@@ -25,6 +29,8 @@ defmodule WorldWeb.Router do
     post "/rooms", RoomController, :create
     post "/rooms/:room_id/tokens", RoomController, :create_token
     put "/rooms/:room_id/visibility", RoomController, :update_visibility
+    # s-1115: owner opt-in consent for federated exhibit export (default false)
+    put "/rooms/:room_id/federated_exhibit", RoomController, :update_federated_exhibit
     put "/rooms/:room_id/eligible_hosts", RoomController, :update_eligible_hosts
     # x0147: owner promotes content_rating (+ room_key rotate)
     put "/rooms/:room_id/content_rating", RoomController, :update_content_rating
@@ -39,6 +45,16 @@ defmodule WorldWeb.Router do
 
     # x0153: report a user, optionally with a signed voice clip (body read after auth + rate limit)
     post "/moderation/voice_reports", VoiceReportController, :create
+
+    # s-1115: A-side authenticated client read of cached federated exhibits (ETS-only)
+    get "/federation/exhibits", FederationController, :index
+  end
+
+  # s-1115: B-side dedicated S2S exhibit export (separate from /internal/* and user Bearer)
+  scope "/api/v1/federation/export", WorldWeb do
+    pipe_through [:api, :rate_limited, :federation_s2s]
+
+    get "/exhibits", FederationExportController, :index
   end
 
   # x00a0: auth → world friendship / follow revoke hook

@@ -422,6 +422,17 @@ pub enum WidgetId {
     TosReconsentClose,
     /// Operator ID mismatch banner: explicit user confirmation to reset saved binding & sign out (s-965).
     OperatorMismatchReset,
+    /// MainHub Participation: federated exhibit rows ("交流先（外部案内）", s-1115).
+    MainHubFedRow0,
+    MainHubFedRow1,
+    MainHubFedRow2,
+    MainHubFedRow3,
+    /// Federated exhibit visit confirmation modal: proceed to switch operator (s-1115).
+    FederationVisitConfirm,
+    /// Federated exhibit visit confirmation modal: cancel and stay on site A (s-1115).
+    FederationVisitCancel,
+    /// Federated exhibit visit confirmation modal: backdrop click sink (s-1115).
+    FederationVisitBlocker,
     /// Connection status banner / Step2 header: explicit retry of pre-connect probe for current target (s-993).
     ConnectionStatusRetry,
 }

@@ -127,6 +127,13 @@ services:
       OPERATOR_ID: ${LAB_OPERATOR_ID:?LAB_OPERATOR_ID is required}
       OPERATOR_DISPLAY_NAME: ${LAB_OPERATOR_DISPLAY_NAME:?LAB_OPERATOR_DISPLAY_NAME is required}
       OPERATOR_HANDLE_DOMAIN: ${LAB_OPERATOR_HANDLE_DOMAIN:?LAB_OPERATOR_HANDLE_DOMAIN is required}
+      # s-1115: Exhibit Federation (peers empty = OFF by default; enabled via federation-lab.ps1)
+      WORLD_FEDERATION_ALLOW_LOCAL_HTTP: ${LAB_FEDERATION_ALLOW_LOCAL_HTTP:-true}
+      WORLD_FEDERATION_ENTRY_ENDPOINT: ${LAB_FEDERATION_ENTRY_ENDPOINT:-http://127.0.0.1:${LAB_AUTH_PORT}}
+      WORLD_FEDERATION_FETCH_INTERVAL_MS: ${LAB_FEDERATION_FETCH_INTERVAL_MS:-60000}
+      WORLD_FEDERATION_PEERS_JSON: ${LAB_FEDERATION_PEERS_JSON:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - world_data:/var/lib/alchemy
     depends_on:

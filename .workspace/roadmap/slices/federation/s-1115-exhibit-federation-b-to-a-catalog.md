@@ -1,7 +1,7 @@
 ---
 id: s-1115
 slug: exhibit-federation-b-to-a-catalog
-status: planned
+status: done
 area: [world, app, ci]
 surface: [desktop, vr]
 depends_on: [s-1070, s-966, s-1101]

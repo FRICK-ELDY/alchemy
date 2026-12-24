@@ -57,6 +57,8 @@ pub(super) enum AuthJobOutcome {
         result: Result<Vec<world::RoomSummary>, world::ListRoomsError>,
         /// Request used `?mine=1` (Organizing). Must match the tab still showing when applied.
         mine_only: bool,
+        /// s-1115: cached federated exhibits fetched alongside Participation catalog (empty on failure).
+        federated_exhibits: Vec<crate::api::federation::FederatedExhibit>,
     },
     /// Mid-flight paced inventory spawn (does not clear `auth_job`).
     InventoryTakeOutProgress {
@@ -216,6 +218,7 @@ mod tests {
         assert!(!AuthJobOutcome::WorldsList {
             result: Ok(vec![]),
             mine_only: false,
+            federated_exhibits: Vec::new(),
         }
         .is_mid_flight_progress());
         assert!(!AuthJobOutcome::LoginFailed("x".into()).is_mid_flight_progress());
