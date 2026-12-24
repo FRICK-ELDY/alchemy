@@ -353,7 +353,8 @@ fn field_kind_to_formula_type(
         | FieldValueKind::AssetUri
         | FieldValueKind::Blake3Hex
         | FieldValueKind::SpotAngles
-        | FieldValueKind::MaterialDynamicParams => None,
+        | FieldValueKind::MaterialDynamicParams
+        | FieldValueKind::ComponentRefList { .. } => None,
     };
     let Some(vt) = readable else {
         return Err(FormulaRefSpawnReject::UnsupportedField);

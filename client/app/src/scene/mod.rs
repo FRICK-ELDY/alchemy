@@ -29,10 +29,7 @@ mod pose_uniforms;
 mod shared_state;
 
 pub use gpu::{create_depth_view, create_wgpu_for_window, SceneGpu};
-use mesh_gpu::{
-    create_srgb_texture_and_bind_group, create_srgb_texture_bind_group, world_mesh_buffers,
-    GpuWorldMesh,
-};
+use mesh_gpu::{create_srgb_texture_bind_group, upload_gpu_world_mesh, GpuWorldMesh};
 #[cfg(test)]
 pub use pose_uniforms::GrabHitObb;
 pub(crate) use pose_uniforms::MeshRemountJob;

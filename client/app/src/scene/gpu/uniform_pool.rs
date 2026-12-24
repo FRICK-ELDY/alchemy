@@ -192,6 +192,8 @@ impl DrawUniformPool {
 
 pub(super) struct PreparedMeshDraw {
     pub(super) pose_idx: usize,
+    /// Index into `GpuWorldMesh::submeshes` when drawing a real GLB submesh; `None` for proxy box (s-1103).
+    pub(super) submesh_idx: Option<usize>,
     pub(super) uniform_offset: u32,
     pub(super) entity_is_toon: bool,
     pub(super) mat_offset: u32,
@@ -219,15 +221,17 @@ pub(super) struct PreparedToonBoxDraw {
     pub(super) mesh_slot: PrimitiveMeshSlot,
 }
 
-/// Geometry source for a Transparent-pass Toon draw (s-1046).
+/// Geometry source for a Transparent-pass Toon draw (s-1046 / s-1103).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TransparentDrawGeometry {
     WorldMesh {
         pose_idx: usize,
+        submesh_idx: Option<usize>,
         use_proxy_box: bool,
     },
     StaticMesh {
         pose_idx: usize,
+        submesh_idx: Option<usize>,
         use_proxy_box: bool,
     },
     Primitive(PrimitiveMeshSlot),

@@ -11,9 +11,8 @@ use alchemy_shared_sim::demo::DEMO_MESH_ENTITY_ID as MESH_ENTITY_ID;
 use glam::{Mat4, Vec3};
 
 use crate::scene::{
-    create_srgb_texture_and_bind_group, desktop_camera_position, is_user_root_entity,
-    world_mesh_buffers, CameraLook, DesktopPov, EntityPose, GpuWorldMesh, PendingWorldMeshState,
-    Uniforms, LOCAL_USER_ROOT_UNSET,
+    desktop_camera_position, is_user_root_entity, upload_gpu_world_mesh, CameraLook, DesktopPov,
+    EntityPose, PendingWorldMeshState, Uniforms, LOCAL_USER_ROOT_UNSET,
 };
 
 use super::init::SceneGpu;
@@ -48,55 +47,39 @@ impl SceneGpu {
             self.mesh_lod_state.entries.clear();
         }
         for (blake3, mesh) in &state.meshes {
-            // Skip re-upload when GPU already has this key with matching index_count+radius
-            // (same successful remount polled again by a second surface / recreate).
+            let source_has_base_color =
+                mesh.base_color.is_some() || mesh.submeshes.iter().any(|s| s.base_color.is_some());
+            let expected_submeshes = if !mesh.submeshes.is_empty() {
+                mesh.submeshes.iter().filter(|s| s.index_count > 0).count()
+            } else {
+                usize::from(!mesh.indices.is_empty())
+            };
+            // Skip re-upload when GPU already has this key with matching geometry & submesh metadata.
             if let Some(existing) = self.world_meshes.get(blake3) {
                 let radius = mesh.radius.max(1e-3);
                 if existing.index_count == mesh.indices.len() as u32
                     && (existing.radius - radius).abs() < 1e-6
-                    && existing.has_source_base_color == mesh.base_color.is_some()
+                    && existing.has_source_base_color == source_has_base_color
+                    && existing.submeshes.len() == expected_submeshes
                 {
                     continue;
                 }
             }
-            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
-            let uploaded = mesh.base_color.as_ref().and_then(|img| {
-                create_srgb_texture_and_bind_group(
-                    &self.device,
-                    &self.queue,
-                    &self.material_bgl,
-                    &self.base_color_sampler,
-                    &self.material_table.pbs_buffer,
-                    img.width,
-                    img.height,
-                    &img.pixels,
-                    "world-mesh-base-color",
-                )
-            });
-            let (base_color_bg, base_color_view, base_color_tex_id) = match uploaded {
-                Some((bg, view)) => {
-                    let id = self.next_glb_tex_id;
-                    self.next_glb_tex_id = self.next_glb_tex_id.wrapping_add(1).max(1);
-                    (Some(bg), Some(view), id)
-                }
-                None => (None, None, 0),
-            };
-            self.toon_bg_cache.invalidate_glb_meshes();
-            self.world_meshes.insert(
-                blake3.clone(),
-                GpuWorldMesh {
-                    vertex_buffer,
-                    index_buffer,
-                    index_count,
-                    radius: mesh.radius.max(1e-3),
-                    base_color_bg,
-                    base_color_view,
-                    base_color_tex_id,
-                    has_source_base_color: mesh.base_color.is_some(),
-                },
+            let gpu_mesh = upload_gpu_world_mesh(
+                &self.device,
+                &self.queue,
+                &self.material_bgl,
+                &self.base_color_sampler,
+                &self.material_table.pbs_buffer,
+                mesh,
+                &mut self.next_glb_tex_id,
             );
+            let index_count = gpu_mesh.index_count;
+            let submesh_count = gpu_mesh.submeshes.len();
+            self.toon_bg_cache.invalidate_glb_meshes();
+            self.world_meshes.insert(blake3.clone(), gpu_mesh);
             log::info!(
-                "SceneGpu world mesh upsert: blake3={} indices={index_count} radius={:.3}",
+                "SceneGpu world mesh upsert: blake3={} indices={index_count} submeshes={submesh_count} radius={:.3}",
                 &blake3[..8.min(blake3.len())],
                 mesh.radius.max(1e-3)
             );

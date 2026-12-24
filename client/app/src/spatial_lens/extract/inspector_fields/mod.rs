@@ -8,6 +8,7 @@ mod component_field;
 mod driven_field;
 pub(in super::super) mod dynamic_shader_params;
 mod emit;
+pub(in super::super) mod mesh_material_slots;
 mod pack;
 mod schema_row;
 

@@ -53,4 +53,6 @@ pub use bindings::{
 #[cfg(test)]
 mod dynamic_shader_params_tests;
 #[cfg(test)]
+mod mesh_material_slots_tests;
+#[cfg(test)]
 mod tests;

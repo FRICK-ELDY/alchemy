@@ -1,7 +1,7 @@
 ---
 id: s-1103
 slug: multi-material-submesh-slots
-status: planned
+status: done
 area: [protocol, shared-sim, host, client, docs]
 surface: [desktop, vr]
 depends_on: [s-1040, s-1044, s-1046, s-1053]
@@ -29,13 +29,13 @@ depends_on: [s-1040, s-1044, s-1046, s-1053]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field_ids/`・`protocol/src/edit_field/` に `MESH_RENDERER_MATERIALS = 700`（`MAX_MESH_MATERIAL_SLOTS = 16`）とエンコード／デコード／長さ検証・`band_checks.rs` が追加され、単体テスト（境界値・8 バイト非倍数・上限超過・未割当 `701..=799` 拒否）が緑
-- [ ] `client/shared-sim/src/scene_store/` で `MeshRenderer` の `MESH_RENDERER_MATERIALS` 登録・スロット別ロール解決（`s-734` 全未解決時 `None` 非描画維持・既存 `64` 後方互換・誤ロール fail-closed）および `duplicate/remap.rs` での配列要素単位 `ComponentId` リマップ（`EditDuplicate` / `EditSpawnPrefab` / `ExternalRefPolicy::Clear`）の単体テストが緑
-- [ ] `client/host-server/src/edit/`・`live_edit/snapshot.rs` で `MESH_RENDERER_MATERIALS` の `SetField` / `Batch` / `Duplicate` / `RoomSnapshot` 往復と不正ペイロード `PAYLOAD` 拒否のテストが緑
-- [ ] 500 行上限近傍の 4 ファイル（`material/cpu.rs`・`scene/gpu/draw_prepare.rs`・`mesh/glb_decode.rs`・`mesh/primitives.rs`）を機能追加前に責務単位で二層分割したうえで、複数 primitive / 複数 `material_index` GLB の Submesh デコードと `MaterialTableCpu` + `SceneGpu` による 1 エンティティ複数マテリアル描画（PBS / Toon Opaque・Transparent / Dual-AST）のテストが緑
-- [ ] `client/app/src/spatial_lens/` で `MeshRenderer` スロット行の描画・`s-905` 参照グラブ割当・誤ロール拒否・`Clr` クリアのテストが緑
-- [ ] `architecture/protocol.md`・`architecture/client.md`・`architecture/current/{07_protocol,10_client_app,12_shared_sim}.md` をコードと同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy --all-targets -D warnings` / 全関連テスト（`protocol` + `client` workspace）が通る
+- [x] `protocol/src/edit_field_ids/`・`protocol/src/edit_field/` に `MESH_RENDERER_MATERIALS = 700`（`MAX_MESH_MATERIAL_SLOTS = 16`）とエンコード／デコード／長さ検証・`band_checks.rs` が追加され、単体テスト（境界値・8 バイト非倍数・上限超過・未割当 `701..=799` 拒否）が緑
+- [x] `client/shared-sim/src/scene_store/` で `MeshRenderer` の `MESH_RENDERER_MATERIALS` 登録・スロット別ロール解決（`s-734` 全未解決時 `None` 非描画維持・既存 `64` 後方互換・誤ロール fail-closed）および `duplicate/remap.rs` での配列要素単位 `ComponentId` リマップ（`EditDuplicate` / `EditSpawnPrefab` / `ExternalRefPolicy::Clear`）の単体テストが緑
+- [x] `client/host-server/src/edit/`・`live_edit/snapshot.rs` で `MESH_RENDERER_MATERIALS` の `SetField` / `Batch` / `Duplicate` / `RoomSnapshot` 往復と不正ペイロード `PAYLOAD` 拒否のテストが緑
+- [x] 500 行上限近傍の 4 ファイル（`material/cpu.rs`・`scene/gpu/draw_prepare.rs`・`mesh/glb_decode.rs`・`mesh/primitives.rs`）を機能追加前に責務単位で二層分割したうえで、複数 primitive / 複数 `material_index` GLB の Submesh デコードと `MaterialTableCpu` + `SceneGpu` による 1 エンティティ複数マテリアル描画（PBS / Toon Opaque・Transparent / Dual-AST）のテストが緑
+- [x] `client/app/src/spatial_lens/` で `MeshRenderer` スロット行の描画・`s-905` 参照グラブ割当・誤ロール拒否・`Clr` クリアのテストが緑
+- [x] `architecture/protocol.md`・`architecture/client.md`・`architecture/current/{07_protocol,10_client_app,12_shared_sim}.md` をコードと同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy --all-targets -D warnings` / 全関連テスト（`protocol` + `client` workspace）が通る
 
 ## 主変更境界
 

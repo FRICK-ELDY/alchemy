@@ -86,6 +86,7 @@ impl SceneGpu {
                 } else {
                     &self.toon_default_bg
                 };
+                let submesh = draw.submesh_idx.and_then(|si| gpu_mesh.submeshes.get(si));
                 let dual_ast_pair = draw.dual_ast.and_then(|(h, cid)| {
                     Some((
                         self.dual_ast_pso_cache.get_ready(&h)?,
@@ -108,30 +109,36 @@ impl SceneGpu {
                         } else if draw.use_proxy_box {
                             &self.default_white_bg
                         } else {
-                            gpu_mesh
-                                .base_color_bg
-                                .as_ref()
+                            submesh
+                                .and_then(|s| s.base_color_bg.as_ref())
                                 .unwrap_or(&self.default_white_bg)
                         },
                         &[draw.mat_offset],
                     );
                 }
-                let draw_index_count = if draw.use_proxy_box {
+                let index_range = if draw.use_proxy_box {
                     pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                     pass.set_index_buffer(
                         self.box_index_buffer.slice(..),
                         wgpu::IndexFormat::Uint32,
                     );
-                    self.box_index_count
+                    0..self.box_index_count
+                } else if let Some(sub) = submesh {
+                    pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        gpu_mesh.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    sub.index_offset..(sub.index_offset + sub.index_count)
                 } else {
                     pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
                     pass.set_index_buffer(
                         gpu_mesh.index_buffer.slice(..),
                         wgpu::IndexFormat::Uint32,
                     );
-                    gpu_mesh.index_count
+                    0..gpu_mesh.index_count
                 };
-                pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                pass.draw_indexed(index_range.clone(), 0, 0..1);
                 if draw.draw_outline {
                     let outline_offset = if draw.entity_is_toon {
                         draw.mat_offset
@@ -140,7 +147,7 @@ impl SceneGpu {
                     };
                     pass.set_bind_group(1, toon_bg, &[outline_offset]);
                     pass.set_pipeline(&self.toon_outline_pipeline);
-                    pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                    pass.draw_indexed(index_range, 0, 0..1);
                 }
             }
         }
@@ -162,6 +169,8 @@ impl SceneGpu {
             } else {
                 &self.toon_default_bg
             };
+            let submesh =
+                gpu_mesh.and_then(|gm| draw.submesh_idx.and_then(|si| gm.submeshes.get(si)));
             let dual_ast_pair = draw.dual_ast.and_then(|(h, cid)| {
                 Some((
                     self.dual_ast_pso_cache.get_ready(&h)?,
@@ -181,26 +190,30 @@ impl SceneGpu {
                     1,
                     if draw.entity_is_toon {
                         toon_bg
-                    } else if let Some(gm) = gpu_mesh {
-                        gm.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
+                    } else if let Some(sub) = submesh {
+                        sub.base_color_bg.as_ref().unwrap_or(&self.default_white_bg)
                     } else {
                         &self.default_white_bg
                     },
                     &[draw.mat_offset],
                 );
             }
-            let draw_index_count = if use_box {
+            let index_range = if use_box {
                 pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.box_index_count
+                0..self.box_index_count
             } else if let Some(gm) = gpu_mesh {
                 pass.set_vertex_buffer(0, gm.vertex_buffer.slice(..));
                 pass.set_index_buffer(gm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                gm.index_count
+                if let Some(sub) = submesh {
+                    sub.index_offset..(sub.index_offset + sub.index_count)
+                } else {
+                    0..gm.index_count
+                }
             } else {
                 continue;
             };
-            pass.draw_indexed(0..draw_index_count, 0, 0..1);
+            pass.draw_indexed(index_range.clone(), 0, 0..1);
             if draw.draw_outline {
                 let outline_offset = if draw.entity_is_toon {
                     draw.mat_offset
@@ -209,7 +222,7 @@ impl SceneGpu {
                 };
                 pass.set_bind_group(1, toon_bg, &[outline_offset]);
                 pass.set_pipeline(&self.toon_outline_pipeline);
-                pass.draw_indexed(0..draw_index_count, 0, 0..1);
+                pass.draw_indexed(index_range, 0, 0..1);
             }
         }
 
@@ -362,9 +375,10 @@ impl SceneGpu {
 
         // --- Pass B: Transparent Toon (depth write OFF, back-to-front sorted, ALPHA_BLENDING · s-1046) ---
         for draw in &self.draw_cache.transparent_draws {
-            let index_count = match draw.geometry {
+            let index_range = match draw.geometry {
                 TransparentDrawGeometry::WorldMesh {
                     pose_idx,
+                    submesh_idx,
                     use_proxy_box,
                 } => {
                     if self.empty_shell {
@@ -381,18 +395,23 @@ impl SceneGpu {
                             self.box_index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        self.box_index_count
+                        0..self.box_index_count
                     } else {
                         pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
                         pass.set_index_buffer(
                             gpu_mesh.index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        gpu_mesh.index_count
+                        if let Some(sub) = submesh_idx.and_then(|si| gpu_mesh.submeshes.get(si)) {
+                            sub.index_offset..(sub.index_offset + sub.index_count)
+                        } else {
+                            0..gpu_mesh.index_count
+                        }
                     }
                 }
                 TransparentDrawGeometry::StaticMesh {
                     pose_idx,
+                    submesh_idx,
                     use_proxy_box,
                 } => {
                     let (_, ref blake3, _) = self.draw_cache.static_mesh_poses[pose_idx];
@@ -404,18 +423,22 @@ impl SceneGpu {
                     if let Some(gm) = gpu_mesh {
                         pass.set_vertex_buffer(0, gm.vertex_buffer.slice(..));
                         pass.set_index_buffer(gm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        gm.index_count
+                        if let Some(sub) = submesh_idx.and_then(|si| gm.submeshes.get(si)) {
+                            sub.index_offset..(sub.index_offset + sub.index_count)
+                        } else {
+                            0..gm.index_count
+                        }
                     } else {
                         pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                         pass.set_index_buffer(
                             self.box_index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        self.box_index_count
+                        0..self.box_index_count
                     }
                 }
                 TransparentDrawGeometry::Primitive(slot) => {
-                    bind_primitive(&mut pass, &mut bound_primitive, slot)
+                    0..bind_primitive(&mut pass, &mut bound_primitive, slot)
                 }
             };
             let bg = draw
@@ -428,10 +451,10 @@ impl SceneGpu {
             // to prevent the outline from alpha-blending on top of the front-facing surface.
             if draw.draw_outline {
                 pass.set_pipeline(&self.toon_outline_transparent_pipeline);
-                pass.draw_indexed(0..index_count, 0, 0..1);
+                pass.draw_indexed(index_range.clone(), 0, 0..1);
             }
             pass.set_pipeline(&self.toon_pipelines[toon_pipeline_variant_index(draw.toon_variant)]);
-            pass.draw_indexed(0..index_count, 0, 0..1);
+            pass.draw_indexed(index_range, 0, 0..1);
         }
     }
 }

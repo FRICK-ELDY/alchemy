@@ -33,8 +33,8 @@ pub use apply::{apply_duplicate_plan, apply_duplicate_plan_sparse, duplicate_sub
 pub use document::{export_subtree_prefab_document, PrefabNodeTrs, SubtreePrefabDocument};
 pub use export::{export_subtree_prefab, PrefabComponent, PrefabNode, SubtreePrefab};
 pub use remap::{
-    remap_prop_value, remap_subtree_prefab, remap_subtree_with_fixed_map, DuplicateIdRemap,
-    DuplicatePlan, ExternalRefPolicy,
+    remap_prop_value, remap_prop_value_for_field, remap_subtree_prefab,
+    remap_subtree_with_fixed_map, DuplicateIdRemap, DuplicatePlan, ExternalRefPolicy,
 };
 pub use wire::{
     prop_value_from_spawn_proto, prop_value_to_spawn_proto, subtree_prefab_from_edit_spawn_prefab,

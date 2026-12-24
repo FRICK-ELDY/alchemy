@@ -1,24 +1,13 @@
-//! Value-type component roles and asset views (DoD / non-trait-object · s-770).
+//! Component roles and geometry views (`MeshAssetView` / `ColliderAssetView` · s-770).
 //!
 //! Guarantees:
-//! - Every registered [`super::catalog::ComponentKind`] maps to exactly one [`ComponentRole`].
-//! - [`MeshAssetView`], [`ColliderAssetView`], [`MaterialAssetView`], [`ResolvedRendererView`],
-//!   and [`RigidBodyView`] provide zero-allocation value-type projections over Ring 1 components
-//!   so rendering, physics, and `SimArena` projection depend on roles rather than concrete kinds
-//!   like `BoxMesh`/`BoxCollider`.
-//! - [`ColliderAssetView`] stays distinct from [`crate::tape::ColliderShape`] (`#[repr(C, align(16))]`
-//!   Pod Ring 2 layout) and fails closed on non-finite / non-positive extents when converting via
-//!   [`ColliderAssetView::to_tape_collider_shape`] / `From<ColliderAssetView> for ColliderShape`.
+//! - Exhaustive compile-time checked [`ComponentRole`] mapping (`ALL` / `COUNT` / `index`).
+//! - Fail-closed validation of finite, strictly positive geometric extents and finite offsets.
 //!
 //! Non-guarantees:
-//! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
+//! - Material, renderer, or physics body views (see `render_physics`).
 
-use super::assets::{
-    cone_preset_index_for_sides, sphere_preset_index_for_segments, LilToonMaterialView, ShaderMode,
-    TextureColorSpace, TextureFilterMode, TextureWrapMode,
-};
-use super::physics::RigidBodyMotionType;
-use crate::scene_store::ComponentId;
+use super::super::assets::{cone_preset_index_for_sides, sphere_preset_index_for_segments};
 use crate::tape::ColliderShape;
 
 /// Functional role of a Ring 1 component kind (s-770).
@@ -373,124 +362,4 @@ impl From<ColliderAssetView> for ColliderShape {
     fn from(view: ColliderAssetView) -> Self {
         view.to_tape_collider_shape()
     }
-}
-
-/// Ring 1 value-type view over any enabled [`ComponentRole::Material`] component (s-770 / s-1043).
-// Copy value-type view (zero heap allocation); Boxing `LilToonMaterialView` would break `Copy`.
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MaterialAssetView {
-    /// PBS / Toon metallic material (`ComponentKind::Material` / `"PBS Metallic"`).
-    PbsMetallic {
-        shader: u32,
-        metallic: f32,
-        roughness: f32,
-        emissive_rgba: [f32; 4],
-    },
-    /// Standard Toon (lilToon core) material (`ComponentKind::LilToonMaterial` / `"lilToon"` · s-1043).
-    LilToon(LilToonMaterialView),
-}
-
-impl MaterialAssetView {
-    /// True iff all material parameters satisfy the [`super::super::components`] field-spec bounds.
-    #[inline]
-    pub fn is_valid(self) -> bool {
-        match self {
-            Self::PbsMetallic {
-                shader,
-                metallic,
-                roughness,
-                emissive_rgba,
-            } => {
-                shader <= 1
-                    && metallic.is_finite()
-                    && (0.0..=1.0).contains(&metallic)
-                    && roughness.is_finite()
-                    && (0.04..=1.0).contains(&roughness)
-                    && emissive_rgba.iter().all(|&x| x.is_finite() && x >= 0.0)
-            }
-            Self::LilToon(v) => v.is_valid(),
-        }
-    }
-}
-
-/// Resolved draw binding for an enabled [`ComponentRole::Renderer`] component (s-770).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ResolvedRendererView {
-    pub renderer_id: ComponentId,
-    pub mesh_id: ComponentId,
-    pub material_id: ComponentId,
-    pub mesh: MeshAssetView,
-    pub material: MaterialAssetView,
-}
-
-/// Ring 1 value-type view over any enabled [`ComponentRole::PhysicsBody`] component (s-787 / s-789).
-///
-/// Guarantees:
-/// - Fail-closed validation via [`Self::is_valid`] (finite strictly positive `mass`,
-///   `gravity_scale ∈ [-10.0, 10.0]`, `linear_damping ∈ [0.0, 1.0]`).
-/// - [`Self::inv_mass`] returns `1.0 / mass` only for valid [`RigidBodyMotionType::Dynamic`] bodies,
-///   and `0.0` otherwise (`Kinematic`, `Static`, or invalid parameters).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RigidBodyView {
-    pub motion_type: RigidBodyMotionType,
-    pub mass: f32,
-    pub gravity_scale: f32,
-    pub linear_damping: f32,
-}
-
-impl RigidBodyView {
-    /// True iff `mass` is finite and strictly positive and `gravity_scale` / `linear_damping`
-    /// lie in their valid finite domains.
-    #[inline]
-    pub fn is_valid(self) -> bool {
-        self.mass.is_finite()
-            && self.mass > 0.0
-            && self.gravity_scale.is_finite()
-            && (crate::scene_store::components::physics::RIGID_BODY_GRAVITY_SCALE_MIN
-                ..=crate::scene_store::components::physics::RIGID_BODY_GRAVITY_SCALE_MAX)
-                .contains(&self.gravity_scale)
-            && self.linear_damping.is_finite()
-            && (crate::scene_store::components::physics::RIGID_BODY_LINEAR_DAMPING_MIN
-                ..=crate::scene_store::components::physics::RIGID_BODY_LINEAR_DAMPING_MAX)
-                .contains(&self.linear_damping)
-    }
-
-    /// True iff this body participates in dynamic physics integration (`Dynamic` + valid parameters).
-    #[inline]
-    pub fn is_dynamic(self) -> bool {
-        self.motion_type == RigidBodyMotionType::Dynamic && self.is_valid()
-    }
-
-    /// Inverse mass for Ring 2 dynamics (`1.0 / mass` for valid `Dynamic`; `0.0` otherwise).
-    #[inline]
-    pub fn inv_mass(self) -> f64 {
-        if self.is_dynamic() {
-            let inv = 1.0 / f64::from(self.mass);
-            if inv.is_finite() && inv > 0.0 {
-                inv
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        }
-    }
-}
-
-/// Ring 1 value-type view over a live, enabled [`ComponentRole::Shader`] component (s-1041).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ShaderAssetView {
-    pub mode: ShaderMode,
-    pub unpacked: bool,
-    pub schema_version: u32,
-}
-
-/// Ring 1 value-type view over a live, enabled [`ComponentRole::Texture`] component (s-1042).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Texture2DAssetView {
-    pub blake3: [u8; 32],
-    pub color_space: TextureColorSpace,
-    pub wrap_mode: TextureWrapMode,
-    pub filter_mode: TextureFilterMode,
 }

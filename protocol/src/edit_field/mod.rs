@@ -8,6 +8,12 @@ pub const MAX_NODE_NAME_BYTES: usize = 64;
 /// Maximum UTF-8 byte length for a World UI text label (`edit_field_id::UI_TEXT_CONTENT`).
 pub const MAX_UI_TEXT_BYTES: usize = 256;
 
+/// Maximum submesh material slots on a single `MeshRenderer` (`edit_field_id::MESH_RENDERER_MATERIALS` · s-1103).
+pub const MAX_MESH_MATERIAL_SLOTS: usize = 16;
+
+/// Maximum wire byte length for `edit_field_id::MESH_RENDERER_MATERIALS` (`MAX_MESH_MATERIAL_SLOTS * 8` · s-1103).
+pub const MAX_MESH_MATERIAL_SLOTS_BYTES: usize = MAX_MESH_MATERIAL_SLOTS * 8;
+
 /// Maximum ops allowed in one atomic multi-op `EditProposal` batch (S13).
 pub const MAX_EDIT_BATCH_OPS: usize = 32;
 
@@ -88,6 +94,41 @@ pub fn encode_component_ref(component_id: u64) -> [u8; 8] {
 pub fn decode_component_ref(value: &[u8]) -> Option<u64> {
     let b: [u8; 8] = value.try_into().ok()?;
     Some(u64::from_le_bytes(b))
+}
+
+/// True when `value` is a valid canonical `N × u64` LE `ComponentRef` array with
+/// `N <= MAX_MESH_MATERIAL_SLOTS` (empty permitted; non-multiple of 8 or oversized fails closed · s-1103).
+#[inline]
+pub fn is_valid_mesh_material_slots_bytes(value: &[u8]) -> bool {
+    value.len().is_multiple_of(8) && value.len() <= MAX_MESH_MATERIAL_SLOTS_BYTES
+}
+
+/// Encode `MeshRenderer.Materials` (`N × u64` LE `ComponentRef` array, `N <= MAX_MESH_MATERIAL_SLOTS` · s-1103).
+///
+/// Returns `None` fail-closed if `refs.len() > MAX_MESH_MATERIAL_SLOTS`.
+pub fn encode_component_ref_list(refs: &[u64]) -> Option<Vec<u8>> {
+    if refs.len() > MAX_MESH_MATERIAL_SLOTS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(refs.len() * 8);
+    for &cid in refs {
+        out.extend_from_slice(&cid.to_le_bytes());
+    }
+    Some(out)
+}
+
+/// Decode `MeshRenderer.Materials` (`N × u64` LE `ComponentRef` array, `N <= MAX_MESH_MATERIAL_SLOTS` · s-1103).
+///
+/// Returns `None` fail-closed if `value.len()` is not a multiple of 8 or exceeds `MAX_MESH_MATERIAL_SLOTS_BYTES`.
+pub fn decode_component_ref_list(value: &[u8]) -> Option<Vec<u64>> {
+    if !is_valid_mesh_material_slots_bytes(value) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(value.len() / 8);
+    for chunk in value.as_chunks::<8>().0 {
+        out.push(u64::from_le_bytes(*chunk));
+    }
+    Some(out)
 }
 
 /// Encode FLAGS field (`u32` LE).

@@ -52,6 +52,8 @@ pub enum InspectorSection {
     ComponentField = 3,
     /// Dynamic Dual-AST shader parameter rows generated from `ShaderParamSchema` (s-1050).
     DynamicShaderParam = 4,
+    /// Per-submesh `MeshRenderer` material reference slot rows (`MESH_RENDERER_MATERIALS` · s-1103).
+    MeshMaterialSlot = 5,
 }
 
 impl InspectorSection {
@@ -63,6 +65,7 @@ impl InspectorSection {
             2 => Some(Self::ComponentHeader),
             3 => Some(Self::ComponentField),
             4 => Some(Self::DynamicShaderParam),
+            5 => Some(Self::MeshMaterialSlot),
             _ => None,
         }
     }
@@ -381,6 +384,20 @@ pub const fn dynamic_shader_tex_binding(comp_slot: u16, tex_idx: u16, sub_slot: 
         InspectorSection::DynamicShaderParam,
         comp_slot,
         DYNAMIC_SHADER_TEX_FIELD_BASE.saturating_add(tex_idx),
+        sub_slot,
+    )
+}
+
+/// Sub-slot for appending a new empty slot row to `MESH_RENDERER_MATERIALS` (s-1103).
+pub const MESH_MATERIAL_SLOT_SUB_ADD: u8 = 2;
+
+/// Helper: encode a `MeshRenderer` per-submesh material slot binding (`Primary` / `Clear` / `Add` · s-1103).
+#[inline]
+pub const fn mesh_material_slot_binding(comp_slot: u16, slot_idx: u16, sub_slot: u8) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::MeshMaterialSlot,
+        comp_slot,
+        slot_idx,
         sub_slot,
     )
 }
