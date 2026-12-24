@@ -142,6 +142,25 @@ pub fn is_ui_field_id(field_id: u32) -> bool {
             | edit_field_id::SCENE_INSPECTOR_SELECTED_ENTITY
             | edit_field_id::NODE_BROWSER_DOMAIN
             | edit_field_id::NODE_BROWSER_CATEGORY_HASH
+            | edit_field_id::TEXT_FIELD_TEXT
+            | edit_field_id::TEXT_FIELD_PLACEHOLDER
+            | edit_field_id::TEXT_FIELD_MAX_CHARS
+            | edit_field_id::TEXT_FIELD_IS_PASSWORD
+            | edit_field_id::TEXT_FIELD_READ_ONLY
+            | edit_field_id::TEXT_FIELD_TEXT_COLOR
+            | edit_field_id::TEXT_FIELD_CARET_COLOR
+            | edit_field_id::TEXT_FIELD_SELECTION_COLOR
+            | edit_field_id::TEXT_FIELD_FONT_SIZE
+            | edit_field_id::MODAL_OVERLAY_ACTIVE
+            | edit_field_id::MODAL_OVERLAY_DIM_COLOR
+            | edit_field_id::MODAL_OVERLAY_CLOSE_ON_BACKDROP
+            | edit_field_id::MODAL_OVERLAY_Z_ORDER
+            | edit_field_id::GRID_LAYOUT_CELL_SIZE
+            | edit_field_id::GRID_LAYOUT_PADDING
+            | edit_field_id::GRID_LAYOUT_COLUMNS
+            | edit_field_id::GRID_LAYOUT_ALIGN
+            | edit_field_id::CONTENT_SIZE_FITTER_HORIZONTAL
+            | edit_field_id::CONTENT_SIZE_FITTER_VERTICAL
     )
 }
 

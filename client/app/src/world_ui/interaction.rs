@@ -22,7 +22,9 @@ use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
 
 use super::bake::WorldUiWidgetKind;
 use super::hit::WorldUiHit;
-use super::layout::{SliderDirection, UiRectPx};
+pub use super::layout::compute_slider_value;
+use super::layout::{read_text_field_spec_by_cid, SliderDirection, UiRectPx};
+use super::text_field::TextFieldEditState;
 
 /// Maximum number of `ScrollRect` local offsets retained in memory (DoS / churn ceiling).
 const MAX_TRACKED_SCROLL_RECTS: usize = 128;
@@ -49,6 +51,13 @@ pub enum WorldUiCommit {
         entity_id: EntityId,
         component_id: ComponentId,
         value: f32,
+        expected_hash: Vec<u8>,
+    },
+    /// Commit sanitized `TextField.TEXT_FIELD_TEXT` on Enter / blur with CAS precondition (s-1119).
+    TextFieldValue {
+        entity_id: EntityId,
+        component_id: ComponentId,
+        text: String,
         expected_hash: Vec<u8>,
     },
 }
@@ -91,16 +100,28 @@ pub struct WorldUiVolatileState {
     scroll_offsets: BTreeMap<ComponentId, [f32; 2]>,
     active_slider: Option<ActiveSliderDrag>,
     active_scroll: Option<ActiveScrollDrag>,
+    /// Local volatile `TextField` edit state (caret, selection, IME preedit · s-1119).
+    text_field: TextFieldEditState,
     /// Monotonic revision bumped whenever local scroll offsets change.
     scroll_rev: u64,
     /// Monotonic revision bumped whenever local slider preview changes.
     slider_rev: u64,
+    /// Monotonic revision bumped whenever local `TextField` edit state changes (s-1119).
+    text_field_rev: u64,
 }
 
 impl WorldUiVolatileState {
     /// Create empty volatile interaction state.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            active_slider: None,
+            active_scroll: None,
+            scroll_offsets: BTreeMap::new(),
+            scroll_rev: 0,
+            slider_rev: 0,
+            text_field: TextFieldEditState::new(),
+            text_field_rev: 0,
+        }
     }
 
     /// Borrow all local `ScrollRect` offsets.
@@ -141,10 +162,58 @@ impl WorldUiVolatileState {
         self.active_slider.is_some() || self.active_scroll.is_some()
     }
 
-    /// Revision tuple `(scroll_rev, slider_rev)` for dirty gating in `UixEngine`.
+    /// Revision triple `(scroll_rev, slider_rev, text_field_rev)` for dirty gating in `UixEngine`.
     #[inline]
-    pub(crate) fn revision_pair(&self) -> (u64, u64) {
-        (self.scroll_rev, self.slider_rev)
+    pub(crate) fn revision_triple(&self) -> (u64, u64, u64) {
+        (self.scroll_rev, self.slider_rev, self.text_field_rev)
+    }
+
+    /// Borrow local volatile `TextField` edit state (s-1119).
+    #[inline]
+    pub fn text_field(&self) -> &TextFieldEditState {
+        &self.text_field
+    }
+
+    /// Mutably borrow local volatile `TextField` edit state and mark it dirty (s-1119).
+    #[inline]
+    pub fn text_field_mut(&mut self) -> &mut TextFieldEditState {
+        self.text_field_rev = self.text_field_rev.wrapping_add(1);
+        &mut self.text_field
+    }
+
+    /// Focus a `TextField` component from the current `SceneStore` snapshot (s-1119).
+    pub fn focus_text_field(
+        &mut self,
+        scene: &SceneStore,
+        canvas_entity_id: EntityId,
+        entity_id: EntityId,
+        cid: ComponentId,
+    ) {
+        let s = read_text_field_spec_by_cid(scene, cid);
+        self.text_field.focus(
+            canvas_entity_id,
+            entity_id,
+            cid,
+            &s.text,
+            s.max_chars,
+            s.is_password,
+            s.read_only,
+        );
+        self.text_field_rev = self.text_field_rev.wrapping_add(1);
+    }
+
+    /// Blur the currently focused `TextField` and build a commit if text changed (s-1119).
+    pub fn blur_text_field(&mut self, scene: &SceneStore) -> Option<WorldUiCommit> {
+        let commit = self.build_text_field_commit(scene);
+        if self.text_field.blur() {
+            self.text_field_rev = self.text_field_rev.wrapping_add(1);
+        }
+        commit
+    }
+
+    /// Build a [`WorldUiCommit::TextFieldValue`] when the focused buffer differs from `scene` (s-1119).
+    pub fn build_text_field_commit(&self, scene: &SceneStore) -> Option<WorldUiCommit> {
+        self.text_field.build_commit(scene)
     }
 
     /// Cancel any in-flight local drag without emitting a network commit.
@@ -419,7 +488,6 @@ impl WorldUiVolatileState {
         if !self.scroll_offsets.contains_key(&component_id)
             && self.scroll_offsets.len() >= MAX_TRACKED_SCROLL_RECTS
         {
-            // Evict lowest ComponentId deterministically to enforce ceiling.
             if let Some(&first_key) = self.scroll_offsets.keys().next() {
                 self.scroll_offsets.remove(&first_key);
             }
@@ -428,46 +496,5 @@ impl WorldUiVolatileState {
             .insert(component_id, [clamped_x, clamped_y]);
         self.scroll_rev = self.scroll_rev.wrapping_add(1);
         true
-    }
-}
-
-/// Map a canvas-space UV point onto a `Slider` value in `[min, max]`.
-pub fn compute_slider_value(
-    rect: UiRectPx,
-    direction: SliderDirection,
-    min: f32,
-    max: f32,
-    whole_numbers: bool,
-    uv: [f32; 2],
-) -> f32 {
-    if !min.is_finite() || !max.is_finite() {
-        return 0.0;
-    }
-    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    if !uv[0].is_finite() || !uv[1].is_finite() {
-        return lo;
-    }
-    let norm = match direction {
-        SliderDirection::Horizontal => {
-            if rect.w > 1e-4 {
-                ((uv[0] - rect.x) / rect.w).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
-        SliderDirection::Vertical => {
-            // Canvas Y is top-down; bottom = min, top = max.
-            if rect.h > 1e-4 {
-                (1.0 - (uv[1] - rect.y) / rect.h).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
-    };
-    let raw = lo + (hi - lo) * norm;
-    if whole_numbers {
-        raw.round().clamp(lo, hi)
-    } else {
-        raw.clamp(lo, hi)
     }
 }

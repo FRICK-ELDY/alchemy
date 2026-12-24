@@ -49,7 +49,9 @@ impl WorldUiHit {
     #[inline]
     pub fn sticky_binding(&self) -> u32 {
         match self.kind {
-            WorldUiWidgetKind::Button { .. } | WorldUiWidgetKind::Checkbox { .. } => {
+            WorldUiWidgetKind::Button { .. }
+            | WorldUiWidgetKind::Checkbox { .. }
+            | WorldUiWidgetKind::TextField { .. } => {
                 let folded = (self.component_id as u32) ^ ((self.component_id >> 32) as u32);
                 if folded == 0 {
                     1
@@ -59,7 +61,8 @@ impl WorldUiHit {
             }
             WorldUiWidgetKind::Slider { .. }
             | WorldUiWidgetKind::ScrollRect { .. }
-            | WorldUiWidgetKind::InteractionBlock { .. } => 0,
+            | WorldUiWidgetKind::InteractionBlock { .. }
+            | WorldUiWidgetKind::ModalBackdrop { .. } => 0,
         }
     }
 
@@ -253,9 +256,15 @@ pub fn find_scroll_rect_on_canvas(
 }
 
 fn pick_widget_in_canvas(canvas: &BakedCanvas, u: f32, v: f32, t: f32) -> Option<WorldUiHit> {
+    // Active ModalOverlay backdrop blocks all pointer/ray penetration to widgets beneath it (s-1119).
+    let modal_floor = canvas
+        .widgets
+        .iter()
+        .rposition(|w| matches!(w.kind, WorldUiWidgetKind::ModalBackdrop { .. }))
+        .unwrap_or(0);
     // Top-most widget in DFS draw order (last wins).
     let mut matched = None;
-    for w in &canvas.widgets {
+    for w in &canvas.widgets[modal_floor..] {
         if !w.clip.contains(u, v) {
             continue;
         }
@@ -327,6 +336,20 @@ pub fn publish_world_ui_commit(
             *component_id,
             edit_field_id::SLIDER_VALUE,
             PropValue::F32(*value),
+            expected_hash.clone(),
+        ),
+        WorldUiCommit::TextFieldValue {
+            entity_id,
+            component_id,
+            text,
+            expected_hash,
+        } => publish_set_component_field(
+            shared,
+            zenoh,
+            *entity_id,
+            *component_id,
+            edit_field_id::TEXT_FIELD_TEXT,
+            PropValue::Bytes(text.as_bytes().to_vec()),
             expected_hash.clone(),
         ),
     }

@@ -6,7 +6,9 @@
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
-    CHECKBOX_DEFAULT_CHECK_COLOR, SLIDER_DEFAULT_FILL_COLOR, SLIDER_DEFAULT_HANDLE_COLOR,
+    CHECKBOX_DEFAULT_CHECK_COLOR, CHECKBOX_DEFAULT_HOVER_COLOR, SLIDER_DEFAULT_FILL_COLOR,
+    SLIDER_DEFAULT_HANDLE_COLOR, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
+    UI_IMAGE_DEFAULT_COLOR,
 };
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
 
@@ -18,8 +20,74 @@ use super::super::layout::{
     read_interaction_block_spec_by_cid, read_scroll_rect_spec_by_cid, read_slider_spec_by_cid,
     SliderDirection, UiRectPx,
 };
-use super::canvas::{PolarArcHit, WidgetHitRect, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
-use super::emit::{canvas_to_board_rect, pack_rgba_f32, read_rgba};
+use super::canvas::{
+    PolarArcHit, WidgetHitRect, WorldUiHoverState, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS,
+};
+
+/// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
+#[inline]
+pub(super) fn resolve_button_fill_rgba(
+    scene: &SceneStore,
+    button_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.pressed_widget == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_PRESS_COLOR,
+            UI_BUTTON_DEFAULT_PRESS_COLOR,
+        )
+    } else if hover.hovered_widget == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_HOVER_COLOR,
+            UI_BUTTON_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
+
+/// Resolve the packed RGBA8 fill color for a checkbox's plate given current hover state.
+#[inline]
+pub(super) fn resolve_checkbox_fill_rgba(
+    scene: &SceneStore,
+    checkbox_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.hovered_widget == Some(checkbox_cid)
+        || hover.pressed_widget == Some(checkbox_cid)
+    {
+        read_rgba(
+            scene,
+            checkbox_cid,
+            edit_field_id::CHECKBOX_HOVER_COLOR,
+            CHECKBOX_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
 
 /// Per-node context for emitting Wave 3/4 interactive widgets.
 pub(super) struct Wave3NodeCtx {
@@ -307,4 +375,49 @@ fn emit_slider(
         outlined_arc_cid: None,
         scroll_parent: ctx.scroll_parent,
     });
+}
+
+/// Convert canvas-space rect (top-left origin, Y-down) to board-space rect (bottom-left, Y-up).
+#[inline]
+pub(super) fn canvas_to_board_rect(r: UiRectPx, canvas_h: f32) -> [f32; 4] {
+    [r.x, canvas_h - (r.y + r.h), r.w, r.h]
+}
+
+/// Convert canvas-space clip rect to board-space `[min_x, min_y, max_x, max_y]`.
+#[inline]
+pub(super) fn canvas_to_board_clip(c: UiRectPx, canvas_h: f32) -> [f32; 4] {
+    [c.x, canvas_h - (c.y + c.h), c.x + c.w, canvas_h - c.y]
+}
+
+/// Pack `[r, g, b, a]` in `0.0..=1.0` into premultiplied-ready RGBA8 `u32`.
+#[inline]
+pub(super) fn pack_rgba_f32(c: [f32; 4]) -> u32 {
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    pack_rgba8(to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3]))
+}
+
+pub(crate) fn read_f32_range(
+    store: &SceneStore,
+    cid: ComponentId,
+    field_id: u32,
+    min: f32,
+    max: f32,
+    default: f32,
+) -> f32 {
+    match store.component_property(cid, field_id) {
+        Some(PropValue::F32(v)) if v.is_finite() && (*v >= min && *v <= max) => *v,
+        _ => default,
+    }
+}
+
+pub(crate) fn read_rgba(
+    store: &SceneStore,
+    cid: ComponentId,
+    field_id: u32,
+    default: [f32; 4],
+) -> [f32; 4] {
+    match store.component_property(cid, field_id) {
+        Some(PropValue::F32x4(c)) if c.iter().all(|v| v.is_finite()) => *c,
+        _ => default,
+    }
 }

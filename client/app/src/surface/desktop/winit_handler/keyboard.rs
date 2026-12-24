@@ -72,6 +72,9 @@ impl App {
                 use crate::system_ui::voice_ui::{self, VoiceUiOp};
                 voice_ui::apply_op(&self.shared.voice.control, VoiceUiOp::ToggleSafeMode, None);
             }
+            if self.try_handle_world_ui_text_field_key(code, &event, is_synthetic, shortcut_chord) {
+                return;
+            }
             // Half-speed toggle (s-694 / s-1027): Z edge; ignore while typing / synthetic / chords.
             let garden_exploring = self.garden_exploration_active();
             if pressed

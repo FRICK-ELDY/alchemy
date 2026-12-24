@@ -72,7 +72,7 @@ pub(super) type SceneSig = (u64, usize, u64, EntityId);
 pub struct UixEngine {
     last_scene_sig: Option<SceneSig>,
     last_hover: WorldUiHoverState,
-    last_volatile_rev: (u64, u64),
+    last_volatile_rev: (u64, u64, u64),
     has_tier2_glyphs: bool,
     canvases: Vec<BakedCanvas>,
     prev_canvases: Vec<BakedCanvas>,
@@ -95,7 +95,7 @@ impl UixEngine {
         Self {
             last_scene_sig: None,
             last_hover: WorldUiHoverState::default(),
-            last_volatile_rev: (0, 0),
+            last_volatile_rev: (0, 0, 0),
             has_tier2_glyphs: false,
             canvases: Vec::with_capacity(MAX_WORLD_UI_CANVASES),
             prev_canvases: Vec::with_capacity(MAX_WORLD_UI_CANVASES),
@@ -138,12 +138,12 @@ impl UixEngine {
         }
     }
 
-    /// True when `scene` or local volatile scroll/slider state has mutated since the last sync,
+    /// True when `scene` or local volatile scroll/slider/text_field state has mutated since the last sync,
     /// so callers that have not yet begun the Boards `Tier2Atlas` frame should call
     /// `begin_boards_tier2_frame()` before [`Self::sync_with_volatile`].
     pub fn needs_tier2_rebake(&self, scene: &SceneStore, volatile: &WorldUiVolatileState) -> bool {
         let sig = compute_scene_sig(scene);
-        self.last_scene_sig != Some(sig) || self.last_volatile_rev != volatile.revision_pair()
+        self.last_scene_sig != Some(sig) || self.last_volatile_rev != volatile.revision_triple()
     }
 
     /// Convenience wrapper over [`Self::sync_with_volatile`] using empty volatile state.
@@ -183,9 +183,10 @@ impl UixEngine {
         mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
     ) {
         let sig = compute_scene_sig(scene);
-        let volatile_rev = volatile.revision_pair();
+        let volatile_rev = volatile.revision_triple();
         let scene_changed = self.last_scene_sig != Some(sig);
         let volatile_changed = self.last_volatile_rev != volatile_rev;
+        let text_field_state = Some(volatile.text_field());
 
         if !scene_changed && !volatile_changed {
             let prev_hover = self.last_hover;
@@ -210,6 +211,7 @@ impl UixEngine {
                             bg_color,
                             hover,
                             slider_preview,
+                            text_field_state,
                             tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
                             &mut canvas.prims,
                             &mut canvas.widgets,
@@ -339,6 +341,7 @@ impl UixEngine {
                 res_y,
                 scroll_offsets,
                 slider_preview,
+                text_field_state,
                 &mut self.layout_scratch,
             );
 
@@ -377,6 +380,7 @@ impl UixEngine {
                     bg_color,
                     hover,
                     slider_preview,
+                    text_field_state,
                     tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
                     &mut canvas.prims,
                     &mut canvas.widgets,

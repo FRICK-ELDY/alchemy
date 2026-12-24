@@ -85,6 +85,12 @@ pub struct LaidOutNodes {
     /// Resolved `[content_w, content_h]` for `ScrollRect` nodes (`0.0 = auto` resolved from laid-out descendants).
     pub scroll_content_sizes: Vec<[f32; 2]>,
     pub interaction_block_cids: Vec<Option<ComponentId>>,
+    /// `TextField` component ID attached to this node (s-1119).
+    pub text_field_cids: Vec<Option<ComponentId>>,
+    /// `ModalOverlay` component ID when this node is an active modal root (s-1119).
+    pub modal_overlay_cids: Vec<Option<ComponentId>>,
+    /// Active modal Z-order inherited by a `ModalOverlay` root and all its descendants (`None` = normal layer · s-1119).
+    pub modal_z_orders: Vec<Option<u32>>,
     /// Nearest enclosing `ScrollRect` component ID (including self) for wheel routing (s-868).
     pub enclosing_scroll_cids: Vec<Option<ComponentId>>,
     /// True when the node has an enabled `Mask` with `ShowMaskGraphic = false`.
@@ -108,6 +114,9 @@ impl LaidOutNodes {
             scroll_rect_cids: Vec::with_capacity(cap),
             scroll_content_sizes: Vec::with_capacity(cap),
             interaction_block_cids: Vec::with_capacity(cap),
+            text_field_cids: Vec::with_capacity(cap),
+            modal_overlay_cids: Vec::with_capacity(cap),
+            modal_z_orders: Vec::with_capacity(cap),
             enclosing_scroll_cids: Vec::with_capacity(cap),
             suppress_image: Vec::with_capacity(cap),
         }
@@ -129,6 +138,9 @@ impl LaidOutNodes {
         self.scroll_rect_cids.clear();
         self.scroll_content_sizes.clear();
         self.interaction_block_cids.clear();
+        self.text_field_cids.clear();
+        self.modal_overlay_cids.clear();
+        self.modal_z_orders.clear();
         self.enclosing_scroll_cids.clear();
         self.suppress_image.clear();
     }
@@ -156,6 +168,9 @@ impl LaidOutNodes {
         slider_cid: Option<ComponentId>,
         scroll_rect_cid: Option<ComponentId>,
         interaction_block_cid: Option<ComponentId>,
+        text_field_cid: Option<ComponentId>,
+        modal_overlay_cid: Option<ComponentId>,
+        modal_z_order: Option<u32>,
         enclosing_scroll_cid: Option<ComponentId>,
         suppress_image: bool,
     ) {
@@ -172,6 +187,9 @@ impl LaidOutNodes {
         self.scroll_rect_cids.push(scroll_rect_cid);
         self.scroll_content_sizes.push([0.0, 0.0]);
         self.interaction_block_cids.push(interaction_block_cid);
+        self.text_field_cids.push(text_field_cid);
+        self.modal_overlay_cids.push(modal_overlay_cid);
+        self.modal_z_orders.push(modal_z_order);
         self.enclosing_scroll_cids.push(enclosing_scroll_cid);
         self.suppress_image.push(suppress_image);
     }
@@ -201,6 +219,8 @@ pub struct LayoutScratch {
     pub(super) ignored_pool: Vec<EntityId>,
     /// Flat stack-frame pool for participating children inside `ArcLayout` containers.
     pub(super) arc_child_pool: Vec<EntityId>,
+    /// Flat stack-frame pool for participating children inside `GridLayout` containers (s-1119).
+    pub(super) grid_child_pool: Vec<EntityId>,
     /// Flat stack-frame pool for Pass-1 child axis measurements.
     pub(super) measure_pool: Vec<ChildAxisMeasure>,
     /// Flat stack-frame pool for Pass-2 resolved main-axis sizes.
@@ -221,6 +241,7 @@ impl LayoutScratch {
             child_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
             ignored_pool: Vec::with_capacity(32),
             arc_child_pool: Vec::with_capacity(32),
+            grid_child_pool: Vec::with_capacity(64),
             measure_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
             size_pool: Vec::with_capacity(MAX_NODES_PER_CANVAS),
         }
@@ -233,6 +254,7 @@ impl LayoutScratch {
         self.child_pool.clear();
         self.ignored_pool.clear();
         self.arc_child_pool.clear();
+        self.grid_child_pool.clear();
         self.measure_pool.clear();
         self.size_pool.clear();
     }

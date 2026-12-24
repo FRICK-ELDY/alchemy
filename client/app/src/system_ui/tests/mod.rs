@@ -23,6 +23,7 @@ mod settings;
 mod step1;
 mod step1_picker;
 mod sync;
+mod uix_phase_b;
 mod voice;
 mod welcome;
 
