@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 mod budget;
+pub mod connect;
 pub mod diff;
 pub mod dsl;
 mod dynamic_params;
@@ -48,6 +49,12 @@ mod tests;
 pub use budget::{
     ShaderValidationError, MAX_SHADER_NAME_BYTES, MAX_SHADER_NODES, MAX_SHADER_PARAMS,
     MAX_SHADER_SAMPLES, MAX_SHADER_TEX_SLOTS,
+};
+pub use connect::{
+    can_bind_shader_external_ref, can_connect_shader_port, can_disconnect_shader_port,
+    op_has_shader_data_out, op_shader_input_count, shader_input_field_id,
+    would_create_shader_cycle, ShaderConnectPlan, ShaderConnectReject, ShaderExternalRef,
+    ShaderExternalRefPlan, ShaderExternalRefReject, ShaderInputPort, ShaderOutputPort,
 };
 pub use diff::{
     extract_shader_root_graph, format_shader_root_dsl, plan_shader_create_new_root,

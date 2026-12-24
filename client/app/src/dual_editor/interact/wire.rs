@@ -1,22 +1,26 @@
-//! Port-to-port wire dragging and empty-space Input (`Const`) / `Display` auto-pull spawn (s-914 / s-1060).
+//! Port-to-port wire dragging and empty-space Input (`Const`) / `Display` auto-pull spawn
+//! for Unpacked `FormulaNode` and `ShaderNode` graphs (s-914 / s-1060 / s-1052).
 
 #![forbid(unsafe_code)]
 
 use alchemy_shared_sim::dual_ast::{
     can_connect_port, infer_data_input_value_type, plan_pull_input_const, plan_pull_output_display,
-    FormulaConnectPlan, FormulaGraph, FormulaInputPort, FormulaOutputPort,
+    FormulaConnectPlan, FormulaConnectReject, FormulaGraph, FormulaInputPort, FormulaOutputPort,
 };
-use alchemy_shared_sim::{PropValue, SceneStore};
+use alchemy_shared_sim::shader_ast::{
+    can_connect_shader_port, ShaderConnectReject, ShaderInputPort, ShaderOutputPort,
+};
+use alchemy_shared_sim::{ComponentId, PropValue, SceneStore};
 use glam::Vec3;
 
-use super::commands::is_entity_or_ancestor_locked;
+use super::commands::{is_entity_or_ancestor_locked, shader_graph_for_root};
 use super::prefab::build_pull_spawn_prefab;
 use super::{
     DualEditorCommand, DualEditorFeedback, DualEditorInteraction, DualEditorRejectReason, WireDrag,
-    WireDragAnchor, WireDragHover, DEFAULT_WIRE_PREVIEW_DIST_M,
+    WireDragAnchor, WireDragHover, WireDragValidation, DEFAULT_WIRE_PREVIEW_DIST_M,
 };
 use crate::context_radial::HandSide;
-use crate::dual_editor::colors::{op_port_layout, WireLane};
+use crate::dual_editor::colors::{DualNodeDomain, DualValueType, WireLane};
 use crate::dual_editor::extract::extract_unpacked_graph_with_override;
 use crate::dual_editor::pick::{pick_in_extracted, DualEditorHitKind, DualEditorPort};
 use crate::dual_editor::pose::{
@@ -41,7 +45,7 @@ impl DualEditorInteraction {
 
     /// Begin dragging a wire from an output port, or (when `allow_input_pull == true`, i.e.
     /// `FluxTool` equipped) from a `DataIn(slot)` input port for reverse wiring or `Const`
-    /// pull-spawn (s-1060).
+    /// pull-spawn (s-1060, s-1052).
     pub fn begin_wire_drag_or_pull(
         &mut self,
         store: &SceneStore,
@@ -96,7 +100,7 @@ impl DualEditorInteraction {
         else {
             return false;
         };
-        let layout = op_port_layout(anchor_node.op);
+        let layout = anchor_node.port_layout;
         let (local_offset, lane, value_type) = match anchor {
             WireDragAnchor::Output(FormulaOutputPort::DataOut) => (
                 data_output_port_local(anchor_node.pose.scale),
@@ -115,10 +119,14 @@ impl DualEditorInteraction {
                 anchor_node.value_type,
             ),
             WireDragAnchor::Input(FormulaInputPort::DataIn(slot)) => {
-                let inferred = graph
-                    .find_node(anchor_node.component_id)
-                    .and_then(|gn| infer_data_input_value_type(&graph, gn, slot))
-                    .unwrap_or(anchor_node.value_type);
+                let inferred = match anchor_node.domain {
+                    DualNodeDomain::Formula => graph
+                        .find_node(anchor_node.component_id)
+                        .and_then(|gn| infer_data_input_value_type(&graph, gn, slot))
+                        .map(DualValueType::Formula)
+                        .unwrap_or(anchor_node.value_type),
+                    DualNodeDomain::Shader => anchor_node.value_type,
+                };
                 (
                     data_input_port_local(slot, layout.data_inputs, anchor_node.pose.scale),
                     WireLane::Dataflow,
@@ -129,6 +137,7 @@ impl DualEditorInteraction {
         };
         let anchor_world_pos = port_world_pos(anchor_node.pose, local_offset);
         self.drag_wire = Some(WireDrag {
+            domain: anchor_node.domain,
             anchor_component_id: anchor_node.component_id,
             anchor_owner_entity_id: anchor_node.owner_entity_id,
             anchor_root_entity_id: anchor_node.root_entity_id,
@@ -146,7 +155,7 @@ impl DualEditorInteraction {
         true
     }
 
-    /// Update the local wire preview tip and live `can_connect_port` validation under `ray`.
+    /// Update the local wire preview tip and live port validation under `ray`.
     pub fn update_wire_drag(&mut self, store: &SceneStore, pose_source: PoseSource<'_>, ray: Ray) {
         let Some(drag) = self.drag_wire.as_mut() else {
             return;
@@ -156,8 +165,7 @@ impl DualEditorInteraction {
         }
         let dir = ray.dir.normalize_or_zero();
         let (graph, extracted) = extract_unpacked_graph_with_override(store, pose_source, None);
-        let fallback_tip = ray.origin + dir * DEFAULT_WIRE_PREVIEW_DIST_M;
-        drag.tip_world_pos = fallback_tip;
+        drag.tip_world_pos = ray.origin + dir * DEFAULT_WIRE_PREVIEW_DIST_M;
         drag.hover_target = None;
         drag.validation = None;
 
@@ -167,29 +175,36 @@ impl DualEditorInteraction {
         let DualEditorHitKind::Port(port) = hit.kind else {
             return;
         };
+        let Some(target_node) = extracted
+            .nodes
+            .iter()
+            .find(|n| n.component_id == hit.component_id)
+        else {
+            return;
+        };
+        let layout = target_node.port_layout;
+
         match drag.anchor {
             WireDragAnchor::Output(src_port) => {
                 let Some(dst_port) = port.as_input() else {
                     return;
                 };
-                if let Some(dst_node) = extracted
-                    .nodes
-                    .iter()
-                    .find(|n| n.component_id == hit.component_id)
-                {
-                    let layout = op_port_layout(dst_node.op);
-                    let local = match port {
-                        DualEditorPort::DataIn(slot) => {
-                            data_input_port_local(slot, layout.data_inputs, dst_node.pose.scale)
-                        }
-                        DualEditorPort::ImpulseIn => impulse_input_port_local(dst_node.pose.scale),
-                        _ => Vec3::ZERO,
-                    };
-                    drag.tip_world_pos = port_world_pos(dst_node.pose, local);
-                }
+                let local = match port {
+                    DualEditorPort::DataIn(slot) => {
+                        data_input_port_local(slot, layout.data_inputs, target_node.pose.scale)
+                    }
+                    DualEditorPort::ImpulseIn => impulse_input_port_local(target_node.pose.scale),
+                    _ => Vec3::ZERO,
+                };
+                drag.tip_world_pos = port_world_pos(target_node.pose, local);
                 drag.hover_target = Some(WireDragHover::Input(hit.component_id, dst_port));
-                drag.validation = Some(can_connect_port(
+                drag.validation = Some(validate_drag_pair(
+                    store,
                     &graph,
+                    drag.domain,
+                    hit.domain,
+                    drag.anchor_root_entity_id,
+                    hit.root_entity_id,
                     drag.anchor_component_id,
                     src_port,
                     hit.component_id,
@@ -200,27 +215,25 @@ impl DualEditorInteraction {
                 let Some(src_port) = port.as_output() else {
                     return;
                 };
-                if let Some(src_node) = extracted
-                    .nodes
-                    .iter()
-                    .find(|n| n.component_id == hit.component_id)
-                {
-                    let layout = op_port_layout(src_node.op);
-                    let local = match src_port {
-                        FormulaOutputPort::DataOut => data_output_port_local(src_node.pose.scale),
-                        FormulaOutputPort::ImpulseOut | FormulaOutputPort::ImpulseOutAlt => {
-                            impulse_output_port_local_slot(
-                                src_port.impulse_slot().unwrap_or(0),
-                                layout.impulse_outputs,
-                                src_node.pose.scale,
-                            )
-                        }
-                    };
-                    drag.tip_world_pos = port_world_pos(src_node.pose, local);
-                }
+                let local = match src_port {
+                    FormulaOutputPort::DataOut => data_output_port_local(target_node.pose.scale),
+                    FormulaOutputPort::ImpulseOut | FormulaOutputPort::ImpulseOutAlt => {
+                        impulse_output_port_local_slot(
+                            src_port.impulse_slot().unwrap_or(0),
+                            layout.impulse_outputs,
+                            target_node.pose.scale,
+                        )
+                    }
+                };
+                drag.tip_world_pos = port_world_pos(target_node.pose, local);
                 drag.hover_target = Some(WireDragHover::Output(hit.component_id, src_port));
-                drag.validation = Some(can_connect_port(
+                drag.validation = Some(validate_drag_pair(
+                    store,
                     &graph,
+                    drag.domain,
+                    hit.domain,
+                    drag.anchor_root_entity_id,
+                    hit.root_entity_id,
                     hit.component_id,
                     src_port,
                     drag.anchor_component_id,
@@ -244,8 +257,8 @@ impl DualEditorInteraction {
 
     /// Finish the wire drag:
     /// - When hovering a valid opposite-side port, emits `SetComponentField` / `SetComponentFieldPair`.
-    /// - When releasing in empty space with `allow_pull_spawn == true` (`FluxTool` equipped),
-    ///   spawns a typed `Const` (from `DataIn`) or `Display` (from `DataOut`) node (s-1060).
+    /// - When releasing in empty space with `allow_pull_spawn == true` (`FluxTool` equipped,
+    ///   Formula domain), spawns a typed `Const` or `Display` node (s-1060).
     pub fn end_wire_drag_with_pull(
         &mut self,
         store: &SceneStore,
@@ -259,20 +272,15 @@ impl DualEditorInteraction {
         let graph = FormulaGraph::from_scene_store(store);
 
         let Some(hover) = drag.hover_target else {
-            if !allow_pull_spawn {
+            if !allow_pull_spawn || drag.domain != DualNodeDomain::Formula {
                 return None;
             }
             return self.finish_empty_space_pull_spawn(store, &graph, drag, read_only);
         };
 
-        let (src_cid, src_port, dst_cid, dst_port, feedback_cid) = match (drag.anchor, hover) {
-            (WireDragAnchor::Output(sp), WireDragHover::Input(dc, dp)) => {
-                (drag.anchor_component_id, sp, dc, dp, dc)
-            }
-            (WireDragAnchor::Input(dp), WireDragHover::Output(sc, sp)) => {
-                (sc, sp, drag.anchor_component_id, dp, sc)
-            }
-            _ => return None,
+        let feedback_cid = match hover {
+            WireDragHover::Input(dc, _) => dc,
+            WireDragHover::Output(sc, _) => sc,
         };
 
         if read_only {
@@ -283,8 +291,9 @@ impl DualEditorInteraction {
             });
             return None;
         }
-        match can_connect_port(&graph, src_cid, src_port, dst_cid, dst_port) {
-            Ok(plan) => {
+
+        match drag.validation? {
+            WireDragValidation::Formula(Ok(plan)) => {
                 if is_entity_or_ancestor_locked(store, plan.target_entity_id)
                     || is_entity_or_ancestor_locked(store, drag.anchor_root_entity_id)
                 {
@@ -298,9 +307,36 @@ impl DualEditorInteraction {
                 self.last_feedback = None;
                 Some(plan_to_connect_command(&graph, plan))
             }
-            Err(reject) => {
+            WireDragValidation::Formula(Err(reject)) => {
                 self.last_feedback = Some(DualEditorFeedback {
                     reason: DualEditorRejectReason::Connect(reject),
+                    target_component_id: Some(feedback_cid),
+                    world_pos: drag.tip_world_pos,
+                });
+                None
+            }
+            WireDragValidation::Shader(Ok(plan)) => {
+                if is_entity_or_ancestor_locked(store, plan.target_entity_id)
+                    || is_entity_or_ancestor_locked(store, drag.anchor_root_entity_id)
+                {
+                    self.last_feedback = Some(DualEditorFeedback {
+                        reason: DualEditorRejectReason::Locked,
+                        target_component_id: Some(feedback_cid),
+                        world_pos: drag.tip_world_pos,
+                    });
+                    return None;
+                }
+                self.last_feedback = None;
+                Some(DualEditorCommand::SetComponentField {
+                    entity_id: plan.target_entity_id,
+                    component_id: plan.target_component_id,
+                    field_id: plan.field_id,
+                    value: PropValue::ComponentRef(plan.value_component_id),
+                })
+            }
+            WireDragValidation::Shader(Err(reject)) => {
+                self.last_feedback = Some(DualEditorFeedback {
+                    reason: DualEditorRejectReason::ShaderConnect(reject),
                     target_component_id: Some(feedback_cid),
                     world_pos: drag.tip_world_pos,
                 });
@@ -360,6 +396,53 @@ impl DualEditorInteraction {
                 });
                 None
             }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_drag_pair(
+    store: &SceneStore,
+    formula_graph: &FormulaGraph,
+    anchor_domain: DualNodeDomain,
+    target_domain: DualNodeDomain,
+    anchor_root_eid: alchemy_shared_sim::EntityId,
+    target_root_eid: alchemy_shared_sim::EntityId,
+    src_cid: ComponentId,
+    src_port: FormulaOutputPort,
+    dst_cid: ComponentId,
+    dst_port: FormulaInputPort,
+) -> WireDragValidation {
+    match (anchor_domain, target_domain) {
+        (DualNodeDomain::Formula, DualNodeDomain::Formula) => WireDragValidation::Formula(
+            can_connect_port(formula_graph, src_cid, src_port, dst_cid, dst_port),
+        ),
+        (DualNodeDomain::Shader, DualNodeDomain::Shader) => {
+            if anchor_root_eid != target_root_eid {
+                return WireDragValidation::Shader(Err(ShaderConnectReject::DifferentRoot));
+            }
+            let Some(sgraph) = shader_graph_for_root(store, anchor_root_eid) else {
+                return WireDragValidation::Shader(Err(ShaderConnectReject::SourceNotFound));
+            };
+            let FormulaOutputPort::DataOut = src_port else {
+                return WireDragValidation::Shader(Err(ShaderConnectReject::UnsupportedSourcePort));
+            };
+            let FormulaInputPort::DataIn(slot) = dst_port else {
+                return WireDragValidation::Shader(Err(ShaderConnectReject::UnsupportedTargetPort));
+            };
+            WireDragValidation::Shader(can_connect_shader_port(
+                &sgraph,
+                src_cid,
+                ShaderOutputPort::DataOut,
+                dst_cid,
+                ShaderInputPort::DataIn(slot),
+            ))
+        }
+        (DualNodeDomain::Formula, DualNodeDomain::Shader) => {
+            WireDragValidation::Formula(Err(FormulaConnectReject::DifferentRoot))
+        }
+        (DualNodeDomain::Shader, DualNodeDomain::Formula) => {
+            WireDragValidation::Shader(Err(ShaderConnectReject::DifferentRoot))
         }
     }
 }

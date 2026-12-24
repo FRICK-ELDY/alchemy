@@ -1,19 +1,21 @@
 //! Zero-SubSlot 3D instanced renderer and spatial interaction controller for Unpacked
-//! `FormulaRoot` / `FormulaNode` graphs (s-913, s-914).
+//! `FormulaRoot` / `FormulaNode` and `ShaderRoot` / `ShaderNode` graphs (s-913, s-914, s-1052).
 //!
 //! Guarantees:
-//! - Renders Unpacked `FormulaNode` child Slots in at most 3 constant draw calls per eye
-//!   (3D node cards & port dots, non-coplanar 3D cubic Bezier wire ribbons, and shared-atlas
-//!   Tier-1 MSDF labels) without creating any UI sub-Slots in `SceneStore`.
-//! - Packed graphs (`FORMULA_ROOT_UNPACKED == false`) and visibility toggle OFF emit 0 instances,
-//!   0 draw calls, and 0 pick hits; steady frames skip repacking and GPU buffer uploads.
-//! - Colors all 7 `FormulaValueType` variants and the Impulse lane distinctly, and flags
-//!   quarantined/cyclic/missing-reference nodes visually.
+//! - Renders Unpacked `FormulaNode` and `ShaderNode` child Slots in at most 3 constant draw calls
+//!   per eye (3D node cards & port dots, non-coplanar 3D cubic Bezier wire ribbons, and
+//!   shared-atlas Tier-1 MSDF labels) without creating any UI sub-Slots in `SceneStore`.
+//! - Packed graphs (`FORMULA_ROOT_UNPACKED == false` / `SHADER_ROOT_UNPACKED == false`) and
+//!   visibility toggle OFF emit 0 instances, 0 draw calls, and 0 pick hits; steady frames skip
+//!   repacking and GPU buffer uploads.
+//! - Colors all 7 `FormulaValueType` variants, all 7 `ShaderValueType` variants, and the Impulse
+//!   lane distinctly, and flags quarantined/cyclic/type-mismatch/missing-reference nodes visually.
 //! - Node moves, port-to-port wiring/disconnect, `s-905` `HeldRefGrab` binding, and Pack/Unpack
 //!   keep previews local and only emit signed `EditProposal` batches on release/confirm.
 //!
 //! Non-guarantees:
-//! - 60Hz live runtime value streaming over the network, multi-node box selection, or macro subgraphs.
+//! - 60Hz live runtime value streaming over the network, multi-node box selection, macro subgraphs,
+//!   or per-node real-time GPU shader preview thumbnails.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +32,8 @@ mod pose;
 mod renderer;
 mod shaders;
 
+#[cfg(test)]
+mod shader_tests;
 #[cfg(test)]
 mod tests;
 

@@ -31,6 +31,10 @@ mod s1060_spawn_tests;
 #[cfg(test)]
 mod s1060_tests;
 #[cfg(test)]
+mod shader_edge_tests;
+#[cfg(test)]
+mod shader_tests;
+#[cfg(test)]
 mod tests;
 
 pub use commands::{
@@ -41,12 +45,15 @@ pub use commands::{
 use alchemy_protocol::EditSpawnPrefab;
 use alchemy_shared_sim::dual_ast::{
     FormulaConnectPlan, FormulaConnectReject, FormulaExternalRefReject, FormulaInputPort,
-    FormulaOutputPort, FormulaPullSpawnReject, FormulaRefSpawnReject, FormulaValueType,
+    FormulaOutputPort, FormulaPullSpawnReject, FormulaRefSpawnReject,
+};
+use alchemy_shared_sim::shader_ast::{
+    ShaderConnectPlan, ShaderConnectReject, ShaderExternalRefReject,
 };
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue};
 use glam::{Quat, Vec3};
 
-use super::colors::WireLane;
+use super::colors::{DualNodeDomain, DualValueType, WireLane};
 use crate::context_radial::HandSide;
 
 /// Minimum axis delta (meters) to include a `POS_X/Y/Z` op in a node-move commit batch.
@@ -105,7 +112,9 @@ pub enum DualEditorRejectReason {
     ReadOnly,
     Locked,
     Connect(FormulaConnectReject),
+    ShaderConnect(ShaderConnectReject),
     ExternalRef(FormulaExternalRefReject),
+    ShaderExternalRef(ShaderExternalRefReject),
     PullSpawn(FormulaPullSpawnReject),
     RefSpawn(FormulaRefSpawnReject),
 }
@@ -147,9 +156,24 @@ pub enum WireDragHover {
     Output(ComponentId, FormulaOutputPort),
 }
 
+/// Live validation result for an active [`WireDrag`] across Formula and Shader domains (s-1052).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireDragValidation {
+    Formula(Result<FormulaConnectPlan, FormulaConnectReject>),
+    Shader(Result<ShaderConnectPlan, ShaderConnectReject>),
+}
+
+impl WireDragValidation {
+    #[inline]
+    pub const fn is_err(self) -> bool {
+        matches!(self, Self::Formula(Err(_)) | Self::Shader(Err(_)))
+    }
+}
+
 /// Active local volatile port-to-port or empty-space pull wire drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WireDrag {
+    pub domain: DualNodeDomain,
     pub anchor_component_id: ComponentId,
     pub anchor_owner_entity_id: EntityId,
     pub anchor_root_entity_id: EntityId,
@@ -157,18 +181,19 @@ pub struct WireDrag {
     pub hand: Option<HandSide>,
     pub anchor_world_pos: Vec3,
     pub anchor_rot: Quat,
-    pub value_type: FormulaValueType,
+    pub value_type: DualValueType,
     pub lane: WireLane,
     pub tip_world_pos: Vec3,
     pub hover_target: Option<WireDragHover>,
-    pub validation: Option<Result<FormulaConnectPlan, FormulaConnectReject>>,
+    pub validation: Option<WireDragValidation>,
 }
 
 /// Synthesized 3D Bezier preview wire consumed by [`super::pack::DualEditorPacker`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewWire {
+    pub domain: DualNodeDomain,
     pub lane: WireLane,
-    pub value_type: FormulaValueType,
+    pub value_type: DualValueType,
     pub p0: Vec3,
     pub p1: Vec3,
     pub p2: Vec3,

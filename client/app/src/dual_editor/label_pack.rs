@@ -11,7 +11,7 @@
 
 use std::fmt::Write as _;
 
-use alchemy_shared_sim::dual_ast::{FormulaOp, FormulaValue};
+use alchemy_shared_sim::dual_ast::FormulaValue;
 use alchemy_shared_sim::SceneStore;
 use glam::Vec3;
 
@@ -44,7 +44,7 @@ pub(super) fn pack_node_labels(
     // Line 1 (header): node name or op name.
     scratch.clear();
     let raw_title = if node.name.is_empty() {
-        node.op.as_str()
+        node.op_label
     } else {
         node.name.as_str()
     };
@@ -65,10 +65,10 @@ pub(super) fn pack_node_labels(
     scratch.clear();
     if let Some(tag) = warning_badge_label(node.warnings) {
         sanitize_ascii_into(tag, MAX_SUB_CHARS, scratch);
-    } else if node.op == FormulaOp::Display {
+    } else if node.is_formula_display {
         format_display_value_into(node.display_value, MAX_SUB_CHARS, scratch);
     } else {
-        sanitize_ascii_into(node.op.as_str(), MAX_SUB_CHARS, scratch);
+        sanitize_ascii_into(node.op_label, MAX_SUB_CHARS, scratch);
         let rem = MAX_SUB_CHARS.saturating_sub(scratch.len());
         sanitize_ascii_into(" : ", rem, scratch);
         let rem = MAX_SUB_CHARS.saturating_sub(scratch.len());
@@ -172,6 +172,7 @@ fn format_display_value_into(val: Option<FormulaValue>, max_chars: usize, out: &
 pub(super) struct DirtySignature {
     pub visible: bool,
     pub logic_mutation_rev: u64,
+    pub shader_mutation_rev: u64,
     pub store_len: usize,
     pub pose_hash: u64,
     pub node_count: usize,
@@ -190,7 +191,9 @@ pub(super) fn compute_dirty_sig(
     let mix = |h: &mut u64, v: u64| *h = (*h ^ v).wrapping_mul(0x100000001b3);
     let mix_f32s = |h: &mut u64, xs: &[f32]| xs.iter().for_each(|c| mix(h, u64::from(c.to_bits())));
     for node in &extracted.nodes {
+        mix(&mut h, node.domain as u64);
         mix(&mut h, node.component_id);
+        mix(&mut h, node.value_type.sig_tag());
         mix(&mut h, u64::from(node.warnings.bits()));
         mix_f32s(&mut h, &node.pose.pos.to_array());
         mix_f32s(&mut h, &node.pose.rot.to_array());
@@ -202,7 +205,7 @@ pub(super) fn compute_dirty_sig(
         mix_f32s(&mut h, &pw.p0.to_array());
         mix_f32s(&mut h, &pw.p3.to_array());
         mix(&mut h, pw.lane as u64);
-        mix(&mut h, pw.value_type as u64);
+        mix(&mut h, pw.value_type.sig_tag());
         mix(&mut h, u64::from(pw.warning));
     }
     mix(&mut h, u64::from(last_feedback.is_some()));
@@ -213,6 +216,7 @@ pub(super) fn compute_dirty_sig(
     DirtySignature {
         visible,
         logic_mutation_rev: store.logic_mutation_rev(),
+        shader_mutation_rev: store.shader_mutation_rev(),
         store_len: store.len(),
         pose_hash: h,
         node_count: extracted.nodes.len(),
