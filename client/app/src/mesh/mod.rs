@@ -24,6 +24,9 @@ mod primitives;
 mod tests;
 
 pub use glb_decode::load_mesh_from_glb;
+// 未結線 (s-1053): GLB マテリアル拡張メタデータ抽出フックの再エクスポート
+#[allow(unused_imports)]
+pub use glb_decode::{extract_glb_materials, extract_glb_materials_with_budget};
 pub use glb_rig::load_textured_rigged_from_glb;
 pub use primitives::{
     blake3_hex, empty_shell_mesh, placeholder_error_mesh, unit_cone_cpu_mesh, unit_cube_cpu_mesh,

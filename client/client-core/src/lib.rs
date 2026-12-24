@@ -16,6 +16,7 @@
 pub mod clock;
 pub mod gizmo;
 pub mod lighting;
+pub mod liltoon_import;
 pub mod material;
 pub mod pending_edits;
 pub mod transport;
@@ -30,6 +31,14 @@ pub use gizmo::{
 pub use lighting::{
     GpuPunctualLight, WorldLightsUniform, AMBIENT_MODE_FLAT, AMBIENT_MODE_HEMISPHERE,
     LIGHT_KIND_POINT, LIGHT_KIND_SPOT, MAX_PUNCTUAL_LIGHTS,
+};
+pub use liltoon_import::{
+    extract_materials_from_gltf_json, map_liltoon_json, map_liltoon_properties, map_vrm_mtoon_json,
+    ClampRecord, ImportBudget, ImportDiagnostics, ImportSourceKind, ImportWarning,
+    ImportWarningKind, LilToonImportError, LilToonImportResult, LilToonImportValue,
+    LilToonPropertyMap, LilToonTextureRefs, TextureImportRef, MAX_IMPORT_DIAGNOSTICS,
+    MAX_IMPORT_JSON_BYTES, MAX_IMPORT_JSON_DEPTH, MAX_IMPORT_MATERIALS, MAX_IMPORT_PROPERTIES,
+    UNITY_LILTOON_OUTLINE_WIDTH_TO_METERS,
 };
 pub use material::{
     MaterialPbsUniform, MaterialToonUniform, MATCAP_BLEND_ADD, MATCAP_BLEND_MULTIPLY,
