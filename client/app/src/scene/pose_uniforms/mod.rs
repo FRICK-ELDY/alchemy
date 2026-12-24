@@ -20,7 +20,9 @@ pub use pose::{
     EntityPose, MoveIntent, ACKED_INTENT_SEQ_UNSET, DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY,
     LOCAL_USER_ROOT_UNSET, MAX_DRAW_UNIFORM_CAPACITY, MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT,
 };
-pub(super) use pose::{inherit_grab_prediction_under_parent, scale_mul_draw_safe};
+pub(super) use pose::{
+    inherit_grab_prediction_under_parent, scale_mul_draw_safe, DRAW_SAFE_MAX_ABS_POS,
+};
 #[cfg(test)]
 pub use pose::{BOX_HALF_EXTENT, DESKTOP_THIRD_PERSON_BACK, DESKTOP_THIRD_PERSON_UP};
 #[cfg(test)]

@@ -286,6 +286,7 @@ impl XrFrameCore {
             self.xr_garden_input.clear_all_inputs(&mut self.garden);
             shared.clear_held_grab_prediction();
             shared.clear_move_intent();
+            shared.set_local_xr_avatar_anchors(None);
             self.laser.clear_had();
             self.laser.empty_streak = 0;
             log::info!("hotswitch: XR cleared Intent / yielded to Desktop");

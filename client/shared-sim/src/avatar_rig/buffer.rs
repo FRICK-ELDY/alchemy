@@ -229,6 +229,10 @@ pub struct AvatarRigBuffer {
     /// When [`BONE_PINNED`], valid [`AvatarAnchorKind::try_discriminant`] encoding.
     pub(crate) pin_anchor: Vec<u8>,
     pub(crate) rest_len: Vec<f32>,
+    /// Unit rest offset direction from parent to child used by [`super::snap_to_anchors`].
+    pub(crate) rest_dir_x: Vec<f32>,
+    pub(crate) rest_dir_y: Vec<f32>,
+    pub(crate) rest_dir_z: Vec<f32>,
     pub(crate) compliance: Vec<f32>,
 }
 
@@ -245,6 +249,9 @@ impl AvatarRigBuffer {
             parent: Vec::with_capacity(cap),
             pin_anchor: Vec::with_capacity(cap),
             rest_len: Vec::with_capacity(cap),
+            rest_dir_x: Vec::with_capacity(cap),
+            rest_dir_y: Vec::with_capacity(cap),
+            rest_dir_z: Vec::with_capacity(cap),
             compliance: Vec::with_capacity(cap),
         }
     }
@@ -252,6 +259,11 @@ impl AvatarRigBuffer {
     #[inline]
     pub fn bone_count(&self) -> usize {
         self.pos_x.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.pos_x.is_empty()
     }
 
     pub fn clear(&mut self) {
@@ -265,6 +277,9 @@ impl AvatarRigBuffer {
         self.parent.clear();
         self.pin_anchor.clear();
         self.rest_len.clear();
+        self.rest_dir_x.clear();
+        self.rest_dir_y.clear();
+        self.rest_dir_z.clear();
         self.compliance.clear();
     }
 
@@ -278,11 +293,13 @@ impl AvatarRigBuffer {
         if !pos.iter().all(|v| v.is_finite()) {
             return None;
         }
-        self.push_row(BONE_PINNED, disc, 0.0, 0.0, 0.0, pos)
+        self.push_row(BONE_PINNED, disc, 0.0, 0.0, [0.0, -1.0, 0.0], 0.0, pos)
     }
 
     /// Append a secondary (non-slot) bone under `parent` in this buffer.
     ///
+    /// Captures the normalized `(pos - parent_pos)` direction (falling back to `[0, -1, 0]`
+    /// when degenerate) so [`super::snap_to_anchors`] preserves multi-strand lateral offsets.
     /// `None` if `parent` is out of range / is not a live index, or values are
     /// non-finite / negative.
     pub fn push_secondary(
@@ -303,16 +320,29 @@ impl AvatarRigBuffer {
         {
             return None;
         }
+        let a = parent as usize;
+        let dx = pos[0] - self.pos_x[a];
+        let dy = pos[1] - self.pos_y[a];
+        let dz = pos[2] - self.pos_z[a];
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        let rest_dir = if dist_sq.is_finite() && dist_sq > 1e-12 {
+            let inv = 1.0 / dist_sq.sqrt();
+            [dx * inv, dy * inv, dz * inv]
+        } else {
+            [0.0, -1.0, 0.0]
+        };
         // pin_anchor unused for non-pinned; store 0.
-        self.push_row(parent, 0, 1.0, rest_len, compliance, pos)
+        self.push_row(parent, 0, 1.0, rest_len, rest_dir, compliance, pos)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_row(
         &mut self,
         parent: u32,
         pin_disc: u8,
         inv_mass: f32,
         rest_len: f32,
+        rest_dir: [f32; 3],
         compliance: f32,
         pos: [f32; 3],
     ) -> Option<u32> {
@@ -326,6 +356,9 @@ impl AvatarRigBuffer {
         self.parent.push(parent);
         self.pin_anchor.push(pin_disc);
         self.rest_len.push(rest_len);
+        self.rest_dir_x.push(rest_dir[0]);
+        self.rest_dir_y.push(rest_dir[1]);
+        self.rest_dir_z.push(rest_dir[2]);
         self.compliance.push(compliance);
         Some((self.bone_count() - 1) as u32)
     }
@@ -341,6 +374,59 @@ impl AvatarRigBuffer {
     #[inline]
     pub fn pos_z(&self, i: usize) -> f32 {
         self.pos_z[i]
+    }
+
+    /// World position of bone `i`, or `None` when out of bounds.
+    #[inline]
+    pub fn pos(&self, i: usize) -> Option<[f32; 3]> {
+        if i < self.pos_x.len() {
+            Some([self.pos_x[i], self.pos_y[i], self.pos_z[i]])
+        } else {
+            None
+        }
+    }
+
+    /// Previous substep world position of bone `i`, or `None` when out of bounds.
+    #[inline]
+    pub fn prev_pos(&self, i: usize) -> Option<[f32; 3]> {
+        if i < self.prev_x.len() {
+            Some([self.prev_x[i], self.prev_y[i], self.prev_z[i]])
+        } else {
+            None
+        }
+    }
+
+    /// Parent bone index for bone `i` (`BONE_PINNED` if pinned), or `None` if out of bounds.
+    #[inline]
+    pub fn parent(&self, i: usize) -> Option<u32> {
+        self.parent.get(i).copied()
+    }
+
+    /// True when bone `i` is pinned to a spatial anchor.
+    #[inline]
+    pub fn is_pinned(&self, i: usize) -> bool {
+        self.parent.get(i).copied() == Some(BONE_PINNED)
+    }
+
+    /// Rest length between bone `i` and its parent, or `None` if out of bounds.
+    #[inline]
+    pub fn rest_len(&self, i: usize) -> Option<f32> {
+        self.rest_len.get(i).copied()
+    }
+
+    /// World-space segment `(parent_pos, child_pos)` for secondary bone `i`.
+    ///
+    /// Returns `None` for pinned bones or out-of-bounds indices.
+    #[inline]
+    pub fn bone_segment(&self, i: usize) -> Option<([f32; 3], [f32; 3])> {
+        let parent = *self.parent.get(i)?;
+        if parent == BONE_PINNED {
+            return None;
+        }
+        let a = parent as usize;
+        let start = self.pos(a)?;
+        let end = self.pos(i)?;
+        Some((start, end))
     }
 
     /// Pin-anchor discriminant for tests / debug (pinned bones only).
