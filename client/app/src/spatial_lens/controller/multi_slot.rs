@@ -136,6 +136,23 @@ impl SpatialLensController {
                 self.panel_owners
                     .push(super::session::PanelOwner::DetachedCodeEditor);
             }
+        } else if self.state.shader_text.is_detached_visible() {
+            crate::spatial_lens::shader_text::pack_detached_shader_code_editor_panel(
+                &mut self.state,
+                &mut self.scratch_headers,
+                &mut self.scratch_prims,
+                tier2.as_mut().map(|(atlas, slot)| (&mut **atlas, *slot)),
+            );
+            if !self.scratch_headers.is_empty() {
+                append_rebased_panels(
+                    &self.scratch_headers,
+                    &self.scratch_prims,
+                    &mut self.headers,
+                    &mut self.prims,
+                );
+                self.panel_owners
+                    .push(super::session::PanelOwner::DetachedCodeEditor);
+            }
         }
         for (extra_idx, extra) in self.extra_slots.iter_mut().enumerate() {
             if !extra.visible {
@@ -194,34 +211,54 @@ impl SpatialLensController {
         self.fresh_pack = false;
     }
 
-    /// Forward navigation / selection / Undo / Redo / edit key into the focused Formula code editor (s-1061).
+    /// Forward navigation / selection / Undo / Redo / edit key into the focused code editor (s-1061 / s-1051).
     pub fn on_code_editor_key(
         &mut self,
         key: crate::code_editor::CodeEditorKey,
         mods: crate::code_editor::CodeEditorModifiers,
     ) {
-        if !self.state.is_editing_formula_text() {
-            return;
+        if self.state.is_editing_formula_text() {
+            let _ = self
+                .state
+                .formula_text
+                .on_key(key, mods, self.state.read_only);
+            self.fresh_pack = false;
+        } else if self.state.is_editing_shader_text() {
+            let _ = self
+                .state
+                .shader_text
+                .on_key(key, mods, self.state.read_only);
+            self.fresh_pack = false;
         }
-        let _ = self
-            .state
-            .formula_text
-            .on_key(key, mods, self.state.read_only);
-        self.fresh_pack = false;
     }
 
-    /// Forward clipboard paste into the focused Formula code editor (s-1061).
+    /// Forward clipboard paste into the focused code editor (s-1061 / s-1051).
     pub fn on_code_editor_paste(&mut self, text: &str) {
-        if !self.state.is_editing_formula_text() {
-            return;
+        if self.state.is_editing_formula_text() {
+            let _ = self.state.formula_text.on_paste(text, self.state.read_only);
+            self.fresh_pack = false;
+        } else if self.state.is_editing_shader_text() {
+            let _ = self.state.shader_text.on_paste(text, self.state.read_only);
+            self.fresh_pack = false;
         }
-        let _ = self.state.formula_text.on_paste(text, self.state.read_only);
-        self.fresh_pack = false;
     }
 
-    /// Release focus from the Formula code editor without discarding unapplied edits (s-1061).
+    /// Release focus from the code editor without discarding unapplied edits (s-1061 / s-1051).
     pub fn end_formula_text_edit(&mut self) {
         self.state.formula_text.end_edit();
+        self.state.shader_text.end_edit();
         self.fresh_pack = false;
+    }
+
+    /// Visit the Shader DSL text surface state of the primary slot and all extra shared slots
+    /// so in-flight two-phase Apply commits still reach their originating panel after focus swaps (s-1051).
+    pub fn for_each_shader_text_mut(
+        &mut self,
+        mut f: impl FnMut(&mut crate::spatial_lens::shader_text::ShaderTextSurfaceState),
+    ) {
+        f(&mut self.state.shader_text);
+        for extra in &mut self.extra_slots {
+            f(&mut extra.shader_text);
+        }
     }
 }

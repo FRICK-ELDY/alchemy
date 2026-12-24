@@ -48,6 +48,9 @@ pub(super) fn push_inspector_pane(
     state
         .formula_text
         .sync_from_scene(&frame.scene, selected_entity);
+    state
+        .shader_text
+        .sync_from_scene(&frame.scene, selected_entity);
     // Right target bar (`None` / selected entity + `×` clear selection)
     view.push_rect_bound(
         0,
@@ -315,6 +318,7 @@ pub(super) fn push_inspector_pane(
                 &state.collapsed_components,
                 held_ref,
                 &mut state.formula_text,
+                &mut state.shader_text,
                 state.read_only,
             );
         });

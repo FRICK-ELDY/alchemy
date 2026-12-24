@@ -1,7 +1,7 @@
 ---
 id: s-1051
 slug: shader-dsl-scene-diff-apply
-status: planned
+status: done
 area: [shared-sim, client, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1048, s-1050, s-912]
@@ -27,12 +27,12 @@ depends_on: [s-1048, s-1050, s-912]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/shader_ast/diff/` に既存変更のみ（`apply_batch`）・新規ノード追加混在（`EditSpawnPrefab`＋`apply_batch`）・新規グラフ丸ごと生成の Diff 計算と `MAX_EDIT_BATCH_OPS = 32` 超過の fail-closed 拒否テストが緑
-- [ ] 「Shader DSL テキスト編集 → Apply → `SceneStore` 反映 → 再抽出 → `format_shader_dsl` → WGSL 生成・非同期 PSO 更新」の E2E 往復テスト（既存ノード ID・3D 配置座標保持含む）が緑
-- [ ] 構文/型エラー・`read_only` パネル・`SCENE_FLAG_LOCKED`・SoftLease 競合・`EDIT_SCENE` 権限不足（view-only guest）時の fail-closed テストが緑
-- [ ] `client/app/src/spatial_lens/` に `ShaderRoot` 用テキスト面（エラー行表示・Apply / Revert・lilToon テンプレート展開）が統合され、他ユーザーの更新受信時もローカル編集中バッファを安全に扱うテストが緑
-- [ ] `architecture/current/10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/shader_ast/diff/` に既存変更のみ（`apply_batch`）・新規ノード追加混在（`EditSpawnPrefab`＋`apply_batch`）・新規グラフ丸ごと生成の Diff 計算と `MAX_EDIT_BATCH_OPS = 32` 超過の fail-closed 拒否テストが緑
+- [x] 「Shader DSL テキスト編集 → Apply → `SceneStore` 反映 → 再抽出 → `format_shader_dsl` → WGSL 生成・非同期 PSO 更新」の E2E 往復テスト（既存ノード ID・3D 配置座標保持含む）が緑
+- [x] 構文/型エラー・`read_only` パネル・`SCENE_FLAG_LOCKED`・SoftLease 競合・`EDIT_SCENE` 権限不足（view-only guest）時の fail-closed テストが緑
+- [x] `client/app/src/spatial_lens/` に `ShaderRoot` 用テキスト面（エラー行表示・Apply / Revert・lilToon テンプレート展開）が統合され、他ユーザーの更新受信時もローカル編集中バッファを安全に扱うテストが緑
+- [x] `architecture/current/10_client_app.md`・`12_shared_sim.md` を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

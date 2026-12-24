@@ -15,4 +15,5 @@ mod items;
 
 use core::{normalize_f32, Parser};
 
-pub(super) use core::{is_reserved_identifier, parse_program};
+pub(crate) use core::is_reserved_identifier;
+pub(super) use core::parse_program;

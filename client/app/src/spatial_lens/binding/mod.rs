@@ -213,6 +213,28 @@ pub const ACTION_FORMULA_COMPLETION_TRIGGER: u16 = 40;
 pub const ACTION_FORMULA_COMPLETION_PICK: u16 = 41;
 /// Code editor starter template insert button (`sub_slot` = template index `0..16` · s-1062).
 pub const ACTION_FORMULA_TEMPLATE_INSERT: u16 = 42;
+/// Inspector: focus Shader DSL text surface editing buffer (s-1051).
+pub const ACTION_SHADER_TEXT_FOCUS: u16 = 43;
+/// Inspector: Apply Shader DSL text buffer via AST Diff (s-1051).
+pub const ACTION_SHADER_APPLY: u16 = 44;
+/// Inspector: Revert Shader DSL text buffer to live SceneStore snapshot (s-1051).
+pub const ACTION_SHADER_REVERT: u16 = 45;
+/// Inspector: Expand built-in standard lilToon Shader DSL template (s-1051).
+pub const ACTION_SHADER_TEMPLATE_LILTOON: u16 = 46;
+/// Inspector: Expand built-in standard PBS Shader DSL template (s-1051).
+pub const ACTION_SHADER_TEMPLATE_PBS: u16 = 47;
+/// Inspector / Detached Shader Code Panel: toggle Embedded vs Detached mode (s-1051).
+pub const ACTION_SHADER_TOGGLE_DETACH: u16 = 48;
+/// Shader code editor vertical scroll up button (s-1051).
+pub const ACTION_SHADER_SCROLL_UP: u16 = 49;
+/// Shader code editor vertical scroll down button (s-1051).
+pub const ACTION_SHADER_SCROLL_DOWN: u16 = 50;
+/// Shader code editor horizontal scroll left button (s-1051).
+pub const ACTION_SHADER_SCROLL_LEFT: u16 = 51;
+/// Shader code editor horizontal scroll right button (s-1051).
+pub const ACTION_SHADER_SCROLL_RIGHT: u16 = 52;
+/// Shader code editor diagnostic row click jump (`sub_slot` = diagnostic index `0..16` · s-1051).
+pub const ACTION_SHADER_DIAG_JUMP: u16 = 53;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 
@@ -239,6 +261,35 @@ pub const fn decode_formula_diag_index(binding: u32) -> Option<usize> {
     if !matches!(dec.section, InspectorSection::ChromeAction)
         || dec.comp_slot != 0
         || dec.field_idx != ACTION_FORMULA_DIAG_JUMP
+    {
+        return None;
+    }
+    Some(dec.sub_slot as usize)
+}
+
+/// Encode a clickable Shader diagnostic jump row (`diag_index` in `0..16` · s-1051).
+#[inline]
+pub const fn shader_diag_binding(diag_index: usize) -> u32 {
+    if diag_index >= 16 {
+        return 0;
+    }
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_SHADER_DIAG_JUMP,
+        diag_index as u8,
+    )
+}
+
+/// Decode a clickable Shader diagnostic jump row binding -> diagnostic index `0..16` (s-1051).
+#[inline]
+pub const fn decode_shader_diag_index(binding: u32) -> Option<usize> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction)
+        || dec.comp_slot != 0
+        || dec.field_idx != ACTION_SHADER_DIAG_JUMP
     {
         return None;
     }

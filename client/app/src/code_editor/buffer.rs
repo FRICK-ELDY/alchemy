@@ -192,7 +192,6 @@ impl CodeBuffer {
     }
 
     /// Replace the entire buffer (recording Undo; fail-closed on control chars or byte cap).
-    #[cfg(test)]
     pub fn set_text(&mut self, raw: &str) -> bool {
         let Some(normalized) = sanitize_line_endings(raw, true, false) else {
             return false;

@@ -190,15 +190,18 @@ pub use scene_store::{
     TRASH_MAX_ENTRIES, TRASH_TTL_TICKS, UI_CANVAS_DRIVEN_COLLIDER_HALF_Z,
 };
 pub use shader_ast::{
-    builtin_liltoon_dsl, builtin_pbs_dsl, emit_wgsl, extract_all_shader_graphs, format_shader_dsl,
-    is_valid_shader_ident, pack_dual_ast_uniform_bytes, parse_shader_dsl,
-    resolve_dual_ast_texture_refs, resolve_effective_param_value, resolve_effective_texture_ref,
-    DynamicParamValue, DynamicParamsError, EmittedWgsl, MaterialDynamicParams, ShaderDslError,
-    ShaderDslErrorKind, ShaderDslSpan, ShaderGraph, ShaderGraphNode, ShaderGraphRoot, ShaderOp,
-    ShaderParamDecl, ShaderParamSchema, ShaderTextureDecl, ShaderUniformField, ShaderUniformLayout,
-    ShaderValidationError, ShaderValueType, WgslEmitError, MAX_SHADER_DSL_BYTES,
-    MAX_SHADER_DSL_EXPR_DEPTH, MAX_SHADER_NAME_BYTES, MAX_SHADER_NODES, MAX_SHADER_PARAMS,
-    MAX_SHADER_SAMPLES, MAX_SHADER_TEX_SLOTS, SHADER_NODE_CONST_MAX, SHADER_NODE_CONST_MIN,
+    builtin_liltoon_dsl, builtin_pbs_dsl, emit_wgsl, extract_all_shader_graphs,
+    extract_shader_root_graph, format_shader_dsl, format_shader_root_dsl, is_valid_shader_ident,
+    pack_dual_ast_uniform_bytes, parse_shader_dsl, plan_shader_create_new_root,
+    plan_shader_diff_for_existing_root, plan_shader_text_diff, resolve_dual_ast_texture_refs,
+    resolve_effective_param_value, resolve_effective_texture_ref, DynamicParamValue,
+    DynamicParamsError, EmittedWgsl, MaterialDynamicParams, ShaderDiffError, ShaderDiffPlan,
+    ShaderDslError, ShaderDslErrorKind, ShaderDslSpan, ShaderGraph, ShaderGraphNode,
+    ShaderGraphRoot, ShaderOp, ShaderParamDecl, ShaderParamSchema, ShaderTextureDecl,
+    ShaderUniformField, ShaderUniformLayout, ShaderValidationError, ShaderValueType, WgslEmitError,
+    MAX_SHADER_DSL_BYTES, MAX_SHADER_DSL_EXPR_DEPTH, MAX_SHADER_NAME_BYTES, MAX_SHADER_NODES,
+    MAX_SHADER_PARAMS, MAX_SHADER_SAMPLES, MAX_SHADER_TEX_SLOTS, SHADER_NODE_CONST_MAX,
+    SHADER_NODE_CONST_MIN,
 };
 pub use slot_graph::{ReparentError, SlotGraph};
 pub use slot_undo::{SlotTransition, SlotUndoStack, UndoError};

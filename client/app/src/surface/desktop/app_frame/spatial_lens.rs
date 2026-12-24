@@ -462,6 +462,24 @@ impl App {
                     }
                 }
             });
+            self.lens.for_each_shader_text_mut(|shader_text| {
+                let next = shader_text.on_edit_commit(&commit);
+                if let Some(crate::spatial_lens::shader_text::ShaderApplyDispatch::PhaseBBatch {
+                    ops,
+                }) = next
+                {
+                    let Some(zenoh) = zenoh else {
+                        shader_text.mark_publish_failed("Zenoh disconnected before Phase B", true);
+                        return;
+                    };
+                    match crate::spatial_lens::inspector_edit::publish_formula_batch(
+                        shared, zenoh, ops,
+                    ) {
+                        Ok(op_id) => shader_text.mark_phase_b_in_flight(op_id),
+                        Err(err) => shader_text.mark_publish_failed(err.to_string(), true),
+                    }
+                }
+            });
         }
         for cmd in pending_cmds {
             self.dispatch_dual_editor_command(cmd);

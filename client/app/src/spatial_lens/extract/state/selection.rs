@@ -173,6 +173,17 @@ impl SpatialLensState {
                 .on_scroll(vertical_steps, horizontal_steps);
             return;
         }
+        let hovering_embedded_shader = self.shader_text.root_entity_id.is_some()
+            && !self.shader_text.is_detached_visible()
+            && self
+                .last_hover_uv
+                .is_some_and(|uv| self.shader_text.editor.contains_uv(uv));
+        if (self.last_hover_detached_code && self.shader_text.is_detached_visible())
+            || hovering_embedded_shader
+        {
+            self.shader_text.on_scroll(vertical_steps, horizontal_steps);
+            return;
+        }
         if vertical_steps == 0 {
             return;
         }
@@ -255,6 +266,7 @@ impl SpatialLensState {
         self.name_editing = false;
         self.finish_hierarchy_filter_edit();
         self.formula_text.end_edit();
+        self.shader_text.end_edit();
         self.close_attach_browser();
         self.reparent_pending_child = None;
         self.scalar_scrub = None;

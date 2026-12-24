@@ -88,6 +88,9 @@ impl SpatialLensState {
         if !Self::keeps_formula_focus_binding(binding) {
             self.formula_text.end_edit();
         }
+        if !Self::keeps_shader_focus_binding(binding) {
+            self.shader_text.end_edit();
+        }
         if !is_attach_browser_binding(binding) {
             self.close_attach_browser();
         }
@@ -127,6 +130,9 @@ impl SpatialLensState {
         }
 
         if let Some(res) = self.handle_formula_text_click(binding, frame) {
+            return res;
+        }
+        if let Some(res) = self.handle_shader_text_click(binding) {
             return res;
         }
 

@@ -224,9 +224,17 @@ impl CodeEditorState {
         self.buffer.text()
     }
 
-    /// Switch syntax highlighting language (used by subsequent Shader DSL slices).
-    #[inline]
-    // 公開API (s-1061): 後続の Shader DSL エディタスライスで言語切替に使用
+    /// Replace the entire buffer (recording Undo; closes completion and clamps viewport).
+    pub fn set_text(&mut self, raw: &str) -> bool {
+        if !self.buffer.set_text(raw) {
+            return false;
+        }
+        self.completion.close();
+        self.follow_caret();
+        true
+    }
+
+    /// Switch syntax highlighting language (used by Shader DSL / tests).
     #[allow(dead_code)]
     pub fn set_language(&mut self, language: CodeLanguage) {
         self.language = language;
@@ -234,20 +242,16 @@ impl CodeEditorState {
     }
 
     /// Synchronize the syntax highlight cache with the current buffer revision and language.
-    /// Returns `true` when tokenization ran, `false` when cached spans were reused (0 alloc).
-    #[inline]
     pub fn sync_highlight_cache(&mut self) -> bool {
         self.highlight_cache.sync(&mut self.buffer, self.language)
     }
 
     /// Pre-formatted diagnostic strings (`Arc<str>`) for zero-allocation steady-state emission.
-    #[inline]
     pub fn cached_diag_labels(&self) -> &[Arc<str>] {
         &self.cached_diag_labels
     }
 
     /// True if any diagnostic targets `line_1based`.
-    #[inline]
     pub fn has_error_on_line(&self, line_1based: usize) -> bool {
         line_1based > 0 && self.diagnostics.iter().any(|d| d.line == line_1based)
     }
@@ -467,15 +471,9 @@ impl CodeEditorState {
     }
 
     /// True if panel canvas UV `(px, py)` lies inside the visible clipped editor rect.
-    #[inline]
     pub fn contains_uv(&self, uv_px: [f32; 2]) -> bool {
         let [x, y, w, h] = self.last_visible_rect;
-        w > 0.0
-            && h > 0.0
-            && uv_px[0] >= x
-            && uv_px[0] <= x + w
-            && uv_px[1] >= y
-            && uv_px[1] <= y + h
+        w > 0.0 && h > 0.0 && (x..=x + w).contains(&uv_px[0]) && (y..=y + h).contains(&uv_px[1])
     }
 
     /// Place caret from a panel-space click UV inside `last_box_rect` and focus editing.
