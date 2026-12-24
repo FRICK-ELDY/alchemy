@@ -77,6 +77,7 @@ defmodule WorldWeb.FallbackController do
     csr_pem_too_large: {:request_entity_too_large, "csr_pem_too_large"},
     # 422
     destructive_save_rejected: {:unprocessable_entity, "destructive_save_rejected"},
+    ripple_rejected: {:unprocessable_entity, "ripple_rejected"},
     invalid_room_id: {:unprocessable_entity, "invalid_room_id"},
     # x0153 voice reports (attribution / signature / bounds)
     invalid_request_id: {:unprocessable_entity, "invalid_request_id"},
@@ -141,6 +142,7 @@ defmodule WorldWeb.FallbackController do
     manifest_seal_issue_failed: {:internal_server_error, "manifest_seal_issue_failed"},
     manifest_seal_hash_unavailable: {:internal_server_error, "manifest_seal_hash_unavailable"},
     manifest_seal_hash_failed: {:internal_server_error, "manifest_seal_hash_failed"},
+    ripple_verification_failed: {:internal_server_error, "ripple_verification_failed"},
     # 503
     storage_error: {:service_unavailable, "storage_unavailable"},
     # x0153: intake Port down / quarantine store down (nothing was accepted)

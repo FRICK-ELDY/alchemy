@@ -25,7 +25,9 @@ defmodule WorldWeb.RoomPlaceController do
   alias World.ManifestSeal
   alias World.PlaceHashes
   alias World.PlaceRead
+  alias World.Rooms
   alias World.Token
+  alias World.Verifier
 
   @place_read_passthrough [
     :missing_bearer,
@@ -40,7 +42,9 @@ defmodule WorldWeb.RoomPlaceController do
     :invalid_seal_exp,
     :room_not_found,
     :invalid_room_id,
-    :storage_error
+    :storage_error,
+    :ripple_rejected,
+    :ripple_verification_failed
   ]
 
   @doc """
@@ -62,6 +66,20 @@ defmodule WorldWeb.RoomPlaceController do
          {:ok, extra} <- PlaceRead.parse_extra_blake3(Map.get(params, "extra_blake3")),
          {:ok, seal_exp} <- PlaceRead.seal_exp_from_claims(seal_claims),
          {:ok, scene_blake3s} <- PlaceHashes.resolve(room_id, revision, manifest_blake3),
+         {:ok, room} <- Rooms.get(room_id),
+         :ok <-
+           Verifier.check_ripple(room_id, :grant, %{
+             operation: :place_read,
+             actor_sub: room_claims["sub"],
+             owner_sub: room.owner_sub,
+             role: room_claims["role"],
+             revision: revision,
+             host_generation: host_generation,
+             manifest_blake3: manifest_blake3,
+             blake3_count: length(scene_blake3s),
+             extra_blake3: extra,
+             denied_subs: Rooms.denied_subs(room)
+           }),
          :ok <- touch_place_hashes(room_id, revision, manifest_blake3, seal_exp),
          {:ok, place_read, expires_in} <-
            PlaceRead.generate(

@@ -30,6 +30,7 @@ defmodule World.Rooms.RoomKey.PolicyRotate do
   alias World.Rooms.Room
   alias World.Rooms.RoomKey
   alias World.Rooms.RoomKeyGrace
+  alias World.Verifier
   alias World.Visibility
 
   @type room_id :: String.t()
@@ -256,16 +257,36 @@ defmodule World.Rooms.RoomKey.PolicyRotate do
              | :forbidden_host
              | :invalid_content_rating
              | :rating_demote_forbidden
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def promote_content_rating(room_id, sub, rating) when is_binary(room_id) and is_binary(sub) do
     with {:ok, target} <- ContentRating.parse(rating),
          {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- owner_matches(room, sub) do
+         :ok <- owner_matches(room, sub),
+         :ok <- reject_rating_demote(room.content_rating, target),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :promote_content_rating,
+             actor_sub: sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_content_rating: room.content_rating,
+             to_content_rating: target
+           }) do
       cas_promote_rating(room, target, @rotate_cas_attempts)
     end
   end
 
   def promote_content_rating(_, _, _), do: {:error, :invalid_room_id}
+
+  defp reject_rating_demote(current, target) when current == target, do: :ok
+
+  defp reject_rating_demote(current, target) do
+    if ContentRating.promotion?(current, target),
+      do: :ok,
+      else: {:error, :rating_demote_forbidden}
+  end
 
   defp cas_promote_rating(_room, _target, 0) do
     Logger.error("World.Rooms.promote_content_rating CAS exhausted")

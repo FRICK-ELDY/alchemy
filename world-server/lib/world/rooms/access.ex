@@ -29,6 +29,7 @@ defmodule World.Rooms.Access do
 
   alias World.Rooms.Room
   alias World.Rooms.RoomKey
+  alias World.Verifier
   alias World.Visibility
 
   @type room_id :: String.t()
@@ -146,12 +147,24 @@ defmodule World.Rooms.Access do
              | :forbidden_host
              | :invalid_room_id
              | :invalid_editors
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def set_editor_subs(room_id, owner_sub, editors)
       when is_binary(room_id) and is_binary(owner_sub) and is_list(editors) do
     with :ok <- validate_room_id(room_id),
-         :ok <- ensure_owner(room_id, owner_sub),
-         {:ok, json} <- encode_editor_subs(editors) do
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, owner_sub),
+         {:ok, json} <- encode_editor_subs(editors),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :set_editor_subs,
+             actor_sub: owner_sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_editor_subs: decode_editor_subs(room.editor_subs),
+             to_editor_subs: Enum.uniq(editors)
+           }) do
       sql = """
       UPDATE rooms
       SET editor_subs = ?, updated_at = CURRENT_TIMESTAMP
@@ -178,12 +191,24 @@ defmodule World.Rooms.Access do
              | :forbidden_host
              | :invalid_room_id
              | :invalid_eligible
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def set_eligible_host_subs(room_id, owner_sub, subs)
       when is_binary(room_id) and is_binary(owner_sub) and is_list(subs) do
     with :ok <- validate_room_id(room_id),
-         :ok <- ensure_owner(room_id, owner_sub),
-         {:ok, json} <- encode_eligible_subs(subs) do
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, owner_sub),
+         {:ok, json} <- encode_eligible_subs(subs),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :set_eligible_hosts,
+             actor_sub: owner_sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_eligible_host_subs: decode_editor_subs(room.eligible_host_subs),
+             to_eligible_host_subs: Enum.uniq(subs)
+           }) do
       sql = """
       UPDATE rooms
       SET eligible_host_subs = ?, updated_at = CURRENT_TIMESTAMP
@@ -243,12 +268,23 @@ defmodule World.Rooms.Access do
              | :not_found
              | :forbidden_host
              | :invalid_visibility
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def set_visibility(room_id, sub, visibility)
       when is_binary(room_id) and is_binary(sub) and is_binary(visibility) do
     with {:ok, vis} <- Visibility.parse(visibility),
          {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- owner_matches(room, sub) do
+         :ok <- owner_matches(room, sub),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :set_visibility,
+             actor_sub: sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_visibility: room.visibility,
+             to_visibility: vis
+           }) do
       apply_visibility_change(room, vis)
     end
   end
@@ -277,11 +313,23 @@ defmodule World.Rooms.Access do
              | :not_found
              | :forbidden_host
              | :invalid_federated_exhibit
+             | :ripple_rejected
+             | :ripple_verification_failed
              | storage_error()}
   def set_allow_federated_exhibit(room_id, owner_sub, allow)
       when is_binary(room_id) and is_binary(owner_sub) and is_boolean(allow) do
     with :ok <- validate_room_id(room_id),
-         :ok <- ensure_owner(room_id, owner_sub) do
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, owner_sub),
+         :ok <-
+           Verifier.check_ripple(room_id, :ownership, %{
+             operation: :set_allow_federated_exhibit,
+             actor_sub: owner_sub,
+             owner_sub: room.owner_sub,
+             owner_only: true,
+             from_allow_federated_exhibit: room.allow_federated_exhibit,
+             to_allow_federated_exhibit: allow
+           }) do
       flag = if allow, do: 1, else: 0
 
       sql = """
