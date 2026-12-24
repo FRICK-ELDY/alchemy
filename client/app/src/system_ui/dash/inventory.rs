@@ -1,4 +1,4 @@
-//! Inventory page view with responsive action bar and scrollable Drive / Scene lists (s-979).
+//! Inventory page view with responsive action bar, Spatial VCS detail, and scrollable Drive / Scene lists (s-979 / s-1105).
 
 use super::metrics::{settings_scrollbar_geom, SETTINGS_SCROLLBAR_GUTTER};
 use super::*;
@@ -25,6 +25,49 @@ const INV_PAD: f32 = 16.0;
 const INV_ROW_H: f32 = 26.0;
 const INV_ROW_STEP: f32 = INV_ROW_H + 3.0;
 
+enum SelectedVcsState<'a> {
+    None,
+    UnpromotedPrefab,
+    PromotedRepo { repo_id: &'a str },
+}
+
+fn selected_vcs_state(state: &DashState) -> SelectedVcsState<'_> {
+    let Some(idx) = state.inventory_selected else {
+        return SelectedVcsState::None;
+    };
+    let Some((node_id, kind, _)) = state.inventory_nodes.get(idx) else {
+        return SelectedVcsState::None;
+    };
+    if let Some(repo_id) = state.inventory_vcs.repos.get(node_id) {
+        return SelectedVcsState::PromotedRepo { repo_id };
+    }
+    if kind == "prefab" {
+        return SelectedVcsState::UnpromotedPrefab;
+    }
+    SelectedVcsState::None
+}
+
+fn vcs_detail_section_height(state: &DashState) -> f32 {
+    let status_h = if state.inventory_vcs.status.is_empty() {
+        0.0
+    } else {
+        18.0
+    };
+    match selected_vcs_state(state) {
+        SelectedVcsState::None => {
+            if status_h > 0.0 {
+                8.0 + status_h
+            } else {
+                0.0
+            }
+        }
+        // gap(8) + header(16) + promote button(32) + gap(4) + status
+        SelectedVcsState::UnpromotedPrefab => 8.0 + 16.0 + 32.0 + 4.0 + status_h,
+        // gap(8) + header(16) + branch(28) + msg(28) + buttons(32) + gap(6) + status
+        SelectedVcsState::PromotedRepo { .. } => 8.0 + 16.0 + 32.0 + 32.0 + 36.0 + 4.0 + status_h,
+    }
+}
+
 fn inventory_header_height(inner_w: f32) -> f32 {
     // Title(24) + status(22) + action buttons (1 row = 42, or 2x2 = 84) + gap(8).
     let btn_block_h = if inner_w >= 412.0 { 42.0 } else { 84.0 };
@@ -41,12 +84,13 @@ pub(crate) fn inventory_scroll_viewport_rect(state: &DashState) -> Rect {
     Rect::new(body.x + INV_PAD, y, inner_w, h)
 }
 
-/// Content height for Drive + Scene meshes lists (matches paint · s-979).
+/// Content height for Drive + VCS detail + Scene meshes lists (matches paint · s-979 / s-1105).
 pub(crate) fn inventory_scroll_content_height(state: &DashState) -> f32 {
     let drive_n = state.inventory_nodes.len().min(INVENTORY_ROW_IDS.len()) as f32;
     let scene_n = state.scene_meshes.len().min(SCENE_MESH_ROW_IDS.len()) as f32;
-    // Drive header(16) + drive rows + gap(8) + Scene header(16) + scene rows + bottom pad(12).
-    16.0 + drive_n * INV_ROW_STEP + 8.0 + 16.0 + scene_n * INV_ROW_STEP + 12.0
+    let vcs_h = vcs_detail_section_height(state);
+    // Drive header(16) + drive rows + vcs_h + gap(8) + Scene header(16) + scene rows + bottom pad(12).
+    16.0 + drive_n * INV_ROW_STEP + vcs_h + 8.0 + 16.0 + scene_n * INV_ROW_STEP + 12.0
 }
 
 pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
@@ -148,15 +192,25 @@ pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
                 BTN
             };
             view.push_rect(row, state.interact(id, base));
+            let vcs_tag = if state.inventory_vcs.repos.contains_key(node_id) {
+                " [VCS]"
+            } else {
+                ""
+            };
             view.push_label(
                 Rect::new(row.x + 12.0, row.y + 4.0, (row.w - 24.0).max(1.0), 18.0),
-                format!("[{kind}] {name} ({})", &node_id[..8.min(node_id.len())]),
+                format!(
+                    "[{kind}] {name}{vcs_tag} ({})",
+                    &node_id[..8.min(node_id.len())]
+                ),
                 TEXT,
                 1.0,
             );
             view.register_hit(id, row);
             y += INV_ROW_STEP;
         }
+
+        y = push_vcs_detail_section(view, state, viewport.x, y, list_w);
 
         y += 8.0;
         view.push_label(
@@ -196,4 +250,180 @@ pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
             WidgetId::PageScrollThumb,
         );
     }
+}
+
+fn push_vcs_detail_section(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    match selected_vcs_state(state) {
+        SelectedVcsState::None => {
+            if !state.inventory_vcs.status.is_empty() {
+                y += 8.0;
+                view.push_label(
+                    Rect::new(x, y, w, 16.0),
+                    &state.inventory_vcs.status,
+                    MUTED,
+                    1.0,
+                );
+                y += 18.0;
+            }
+        }
+        SelectedVcsState::UnpromotedPrefab => {
+            y += 8.0;
+            view.push_label(
+                Rect::new(x, y, w, 14.0),
+                "Spatial VCS: Prefab (not promoted)",
+                MUTED,
+                1.0,
+            );
+            y += 16.0;
+            let btn = Rect::new(x, y, w.min(180.0), 28.0);
+            view.push_rect(btn, state.interact(WidgetId::InventoryVcsPromote, ACCENT));
+            view.push_label(
+                Rect::new(btn.x + 10.0, btn.y + 6.0, (btn.w - 20.0).max(1.0), 16.0),
+                "Promote to VCS",
+                TEXT,
+                1.1,
+            );
+            view.register_hit(WidgetId::InventoryVcsPromote, btn);
+            y += 36.0;
+            if !state.inventory_vcs.status.is_empty() {
+                view.push_label(
+                    Rect::new(x, y, w, 16.0),
+                    &state.inventory_vcs.status,
+                    MUTED,
+                    1.0,
+                );
+                y += 18.0;
+            }
+        }
+        SelectedVcsState::PromotedRepo { repo_id } => {
+            y += 8.0;
+            let short = crate::vcs::short_vcs_id(repo_id, 12);
+            view.push_label(
+                Rect::new(x, y, w, 14.0),
+                format!("Spatial VCS Repo: {short}"),
+                TEXT,
+                1.0,
+            );
+            y += 16.0;
+
+            let branch_focused = state.connection.home_focus == Some(HomeField::VcsBranch);
+            let branch_rect = Rect::new(x, y, w, 28.0);
+            let branch_bg = if branch_focused {
+                Color::rgba(0.24, 0.34, 0.44, 1.0)
+            } else {
+                BTN
+            };
+            view.push_rect(
+                branch_rect,
+                state.interact(WidgetId::InventoryVcsBranchField, branch_bg),
+            );
+            let branch_text = if state.inventory_vcs.branch.is_empty() {
+                "Branch (e.g. main)".to_string()
+            } else {
+                format!("Branch: {}", state.inventory_vcs.branch)
+            };
+            view.push_label(
+                Rect::new(
+                    branch_rect.x + 10.0,
+                    branch_rect.y + 6.0,
+                    (branch_rect.w - 20.0).max(1.0),
+                    16.0,
+                ),
+                branch_text,
+                TEXT,
+                1.0,
+            );
+            view.register_hit(WidgetId::InventoryVcsBranchField, branch_rect);
+            y += 32.0;
+
+            let msg_focused = state.connection.home_focus == Some(HomeField::VcsMessage);
+            let msg_rect = Rect::new(x, y, w, 28.0);
+            let msg_bg = if msg_focused {
+                Color::rgba(0.24, 0.34, 0.44, 1.0)
+            } else {
+                BTN
+            };
+            view.push_rect(
+                msg_rect,
+                state.interact(WidgetId::InventoryVcsMessageField, msg_bg),
+            );
+            let msg_text = if state.inventory_vcs.message.is_empty() {
+                "Commit message...".to_string()
+            } else {
+                format!("Msg: {}", state.inventory_vcs.message)
+            };
+            view.push_label(
+                Rect::new(
+                    msg_rect.x + 10.0,
+                    msg_rect.y + 6.0,
+                    (msg_rect.w - 20.0).max(1.0),
+                    16.0,
+                ),
+                msg_text,
+                if state.inventory_vcs.message.is_empty() {
+                    MUTED
+                } else {
+                    TEXT
+                },
+                1.0,
+            );
+            view.register_hit(WidgetId::InventoryVcsMessageField, msg_rect);
+            y += 32.0;
+
+            let btn_w = ((w - 8.0) * 0.5).clamp(80.0, 140.0);
+            let commit_rect = Rect::new(x, y, btn_w, 30.0);
+            view.push_rect(
+                commit_rect,
+                state.interact(WidgetId::InventoryVcsCommit, ACCENT),
+            );
+            view.push_label(
+                Rect::new(
+                    commit_rect.x + 10.0,
+                    commit_rect.y + 7.0,
+                    (commit_rect.w - 20.0).max(1.0),
+                    16.0,
+                ),
+                "Commit",
+                TEXT,
+                1.1,
+            );
+            view.register_hit(WidgetId::InventoryVcsCommit, commit_rect);
+
+            let push_rect = Rect::new(x + btn_w + 8.0, y, btn_w, 30.0);
+            view.push_rect(
+                push_rect,
+                state.interact(WidgetId::InventoryVcsPush, ACCENT),
+            );
+            view.push_label(
+                Rect::new(
+                    push_rect.x + 10.0,
+                    push_rect.y + 7.0,
+                    (push_rect.w - 20.0).max(1.0),
+                    16.0,
+                ),
+                "Push",
+                TEXT,
+                1.1,
+            );
+            view.register_hit(WidgetId::InventoryVcsPush, push_rect);
+            y += 40.0;
+
+            if !state.inventory_vcs.status.is_empty() {
+                view.push_label(
+                    Rect::new(x, y, w, 16.0),
+                    &state.inventory_vcs.status,
+                    MUTED,
+                    1.0,
+                );
+                y += 18.0;
+            }
+        }
+    }
+    y
 }

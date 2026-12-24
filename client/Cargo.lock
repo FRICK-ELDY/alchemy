@@ -927,6 +927,7 @@ dependencies = [
  "alchemy-shared-sim",
  "alchemy-ui-core",
  "alchemy-ui-text",
+ "alchemy-vcs-store",
  "alchemy-voice-bus",
  "alchemy-voice-clip",
  "anyhow",

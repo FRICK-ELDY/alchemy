@@ -220,7 +220,8 @@ fn apply_auth_outcome(
     match outcome {
         AuthJobOutcome::EnterProgress { .. }
         | AuthJobOutcome::InventoryTakeOutProgress { .. }
-        | AuthJobOutcome::InventoryTakeOutDone { .. } => {}
+        | AuthJobOutcome::InventoryTakeOutDone { .. }
+        | AuthJobOutcome::InventoryVcsDone { .. } => {}
         AuthJobOutcome::TosInfo(result) => tos_flow::apply_info(ui, result),
         AuthJobOutcome::TosAccepted(result) => tos_flow::apply_accepted(ui, result),
         AuthJobOutcome::LoginOk { username } => {

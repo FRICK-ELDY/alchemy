@@ -18,7 +18,7 @@
 | `client/app/src/surface/desktop/` | Desktop 実行器: `session_flow` / `inventory_flow` / `hotswitch_flow` + `job` + 葉 `support`；`mod.rs` は winit・入力・薄い `UiAction` ディスパッチ |
 | `client/app/assets/icons/` | Material Icons（静的同梱） |
 | `client/host-server` | オンデマンド子プロセスの計算ホスト（AVBD 既定の剛体ソルバー＋XPBD 互換・user_root loco・Dual-AST Kernel） |
-| `client/vcs-store` | Spatial VCS ローカル CAS + negotiate/push クライアント（Drive Git 詳細パネル / VCS Save UI は後続；Context→Drive は別経路） |
+| `client/vcs-store` | Spatial VCS ローカル CAS + `HttpRemote`（`redirects(0)`・connect/read/write timeout・`repo_id`/`node_id` パスセグメント検証；`client/app` へ workspace 結線済み・s-1105） |
 | `client/app/src/host_supervisor.rs` | 親 client からの spawn / ready / IPC shutdown / Job Object |
 | `client/fixtures/` | Coin_PolygonalMind GLB（CC0） |
 | `../protocol` | 共有ワイヤ契約（workspace 外） |
@@ -136,6 +136,7 @@
 | s-998 | Optional Profile 選択確認・同意ゲート（`ai-experimental` feature 分離・既定オフ・三者許可・専用試験ルーム・自作試験箱由来・単一凍結スナップショット送信・5 世代遅着破棄・非ブロッキング取消＆子プロセス回収） |
 | s-1001 | Optional Profile 選択した箱の読み取り専用説明（Client 物理投影と同一判定・実モデル `mock: false` 応答受理と候補 ID 照合・不明 ID／矛盾候補／自由文・操作命令拒否・ローカル事実とモデル説明の分離・推論不可と判断保留の区別・`EditProposal`/シーン変更/Undo/保存ゼロ・実モデル停止時の手動編集継続） |
 | s-1002 | Optional Profile 赤い箱 3 個の配置プレビューと明示承認反映（`propose_box_row` 別操作種別・`box`/`red`/`3`/有限間隔 `0.60..=2.50 m` のみ受理・単一 `ValidatedBoxRowPlan` によるローカル専用 3D プレビューと承認後単一 `EditSpawnPrefab` の共用・再生成／基準点／世代／権限変更での無効化と二重クリック原子的消費・`host-server` `apply_spawn_prefab` 通常検証通過と拒否時無残存・応答不明時の非自動再送＋同期後案内） |
+| s-1105 | `client/vcs-store` の `client/app` 結線（`HttpRemote` `redirects(0)`・timeout・`repo_id` 検証、`client/app/src/vcs/` の `(operator_id, account_sub)` 隔離・`subtree_v2` → `TreeChildSpec` 決定論的変換・`AssetsOperatorGate`＋世代フェンス非同期昇格／Commit／Push・Inventory 詳細 UI + XR peer 委譲） |
 
 ## 関連
 

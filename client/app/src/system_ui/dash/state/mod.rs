@@ -10,6 +10,7 @@ mod auth_focus;
 mod connection;
 mod connection_status;
 mod form_input;
+mod inventory_vcs;
 mod model;
 mod navigation;
 mod page_scroll;

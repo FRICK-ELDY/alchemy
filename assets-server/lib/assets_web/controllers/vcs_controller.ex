@@ -23,6 +23,49 @@ defmodule AssetsWeb.VcsController do
   @push_body_limit 12_582_912
   @push_busy_retry_after_seconds 1
 
+  def promote_prefab(conn, %{"node_id" => node_id})
+      when is_binary(node_id) and byte_size(node_id) > 0 do
+    case Vcs.promote_prefab_idempotent(conn.assigns.auth_sub, node_id) do
+      {:ok,
+       %{
+         repo_id: repo_id,
+         default_branch: branch,
+         head_commit_hash: head,
+         head_commit_bytes: head_bytes,
+         node: node
+       }} ->
+        resp = %{
+          repo_id: repo_id,
+          default_branch: branch,
+          head_commit_hash: head,
+          node: %{
+            node_id: node.node_id,
+            kind: node.kind,
+            name: node.name,
+            parent_id: node.parent_id,
+            blake3: node.blake3,
+            vcs_repo_id: node.vcs_repo_id
+          }
+        }
+
+        resp =
+          if is_binary(head_bytes) do
+            Map.put(resp, :head_commit_bytes_b64, Base.encode64(head_bytes))
+          else
+            resp
+          end
+
+        json(conn, resp)
+
+      {:error, reason} ->
+        respond_vcs_error(conn, reason)
+    end
+  end
+
+  def promote_prefab(conn, _params) do
+    conn |> put_status(:unprocessable_entity) |> json(%{error: "node_id_required"})
+  end
+
   def negotiate(conn, %{"repo_id" => repo_id}) do
     with {:ok, body, conn} <- read_json_body(conn, @negotiate_body_limit),
          {:ok, attrs} <- negotiate_attrs(body) do

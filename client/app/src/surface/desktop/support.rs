@@ -14,9 +14,11 @@ pub(super) fn stop_supervised_host(shared: &SharedState) {
 
 /// Publish Drive list + status to the XR inventory mirror (no put-back correlation).
 pub(super) fn publish_inventory_mirror_from_ui(ui: &SystemUi, shared: &SharedState) {
-    shared.publish_inventory_mirror(
+    shared.publish_inventory_mirror_with_vcs(
         ui.state.inventory_nodes.clone(),
         ui.state.inventory_status.clone(),
+        ui.state.inventory_vcs.repos.clone(),
+        ui.state.inventory_vcs.status.clone(),
         None,
         None,
     );

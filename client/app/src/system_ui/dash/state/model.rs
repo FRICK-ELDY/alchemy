@@ -2,6 +2,7 @@
 
 use super::super::super::layout::WidgetId;
 use super::connection_status::ConnectionStatusState;
+use super::inventory_vcs::InventoryVcsState;
 use super::navigation::{
     CustomEndpointField, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
     SettingsCategory,
@@ -353,6 +354,8 @@ pub struct DashState {
     pub inventory_take_out_override: Option<(String, String)>,
     /// Peer/Context Save PutBack correlation; consumed on put_back mirror publish (x00ce).
     pub inventory_put_back_correlation: Option<u64>,
+    /// Spatial VCS UI state (promoted repos, branch/message, status, XR override; s-1105).
+    pub inventory_vcs: InventoryVcsState,
     /// Scene mesh rows for put-back (x006e); `(entity_id, blake3)`.
     pub scene_meshes: Vec<(u32, String)>,
     /// Multi-select indices into `scene_meshes` (x007f put-back). Despawn uses first.
@@ -455,6 +458,7 @@ impl Default for DashState {
             inventory_selected: None,
             inventory_take_out_override: None,
             inventory_put_back_correlation: None,
+            inventory_vcs: InventoryVcsState::default(),
             scene_meshes: Vec::new(),
             scene_selected: Vec::new(),
             inventory_status: String::new(),

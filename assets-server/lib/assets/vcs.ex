@@ -66,6 +66,23 @@ defmodule Assets.Vcs do
   defdelegate promote_prefab(owner_sub, node_id), to: Promote
 
   @doc """
+  Idempotent Prefab → VcsRepo promotion for HTTP (`s-1105`).
+
+  See `Assets.Vcs.Promote.promote_prefab_idempotent/2`.
+  """
+  @spec promote_prefab_idempotent(String.t(), String.t()) ::
+          {:ok,
+           %{
+             repo_id: String.t(),
+             default_branch: String.t(),
+             head_commit_hash: String.t(),
+             head_commit_bytes: binary() | nil,
+             node: Node.t()
+           }}
+          | {:error, :not_found | :not_prefab | :no_grant | :invalid_prefab | term()}
+  defdelegate promote_prefab_idempotent(owner_sub, node_id), to: Promote
+
+  @doc """
   Owner-only visibility change (`private` | `public`).
 
   public→private hides the repo from others (ItemRef → :not_found).

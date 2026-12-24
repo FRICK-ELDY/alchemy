@@ -53,7 +53,7 @@ flowchart LR
         opApi["/api/v1/operator (s-966)"]
         authApi["/api/v1/auth<br/>register·login·refresh·…"]
         socialApi["/api/v1/social<br/>follow·friendship（mutate）"]
-        friendsCheck["/api/v1/social/friends/check<br/>（rate_limited なし・既知ギャップ）"]
+        friendsCheck["/api/v1/social/friends/check<br/>（social_read 専用 RL・s-1124）"]
         internal["/internal/v1/access<br/>world → auth"]
         well["/health · /ready · /.well-known/jwks.json"]
     end
@@ -68,7 +68,7 @@ flowchart LR
     opApi --> rl
     authApi --> rl
     socialApi --> authn --> rl
-    friendsCheck --> authn
+    friendsCheck --> authn --> rl
     internal --> intl
 ```
 

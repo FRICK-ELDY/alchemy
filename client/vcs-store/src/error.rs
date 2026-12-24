@@ -24,6 +24,13 @@ pub enum VcsStoreError {
         count: usize,
     },
     InvalidBranch(String),
+    /// `repo_id` or `node_id` failed strict URL path-segment validation (s-1105).
+    InvalidRepoId(String),
+    /// Server responded with a 3xx redirect; rejected fail-closed so Bearer JWT
+    /// is never forwarded to another host or path (s-1105).
+    RedirectRejected {
+        status: u16,
+    },
     /// Push response `commit_hash` (`actual`) ≠ local new tip (`expected`).
     /// Tracking was **not** updated. Honest assets-server advances the ref to the
     /// request `new_commit_hash` (= `expected`); repair with
@@ -63,6 +70,10 @@ impl fmt::Display for VcsStoreError {
             Self::EmptyHead => write!(f, "empty HEAD"),
             Self::TooManyHashes { count } => write!(f, "too many object hashes ({count})"),
             Self::InvalidBranch(name) => write!(f, "invalid branch name {name:?}"),
+            Self::InvalidRepoId(id) => write!(f, "invalid repo/node id {id:?}"),
+            Self::RedirectRejected { status } => {
+                write!(f, "redirect rejected (HTTP {status})")
+            }
             Self::RemoteTipMismatch { expected, actual } => {
                 write!(
                     f,

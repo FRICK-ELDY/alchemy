@@ -72,5 +72,41 @@ defmodule Auth.RateLimitTest do
       assert {:error, :rate_limited} =
                RateLimit.hit(:register_email, "user@example.com", config)
     end
+
+    test "emits :social_read telemetry metadata for long and short buckets without leaking keys" do
+      handler_id = "rate-limit-social-read-test-#{System.unique_integer()}"
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:auth, :rate_limit, :throttle],
+          fn event, measurements, metadata, _config ->
+            send(self(), {event, measurements, metadata})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      config = %{limit: 1, period_ms: 10_000}
+
+      for {bucket, expected_axis, key} <- [
+            {:social_read_ip, :ip, "192.0.2.10"},
+            {:social_read_ip_short, :ip_short, "192.0.2.11"},
+            {:social_read_user, :user, "user-secret-id-1"},
+            {:social_read_user_short, :user_short, "user-secret-id-2"}
+          ] do
+        assert :ok = RateLimit.hit(bucket, key, config)
+        assert {:error, :rate_limited} = RateLimit.hit(bucket, key, config)
+
+        assert_receive {[:auth, :rate_limit, :throttle], %{count: 1}, metadata}
+
+        assert metadata == %{
+                 action: :social_read,
+                 axis: expected_axis,
+                 bucket: bucket
+               }
+      end
+    end
   end
 end

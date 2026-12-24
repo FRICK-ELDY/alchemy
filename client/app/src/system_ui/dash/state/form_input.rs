@@ -207,6 +207,8 @@ impl DashState {
             HomeField::SessionName => &mut self.room.home_session_name,
             HomeField::RoomId => &mut self.room.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
+            HomeField::VcsBranch => &mut self.inventory_vcs.branch,
+            HomeField::VcsMessage => &mut self.inventory_vcs.message,
         };
         if self.connection.field_select_all && has_insert {
             target.clear();
@@ -215,7 +217,8 @@ impl DashState {
         let max = match field {
             HomeField::SessionName => SESSION_NAME_MAX,
             HomeField::Birthday => 10,
-            HomeField::RoomId | HomeField::KickSub => HOME_ACCOUNT_FIELD_MAX,
+            HomeField::RoomId | HomeField::KickSub | HomeField::VcsBranch => HOME_ACCOUNT_FIELD_MAX,
+            HomeField::VcsMessage => 256,
             _ => HOME_ACCOUNT_FIELD_MAX,
         };
         for ch in text.chars() {
@@ -293,6 +296,8 @@ impl DashState {
             HomeField::SessionName => &mut self.room.home_session_name,
             HomeField::RoomId => &mut self.room.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
+            HomeField::VcsBranch => &mut self.inventory_vcs.branch,
+            HomeField::VcsMessage => &mut self.inventory_vcs.message,
         };
         if self.connection.field_select_all {
             target.clear();
@@ -336,13 +341,20 @@ impl DashState {
         if self.connection.home_logged_in_as.is_none() {
             return !matches!(
                 field,
-                HomeField::SessionName | HomeField::RoomId | HomeField::KickSub
+                HomeField::SessionName
+                    | HomeField::RoomId
+                    | HomeField::KickSub
+                    | HomeField::VcsBranch
+                    | HomeField::VcsMessage
             );
         }
         match field {
             HomeField::SessionName => self.room.home_create_open,
-            // RoomId / KickSub: DashState cannot see tab; SystemUi gates the tab.
-            HomeField::RoomId | HomeField::KickSub => !self.room.home_create_open,
+            // RoomId / KickSub / VCS fields: DashState cannot see tab; SystemUi gates the tab.
+            HomeField::RoomId
+            | HomeField::KickSub
+            | HomeField::VcsBranch
+            | HomeField::VcsMessage => !self.room.home_create_open,
             // Logged-in hub has no account fields.
             HomeField::Identifier
             | HomeField::Password

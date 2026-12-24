@@ -50,6 +50,7 @@ mod sync;
 mod system_ui;
 mod tools;
 mod turn;
+mod vcs;
 mod virtual_keyboard;
 mod voice;
 mod world_hit;

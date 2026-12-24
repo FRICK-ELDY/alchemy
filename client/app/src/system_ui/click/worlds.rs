@@ -120,6 +120,21 @@ impl SystemUi {
             WidgetId::InventoryTakeOut => UiAction::InventoryTakeOut,
             WidgetId::InventoryPutBack => UiAction::InventoryPutBack,
             WidgetId::InventoryDespawn => UiAction::InventoryDespawn,
+            WidgetId::InventoryVcsPromote => UiAction::InventoryVcsPromote,
+            WidgetId::InventoryVcsBranchField => {
+                self.state.focus_home_field(HomeField::VcsBranch);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::InventoryVcsMessageField => {
+                self.state.focus_home_field(HomeField::VcsMessage);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::InventoryVcsCommit => UiAction::InventoryVcsCommit,
+            WidgetId::InventoryVcsPush => UiAction::InventoryVcsPush,
             WidgetId::RoomSaveChanges => UiAction::RoomSaveChanges,
             WidgetId::RoomKickSubField => {
                 if self.state.room_kick_ui_enabled() {

@@ -35,6 +35,7 @@ alchemy-client-core = { path = "client-core" }
 alchemy-shared-sim = { path = "shared-sim" }
 zenoh-connect = { path = "zenoh-connect" }
 alchemy-client-trust = { path = "trust" }
+alchemy-vcs-store = { path = "vcs-store" }
 alchemy-ui-core = { path = "ui-core" }
 alchemy-ui-text = { path = "ui-text" }
 alchemy-audio-core = { path = "audio-core" }

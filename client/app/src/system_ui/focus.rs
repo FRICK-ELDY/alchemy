@@ -69,6 +69,17 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     {
         return true;
     }
+    // s-1105: Inventory Spatial VCS branch / commit message fields.
+    if state.connection.shell == OnboardingShell::Dash
+        && state.tab == DashTab::Inventory
+        && matches!(
+            state.connection.home_focus,
+            Some(HomeField::VcsBranch | HomeField::VcsMessage)
+        )
+        && state.connection.home_logged_in_as.is_some()
+    {
+        return true;
+    }
     if state.tab != DashTab::Home {
         return false;
     }
@@ -132,6 +143,8 @@ pub fn focused_ime_widget(state: &DashState) -> Option<WidgetId> {
         HomeField::SessionName => Some(WidgetId::HomeCreateName),
         HomeField::RoomId => Some(WidgetId::SettingsRoomId),
         HomeField::KickSub => Some(WidgetId::RoomKickSubField),
+        HomeField::VcsBranch => Some(WidgetId::InventoryVcsBranchField),
+        HomeField::VcsMessage => Some(WidgetId::InventoryVcsMessageField),
         HomeField::Password | HomeField::PasswordConfirm => None,
     }
 }

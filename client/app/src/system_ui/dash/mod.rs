@@ -126,6 +126,8 @@ fn field_value(state: &DashState, field: HomeField) -> String {
         HomeField::SessionName => state.room.home_session_name.clone(),
         HomeField::RoomId => state.room.home_room_id.clone(),
         HomeField::KickSub => state.room_kick_sub.clone(),
+        HomeField::VcsBranch => state.inventory_vcs.branch.clone(),
+        HomeField::VcsMessage => state.inventory_vcs.message.clone(),
     }
 }
 

@@ -86,5 +86,9 @@ config :auth, Auth.RateLimit,
     social_mutate: %{
       ip: %{limit: 10_000, period_ms: 60_000},
       user: %{limit: 10_000, period_ms: 60_000}
+    },
+    social_read: %{
+      ip: %{limit: 10_000, period_ms: 60_000},
+      user: %{limit: 10_000, period_ms: 60_000}
     }
   }
