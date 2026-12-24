@@ -45,6 +45,13 @@ impl SceneStore {
         self.component_projection_rev
     }
 
+    /// Monotonic counter bumped only on mutations that can affect `ShaderRoot` / `ShaderNode`
+    /// graphs so steady-state frames skip redundant Shader IR re-extraction (s-1047).
+    #[inline]
+    pub fn shader_mutation_rev(&self) -> u64 {
+        self.shader_mutation_rev
+    }
+
     /// Parent of `entity_id` (`None` if missing or world-rooted).
     ///
     /// Trashed nodes report [`super::super::TRASH_ENTITY_ID`] as parent.

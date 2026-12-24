@@ -25,6 +25,11 @@ impl SceneStore {
             .is_some_and(|n| n.props.remove(&prop_key).is_some());
         if removed {
             self.mutation_rev = self.mutation_rev.wrapping_add(1);
+            if prop_key == alchemy_protocol::edit_field_id::NODE_NAME
+                && self.entity_has_shader_component(entity_id)
+            {
+                self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+            }
         }
         removed
     }
@@ -113,6 +118,14 @@ impl SceneStore {
         }
         self.note_lamport(ts);
         self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+        if parent.is_some_and(|p| self.entity_has_shader_root(p))
+            || old_parent
+                .flatten()
+                .is_some_and(|p| self.entity_has_shader_root(p))
+            || self.entity_has_shader_component(node)
+        {
+            self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+        }
         true
     }
 
@@ -226,10 +239,17 @@ impl SceneStore {
             }
         }
 
+        let affects_shader = self.entity_has_shader_component(entity_id)
+            || self
+                .parent(entity_id)
+                .is_some_and(|p| self.entity_has_shader_root(p));
         match self.apply_move(ts, entity_id, Some(TRASH_ENTITY_ID), false) {
             ApplyOutcome::Applied => {
                 self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
                 self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
+                if affects_shader {
+                    self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+                }
                 Ok(restore_parent)
             }
             other => {
@@ -277,6 +297,8 @@ impl SceneStore {
                 return outcome;
             }
         }
+        let affects_shader = self.entity_has_shader_component(entity_id)
+            || restore_parent.is_some_and(|p| self.entity_has_shader_root(p));
         let old_parent = self.nodes.get(entity_id).map(|r| r.parent);
         if let Some(rec) = self.nodes.get_mut(entity_id) {
             rec.parent = restore_parent;
@@ -287,6 +309,9 @@ impl SceneStore {
             self.note_lamport(ts);
             self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
             self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
+            if affects_shader {
+                self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+            }
             ApplyOutcome::Applied
         } else {
             ApplyOutcome::RejectedMissing
@@ -316,6 +341,10 @@ impl SceneStore {
         if !self.nodes.contains(entity_id) {
             return false;
         }
+        let affects_shader = self.entity_has_shader_component(entity_id)
+            || self
+                .parent(entity_id)
+                .is_some_and(|p| self.entity_has_shader_root(p));
         let orphans: Vec<EntityId> = self.children_by_parent.take_children(Some(entity_id));
         let removed = self.nodes.remove(entity_id);
         if let Some(rec) = removed {
@@ -342,6 +371,9 @@ impl SceneStore {
         self.mutation_rev = self.mutation_rev.wrapping_add(1);
         self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
         self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
+        if affects_shader {
+            self.shader_mutation_rev = self.shader_mutation_rev.wrapping_add(1);
+        }
         true
     }
 

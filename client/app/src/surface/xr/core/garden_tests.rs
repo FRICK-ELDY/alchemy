@@ -109,7 +109,7 @@ fn xr_garden_stereo_eye_positions_align_and_ignore_head_motion() {
 #[test]
 fn xr_garden_both_left_and_right_hands_complete_bridge_via_drag_and_select_click() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = false;
     core.ui.state.reduced_motion = true;
 
@@ -185,7 +185,7 @@ fn xr_garden_both_left_and_right_hands_complete_bridge_via_drag_and_select_click
 #[test]
 fn xr_garden_blocks_grab_through_open_dash_board() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = true;
     core.ui.rebuild();
     core.ui.prepare_dash_frame();
@@ -229,7 +229,7 @@ fn xr_garden_blocks_grab_through_open_dash_board() {
 #[test]
 fn xr_garden_hotswitch_yield_and_resume_leave_zero_stuck_press_or_grab() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = false;
 
     let head = (Vec3::new(0.0, 1.6, 0.0), Quat::IDENTITY);
@@ -297,7 +297,7 @@ fn xr_garden_never_invokes_shared_world_grab_or_mutates_scene_store() {
     }
     let scene_before = shared.scene_store.load();
 
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = false;
     core.ui.state.reduced_motion = true;
     let head = (Vec3::new(0.0, 1.6, 0.0), Quat::IDENTITY);
@@ -345,7 +345,7 @@ fn xr_garden_never_invokes_shared_world_grab_or_mutates_scene_store() {
 fn xr_garden_hmd_90hz_frame_budget_measurement_and_downgrade_preserves_interaction() {
     const ITERATIONS: usize = 200;
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = false;
     core.ui.state.reduced_motion = false;
     core.ui.state.lightweight_display = false;

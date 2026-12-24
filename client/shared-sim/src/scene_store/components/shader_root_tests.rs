@@ -29,13 +29,15 @@ fn shader_root_spec_role_category_and_field_validation() {
     assert_eq!(spec.fields.len(), 3);
 
     let role_specs = component_specs_with_role(ComponentRole::Shader);
-    assert_eq!(role_specs.len(), 1);
+    assert_eq!(role_specs.len(), 2);
     assert_eq!(role_specs[0].kind, ComponentKind::ShaderRoot);
+    assert_eq!(role_specs[1].kind, ComponentKind::ShaderNode);
 
     let shaders_cat = category_path_children(&["Assets", "Shaders"]);
     assert!(shaders_cat.subcategories.is_empty());
-    assert_eq!(shaders_cat.components.len(), 1);
-    assert_eq!(shaders_cat.components[0].kind, ComponentKind::ShaderRoot);
+    assert_eq!(shaders_cat.components.len(), 2);
+    assert_eq!(shaders_cat.components[0].kind, ComponentKind::ShaderNode);
+    assert_eq!(shaders_cat.components[1].kind, ComponentKind::ShaderRoot);
 
     // MATERIAL_SHADER_REF accepts ComponentRole::Shader only.
     let Some(shader_ref_spec) = lookup_field_spec(edit_field_id::MATERIAL_SHADER_REF) else {

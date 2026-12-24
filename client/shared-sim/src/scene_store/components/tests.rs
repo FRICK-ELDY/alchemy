@@ -46,6 +46,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ConeCollider,
         ComponentKind::DevTool,
         ComponentKind::ShaderRoot,
+        ComponentKind::ShaderNode,
         ComponentKind::Texture2D,
         ComponentKind::LilToonMaterial,
         ComponentKind::FluxTool,
@@ -104,7 +105,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
     );
     assert_eq!(ComponentKind::from_u16(35), Some(ComponentKind::DevTool));
     assert_eq!(ComponentKind::from_u16(36), Some(ComponentKind::ShaderRoot));
-    assert_eq!(ComponentKind::from_u16(37), None);
+    assert_eq!(ComponentKind::from_u16(37), Some(ComponentKind::ShaderNode));
     assert_eq!(ComponentKind::from_u16(38), Some(ComponentKind::Texture2D));
     assert_eq!(
         ComponentKind::from_u16(39),
@@ -156,6 +157,7 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::ConeCollider,
         ComponentKind::DevTool,
         ComponentKind::ShaderRoot,
+        ComponentKind::ShaderNode,
         ComponentKind::Texture2D,
         ComponentKind::LilToonMaterial,
         ComponentKind::FluxTool,
@@ -246,6 +248,7 @@ fn category_lists_kinds_including_legacy() {
             (ComponentKind::StaticMesh, "StaticMesh"),
             (ComponentKind::ConeMesh, "ConeMesh"),
             (ComponentKind::ShaderRoot, "ShaderRoot"),
+            (ComponentKind::ShaderNode, "ShaderNode"),
             (ComponentKind::Texture2D, "Texture2D"),
             (ComponentKind::LilToonMaterial, "lilToon"),
         ]
@@ -597,6 +600,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ConeCollider, ComponentRole::Collider),
         (ComponentKind::DevTool, ComponentRole::Marker),
         (ComponentKind::ShaderRoot, ComponentRole::Shader),
+        (ComponentKind::ShaderNode, ComponentRole::Shader),
         (ComponentKind::Texture2D, ComponentRole::Texture),
         (ComponentKind::LilToonMaterial, ComponentRole::Material),
         (ComponentKind::FluxTool, ComponentRole::Marker),

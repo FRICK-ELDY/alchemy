@@ -244,6 +244,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
                     || edit_field_id::is_in_component_band(1, id)
                     || (8u16..=34u16).any(|k| edit_field_id::is_in_component_band(k, id))
                     || edit_field_id::is_in_component_band(36, id)
+                    || edit_field_id::is_in_component_band(37, id)
                     || edit_field_id::is_in_component_band(38, id)
                     || edit_field_id::is_in_component_band(39, id)
                     || edit_field_id::is_in_component_band(41, id),

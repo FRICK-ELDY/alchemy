@@ -52,7 +52,7 @@ fn shader_root_field_ids_band_and_fail_closed() {
     }
 
     // Unassigned offsets in band 3600..=3699 and adjacent reserved bands fail closed.
-    for unknown in [3599u32, 3603, 3650, 3699, 3700] {
+    for unknown in [3599u32, 3603, 3650, 3699] {
         assert!(
             !is_shader_root_field_id(unknown),
             "unknown id {unknown} must not match is_shader_root_field_id"

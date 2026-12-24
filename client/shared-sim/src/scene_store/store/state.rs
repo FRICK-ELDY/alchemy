@@ -138,6 +138,10 @@ pub struct SceneStore {
     /// (`is_spatial_authoring()` component Attach/Detach/Enabled, Mesh/Collider property
     /// updates, or live/trash parent topology changes · s-773).
     pub(super) component_projection_rev: u64,
+    /// Monotonic counter bumped only on changes that can alter `ShaderRoot` / `ShaderNode`
+    /// graphs (Shader component CRUD/props/enabled, `NODE_NAME` on Shader Slots, or
+    /// `ShaderRoot` child Slot topology changes · s-1047).
+    pub(super) shader_mutation_rev: u64,
     /// Dense diffs for Sim Arena Step 0 Drain (tick-boundary Lost Update barrier).
     pub(super) patches: Vec<SimPatch>,
 }
@@ -153,6 +157,7 @@ impl Default for SceneStore {
             mutation_rev: 0,
             logic_mutation_rev: 0,
             component_projection_rev: 0,
+            shader_mutation_rev: 0,
             patches: Vec::new(),
         }
     }

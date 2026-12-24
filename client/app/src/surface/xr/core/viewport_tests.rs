@@ -32,7 +32,7 @@ fn aim_pose_at(origin: Vec3, target: Vec3) -> (Vec3, Quat) {
 #[test]
 fn xr_dash_draw_and_ray_hit_share_same_dmm_viewport() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     let default_vp = XrDashViewport::default();
     assert_eq!(core.dash_viewport, default_vp);
     assert_eq!(core.ui.state.density, Density::Vr);
@@ -82,7 +82,7 @@ fn xr_dash_draw_and_ray_hit_share_same_dmm_viewport() {
 #[test]
 fn xr_dash_left_and_right_lasers_hit_four_corners_and_center_accurately() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.open = true;
     core.ui.rebuild();
     core.ui.prepare_dash_frame();
@@ -156,7 +156,7 @@ fn xr_dash_left_and_right_lasers_hit_four_corners_and_center_accurately() {
 #[test]
 fn xr_dash_vr_density_and_virtual_keyboard_stay_independent() {
     let shared = SharedState::new_for_test();
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     assert_eq!(core.ui.state.theme().density, Density::Vr);
     assert!((core.ui.state.theme().density.min_hit_dp() - 44.0).abs() < 1e-6);
     assert!((core.ui.state.theme().density.min_text_dp() - 16.0).abs() < 1e-6);
@@ -227,7 +227,7 @@ fn desktop_xr_hotswitch_preserves_logical_screen_without_copying_window_size() {
     desktop.mark_dash_logic_dirty();
     desktop.push_dash_logic(&shared);
 
-    let mut xr = XrFrameCore::new(&shared);
+    let mut xr = XrFrameCore::new_for_test(&shared);
     xr.pre_frame(&shared);
 
     // Logical screen matches Desktop, while XR keeps its own physical dmm viewport and VR density.

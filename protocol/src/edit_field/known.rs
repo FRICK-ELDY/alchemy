@@ -222,6 +222,24 @@ pub fn is_shader_root_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a `ShaderNode` component property (band `3700..=3799` · s-1047).
+#[inline]
+pub fn is_shader_node_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::SHADER_NODE_OP
+            | edit_field_id::SHADER_NODE_VALUE_TYPE
+            | edit_field_id::SHADER_NODE_IN_A
+            | edit_field_id::SHADER_NODE_IN_B
+            | edit_field_id::SHADER_NODE_IN_C
+            | edit_field_id::SHADER_NODE_IN_D
+            | edit_field_id::SHADER_NODE_CONST_F32X4
+            | edit_field_id::SHADER_NODE_PARAM_RANGE
+            | edit_field_id::SHADER_NODE_PARAM_U32
+            | edit_field_id::SHADER_NODE_TEXTURE_REF
+    )
+}
+
 /// True when `field_id` is a `Texture2D` component property (band `3800..=3899` · s-1042).
 #[inline]
 pub fn is_texture_2d_field_id(field_id: u32) -> bool {
@@ -320,6 +338,7 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_formula_field_id(field_id)
         || is_procedural_cone_field_id(field_id)
         || is_shader_root_field_id(field_id)
+        || is_shader_node_field_id(field_id)
         || is_texture_2d_field_id(field_id)
         || is_lil_toon_field_id(field_id)
 }

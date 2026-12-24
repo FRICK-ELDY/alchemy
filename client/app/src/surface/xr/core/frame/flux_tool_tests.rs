@@ -32,7 +32,7 @@ fn xr_flux_tool_per_hand_equip_and_context_radial_actions_route_commands() {
         .is_success());
     shared.scene_store.publish(store);
 
-    let mut core = XrFrameCore::new(&shared);
+    let mut core = XrFrameCore::new_for_test(&shared);
     core.ui.state.room.worlds_in_room = true;
     core.ui.state.room.in_session_peer = true;
     core.ui.state.room.inventory_live_peer = true;
