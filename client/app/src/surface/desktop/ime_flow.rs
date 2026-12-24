@@ -276,17 +276,90 @@ impl App {
         self.sync_ime_allowed();
     }
 
+    /// Handle a winit `WindowEvent::Ime` event for Dash, Spatial Lens, and World UI `TextField`.
+    pub(super) fn handle_ime_event(&mut self, ime: winit::event::Ime) {
+        use winit::event::Ime;
+        if self.viewport.is_suspended() {
+            return;
+        }
+        match ime {
+            Ime::Enabled => {
+                self.sync_ime_allowed();
+            }
+            Ime::Preedit(text, cursor) => {
+                if self.owns_input()
+                    && !self.ui.state.open
+                    && !self.lens.is_editing_text()
+                    && self.world_ui_volatile.text_field().is_focused()
+                {
+                    self.world_ui_volatile
+                        .text_field_mut()
+                        .set_ime_preedit(&text);
+                    return;
+                }
+                if !text.is_empty() && self.ui.accepts_text_input() {
+                    crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                        &mut self.ui,
+                        &self.shared,
+                    );
+                }
+                self.ui.on_ime_preedit(&text, cursor);
+                self.publish_ime_snapshot_from_ui();
+                self.ui.push_dash_logic(&self.shared);
+            }
+            Ime::Commit(text) => {
+                self.note_ime_commit_echo(&text);
+                if self.owns_input() && !self.ui.state.open && self.lens.is_editing_text() {
+                    self.lens.on_text_input(&text);
+                } else if self.owns_input()
+                    && !self.ui.state.open
+                    && self.world_ui_volatile.text_field().is_focused()
+                {
+                    self.world_ui_volatile.text_field_mut().commit_ime(&text);
+                } else {
+                    if !text.is_empty() && self.ui.accepts_text_input() {
+                        crate::surface::desktop::session_flow::cancel_boot_restore_for_manual_action(
+                            &mut self.ui,
+                            &self.shared,
+                        );
+                    }
+                    self.ui.on_ime_commit(&text);
+                    self.shared.ime_bridge.clear_snapshot();
+                    self.ui.push_dash_logic(&self.shared);
+                }
+            }
+            Ime::Disabled => {
+                self.ui.on_ime_disabled();
+                if self.world_ui_volatile.text_field().is_focused() {
+                    self.world_ui_volatile.text_field_mut().set_ime_preedit("");
+                }
+                self.ime_suppress_key_text = None;
+                self.ime_suppress_enter_at = None;
+                self.shared.ime_bridge.clear_snapshot();
+                self.ui.push_dash_logic(&self.shared);
+            }
+        }
+    }
+
     /// Handle a Desktop key event when a world-space UIX `TextField` holds focus (s-1119).
     /// Returns `true` when the key event was consumed.
     pub(super) fn try_handle_world_ui_text_field_key(
         &mut self,
         code: winit::keyboard::KeyCode,
-        pressed: bool,
+        event: &winit::event::KeyEvent,
+        is_synthetic: bool,
         shortcut_chord: bool,
-        text: Option<&str>,
     ) -> bool {
+        use winit::event::ElementState;
         use winit::keyboard::KeyCode;
-        if self.ui.state.open || !self.world_ui_volatile.text_field().is_focused() {
+        let pressed = event.state == ElementState::Pressed;
+        let text = event.text.as_deref();
+        if !self.owns_input()
+            || is_synthetic
+            || self.ui.state.open
+            || self.lens.is_editing_text()
+            || !self.world_ui_volatile.text_field().is_focused()
+        {
             return false;
         }
         if !pressed {

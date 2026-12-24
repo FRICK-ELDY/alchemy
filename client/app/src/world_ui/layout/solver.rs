@@ -22,9 +22,7 @@ use super::grid::{
 use super::phase_b_spec::{
     read_content_size_fitter_spec, read_grid_layout_spec, read_modal_overlay_spec_by_cid,
 };
-use super::soa::{
-    LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH,
-};
+use super::soa::{LaidOutNodes, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS, MAX_UI_TREE_DEPTH};
 use super::spec::{
     first_enabled_component, is_node_active, read_layout_spec, read_mask_spec, read_rect_spec,
     read_scroll_rect_spec_by_cid,

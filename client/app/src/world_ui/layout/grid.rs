@@ -15,9 +15,7 @@ use alchemy_shared_sim::{ComponentId, EntityId, SceneStore};
 
 use alchemy_shared_sim::scene_store::ContentFitMode;
 
-use super::phase_b_spec::{
-    read_grid_layout_spec, ContentSizeFitterSpec, GridLayoutSpec,
-};
+use super::phase_b_spec::{read_grid_layout_spec, ContentSizeFitterSpec, GridLayoutSpec};
 use super::soa::{LaidOutNodes, LayoutAlign, LayoutScratch, UiRectPx, MAX_NODES_PER_CANVAS};
 use super::spec::{read_layout_element_spec, read_layout_spec, read_rect_spec};
 use super::stack::resolve_anchored_rect;

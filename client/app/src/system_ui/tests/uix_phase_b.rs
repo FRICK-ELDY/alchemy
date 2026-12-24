@@ -19,7 +19,11 @@ fn make_dash_ui(desktop: bool) -> SystemUi {
     } else {
         Density::Vr
     });
-    let (w, h) = if desktop { (1280.0, 720.0) } else { (1080.0, 600.0) };
+    let (w, h) = if desktop {
+        (1280.0, 720.0)
+    } else {
+        (1080.0, 600.0)
+    };
     let _ = ui.set_logical_canvas_size(w, h);
     ui
 }

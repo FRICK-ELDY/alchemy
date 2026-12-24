@@ -24,6 +24,7 @@ mod stack;
 pub use arc::ResolvedArcSector;
 #[cfg(test)]
 pub use arc::{compute_arc_sector, ArcLayoutSpec};
+pub use phase_b_spec::compute_slider_value;
 pub(crate) use phase_b_spec::{read_modal_overlay_spec_by_cid, read_text_field_spec_by_cid};
 pub use soa::{
     LaidOutNodes, LayoutScratch, SliderDirection, UiRectPx, MAX_NODES_PER_CANVAS,

@@ -113,8 +113,7 @@ impl XrFrameCore {
                                         if let Some(commit) =
                                             self.world_ui_volatile.blur_text_field(&scene)
                                         {
-                                            if let Ok(mut q) = shared.spatial_lens_commands.lock()
-                                            {
+                                            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
                                                 q.push(SpatialLensCommand::WorldUiCommit(commit));
                                             }
                                         }
@@ -150,7 +149,6 @@ impl XrFrameCore {
         self.lens_kb_hit_active = kb_consumed_ray;
 
         if lens_active {
-
             let cmds = self.lens.tick_without_slot_sync(
                 SpatialLensPointerInput {
                     eye_pos: head_pos,
@@ -234,6 +232,78 @@ impl XrFrameCore {
             lens_active,
             kb_tip_stage: lens_kb_tip_stage,
             gizmo_mesh,
+        }
+    }
+
+    /// Handle an XR trigger-down event against world-space UIX widgets (or outside click blur · s-1119).
+    pub(super) fn handle_xr_world_ui_click(
+        &mut self,
+        shared: &SharedState,
+        xr_world_ui_hit: Option<crate::world_ui::WorldUiHit>,
+        laser_hand: Option<HandSide>,
+    ) {
+        if let Some(hit) = xr_world_ui_hit {
+            let scene = shared.scene_store.load();
+            let hit_tf_cid = matches!(
+                hit.kind,
+                crate::world_ui::WorldUiWidgetKind::TextField { .. }
+            )
+            .then_some(hit.component_id);
+            if self.world_ui_volatile.text_field().is_focused()
+                && self.world_ui_volatile.text_field().focused_component() != hit_tf_cid
+            {
+                if let Some(commit) = self.world_ui_volatile.blur_text_field(&scene) {
+                    if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                        q.push(SpatialLensCommand::WorldUiCommit(commit));
+                    }
+                }
+            }
+            match hit.kind {
+                crate::world_ui::WorldUiWidgetKind::Button { .. }
+                | crate::world_ui::WorldUiWidgetKind::Checkbox { .. } => {
+                    if let Some(commit) =
+                        crate::world_ui::WorldUiVolatileState::build_click_commit(&scene, &hit)
+                    {
+                        if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                            q.push(SpatialLensCommand::WorldUiCommit(commit));
+                        }
+                    }
+                    if let Some(hand) = laser_hand {
+                        self.laser.clear_ui_stickiness(hand);
+                    }
+                }
+                crate::world_ui::WorldUiWidgetKind::Slider { .. } => {
+                    let _ = self
+                        .world_ui_volatile
+                        .begin_slider_drag(&scene, &hit, hit.canvas_uv);
+                }
+                crate::world_ui::WorldUiWidgetKind::ScrollRect { .. } => {
+                    let _ = self
+                        .world_ui_volatile
+                        .begin_scroll_drag(&hit, hit.canvas_uv);
+                }
+                crate::world_ui::WorldUiWidgetKind::TextField { .. } => {
+                    if self.world_ui_volatile.text_field().focused_component()
+                        != Some(hit.component_id)
+                    {
+                        self.world_ui_volatile.focus_text_field(
+                            &scene,
+                            hit.canvas_entity_id,
+                            hit.entity_id,
+                            hit.component_id,
+                        );
+                    }
+                }
+                crate::world_ui::WorldUiWidgetKind::InteractionBlock { .. }
+                | crate::world_ui::WorldUiWidgetKind::ModalBackdrop { .. } => {}
+            }
+        } else if self.world_ui_volatile.text_field().is_focused() && !self.lens_kb_hit_active {
+            let scene = shared.scene_store.load();
+            if let Some(commit) = self.world_ui_volatile.blur_text_field(&scene) {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.push(SpatialLensCommand::WorldUiCommit(commit));
+                }
+            }
         }
     }
 

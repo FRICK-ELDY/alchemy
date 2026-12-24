@@ -8,7 +8,6 @@
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
-    CHECKBOX_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
     UI_IMAGE_DEFAULT_BORDER_COLOR, UI_IMAGE_DEFAULT_BORDER_WIDTH, UI_IMAGE_DEFAULT_COLOR,
     UI_IMAGE_DEFAULT_CORNER_RADIUS, UI_TEXT_DEFAULT_COLOR, UI_TEXT_DEFAULT_SIZE,
 };
@@ -26,74 +25,12 @@ use super::arc::{emit_outlined_arc_prim, polar_hit_from_sector, resolve_outlined
 use super::canvas::{WidgetHitRect, WorldUiHoverState, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
 use super::phase_b::{emit_modal_backdrop, emit_text_field};
 use super::text::pack_ui_text;
-pub(crate) use super::widgets::{read_f32_range, read_rgba};
+use super::widgets::{
+    canvas_to_board_clip, emit_node_widgets, resolve_button_fill_rgba, resolve_checkbox_fill_rgba,
+    Wave3NodeCtx, Wave3NodeWidgets,
+};
 pub(super) use super::widgets::{canvas_to_board_rect, pack_rgba_f32};
-use super::widgets::{canvas_to_board_clip, emit_node_widgets, Wave3NodeCtx, Wave3NodeWidgets};
-
-/// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
-#[inline]
-fn resolve_button_fill_rgba(
-    scene: &SceneStore,
-    button_cid: ComponentId,
-    image_cid: Option<ComponentId>,
-    hover: WorldUiHoverState,
-) -> u32 {
-    let color = if hover.pressed_widget == Some(button_cid) {
-        read_rgba(
-            scene,
-            button_cid,
-            edit_field_id::UI_BUTTON_PRESS_COLOR,
-            UI_BUTTON_DEFAULT_PRESS_COLOR,
-        )
-    } else if hover.hovered_widget == Some(button_cid) {
-        read_rgba(
-            scene,
-            button_cid,
-            edit_field_id::UI_BUTTON_HOVER_COLOR,
-            UI_BUTTON_DEFAULT_HOVER_COLOR,
-        )
-    } else if let Some(icid) = image_cid {
-        read_rgba(
-            scene,
-            icid,
-            edit_field_id::UI_IMAGE_COLOR,
-            UI_IMAGE_DEFAULT_COLOR,
-        )
-    } else {
-        UI_IMAGE_DEFAULT_COLOR
-    };
-    pack_rgba_f32(color)
-}
-
-/// Resolve the packed RGBA8 fill color for a checkbox's plate given current hover state.
-#[inline]
-fn resolve_checkbox_fill_rgba(
-    scene: &SceneStore,
-    checkbox_cid: ComponentId,
-    image_cid: Option<ComponentId>,
-    hover: WorldUiHoverState,
-) -> u32 {
-    let color = if hover.hovered_widget == Some(checkbox_cid)
-        || hover.pressed_widget == Some(checkbox_cid)
-    {
-        read_rgba(
-            scene,
-            checkbox_cid,
-            edit_field_id::CHECKBOX_HOVER_COLOR,
-            CHECKBOX_DEFAULT_HOVER_COLOR,
-        )
-    } else if let Some(icid) = image_cid {
-        read_rgba(
-            scene,
-            icid,
-            edit_field_id::UI_IMAGE_COLOR,
-            UI_IMAGE_DEFAULT_COLOR,
-        )
-    } else {
-        UI_IMAGE_DEFAULT_COLOR
-    };
-    pack_rgba_f32(color)
-}
+pub(crate) use super::widgets::{read_f32_range, read_rgba};
 
 /// Patch interactive widget primitive colors in place when only hover/press state changed.
 ///
@@ -224,8 +161,17 @@ pub(crate) fn emit_canvas_prims(
                     continue;
                 }
                 has_tier2_glyphs |= emit_single_node(
-                    scene, layout, i, res_x, res_y, hover, slider_preview, text_field_state,
-                    tier2.as_mut().map(|(a, s)| (&mut **a, *s)), out_prims, out_widgets,
+                    scene,
+                    layout,
+                    i,
+                    res_x,
+                    res_y,
+                    hover,
+                    slider_preview,
+                    text_field_state,
+                    tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
+                    out_prims,
+                    out_widgets,
                 );
             }
         }
@@ -234,9 +180,17 @@ pub(crate) fn emit_canvas_prims(
                 if let Some(z) = layout.modal_z_orders[i] {
                     if !z_levels[..z_len].contains(&z) {
                         has_tier2_glyphs |= emit_single_node(
-                            scene, layout, i, res_x, res_y, hover, slider_preview,
-                            text_field_state, tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
-                            out_prims, out_widgets,
+                            scene,
+                            layout,
+                            i,
+                            res_x,
+                            res_y,
+                            hover,
+                            slider_preview,
+                            text_field_state,
+                            tier2.as_mut().map(|(a, s)| (&mut **a, *s)),
+                            out_prims,
+                            out_widgets,
                         );
                     }
                 }

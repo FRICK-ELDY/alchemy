@@ -120,18 +120,12 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(41),
         Some(ComponentKind::NodeBrowser)
     );
-    assert_eq!(
-        ComponentKind::from_u16(42),
-        Some(ComponentKind::TextField)
-    );
+    assert_eq!(ComponentKind::from_u16(42), Some(ComponentKind::TextField));
     assert_eq!(
         ComponentKind::from_u16(43),
         Some(ComponentKind::ModalOverlay)
     );
-    assert_eq!(
-        ComponentKind::from_u16(44),
-        Some(ComponentKind::GridLayout)
-    );
+    assert_eq!(ComponentKind::from_u16(44), Some(ComponentKind::GridLayout));
     assert_eq!(
         ComponentKind::from_u16(45),
         Some(ComponentKind::ContentSizeFitter)
@@ -2285,7 +2279,12 @@ fn s1119_uix_phase_b_components_validation_and_sanitize() {
             "ModalOverlay",
             &["UI", "Interaction"],
         ),
-        (ComponentKind::GridLayout, 44, "GridLayout", &["UI", "Layout"]),
+        (
+            ComponentKind::GridLayout,
+            44,
+            "GridLayout",
+            &["UI", "Layout"],
+        ),
         (
             ComponentKind::ContentSizeFitter,
             45,
@@ -2302,7 +2301,11 @@ fn s1119_uix_phase_b_components_validation_and_sanitize() {
         assert_eq!(spec.category, ComponentCategory::UI);
         for field in spec.fields {
             let def = field.default_prop();
-            assert!((field.validate)(&def), "default must validate for {}", field.field_id);
+            assert!(
+                (field.validate)(&def),
+                "default must validate for {}",
+                field.field_id
+            );
             let Some(enc) = field.encode(&def) else {
                 panic!("encode default failed for {}", field.field_id);
             };
@@ -2326,10 +2329,7 @@ fn s1119_uix_phase_b_components_validation_and_sanitize() {
         .decode_and_validate(&vec![b'a'; TEXT_FIELD_MAX_BYTES + 1])
         .is_none());
 
-    assert_eq!(
-        sanitize_text_field_input("ab\r\nc\0\td\x7fef", 5),
-        "abcde"
-    );
+    assert_eq!(sanitize_text_field_input("ab\r\nc\0\td\x7fef", 5), "abcde");
     assert_eq!(
         sanitize_text_field_input("日本語\nテスト\t文字列", 5),
         "日本語テス"

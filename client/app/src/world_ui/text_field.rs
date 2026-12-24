@@ -13,11 +13,11 @@
 //! Non-guarantees:
 //! - Multi-line editing, rich text, or network transport I/O.
 
+use alchemy_protocol::{edit_field_id, field_value_hash, UNSET_FIELD_HASH};
 use alchemy_shared_sim::scene_store::{
     sanitize_text_field_input, TEXT_FIELD_MAX_BYTES, TEXT_FIELD_MAX_CHARS_CEILING,
     TEXT_FIELD_MIN_CHARS,
 };
-use alchemy_protocol::{edit_field_id, field_value_hash, UNSET_FIELD_HASH};
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
 
 use crate::virtual_keyboard::KeyboardEvent;
@@ -119,7 +119,8 @@ impl TextFieldEditState {
         is_password: bool,
         read_only: bool,
     ) {
-        let clamped_max = max_chars.clamp(TEXT_FIELD_MIN_CHARS, TEXT_FIELD_MAX_CHARS_CEILING) as usize;
+        let clamped_max =
+            max_chars.clamp(TEXT_FIELD_MIN_CHARS, TEXT_FIELD_MAX_CHARS_CEILING) as usize;
         let clean = sanitize_text_field_input(initial_text, clamped_max);
         let len_chars = clean.chars().count();
         self.focused_canvas = Some(canvas_entity_id);
@@ -253,7 +254,6 @@ impl TextFieldEditState {
     }
 
     /// Delete the active selection or the character immediately after the caret.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn delete(&mut self) -> bool {
         if self.focused_cid.is_none() || self.read_only {
             return false;
@@ -272,7 +272,6 @@ impl TextFieldEditState {
     }
 
     /// Move caret one character left (`extend_selection = true` grows/shrinks selection).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn move_caret_left(&mut self, extend_selection: bool) -> bool {
         if self.focused_cid.is_none() {
             return false;
@@ -302,7 +301,6 @@ impl TextFieldEditState {
     }
 
     /// Move caret one character right (`extend_selection = true` grows/shrinks selection).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn move_caret_right(&mut self, extend_selection: bool) -> bool {
         if self.focused_cid.is_none() {
             return false;

@@ -350,7 +350,10 @@ impl App {
                     )
                 }) {
                     world_ui_consumed = true;
-                    if matches!(hit.kind, crate::world_ui::WorldUiWidgetKind::TextField { .. }) {
+                    if matches!(
+                        hit.kind,
+                        crate::world_ui::WorldUiWidgetKind::TextField { .. }
+                    ) {
                         world_ui_hit_tf_cid = Some(hit.component_id);
                     }
                     if self.world_ui_volatile.text_field().is_focused()

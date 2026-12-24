@@ -6,7 +6,9 @@
 
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::scene_store::{
-    CHECKBOX_DEFAULT_CHECK_COLOR, SLIDER_DEFAULT_FILL_COLOR, SLIDER_DEFAULT_HANDLE_COLOR,
+    CHECKBOX_DEFAULT_CHECK_COLOR, CHECKBOX_DEFAULT_HOVER_COLOR, SLIDER_DEFAULT_FILL_COLOR,
+    SLIDER_DEFAULT_HANDLE_COLOR, UI_BUTTON_DEFAULT_HOVER_COLOR, UI_BUTTON_DEFAULT_PRESS_COLOR,
+    UI_IMAGE_DEFAULT_COLOR,
 };
 use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
 
@@ -18,7 +20,74 @@ use super::super::layout::{
     read_interaction_block_spec_by_cid, read_scroll_rect_spec_by_cid, read_slider_spec_by_cid,
     SliderDirection, UiRectPx,
 };
-use super::canvas::{PolarArcHit, WidgetHitRect, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
+use super::canvas::{
+    PolarArcHit, WidgetHitRect, WorldUiHoverState, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS,
+};
+
+/// Resolve the packed RGBA8 fill color for a button's plate given current hover/press state.
+#[inline]
+pub(super) fn resolve_button_fill_rgba(
+    scene: &SceneStore,
+    button_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.pressed_widget == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_PRESS_COLOR,
+            UI_BUTTON_DEFAULT_PRESS_COLOR,
+        )
+    } else if hover.hovered_widget == Some(button_cid) {
+        read_rgba(
+            scene,
+            button_cid,
+            edit_field_id::UI_BUTTON_HOVER_COLOR,
+            UI_BUTTON_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
+
+/// Resolve the packed RGBA8 fill color for a checkbox's plate given current hover state.
+#[inline]
+pub(super) fn resolve_checkbox_fill_rgba(
+    scene: &SceneStore,
+    checkbox_cid: ComponentId,
+    image_cid: Option<ComponentId>,
+    hover: WorldUiHoverState,
+) -> u32 {
+    let color = if hover.hovered_widget == Some(checkbox_cid)
+        || hover.pressed_widget == Some(checkbox_cid)
+    {
+        read_rgba(
+            scene,
+            checkbox_cid,
+            edit_field_id::CHECKBOX_HOVER_COLOR,
+            CHECKBOX_DEFAULT_HOVER_COLOR,
+        )
+    } else if let Some(icid) = image_cid {
+        read_rgba(
+            scene,
+            icid,
+            edit_field_id::UI_IMAGE_COLOR,
+            UI_IMAGE_DEFAULT_COLOR,
+        )
+    } else {
+        UI_IMAGE_DEFAULT_COLOR
+    };
+    pack_rgba_f32(color)
+}
 
 /// Per-node context for emitting Wave 3/4 interactive widgets.
 pub(super) struct Wave3NodeCtx {

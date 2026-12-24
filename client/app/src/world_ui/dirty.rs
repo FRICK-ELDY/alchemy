@@ -275,7 +275,8 @@ fn visit_signature_node(
         lhash.write_prop(
             store.component_property(cid, edit_field_id::CONTENT_SIZE_FITTER_HORIZONTAL),
         );
-        lhash.write_prop(store.component_property(cid, edit_field_id::CONTENT_SIZE_FITTER_VERTICAL));
+        lhash
+            .write_prop(store.component_property(cid, edit_field_id::CONTENT_SIZE_FITTER_VERTICAL));
     }
 
     if let Some(cid) = outlined_arc_cid {

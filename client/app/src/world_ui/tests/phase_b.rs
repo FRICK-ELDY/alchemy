@@ -73,7 +73,13 @@ fn grid_layout_deterministic_and_overflow_resilient() {
     for idx in 0..4u32 {
         let eid = 10 + idx;
         spawn(&mut store, eid, Some(2), 11 + u64::from(idx));
-        attach(&mut store, 100 + u64::from(idx), eid, ComponentKind::Image, 20 + u64::from(idx));
+        attach(
+            &mut store,
+            100 + u64::from(idx),
+            eid,
+            ComponentKind::Image,
+            20 + u64::from(idx),
+        );
     }
     // IgnoreLayout child positioned at explicit anchored rect.
     spawn(&mut store, 20, Some(2), 30);
@@ -244,7 +250,13 @@ fn content_size_fitter_tracks_grid_and_clamps_overflow() {
     // 3 children -> 2 cols x 2 rows => w = 2*80 + 10 + 16 = 186, h = 2*40 + 5 + 12 = 97.
     for i in 0..3u32 {
         spawn(&mut store, 10 + i, Some(2), 20 + u64::from(i));
-        attach(&mut store, 100 + u64::from(i), 10 + i, ComponentKind::Image, 30 + u64::from(i));
+        attach(
+            &mut store,
+            100 + u64::from(i),
+            10 + i,
+            ComponentKind::Image,
+            30 + u64::from(i),
+        );
     }
 
     let mut scratch = LayoutScratch::new();
@@ -270,10 +282,34 @@ fn modal_overlay_paints_on_top_and_blocks_behind_ray_penetration() {
     let mut store = SceneStore::new();
     spawn(&mut store, 1, None, 1);
     attach(&mut store, 10, 1, ComponentKind::Canvas, 2);
-    set_prop(&mut store, 10, edit_field_id::UI_CANVAS_RES_X, PropValue::F32(400.0), 3);
-    set_prop(&mut store, 10, edit_field_id::UI_CANVAS_RES_Y, PropValue::F32(400.0), 4);
-    set_prop(&mut store, 10, edit_field_id::UI_CANVAS_WIDTH_M, PropValue::F32(1.0), 5);
-    set_prop(&mut store, 10, edit_field_id::UI_CANVAS_HEIGHT_M, PropValue::F32(1.0), 6);
+    set_prop(
+        &mut store,
+        10,
+        edit_field_id::UI_CANVAS_RES_X,
+        PropValue::F32(400.0),
+        3,
+    );
+    set_prop(
+        &mut store,
+        10,
+        edit_field_id::UI_CANVAS_RES_Y,
+        PropValue::F32(400.0),
+        4,
+    );
+    set_prop(
+        &mut store,
+        10,
+        edit_field_id::UI_CANVAS_WIDTH_M,
+        PropValue::F32(1.0),
+        5,
+    );
+    set_prop(
+        &mut store,
+        10,
+        edit_field_id::UI_CANVAS_HEIGHT_M,
+        PropValue::F32(1.0),
+        6,
+    );
 
     // Background button covering left half (x: 0..200, y: 0..400).
     spawn(&mut store, 2, Some(1), 10);
@@ -290,8 +326,20 @@ fn modal_overlay_paints_on_top_and_blocks_behind_ray_penetration() {
     // Active ModalOverlay with a dialog button on right half (x: 200..360, y: 100..300).
     spawn(&mut store, 3, Some(1), 20);
     attach(&mut store, 30, 3, ComponentKind::ModalOverlay, 21);
-    set_prop(&mut store, 30, edit_field_id::MODAL_OVERLAY_ACTIVE, PropValue::Bool(true), 22);
-    set_prop(&mut store, 30, edit_field_id::MODAL_OVERLAY_Z_ORDER, PropValue::U32(10), 23);
+    set_prop(
+        &mut store,
+        30,
+        edit_field_id::MODAL_OVERLAY_ACTIVE,
+        PropValue::Bool(true),
+        22,
+    );
+    set_prop(
+        &mut store,
+        30,
+        edit_field_id::MODAL_OVERLAY_Z_ORDER,
+        PropValue::U32(10),
+        23,
+    );
     set_prop(
         &mut store,
         30,
@@ -313,7 +361,14 @@ fn modal_overlay_paints_on_top_and_blocks_behind_ray_penetration() {
 
     let mut engine = UixEngine::new();
     let pose = UixPoseSource::Fixed(Mat4::IDENTITY);
-    engine.sync(&store, pose, None, WorldUiHoverState::default(), false, None);
+    engine.sync(
+        &store,
+        pose,
+        None,
+        WorldUiHoverState::default(),
+        false,
+        None,
+    );
 
     // Ray aiming at the background button (x=-0.25m on 1m-wide canvas -> u=100, v=200).
     let ray_bg = Ray {
@@ -344,8 +399,21 @@ fn modal_overlay_paints_on_top_and_blocks_behind_ray_penetration() {
     assert!(matches!(hit_modal.kind, WorldUiWidgetKind::Button { .. }));
 
     // Closing the modal (Active = false) restores background button hit!
-    set_prop(&mut store, 30, edit_field_id::MODAL_OVERLAY_ACTIVE, PropValue::Bool(false), 30);
-    engine.sync(&store, pose, None, WorldUiHoverState::default(), false, None);
+    set_prop(
+        &mut store,
+        30,
+        edit_field_id::MODAL_OVERLAY_ACTIVE,
+        PropValue::Bool(false),
+        30,
+    );
+    engine.sync(
+        &store,
+        pose,
+        None,
+        WorldUiHoverState::default(),
+        false,
+        None,
+    );
     let Some(hit_bg_after) = pick_world_ui_widget(ray_bg, engine.canvases()) else {
         panic!("expected background button hit after modal closes");
     };

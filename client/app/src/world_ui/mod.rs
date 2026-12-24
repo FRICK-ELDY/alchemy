@@ -52,12 +52,11 @@ pub use hit::{
     pick_world_ui_widget_for_user, publish_world_ui_commit, WorldUiHit,
 };
 pub use interaction::{WorldUiCommit, WorldUiVolatileState};
-pub use text_field::TextFieldKeyOutcome;
-#[cfg(test)]
-pub use text_field::TextFieldEditState;
 pub use layout::MAX_NODES_PER_CANVAS;
 #[cfg(test)]
 pub use layout::{
-    compute_arc_sector, compute_canvas_layout, ArcLayoutSpec, LaidOutNodes, LayoutScratch,
-    UiRectPx,
+    compute_arc_sector, compute_canvas_layout, ArcLayoutSpec, LaidOutNodes, LayoutScratch, UiRectPx,
 };
+#[cfg(test)]
+pub use text_field::TextFieldEditState;
+pub use text_field::TextFieldKeyOutcome;

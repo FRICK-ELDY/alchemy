@@ -8,9 +8,7 @@ use crate::spatial_lens::prim::{
 };
 use crate::spatial_lens::Tier2GpuSlot;
 
-use super::super::layout::{
-    read_modal_overlay_spec_by_cid, read_text_field_spec_by_cid, UiRectPx,
-};
+use super::super::layout::{read_modal_overlay_spec_by_cid, read_text_field_spec_by_cid, UiRectPx};
 use super::super::text_field::TextFieldEditState;
 use super::canvas::{WidgetHitRect, WorldUiWidgetKind, MAX_PRIMS_PER_CANVAS};
 use super::text::pack_ui_text;

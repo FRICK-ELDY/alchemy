@@ -22,6 +22,7 @@ use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
 
 use super::bake::WorldUiWidgetKind;
 use super::hit::WorldUiHit;
+pub use super::layout::compute_slider_value;
 use super::layout::{read_text_field_spec_by_cid, SliderDirection, UiRectPx};
 use super::text_field::TextFieldEditState;
 
@@ -190,7 +191,13 @@ impl WorldUiVolatileState {
     ) {
         let s = read_text_field_spec_by_cid(scene, cid);
         self.text_field.focus(
-            canvas_entity_id, entity_id, cid, &s.text, s.max_chars, s.is_password, s.read_only,
+            canvas_entity_id,
+            entity_id,
+            cid,
+            &s.text,
+            s.max_chars,
+            s.is_password,
+            s.read_only,
         );
         self.text_field_rev = self.text_field_rev.wrapping_add(1);
     }
@@ -464,8 +471,16 @@ impl WorldUiVolatileState {
         } else {
             0.0
         };
-        let clamped_x = if next_x.is_finite() { next_x.clamp(0.0, max_x) } else { 0.0 };
-        let clamped_y = if next_y.is_finite() { next_y.clamp(0.0, max_y) } else { 0.0 };
+        let clamped_x = if next_x.is_finite() {
+            next_x.clamp(0.0, max_x)
+        } else {
+            0.0
+        };
+        let clamped_y = if next_y.is_finite() {
+            next_y.clamp(0.0, max_y)
+        } else {
+            0.0
+        };
         let prev = self.scroll_offset(component_id);
         if (clamped_x - prev[0]).abs() <= 1e-4 && (clamped_y - prev[1]).abs() <= 1e-4 {
             return false;
@@ -477,35 +492,9 @@ impl WorldUiVolatileState {
                 self.scroll_offsets.remove(&first_key);
             }
         }
-        self.scroll_offsets.insert(component_id, [clamped_x, clamped_y]);
+        self.scroll_offsets
+            .insert(component_id, [clamped_x, clamped_y]);
         self.scroll_rev = self.scroll_rev.wrapping_add(1);
         true
     }
-}
-
-/// Map a canvas-space UV point onto a `Slider` value in `[min, max]`.
-pub fn compute_slider_value(
-    rect: UiRectPx,
-    direction: SliderDirection,
-    min: f32,
-    max: f32,
-    whole_numbers: bool,
-    uv: [f32; 2],
-) -> f32 {
-    if !min.is_finite() || !max.is_finite() {
-        return 0.0;
-    }
-    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    if !uv[0].is_finite() || !uv[1].is_finite() {
-        return lo;
-    }
-    let norm = match direction {
-        SliderDirection::Horizontal if rect.w > 1e-4 => ((uv[0] - rect.x) / rect.w).clamp(0.0, 1.0),
-        SliderDirection::Vertical if rect.h > 1e-4 => {
-            (1.0 - (uv[1] - rect.y) / rect.h).clamp(0.0, 1.0)
-        }
-        _ => 0.0,
-    };
-    let raw = lo + (hi - lo) * norm;
-    if whole_numbers { raw.round().clamp(lo, hi) } else { raw.clamp(lo, hi) }
 }

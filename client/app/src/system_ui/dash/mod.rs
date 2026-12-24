@@ -28,7 +28,6 @@ mod uix_pages;
 mod worlds;
 
 pub(crate) use self::chrome::{build_chrome_hud_view, build_chrome_view};
-pub(crate) use self::uix_pages::{is_uix_migrated_page, DashUixPages};
 #[cfg(test)]
 pub(crate) use self::chrome::{METER_H, METER_W};
 #[cfg(test)]
@@ -47,6 +46,7 @@ pub use self::state::{
     RoomSubTab, SettingsCategory, SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME,
     SESSION_NAME_MAX,
 };
+pub(crate) use self::uix_pages::{is_uix_migrated_page, DashUixPages};
 pub(crate) use self::worlds::active_resume_room;
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot

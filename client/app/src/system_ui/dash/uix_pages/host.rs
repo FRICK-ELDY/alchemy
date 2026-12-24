@@ -15,7 +15,9 @@
 use std::collections::BTreeMap;
 
 use alchemy_protocol::edit_field_id;
-use alchemy_shared_sim::{ComponentId, ComponentKind, CrdtOp, EntityId, OpTimestamp, PropValue, SceneStore};
+use alchemy_shared_sim::{
+    ComponentId, ComponentKind, CrdtOp, EntityId, OpTimestamp, PropValue, SceneStore,
+};
 use alchemy_ui_core::PaintKind;
 use alchemy_ui_text::Tier2Atlas;
 use glam::Mat4;
@@ -47,7 +49,10 @@ pub(crate) const fn is_uix_migrated_page(kind: PageOverlayKind) -> bool {
 /// Returns true when `widget` represents an editable text input field on migrated tabs.
 #[inline]
 fn is_text_field_widget(widget: WidgetId) -> bool {
-    matches!(widget, WidgetId::RoomKickSubField | WidgetId::SettingsRoomId)
+    matches!(
+        widget,
+        WidgetId::RoomKickSubField | WidgetId::SettingsRoomId
+    )
 }
 
 /// Local `SceneStore` + `UixEngine` host for Dash migrated tabs (`settings` / `exit` / `room`).
@@ -187,7 +192,10 @@ impl DashUixPages {
         );
 
         // Reserve guaranteed node budget for all interactive hits so hit-testing never drops a widget.
-        let hit_budget = adapted.hits.len().min(MAX_NODES_PER_CANVAS.saturating_sub(2));
+        let hit_budget = adapted
+            .hits
+            .len()
+            .min(MAX_NODES_PER_CANVAS.saturating_sub(2));
         let visual_budget = MAX_NODES_PER_CANVAS
             .saturating_sub(2)
             .saturating_sub(hit_budget);
