@@ -17,15 +17,19 @@
 //! - Pure-Rust WGSL codegen (`wgsl_emit::emit_wgsl`) producing deterministic `vs_main`/`fs_main`,
 //!   16-byte aligned `@group(1)` [`ShaderUniformLayout`] with explicit padding, NaN/Inf-safe
 //!   math helpers, and uniform-control-flow texture sampling placed before `discard`.
+//! - Bidirectional Shader text DSL ⇄ `ShaderRoot` child-Slot AST Diff Apply planner (`diff`,
+//!   s-1051) preserving existing node `EntityId`/`ComponentId`/3D transforms via Phase A
+//!   `EditSpawnPrefab` + Phase B S13 `apply_batch` (`<= MAX_EDIT_BATCH_OPS`, fail-closed).
 //!
 //! Non-guarantees:
 //! - Async GPU PSO build / caching (see `client/app/src/material/async_pso.rs`).
-//! - `SceneStore` bidirectional diff-apply or client text editor UI (see s-1051).
+//! - Client Spatial Lens text editor UI (see `client/app/src/spatial_lens/shader_text/`).
 //! - 3D spatial node editor rendering / wiring UI (see s-1052).
 
 #![forbid(unsafe_code)]
 
 mod budget;
+pub mod diff;
 pub mod dsl;
 mod dynamic_params;
 mod graph;
@@ -44,6 +48,10 @@ mod tests;
 pub use budget::{
     ShaderValidationError, MAX_SHADER_NAME_BYTES, MAX_SHADER_NODES, MAX_SHADER_PARAMS,
     MAX_SHADER_SAMPLES, MAX_SHADER_TEX_SLOTS,
+};
+pub use diff::{
+    extract_shader_root_graph, format_shader_root_dsl, plan_shader_create_new_root,
+    plan_shader_diff_for_existing_root, plan_shader_text_diff, ShaderDiffError, ShaderDiffPlan,
 };
 pub use dsl::{
     builtin_liltoon_dsl, builtin_pbs_dsl, format_shader_dsl, parse_shader_dsl, ShaderDslError,

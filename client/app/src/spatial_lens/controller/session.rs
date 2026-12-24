@@ -180,7 +180,7 @@ impl SpatialLensController {
 
     #[inline]
     pub fn is_editing_formula_text(&self) -> bool {
-        self.state.is_editing_formula_text()
+        self.state.is_editing_formula_text() || self.state.is_editing_shader_text()
     }
 
     /// True when Name, Hierarchy filter, or Formula code editor is capturing keyboard input.
@@ -359,6 +359,10 @@ impl SpatialLensController {
             self.state
                 .formula_text
                 .on_text_input(text, self.state.read_only);
+        } else if self.state.is_editing_shader_text() {
+            self.state
+                .shader_text
+                .on_text_input(text, self.state.read_only);
         } else if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_text_input(text);
         } else {
@@ -375,6 +379,8 @@ impl SpatialLensController {
         }
         if self.state.is_editing_formula_text() {
             self.state.formula_text.on_backspace(self.state.read_only);
+        } else if self.state.is_editing_shader_text() {
+            self.state.shader_text.on_backspace(self.state.read_only);
         } else if self.state.is_editing_hierarchy_filter() {
             self.state.on_hierarchy_filter_backspace();
         } else {

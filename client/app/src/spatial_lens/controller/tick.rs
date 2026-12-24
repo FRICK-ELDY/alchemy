@@ -127,7 +127,8 @@ impl SpatialLensController {
         // `hovered_binding` (1-frame lag by design — avoids a second hierarchy walk).
         let skip_pack = self.fresh_pack
             && self.extra_slots.is_empty()
-            && !self.state.formula_text.is_detached_visible();
+            && !self.state.formula_text.is_detached_visible()
+            && !self.state.shader_text.is_detached_visible();
         self.fresh_pack = false;
         if !skip_pack {
             self.state.refresh_lod(input.eye_pos);
@@ -258,6 +259,7 @@ impl SpatialLensController {
                 commands.push(SpatialLensCommand::Action(act));
             }
             self.state.formula_text.end_edit();
+            self.state.shader_text.end_edit();
             self.state.close_attach_browser();
         }
 

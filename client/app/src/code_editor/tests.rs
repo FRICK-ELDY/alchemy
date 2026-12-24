@@ -151,31 +151,40 @@ let out: f32 = sin(ElapsedTime) * gain;
         "only the single mutated line should be re-tokenized"
     );
 
-    // Switching to Shader language re-tokenizes with Shader keywords/types
+    // Switching to Shader language re-tokenizes with Shader DSL keywords/types/builtins
     editor.set_language(CodeLanguage::Shader);
-    assert!(editor
-        .buffer
-        .set_text("shader main {\n  uniform tint: vec4;\n  let c: color = sample(tex, uv);\n}"));
+    assert!(editor.set_text(
+        "param tint: vec4 = vec4(1.0, 1.0, 1.0, 1.0);\ntex main_tex = comp(10);\nlet c: color = sample_tex2d(main_tex, uv0());\nsurface { albedo: c, }"
+    ));
     assert!(editor.sync_highlight_cache());
     let s0 = &editor.highlight_cache.lines()[0];
     assert!(s0
         .spans
         .iter()
-        .any(|s| s.kind == TokenKind::Keyword && s.text.as_ref() == "shader"));
+        .any(|s| s.kind == TokenKind::Keyword && s.text.as_ref() == "param"));
+    assert!(s0
+        .spans
+        .iter()
+        .any(|s| s.kind == TokenKind::Type && s.text.as_ref() == "vec4"));
     let s1 = &editor.highlight_cache.lines()[1];
     assert!(s1
         .spans
         .iter()
-        .any(|s| s.kind == TokenKind::Keyword && s.text.as_ref() == "uniform"));
-    assert!(s1
-        .spans
-        .iter()
-        .any(|s| s.kind == TokenKind::Type && s.text.as_ref() == "vec4"));
+        .any(|s| s.kind == TokenKind::Keyword && s.text.as_ref() == "tex"));
     let s2 = &editor.highlight_cache.lines()[2];
     assert!(s2
         .spans
         .iter()
-        .any(|s| s.kind == TokenKind::FunctionOrNode && s.text.as_ref() == "sample"));
+        .any(|s| s.kind == TokenKind::Type && s.text.as_ref() == "color"));
+    assert!(s2
+        .spans
+        .iter()
+        .any(|s| s.kind == TokenKind::FunctionOrNode && s.text.as_ref() == "sample_tex2d"));
+    let s3 = &editor.highlight_cache.lines()[3];
+    assert!(s3
+        .spans
+        .iter()
+        .any(|s| s.kind == TokenKind::Keyword && s.text.as_ref() == "surface"));
 }
 
 #[test]

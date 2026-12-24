@@ -36,6 +36,7 @@ pub mod lod;
 pub mod msdf;
 pub mod prim;
 pub mod property_schema;
+pub mod shader_text;
 pub mod shaders;
 pub mod shared_slot;
 

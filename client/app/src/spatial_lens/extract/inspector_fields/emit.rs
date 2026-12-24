@@ -53,6 +53,7 @@ pub(in super::super) fn push_inspector_fields(
     collapsed_components: &HashSet<u64>,
     held_ref: Option<HeldRefGrab>,
     formula_text: &mut crate::spatial_lens::formula_text::FormulaTextSurfaceState,
+    shader_text: &mut crate::spatial_lens::shader_text::ShaderTextSurfaceState,
     read_only: bool,
 ) -> f32 {
     if !frame.scene.is_live(entity_id) {
@@ -382,6 +383,20 @@ pub(in super::super) fn push_inspector_fields(
     y = crate::spatial_lens::formula_text::push_formula_text_section(
         view,
         formula_text,
+        entity_id,
+        read_only,
+        label_x,
+        pane_w - 2.0 * pad,
+        y,
+        clip_top,
+        clip_bottom,
+        hovered_binding,
+        border,
+    );
+    // 6. Shader DSL text surface card when a `ShaderRoot` entity is selected (s-1051).
+    y = crate::spatial_lens::shader_text::push_shader_text_section(
+        view,
+        shader_text,
         entity_id,
         read_only,
         label_x,

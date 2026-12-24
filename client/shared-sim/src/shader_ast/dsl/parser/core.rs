@@ -41,7 +41,7 @@ pub(in super::super) fn parse_program(tokens: &[Token]) -> Result<ParsedProgram,
 }
 
 /// True if `name` is a Shader DSL keyword, built-in type name, or built-in function name.
-pub(in super::super) fn is_reserved_identifier(name: &str) -> bool {
+pub(crate) fn is_reserved_identifier(name: &str) -> bool {
     matches!(
         name,
         "param"

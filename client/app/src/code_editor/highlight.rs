@@ -24,9 +24,7 @@ use crate::spatial_lens::glass::{GlassColor, ACCENT, MUTED, TEXT};
 pub enum CodeLanguage {
     #[default]
     Formula,
-    /// Shared Shader DSL mode reserved for subsequent Shader DSL editor slices.
-    // 公開API (s-1061): 後続の Shader DSL エディタスライスで共通利用する言語切替モード
-    #[allow(dead_code)]
+    /// Shared Shader DSL mode (s-1051).
     Shader,
 }
 
@@ -448,43 +446,40 @@ const FORMULA_BUILTINS: &[&str] = &[
     "Sequence",
     "Delay",
 ];
-const SHADER_KEYWORDS: &[&str] = &[
-    "shader", "uniform", "texture", "sampler", "input", "output", "let", "var", "const", "fn",
-    "return", "if", "else", "struct", "true", "false",
-];
-const SHADER_TYPES: &[&str] = &[
-    "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "mat3", "mat4", "color", "tex2d",
-];
-const SHADER_BUILTINS: &[&str] = &[
-    "sample",
-    "mix",
-    "smoothstep",
-    "step",
-    "pow",
-    "dot",
-    "cross",
-    "normalize",
-    "reflect",
-    "refract",
-    "fresnel",
-    "saturate",
-    "clamp",
-    "sin",
-    "cos",
-    "abs",
-    "length",
-];
+const SHADER_KEYWORDS_WS: &str = "param tex let surface range comp albedo emission alpha normal";
+const SHADER_TYPES_WS: &str = "float vec2 vec3 vec4 color";
+const SHADER_BUILTINS_WS: &str = "uv0 world_normal view_dir world_pos sample_tex2d \
+    toon_ramp rim_light matcap pbr_lighting lerp clamp smoothstep step saturate one_minus \
+    abs sin cos pow sqrt min max fract floor ceil dot cross normalize length reflect";
+
+fn classify_shader_identifier(ident: &str, followed_by_paren: bool) -> TokenKind {
+    if SHADER_KEYWORDS_WS
+        .split_ascii_whitespace()
+        .any(|w| w == ident)
+    {
+        TokenKind::Keyword
+    } else if SHADER_TYPES_WS.split_ascii_whitespace().any(|w| w == ident) {
+        TokenKind::Type
+    } else if followed_by_paren
+        || SHADER_BUILTINS_WS
+            .split_ascii_whitespace()
+            .any(|w| w == ident)
+    {
+        TokenKind::FunctionOrNode
+    } else {
+        TokenKind::Identifier
+    }
+}
 
 fn classify_identifier(ident: &str, language: CodeLanguage, followed_by_paren: bool) -> TokenKind {
-    let (keywords, types, builtins) = match language {
-        CodeLanguage::Formula => (FORMULA_KEYWORDS, FORMULA_TYPES, FORMULA_BUILTINS),
-        CodeLanguage::Shader => (SHADER_KEYWORDS, SHADER_TYPES, SHADER_BUILTINS),
-    };
-    if keywords.contains(&ident) {
+    if language == CodeLanguage::Shader {
+        return classify_shader_identifier(ident, followed_by_paren);
+    }
+    if FORMULA_KEYWORDS.contains(&ident) {
         TokenKind::Keyword
-    } else if types.contains(&ident) {
+    } else if FORMULA_TYPES.contains(&ident) {
         TokenKind::Type
-    } else if followed_by_paren || builtins.contains(&ident) {
+    } else if followed_by_paren || FORMULA_BUILTINS.contains(&ident) {
         TokenKind::FunctionOrNode
     } else {
         TokenKind::Identifier

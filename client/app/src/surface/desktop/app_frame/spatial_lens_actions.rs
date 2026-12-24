@@ -367,6 +367,70 @@ impl App {
                     None => Ok(0),
                 }
             }
+            InspectorAction::ApplyShaderText { root_entity_id } => {
+                let scene = self.shared.scene_store.load();
+                let can_edit =
+                    crate::spatial_lens::shared_slot::can_edit_scene_in_room(&self.shared);
+                if self.lens.state.shader_text.root_entity_id != Some(root_entity_id) {
+                    self.lens
+                        .state
+                        .shader_text
+                        .sync_from_scene(&scene, Some(root_entity_id));
+                }
+                match self.lens.state.shader_text.prepare_apply(
+                    &scene,
+                    self.lens.state.read_only,
+                    can_edit,
+                ) {
+                    Some(
+                        crate::spatial_lens::shader_text::ShaderApplyDispatch::PhaseASpawnPrefab {
+                            spawn_prefab,
+                            plan,
+                        },
+                    ) => {
+                        match crate::spatial_lens::inspector_edit::publish_formula_spawn_prefab(
+                            &self.shared,
+                            zenoh,
+                            spawn_prefab,
+                        ) {
+                            Ok(op_id) => {
+                                self.lens
+                                    .state
+                                    .shader_text
+                                    .mark_phase_a_in_flight(op_id, plan);
+                                Ok(op_id)
+                            }
+                            Err(err) => {
+                                self.lens
+                                    .state
+                                    .shader_text
+                                    .mark_publish_failed(err.to_string(), false);
+                                Err(err)
+                            }
+                        }
+                    }
+                    Some(crate::spatial_lens::shader_text::ShaderApplyDispatch::PhaseBBatch {
+                        ops,
+                    }) => match crate::spatial_lens::inspector_edit::publish_formula_batch(
+                        &self.shared,
+                        zenoh,
+                        ops,
+                    ) {
+                        Ok(op_id) => {
+                            self.lens.state.shader_text.mark_phase_b_in_flight(op_id);
+                            Ok(op_id)
+                        }
+                        Err(err) => {
+                            self.lens
+                                .state
+                                .shader_text
+                                .mark_publish_failed(err.to_string(), false);
+                            Err(err)
+                        }
+                    },
+                    None => Ok(0),
+                }
+            }
             InspectorAction::SaveSubtreePrefab { .. } => unreachable!(),
         };
         if let Err(err) = res {

@@ -52,6 +52,8 @@ mod ops;
 mod prefab;
 mod save;
 #[cfg(test)]
+mod shader_diff_tests;
+#[cfg(test)]
 mod shader_node_tests;
 #[cfg(test)]
 mod shader_root_tests;

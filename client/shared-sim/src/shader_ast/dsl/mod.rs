@@ -36,3 +36,4 @@ pub use error::{
 };
 pub use formatter::format_shader_dsl;
 pub use parse::parse_shader_dsl;
+pub(crate) use parser::is_reserved_identifier;

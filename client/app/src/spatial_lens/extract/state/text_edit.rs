@@ -33,12 +33,19 @@ impl SpatialLensState {
         self.visible && self.formula_text.is_editing()
     }
 
-    /// True when Name, Hierarchy filter, or Formula DSL text is capturing keyboard input.
+    /// True when the Shader DSL text surface is actively capturing keyboard input (s-1051).
+    #[inline]
+    pub fn is_editing_shader_text(&self) -> bool {
+        self.visible && self.shader_text.is_editing()
+    }
+
+    /// True when Name, Hierarchy filter, Formula DSL, or Shader DSL text is capturing keyboard input.
     #[inline]
     pub fn is_editing_text(&self) -> bool {
         self.is_editing_name()
             || self.is_editing_hierarchy_filter()
             || self.is_editing_formula_text()
+            || self.is_editing_shader_text()
     }
 
     /// Finish inline text editing (Node Name or Component `Utf8Text`) and emit the corresponding
@@ -288,6 +295,10 @@ impl SpatialLensState {
             }
             INSPECT_ACTION_FORMULA_TOGGLE_DETACH => {
                 self.formula_text.toggle_display_mode();
+                if self.formula_text.is_detached_visible() && self.shader_text.is_detached_visible()
+                {
+                    self.shader_text.toggle_display_mode();
+                }
                 Some((true, None))
             }
             INSPECT_ACTION_FORMULA_SCROLL_UP => {
@@ -368,6 +379,100 @@ impl SpatialLensState {
         ) || decode_formula_diag_index(binding).is_some()
             || decode_formula_completion_index(binding).is_some()
             || decode_formula_template_index(binding).is_some()
+    }
+
+    /// Handle Shader DSL text surface click actions (s-1051).
+    pub(super) fn handle_shader_text_click(
+        &mut self,
+        binding: u32,
+    ) -> Option<(bool, Option<InspectorAction>)> {
+        use super::super::super::binding::{
+            action_binding, decode_shader_diag_index, ACTION_SHADER_APPLY, ACTION_SHADER_REVERT,
+            ACTION_SHADER_SCROLL_DOWN, ACTION_SHADER_SCROLL_LEFT, ACTION_SHADER_SCROLL_RIGHT,
+            ACTION_SHADER_SCROLL_UP, ACTION_SHADER_TEMPLATE_LILTOON, ACTION_SHADER_TEMPLATE_PBS,
+            ACTION_SHADER_TEXT_FOCUS, ACTION_SHADER_TOGGLE_DETACH,
+        };
+        if let Some(diag_idx) = decode_shader_diag_index(binding) {
+            let _ = self
+                .shader_text
+                .jump_to_diagnostic(diag_idx, self.read_only);
+            return Some((true, None));
+        }
+        const FOCUS: u32 = action_binding(ACTION_SHADER_TEXT_FOCUS);
+        const APPLY: u32 = action_binding(ACTION_SHADER_APPLY);
+        const REVERT: u32 = action_binding(ACTION_SHADER_REVERT);
+        const TPL_LIL: u32 = action_binding(ACTION_SHADER_TEMPLATE_LILTOON);
+        const TPL_PBS: u32 = action_binding(ACTION_SHADER_TEMPLATE_PBS);
+        const DETACH: u32 = action_binding(ACTION_SHADER_TOGGLE_DETACH);
+        const UP: u32 = action_binding(ACTION_SHADER_SCROLL_UP);
+        const DOWN: u32 = action_binding(ACTION_SHADER_SCROLL_DOWN);
+        const LEFT: u32 = action_binding(ACTION_SHADER_SCROLL_LEFT);
+        const RIGHT: u32 = action_binding(ACTION_SHADER_SCROLL_RIGHT);
+        match binding {
+            FOCUS => {
+                if let Some(uv) = self.last_hover_uv {
+                    self.shader_text.click_editor_at_uv(uv, self.read_only);
+                } else {
+                    self.shader_text.begin_edit(self.read_only);
+                }
+                Some((true, None))
+            }
+            DETACH => {
+                self.shader_text.toggle_display_mode();
+                if self.shader_text.is_detached_visible() && self.formula_text.is_detached_visible()
+                {
+                    self.formula_text.toggle_display_mode();
+                }
+                Some((true, None))
+            }
+            UP | DOWN | LEFT | RIGHT => {
+                let (dl, dc) = match binding {
+                    UP => (-3, 0),
+                    DOWN => (3, 0),
+                    LEFT => (0, -6),
+                    _ => (0, 6),
+                };
+                self.shader_text.on_scroll(dl, dc);
+                Some((true, None))
+            }
+            REVERT => {
+                self.shader_text.revert();
+                Some((true, None))
+            }
+            TPL_LIL => {
+                let _ = self.shader_text.expand_liltoon_template(self.read_only);
+                Some((true, None))
+            }
+            TPL_PBS => {
+                let _ = self.shader_text.expand_pbs_template(self.read_only);
+                Some((true, None))
+            }
+            APPLY => {
+                let act = self
+                    .shader_text
+                    .root_entity_id
+                    .map(|root_entity_id| InspectorAction::ApplyShaderText { root_entity_id });
+                Some((true, act))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when clicking `binding` should preserve active Shader text editor focus.
+    pub(super) fn keeps_shader_focus_binding(binding: u32) -> bool {
+        use super::super::super::binding::{
+            action_binding, decode_shader_diag_index, ACTION_SHADER_SCROLL_DOWN,
+            ACTION_SHADER_SCROLL_LEFT, ACTION_SHADER_SCROLL_RIGHT, ACTION_SHADER_SCROLL_UP,
+            ACTION_SHADER_TEXT_FOCUS, ACTION_SHADER_TOGGLE_DETACH,
+        };
+        const FOCUS: u32 = action_binding(ACTION_SHADER_TEXT_FOCUS);
+        const DETACH: u32 = action_binding(ACTION_SHADER_TOGGLE_DETACH);
+        const UP: u32 = action_binding(ACTION_SHADER_SCROLL_UP);
+        const DOWN: u32 = action_binding(ACTION_SHADER_SCROLL_DOWN);
+        const LEFT: u32 = action_binding(ACTION_SHADER_SCROLL_LEFT);
+        const RIGHT: u32 = action_binding(ACTION_SHADER_SCROLL_RIGHT);
+        matches!(binding, FOCUS | DETACH | UP | DOWN | LEFT | RIGHT)
+            || decode_shader_diag_index(binding).is_some()
     }
 
     /// Delete one character from the active inline text draft (Node Name or Component `Utf8Text`).
