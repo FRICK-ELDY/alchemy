@@ -21,6 +21,10 @@ defmodule AuthWeb.Plugs.RateLimitTest do
     social_mutate: %{
       ip: %{limit: 2, period_ms: 60_000},
       user: %{limit: 2, period_ms: 60_000}
+    },
+    social_read: %{
+      ip: %{limit: 2, period_ms: 60_000},
+      user: %{limit: 2, period_ms: 60_000}
     }
   }
 
@@ -64,6 +68,43 @@ defmodule AuthWeb.Plugs.RateLimitTest do
       1 -> "198.51.100.#{host}"
       2 -> "203.0.113.#{host}"
     end
+  end
+
+  defp put_social_limits(limits) do
+    previous = Application.get_env(:auth, RateLimit)
+    Application.put_env(:auth, RateLimit, Keyword.put(previous || [], :limits, limits))
+    RateLimit.reset()
+
+    on_exit(fn ->
+      case previous do
+        nil -> Application.delete_env(:auth, RateLimit)
+        value -> Application.put_env(:auth, RateLimit, value)
+      end
+    end)
+  end
+
+  defp social_base_limits(social_mutate, social_read \\ nil) do
+    %{
+      login: %{
+        ip: %{limit: 10_000, period_ms: 60_000},
+        identifier: %{limit: 10_000, period_ms: 60_000}
+      },
+      register: %{
+        ip: %{limit: 10_000, period_ms: 60_000},
+        email: %{limit: 10_000, period_ms: 60_000}
+      },
+      refresh: %{
+        ip: %{limit: 10_000, period_ms: 60_000},
+        token: %{limit: 10_000, period_ms: 60_000}
+      },
+      social_mutate: social_mutate,
+      social_read:
+        social_read ||
+          %{
+            ip: %{limit: 10_000, period_ms: 60_000},
+            user: %{limit: 10_000, period_ms: 60_000}
+          }
+    }
   end
 
   describe "POST /api/v1/auth/login" do
@@ -307,37 +348,6 @@ defmodule AuthWeb.Plugs.RateLimitTest do
   end
 
   describe "POST /api/v1/social/follows/:user_id (x0043)" do
-    defp put_social_limits(limits) do
-      previous = Application.get_env(:auth, RateLimit)
-      Application.put_env(:auth, RateLimit, Keyword.put(previous || [], :limits, limits))
-      RateLimit.reset()
-
-      on_exit(fn ->
-        case previous do
-          nil -> Application.delete_env(:auth, RateLimit)
-          value -> Application.put_env(:auth, RateLimit, value)
-        end
-      end)
-    end
-
-    defp social_base_limits(social_mutate) do
-      %{
-        login: %{
-          ip: %{limit: 10_000, period_ms: 60_000},
-          identifier: %{limit: 10_000, period_ms: 60_000}
-        },
-        register: %{
-          ip: %{limit: 10_000, period_ms: 60_000},
-          email: %{limit: 10_000, period_ms: 60_000}
-        },
-        refresh: %{
-          ip: %{limit: 10_000, period_ms: 60_000},
-          token: %{limit: 10_000, period_ms: 60_000}
-        },
-        social_mutate: social_mutate
-      }
-    end
-
     setup do
       alice = user_fixture(%{username: "social_rate_alice"})
       bob = user_fixture(%{username: "social_rate_bob"})
@@ -424,6 +434,217 @@ defmodule AuthWeb.Plugs.RateLimitTest do
       assert %{"errors" => %{"detail" => "Too many requests"}} = json_response(conn, 429)
       [retry_after] = get_resp_header(conn, "retry-after")
       assert String.to_integer(retry_after) in 1..60
+    end
+  end
+
+  describe "POST /api/v1/social/friends/check (s-1124)" do
+    setup do
+      alice = user_fixture(%{username: "social_read_alice"})
+      bob = user_fixture(%{username: "social_read_bob"})
+      carol = user_fixture(%{username: "social_read_carol"})
+      {:ok, alice_session} = Auth.Accounts.issue_session(alice, false)
+      {:ok, bob_session} = Auth.Accounts.issue_session(bob, false)
+
+      %{
+        alice_token: alice_session.access_token,
+        bob_token: bob_session.access_token,
+        bob: bob,
+        carol: carol
+      }
+    end
+
+    test "returns 429 with Retry-After on short-window burst per user", %{
+      conn: conn,
+      alice_token: token,
+      bob: bob
+    } do
+      put_social_limits(
+        social_base_limits(
+          %{
+            ip: %{limit: 10_000, period_ms: 60_000},
+            user: %{limit: 10_000, period_ms: 60_000}
+          },
+          %{
+            ip: %{
+              limit: 10_000,
+              period_ms: 60_000,
+              short: %{limit: 10_000, period_ms: 10_000}
+            },
+            user: %{
+              limit: 10_000,
+              period_ms: 60_000,
+              short: %{limit: 2, period_ms: 10_000}
+            }
+          }
+        )
+      )
+
+      client_ip = unique_client_ip()
+
+      for _ <- 1..2 do
+        response =
+          conn
+          |> with_ip(client_ip)
+          |> put_req_header("authorization", "Bearer #{token}")
+          |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+        assert %{"friend_ids" => []} = json_response(response, 200)
+      end
+
+      response =
+        conn
+        |> with_ip(client_ip)
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+      assert %{"errors" => %{"detail" => "Too many requests"}} = json_response(response, 429)
+      [retry_after] = get_resp_header(response, "retry-after")
+      assert String.to_integer(retry_after) in 1..10
+    end
+
+    test "returns 429 with Retry-After when the IP limit is exceeded across users", %{
+      conn: conn,
+      alice_token: alice_token,
+      bob_token: bob_token,
+      bob: bob,
+      carol: carol
+    } do
+      put_social_limits(
+        social_base_limits(
+          %{
+            ip: %{limit: 10_000, period_ms: 60_000},
+            user: %{limit: 10_000, period_ms: 60_000}
+          },
+          %{
+            ip: %{
+              limit: 2,
+              period_ms: 60_000,
+              short: %{limit: 10_000, period_ms: 10_000}
+            },
+            user: %{
+              limit: 10_000,
+              period_ms: 60_000,
+              short: %{limit: 10_000, period_ms: 10_000}
+            }
+          }
+        )
+      )
+
+      shared_ip = unique_client_ip()
+
+      assert %{"friend_ids" => []} =
+               conn
+               |> with_ip(shared_ip)
+               |> put_req_header("authorization", "Bearer #{alice_token}")
+               |> post("/api/v1/social/friends/check", %{"user_ids" => [carol.id]})
+               |> json_response(200)
+
+      assert %{"friend_ids" => []} =
+               conn
+               |> with_ip(shared_ip)
+               |> put_req_header("authorization", "Bearer #{bob_token}")
+               |> post("/api/v1/social/friends/check", %{"user_ids" => [carol.id]})
+               |> json_response(200)
+
+      response =
+        conn
+        |> with_ip(shared_ip)
+        |> put_req_header("authorization", "Bearer #{alice_token}")
+        |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+      assert %{"errors" => %{"detail" => "Too many requests"}} = json_response(response, 429)
+      [retry_after] = get_resp_header(response, "retry-after")
+      assert String.to_integer(retry_after) in 1..60
+    end
+
+    test "does not consume :social_mutate budget even after friends/check hits 429", %{
+      conn: conn,
+      alice_token: token,
+      bob: bob,
+      carol: carol
+    } do
+      # :social_mutate allows exactly 1 request on both IP and user axes; if friends/check
+      # touched either mutate bucket even once, the follow below would fail with 429.
+      put_social_limits(
+        social_base_limits(
+          %{
+            ip: %{limit: 1, period_ms: 60_000},
+            user: %{limit: 1, period_ms: 60_000}
+          },
+          %{
+            ip: %{limit: 2, period_ms: 60_000, short: %{limit: 2, period_ms: 10_000}},
+            user: %{limit: 2, period_ms: 60_000, short: %{limit: 2, period_ms: 10_000}}
+          }
+        )
+      )
+
+      client_ip = unique_client_ip()
+
+      for _ <- 1..2 do
+        response =
+          conn
+          |> with_ip(client_ip)
+          |> put_req_header("authorization", "Bearer #{token}")
+          |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+        assert %{"friend_ids" => []} = json_response(response, 200)
+      end
+
+      throttled =
+        conn
+        |> with_ip(client_ip)
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+      assert %{"errors" => %{"detail" => "Too many requests"}} = json_response(throttled, 429)
+      assert get_resp_header(throttled, "retry-after") != []
+
+      follow_response =
+        conn
+        |> with_ip(client_ip)
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post("/api/v1/social/follows/#{carol.id}")
+
+      assert %{"ok" => true} = json_response(follow_response, 200)
+    end
+
+    test "rejects unauthenticated requests with 401 before rate limiting", %{
+      conn: conn,
+      alice_token: token,
+      bob: bob
+    } do
+      put_social_limits(
+        social_base_limits(
+          %{
+            ip: %{limit: 10_000, period_ms: 60_000},
+            user: %{limit: 10_000, period_ms: 60_000}
+          },
+          %{
+            ip: %{limit: 1, period_ms: 60_000, short: %{limit: 1, period_ms: 10_000}},
+            user: %{limit: 1, period_ms: 60_000, short: %{limit: 1, period_ms: 10_000}}
+          }
+        )
+      )
+
+      client_ip = unique_client_ip()
+
+      for _ <- 1..3 do
+        unauth =
+          conn
+          |> with_ip(client_ip)
+          |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+        assert json_response(unauth, 401)
+      end
+
+      # Unauthenticated rejections must not have consumed the IP's :social_read bucket.
+      authed =
+        conn
+        |> with_ip(client_ip)
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post("/api/v1/social/friends/check", %{"user_ids" => [bob.id]})
+
+      assert %{"friend_ids" => []} = json_response(authed, 200)
     end
   end
 end

@@ -21,8 +21,8 @@
 | **x00d7**: 全 `unfollow` / `unfriend` 成功が同一 TX で `relation_outbox` を残し、2hop 影響 owner を載せて world へ再送（2xx まで） | 既発行 Room Token JWT の即時失効；影響集合の厳密最小性（過回転可） |
 | S2S `GET /internal/v1/access`（visibility 判定・x0034/x0035）。**公網 Tunnel では `/internal/*` を 404**（x0043・LAN S2S は対象外） | Room の `visibility` 永続（world） |
 | prod は `AUTH_INTERNAL_TOKEN` 必須（未設定は起動失敗） | 既定 `"dev-internal-token"` を prod に残すこと |
-| Social mutate は IP + user の rate limit（x0043・429） | アクション別細粒度バケット |
-| 資格情報 HTTP（login / register / refresh / forgot / resend / reset / verify）は軸ごと短窓→長窓（x010f・429 + `retry-after`） | `/me`・logout・Social の短窓；分散共有カウンタ |
+| Social mutate は IP + user の rate limit（x0043・429）；`POST /api/v1/social/friends/check` は独立した読取専用バケット `:social_read`（IP + user・短長窓・429 + `retry-after`・s-1124）で `:social_mutate` を消費しない | アクション別細粒度バケット（mutate 側）；複数ノード分散共有カウンタ |
+| 資格情報 HTTP（login / register / refresh / forgot / resend / reset / verify）は軸ごと短窓→長窓（x010f・429 + `retry-after`） | `/me`・logout・Social mutate の短窓；分散共有カウンタ |
 | `GET /health` は liveness；`GET /ready` は Repo + Token.Keys（x008b・未認証）。e2e compose は auth のみ `/ready` healthcheck（world/assets の compose healthcheck は後回し） | メール送信経路・外部 IdP の疎通；`/ready` の公網レート制限 |
 | **s-963 / s-966**: 運営設定（`OPERATOR_ID`＝UUID、`OPERATOR_DISPLAY_NAME`＝非空、`OPERATOR_HANDLE_DOMAIN`＝小文字 ASCII DNS 名・2 ラベル以上・253 文字以下・スキーム／`/`／`:`／IP／先頭ラベル `auth`・`world`・`assets`・`relay`・`www` を拒否）を起動時検証（不正・片欠けは fail-fast、全未設定は従来どおり起動）。設定有効時は認証済み `GET /api/v1/auth/me` に自己申告 `operator: %{operator_id, display_name, handle_domain}` を追加（未設定時はキー省略）。さらに認証不要・IP レート制限付きの `GET /api/v1/operator` を公開し、設定時は `{"schema_version": 1, "operator_id", "display_name", "handle_domain"}` の 4 項目のみ（内部 URL・秘密情報・`verified` 等の公認フラグなし）、未設定時は `404`（`errors.code == "operator_not_configured"`）を返す。既存 `jwt_issuer`（`alchemy-auth`）不変 | DNS / ドメイン所有権の機械的検証・公認フラグ（`verified` 等）付与；サーバー永続データ側の `operator_id` 起動時照合；`/.well-known/` 公網標準登録・WebFinger |
 

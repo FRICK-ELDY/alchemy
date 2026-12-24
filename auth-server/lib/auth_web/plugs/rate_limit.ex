@@ -11,8 +11,9 @@ defmodule AuthWeb.Plugs.RateLimit do
   - `verify_email`: IP
   - `operator_info`: IP (s-966 public `GET /api/v1/operator`)
   - `social_mutate`: IP and authenticated user (Follow / Friendship mutates · x0043)
+  - `social_read`: IP and authenticated user (`POST /api/v1/social/friends/check` · s-1124)
 
-  x010f: credential routes may set optional `:short` on each axis (`%{limit, period_ms}`).
+  x010f: credential routes and `social_read` may set optional `:short` on each axis (`%{limit, period_ms}`).
   When present, the short window is consumed before the long window (burst 429).
   """
 
@@ -125,6 +126,10 @@ defmodule AuthWeb.Plugs.RateLimit do
     do: :reset_password
 
   defp action_for(%{method: "GET", path_info: ["api", "v1", "operator"]}), do: :operator_info
+
+  defp action_for(%{method: "POST", path_info: ["api", "v1", "social", "friends", "check"]}),
+    do: :social_read
+
   defp action_for(%{path_info: ["api", "v1", "social" | _rest]}), do: :social_mutate
 
   defp action_for(_conn), do: nil
@@ -189,7 +194,7 @@ defmodule AuthWeb.Plugs.RateLimit do
     with_ip(conn, fn ip -> [{:ip, ip}] end)
   end
 
-  defp rate_limit_keys(conn, :social_mutate) do
+  defp rate_limit_keys(conn, action) when action in [:social_mutate, :social_read] do
     with_ip(conn, fn ip ->
       case conn.assigns[:current_user_id] do
         id when is_binary(id) and id != "" ->
@@ -237,6 +242,8 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp bucket(:operator_info, :ip), do: :operator_info_ip
   defp bucket(:social_mutate, :ip), do: :social_mutate_ip
   defp bucket(:social_mutate, :user), do: :social_mutate_user
+  defp bucket(:social_read, :ip), do: :social_read_ip
+  defp bucket(:social_read, :user), do: :social_read_user
 
   defp bucket(:login, :ip, :short), do: :login_ip_short
   defp bucket(:login, :identifier, :short), do: :login_identifier_short
@@ -251,6 +258,8 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp bucket(:reset_password, :ip, :short), do: :reset_password_ip_short
   defp bucket(:verify_email, :ip, :short), do: :verify_email_ip_short
   defp bucket(:operator_info, :ip, :short), do: :operator_info_ip_short
+  defp bucket(:social_read, :ip, :short), do: :social_read_ip_short
+  defp bucket(:social_read, :user, :short), do: :social_read_user_short
 
   defp limits_for(action) do
     Application.get_env(:auth, RateLimit, [])
