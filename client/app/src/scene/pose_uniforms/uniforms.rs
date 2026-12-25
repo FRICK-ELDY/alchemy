@@ -9,11 +9,11 @@ use glam::{Mat4, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(in crate::scene) struct MeshVertex {
-    pub(in crate::scene) position: [f32; 3],
-    pub(in crate::scene) normal: [f32; 3],
-    pub(in crate::scene) tangent: [f32; 4],
-    pub(in crate::scene) uv0: [f32; 2],
+pub(crate) struct MeshVertex {
+    pub(crate) position: [f32; 3],
+    pub(crate) normal: [f32; 3],
+    pub(crate) tangent: [f32; 4],
+    pub(crate) uv0: [f32; 2],
 }
 
 /// World-pass uniforms (x0091). `pack_index == PACK_INDEX_MODEL_OVERRIDE` → `model_override`.
@@ -73,7 +73,7 @@ impl Uniforms {
     }
 
     /// Floor / CPU-TRS fallback: full model in `model_override`. `color` is sRGB RGBA.
-    pub(in crate::scene) fn with_model(view_proj: Mat4, model: Mat4, color: [f32; 4]) -> Self {
+    pub(crate) fn with_model(view_proj: Mat4, model: Mat4, color: [f32; 4]) -> Self {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
             color: srgb_rgba_to_linear(color),
@@ -87,7 +87,7 @@ impl Uniforms {
     }
 
     /// Set world-space camera position for PBS specular evaluation (non-finite → origin).
-    pub(in crate::scene) fn with_camera_pos(mut self, pos: Vec3) -> Self {
+    pub(crate) fn with_camera_pos(mut self, pos: Vec3) -> Self {
         let p = if pos.is_finite() { pos } else { Vec3::ZERO };
         self.camera_pos = [p.x, p.y, p.z, 0.0];
         self

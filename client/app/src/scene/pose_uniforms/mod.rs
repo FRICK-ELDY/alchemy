@@ -27,7 +27,7 @@ pub(super) use pose::{
 pub use pose::{BOX_HALF_EXTENT, DESKTOP_THIRD_PERSON_BACK, DESKTOP_THIRD_PERSON_UP};
 #[cfg(test)]
 pub(super) use uniforms::srgb_rgba_to_linear;
-pub(super) use uniforms::MeshVertex;
+pub(crate) use uniforms::MeshVertex;
 pub use uniforms::Uniforms;
 pub(crate) use world_state::MeshRemountJob;
 pub use world_state::{

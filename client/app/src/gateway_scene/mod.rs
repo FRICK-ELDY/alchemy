@@ -63,6 +63,8 @@ mod tests;
 mod xr_interaction;
 
 pub use camera::garden_view_proj_for_camera;
+#[cfg(all(test, feature = "headless-gpu-tests"))]
+pub use handoff::{GardenGeneration, GardenLifecyclePhase};
 pub use handoff::{GardenHandoffController, GardenHandoffEffect, GardenHandoffEvent};
 pub use interaction::GardenInteractionState;
 pub use laser_grab::{GardenLaserFeedback, GardenLaserGrabController, GARDEN_LASER_MAX_DISTANCE};

@@ -47,6 +47,8 @@ pub use async_pso::{
 pub use cpu::{EntityMaterialSlot, MaterialTableCpu, MAX_MATERIAL_SLOTS};
 #[allow(unused_imports)]
 pub use dual_ast::DualAstShaderEntry;
+#[cfg(all(test, feature = "headless-gpu-tests"))]
+pub use dual_ast::{extract_dual_ast_shader_entry, resolve_dual_ast_material_instance};
 #[allow(unused_imports)]
 pub use gpu::{MaterialTableGpu, MaterialToonGpu};
 pub use lil_toon::LilToonTextureSlots;

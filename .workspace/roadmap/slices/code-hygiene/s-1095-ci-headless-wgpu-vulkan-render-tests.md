@@ -1,7 +1,7 @@
 ---
 id: s-1095
 slug: ci-headless-wgpu-vulkan-render-tests
-status: planned
+status: active
 area: [ci, client, docs]
 surface: [desktop]
 ---
