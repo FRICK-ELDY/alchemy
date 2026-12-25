@@ -15,15 +15,9 @@
 
 use super::aabb::{collider_world_aabb, Aabb, SceneBounds};
 use super::bvh2_node::{Bvh2Node, Bvh2NodePair};
+use super::lbvh_overlap::collect_all_overlaps_with_overflow;
 use super::morton::{morton_code30, radix_sort_morton_with_scratch};
 use crate::tape::{EpochHotGrowCounter, EpochSheet, ReadinessMask};
-
-/// Fixed stack capacity for iterative cross-subtree overlap traversal.
-///
-/// Bottom-up pairwise merge produces a balanced binary tree of depth `<= 32` even for
-/// `2^32` leaves; cross-traversal pushes at most 4 children per pop (`<= 3 * depth + 1`),
-/// so 128 entries cover all realistic trees without heap allocation.
-const OVERLAP_FIXED_STACK_CAP: usize = 128;
 
 /// Flat Morton BVH2 backed by 64B-aligned [`Bvh2NodePair`] sibling pairs.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +45,8 @@ pub struct FlatLbvh {
     scratch_radix_tmp_pairs: Vec<(u32, u32)>,
     /// Overlap-pair scratch reused by [`Self::collect_overlap_pairs_into`] (x0106).
     scratch_overlap_pairs: Vec<(u32, u32)>,
+    /// Overflow stack scratch for iterative overlap traversal (zero-alloc steady path).
+    scratch_overflow_stack: Vec<(u32, u32)>,
     /// Test-only call counters (x00d8 regression for rebuild-once / refit-rest).
     #[cfg(test)]
     pub test_rebuild_calls: u32,
@@ -107,14 +103,32 @@ impl FlatLbvh {
     /// Fill [`Self::scratch_overlap_pairs`], reusing capacity (x0106).
     pub fn collect_overlap_pairs_into(&mut self, grows: &mut EpochHotGrowCounter) {
         let before = self.scratch_overlap_pairs.capacity();
+        let overflow_before = self.scratch_overflow_stack.capacity();
         self.scratch_overlap_pairs.clear();
         if self.root_pair.is_some() {
             let mut pairs = std::mem::take(&mut self.scratch_overlap_pairs);
-            collect_all_overlaps_iter(self, &mut pairs);
+            let mut overflow = std::mem::take(&mut self.scratch_overflow_stack);
+            collect_all_overlaps_with_overflow(self, &mut overflow, &mut pairs);
             if pairs.capacity() > before {
                 grows.record_grow();
             }
+            if overflow.capacity() > overflow_before {
+                grows.record_grow();
+            }
+            self.scratch_overflow_stack = overflow;
             self.scratch_overlap_pairs = pairs;
+        }
+    }
+
+    /// Collect overlapping leaf pairs into `out` in deterministic ascending `(min, max)` order,
+    /// reusing `out` and resident scratch buffers (zero-alloc steady path).
+    pub fn collect_overlap_pairs_sorted_into(&mut self, out: &mut Vec<(u32, u32)>) {
+        out.clear();
+        if self.root_pair.is_some() {
+            let mut overflow = std::mem::take(&mut self.scratch_overflow_stack);
+            collect_all_overlaps_with_overflow(self, &mut overflow, out);
+            self.scratch_overflow_stack = overflow;
+            out.sort_unstable();
         }
     }
 
@@ -124,9 +138,35 @@ impl FlatLbvh {
         &self.scratch_overlap_pairs
     }
 
-    /// Full O(n) rebuild: Morton codes + radix sort + bottom-up pairwise merge into
-    /// 64B-aligned [`Bvh2NodePair`] entries. Reuses resident buffer capacity.
-    pub fn rebuild_from_sheet(&mut self, sheet: &EpochSheet, bounds: SceneBounds) {
+    /// Snapshot of resident buffer capacities for steady-state zero-allocation tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn test_buffer_capacities(&self) -> [usize; 12] {
+        [
+            self.pairs.capacity(),
+            self.sorted_leaves.capacity(),
+            self.leaf_slots.capacity(),
+            self.scratch_pairs.capacity(),
+            self.scratch_leaf_aabbs.capacity(),
+            self.scratch_leaf_rows.capacity(),
+            self.scratch_level.capacity(),
+            self.scratch_level_next.capacity(),
+            self.scratch_radix_keys.capacity(),
+            self.scratch_radix_tmp_keys.capacity(),
+            self.scratch_radix_tmp_pairs.capacity(),
+            self.scratch_overflow_stack.capacity(),
+        ]
+    }
+
+    /// Full O(n) rebuild from an arbitrary `(id, Aabb)` iterator, reusing resident scratch
+    /// capacity (s-1121 AVBD broadphase integration).
+    ///
+    /// Entries with non-finite bounds, inverted bounds (`min > max`), or non-finite center are
+    /// skipped fail-closed.
+    pub fn rebuild_from_aabbs<I>(&mut self, entries: I, bounds: SceneBounds)
+    where
+        I: IntoIterator<Item = (u32, Aabb)>,
+    {
         #[cfg(test)]
         {
             self.test_rebuild_calls = self.test_rebuild_calls.saturating_add(1);
@@ -140,17 +180,22 @@ impl FlatLbvh {
         self.scratch_leaf_aabbs.clear();
         self.scratch_leaf_rows.clear();
 
-        for row in sheet.iter_active_rows() {
-            let idx = row as usize;
-            if !sheet.readiness[idx].is_ready(ReadinessMask::COLLIDER) {
+        for (id, aabb) in entries {
+            let center = aabb.center();
+            let valid = (0..3).all(|k| {
+                aabb.min[k].is_finite()
+                    && aabb.max[k].is_finite()
+                    && aabb.min[k] <= aabb.max[k]
+                    && center[k].is_finite()
+            });
+            if !valid {
                 continue;
             }
-            let aabb = collider_world_aabb(&sheet.world_transforms[idx], &sheet.colliders[idx]);
-            let code = morton_code30(aabb.center(), bounds);
+            let code = morton_code30(center, bounds);
             let leaf_index = self.scratch_leaf_rows.len() as u32;
             self.scratch_pairs.push((code, leaf_index));
             self.scratch_leaf_aabbs.push(aabb);
-            self.scratch_leaf_rows.push(row);
+            self.scratch_leaf_rows.push(id);
         }
         {
             let pairs = &mut self.scratch_pairs;
@@ -160,6 +205,23 @@ impl FlatLbvh {
             radix_sort_morton_with_scratch(pairs, keys, tmp_keys, tmp_pairs);
         }
         self.finish_build_from_scratch();
+    }
+
+    /// Full O(n) rebuild: Morton codes + radix sort + bottom-up pairwise merge into
+    /// 64B-aligned [`Bvh2NodePair`] entries. Reuses resident buffer capacity.
+    pub fn rebuild_from_sheet(&mut self, sheet: &EpochSheet, bounds: SceneBounds) {
+        let entries = sheet.iter_active_rows().filter_map(|row| {
+            let idx = row as usize;
+            sheet.readiness[idx]
+                .is_ready(ReadinessMask::COLLIDER)
+                .then(|| {
+                    (
+                        row,
+                        collider_world_aabb(&sheet.world_transforms[idx], &sheet.colliders[idx]),
+                    )
+                })
+        });
+        self.rebuild_from_aabbs(entries, bounds);
     }
 
     fn finish_build_from_scratch(&mut self) {
@@ -251,48 +313,20 @@ impl FlatLbvh {
             }
         }
         if sheet_colliders != leaf_count {
-            #[cfg(test)]
-            {
-                self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
-            }
-            return false;
+            return self.record_refit(false);
         }
         if leaf_count == 0 {
-            let ok = self.root_pair.is_none();
-            #[cfg(test)]
-            {
-                if ok {
-                    self.test_refit_ok_calls = self.test_refit_ok_calls.saturating_add(1);
-                } else {
-                    self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
-                }
-            }
-            return ok;
+            return self.record_refit(self.root_pair.is_none());
         }
 
         // Validate every leaf before mutating any AABB (fail-closed / no partial update).
         for &slot in &self.leaf_slots {
-            let Some(node) = self.slot_node_checked(slot) else {
-                #[cfg(test)]
-                {
-                    self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
-                }
-                return false;
-            };
-            let Some(row) = node.leaf_row_id() else {
-                #[cfg(test)]
-                {
-                    self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
-                }
-                return false;
+            let Some(row) = self.slot_node_checked(slot).and_then(Bvh2Node::leaf_row_id) else {
+                return self.record_refit(false);
             };
             let idx = row as usize;
             if idx >= sheet.len() || !sheet.readiness[idx].is_ready(ReadinessMask::COLLIDER) {
-                #[cfg(test)]
-                {
-                    self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
-                }
-                return false;
+                return self.record_refit(false);
             }
         }
 
@@ -338,15 +372,22 @@ impl FlatLbvh {
             }
         }
 
-        #[cfg(test)]
-        {
-            self.test_refit_ok_calls = self.test_refit_ok_calls.saturating_add(1);
-        }
-        true
+        self.record_refit(true)
     }
 
     #[inline]
-    fn slot_node(&self, slot: u32) -> &Bvh2Node {
+    fn record_refit(&mut self, ok: bool) -> bool {
+        #[cfg(test)]
+        if ok {
+            self.test_refit_ok_calls = self.test_refit_ok_calls.saturating_add(1);
+        } else {
+            self.test_refit_fail_calls = self.test_refit_fail_calls.saturating_add(1);
+        }
+        ok
+    }
+
+    #[inline]
+    pub(super) fn slot_node(&self, slot: u32) -> &Bvh2Node {
         let pair = &self.pairs[(slot >> 1) as usize];
         if (slot & 1) == 0 {
             &pair.left
@@ -372,90 +413,6 @@ impl FlatLbvh {
             Some(&mut pair.left)
         } else {
             Some(&mut pair.right)
-        }
-    }
-}
-
-/// Collect overlapping leaf pairs into a new `Vec` (tests / one-shot callers).
-/// Hot path should use [`FlatLbvh::collect_overlap_pairs_into`] (x0106).
-#[must_use]
-pub fn collect_overlap_pairs(lbvh: &FlatLbvh) -> Vec<(u32, u32)> {
-    let mut pairs = Vec::new();
-    if lbvh.root_pair.is_none() {
-        return pairs;
-    }
-    collect_all_overlaps_iter(lbvh, &mut pairs);
-    pairs
-}
-
-/// Iterative overlap collection across all sibling pairs (no recursion).
-fn collect_all_overlaps_iter(lbvh: &FlatLbvh, out: &mut Vec<(u32, u32)>) {
-    let mut fixed_stack = [(0u32, 0u32); OVERLAP_FIXED_STACK_CAP];
-    let mut overflow_stack: Vec<(u32, u32)> = Vec::new();
-
-    for (p, pair) in lbvh.pairs.iter().enumerate() {
-        if pair.left.is_empty() || pair.right.is_empty() {
-            continue;
-        }
-        let left_slot = (p as u32) << 1;
-        let right_slot = left_slot | 1;
-        let mut sp = 1usize;
-        fixed_stack[0] = (left_slot, right_slot);
-
-        while sp > 0 || !overflow_stack.is_empty() {
-            let (sa, sb) = if let Some(top) = overflow_stack.pop() {
-                top
-            } else {
-                sp -= 1;
-                fixed_stack[sp]
-            };
-
-            let na = lbvh.slot_node(sa);
-            let nb = lbvh.slot_node(sb);
-            if na.is_empty() || nb.is_empty() || !na.aabb().overlaps(&nb.aabb()) {
-                continue;
-            }
-
-            let mut push_pair = |a: u32, b: u32| {
-                if sp < OVERLAP_FIXED_STACK_CAP {
-                    fixed_stack[sp] = (a, b);
-                    sp += 1;
-                } else {
-                    overflow_stack.push((a, b));
-                }
-            };
-
-            match (na.leaf_row_id(), nb.leaf_row_id()) {
-                (Some(ra), Some(rb)) => {
-                    if ra != rb {
-                        out.push((ra.min(rb), ra.max(rb)));
-                    }
-                }
-                (Some(_), None) => {
-                    if let Some(cb) = nb.child_pair_index() {
-                        let base = cb << 1;
-                        push_pair(sa, base | 1);
-                        push_pair(sa, base);
-                    }
-                }
-                (None, Some(_)) => {
-                    if let Some(ca) = na.child_pair_index() {
-                        let base = ca << 1;
-                        push_pair(base | 1, sb);
-                        push_pair(base, sb);
-                    }
-                }
-                (None, None) => {
-                    if let (Some(ca), Some(cb)) = (na.child_pair_index(), nb.child_pair_index()) {
-                        let ba = ca << 1;
-                        let bb = cb << 1;
-                        push_pair(ba | 1, bb | 1);
-                        push_pair(ba | 1, bb);
-                        push_pair(ba, bb | 1);
-                        push_pair(ba, bb);
-                    }
-                }
-            }
         }
     }
 }
