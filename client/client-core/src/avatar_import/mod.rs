@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod alchemy_ext;
 mod classify;
 mod contract;
 mod generic_names;
@@ -24,6 +25,12 @@ mod spring_bone;
 mod tests;
 mod vrm_parser;
 
+pub use alchemy_ext::{
+    AlchemyAvatarExtension, AlchemyExpressionToggleSpec, AlchemyMorphBindingSpec,
+    AlchemyOverrideMode, AlchemySubmeshToggleSpec, ALCHEMY_AVATAR_SCHEMA_VERSION,
+    MAX_ALCHEMY_EXPRESSIONS, MAX_ALCHEMY_EXPRESSION_BINDINGS, MAX_ALCHEMY_SUBMESH_TOGGLES,
+    MAX_EYE_HEIGHT_M, MIN_EYE_HEIGHT_M,
+};
 pub use classify::classify_avatar_structure;
 pub use contract::{
     AvatarImportBudget, AvatarImportDiagnostics, AvatarImportError, AvatarImportSourceKind,

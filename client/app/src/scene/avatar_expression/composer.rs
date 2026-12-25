@@ -82,8 +82,6 @@ impl ExpressionComposer {
 
     /// Register or replace Modular Avatar toggles for this avatar (bounded by
     /// [`MAX_MA_TOGGLES_PER_AVATAR`]).
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル定義ロードから呼び出されるポート
-    #[allow(dead_code)]
     pub fn register_ma_toggles(&mut self, toggles: &[ModularAvatarToggleDef]) {
         self.ma_toggles.clear();
         for def in toggles.iter().take(MAX_MA_TOGGLES_PER_AVATAR) {
@@ -99,8 +97,6 @@ impl ExpressionComposer {
     /// When activating a toggle that belongs to an `exclusive_group`, every other toggle in the
     /// same group is automatically deactivated to prevent mutually exclusive conflicts.
     /// Returns `true` if `toggle_id` was found.
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル操作 UI から呼び出されるポート
-    #[allow(dead_code)]
     pub fn set_ma_toggle_state(&mut self, toggle_id: u32, state: ToggleState) -> bool {
         let Some(pos) = self.ma_toggles.iter().position(|s| s.def.id == toggle_id) else {
             return false;

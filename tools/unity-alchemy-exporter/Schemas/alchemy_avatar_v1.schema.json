@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vralchemy.example/schemas/alchemy_avatar_v1.schema.json",
+  "title": "ALCHEMY_avatar glTF 2.0 Extension (v1)",
+  "description": "Deterministic metadata contract shared between tools/unity-alchemy-exporter (Unity NDMF exporter) and client/client-core/src/avatar_import/ (Rust fail-closed decoder).",
+  "type": "object",
+  "required": ["schema_version", "humanoid"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Must be 1. Unknown versions are rejected fail-closed."
+    },
+    "title": {
+      "type": "string",
+      "description": "Optional human-readable avatar display title."
+    },
+    "humanoid": {
+      "type": "object",
+      "required": ["humanBones"],
+      "properties": {
+        "eye_height_m": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 3.0,
+          "description": "Avatar eye height in meters (clamped fail-closed to [0.2, 3.0])."
+        },
+        "humanBones": {
+          "type": "object",
+          "description": "Standard 55 Humanoid bone names mapped to glTF node indices (integer or {node: integer}).",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "integer", "minimum": 0 },
+              {
+                "type": "object",
+                "required": ["node"],
+                "properties": {
+                  "node": { "type": "integer", "minimum": 0 }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "liltoon_materials": {
+      "type": "object",
+      "description": "Map of glTF material index string (e.g. '0') to s-1053 liltoon_import compatible property map.",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "secondary_chains": {
+      "type": "array",
+      "description": "VRC PhysBone derived secondary bone chains mapped to avatar_rig XPBD parameters.",
+      "items": {
+        "type": "object",
+        "required": ["root_node"],
+        "properties": {
+          "name": { "type": "string" },
+          "root_node": { "type": "integer", "minimum": 0 },
+          "anchor_kind": {
+            "type": "string",
+            "enum": ["root", "head", "left_hand", "right_hand"]
+          },
+          "nodes": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0 }
+          },
+          "stiffness": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+          "damping": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "gravity": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+          "gravity_dir": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "limit_angle": { "type": "number", "minimum": 0.0, "maximum": 180.0 }
+        }
+      }
+    },
+    "expressions": {
+      "type": "array",
+      "maxItems": 32,
+      "description": "Modular Avatar / VRC Expression menu toggle definitions (BlendShape + Submesh visibility + exclusive group).",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "name": { "type": "string" },
+          "exclusive_group": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
+          "default_active": { "type": "boolean" },
+          "override_blink": { "type": "string", "enum": ["none", "block", "blend"] },
+          "override_mouth": { "type": "string", "enum": ["none", "block", "blend"] },
+          "morph_bindings": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": ["target_name", "weight"],
+              "properties": {
+                "target_name": { "type": "string" },
+                "weight": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+              }
+            }
+          },
+          "submesh_toggles": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": ["submesh_index", "visible"],
+              "properties": {
+                "submesh_index": { "type": "integer", "minimum": 0, "maximum": 63 },
+                "visible": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "exporter_warnings": {
+      "type": "array",
+      "description": "Non-fatal diagnostics emitted by the Unity exporter for unsupported features.",
+      "items": { "type": "string" }
+    }
+  }
+}

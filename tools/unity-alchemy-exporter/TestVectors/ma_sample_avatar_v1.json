@@ -1,0 +1,126 @@
+{
+  "asset": { "version": "2.0", "generator": "AlchemyUnityExporter 0.1.0" },
+  "extensionsUsed": ["ALCHEMY_avatar"],
+  "nodes": [
+    { "name": "Hips", "children": [1, 9, 12], "translation": [0.0, 0.9, 0.0] },
+    { "name": "Spine", "children": [2], "translation": [0.0, 0.1, 0.0] },
+    { "name": "Chest", "children": [3, 5, 15], "translation": [0.0, 0.18, 0.0] },
+    { "name": "Neck", "children": [4], "translation": [0.0, 0.15, 0.0] },
+    { "name": "Head", "children": [16], "translation": [0.0, 0.1, 0.0] },
+    { "name": "LeftUpperArm", "children": [6], "translation": [-0.15, 0.12, 0.0] },
+    { "name": "LeftLowerArm", "children": [7], "translation": [-0.25, 0.0, 0.0] },
+    { "name": "LeftHand", "translation": [-0.24, 0.0, 0.0] },
+    { "name": "RightHand", "translation": [0.24, 0.0, 0.0] },
+    { "name": "LeftUpperLeg", "children": [10], "translation": [-0.1, -0.05, 0.0] },
+    { "name": "LeftLowerLeg", "children": [11], "translation": [0.0, -0.4, 0.0] },
+    { "name": "LeftFoot", "translation": [0.0, -0.4, 0.0] },
+    { "name": "RightUpperLeg", "children": [13], "translation": [0.1, -0.05, 0.0] },
+    { "name": "RightLowerLeg", "children": [14], "translation": [0.0, -0.4, 0.0] },
+    { "name": "RightFoot", "translation": [0.0, -0.4, 0.0] },
+    { "name": "RightUpperArm", "children": [18], "translation": [0.15, 0.12, 0.0] },
+    { "name": "HairBack_Root", "children": [17], "translation": [0.0, 0.05, -0.1] },
+    { "name": "HairBack_Tip", "translation": [0.0, -0.18, -0.04] },
+    { "name": "RightLowerArm", "children": [8], "translation": [0.25, 0.0, 0.0] }
+  ],
+  "materials": [
+    { "name": "Body_lilToon" },
+    { "name": "Jacket_MA_lilToon" }
+  ],
+  "extensions": {
+    "ALCHEMY_avatar": {
+      "schema_version": 1,
+      "title": "MA Sample Avatar",
+      "humanoid": {
+        "eye_height_m": 1.48,
+        "humanBones": {
+          "hips": 0,
+          "spine": 1,
+          "chest": 2,
+          "neck": 3,
+          "head": 4,
+          "leftUpperArm": 5,
+          "leftLowerArm": 6,
+          "leftHand": 7,
+          "rightUpperArm": 15,
+          "rightLowerArm": 18,
+          "rightHand": 8,
+          "leftUpperLeg": 9,
+          "leftLowerLeg": 10,
+          "leftFoot": 11,
+          "rightUpperLeg": 12,
+          "rightLowerLeg": 13,
+          "rightFoot": 14
+        }
+      },
+      "liltoon_materials": {
+        "0": {
+          "name": "Body_lilToon",
+          "properties": {
+            "_Color": [1.0, 0.96, 0.92, 1.0],
+            "_UseShadow": 1,
+            "_ShadowColor": [0.78, 0.68, 0.72, 1.0],
+            "_ShadowBorder": 0.45,
+            "_ShadowBlur": 0.12,
+            "_UseRim": 1,
+            "_RimColor": [1.0, 0.95, 0.9, 0.8],
+            "_RimBorder": 0.7,
+            "_UseOutline": 1,
+            "_OutlineWidth": 0.05
+          }
+        },
+        "1": {
+          "name": "Jacket_MA_lilToon",
+          "properties": {
+            "_Color": [0.2, 0.35, 0.65, 1.0],
+            "_UseShadow": 1,
+            "_ShadowBorder": 0.5,
+            "_ShadowBlur": 0.1,
+            "_UseAudioLink": 1
+          }
+        }
+      },
+      "secondary_chains": [
+        {
+          "name": "HairBack_PhysBone",
+          "root_node": 16,
+          "anchor_kind": "head",
+          "nodes": [16, 17],
+          "stiffness": 0.85,
+          "damping": 0.35,
+          "gravity": 0.4,
+          "gravity_dir": [0.0, -1.0, 0.0],
+          "limit_angle": 45.0
+        }
+      ],
+      "expressions": [
+        {
+          "id": 1,
+          "name": "Smile_MA",
+          "exclusive_group": 1,
+          "default_active": false,
+          "override_blink": "block",
+          "override_mouth": "blend",
+          "morph_bindings": [
+            { "target_name": "happy", "weight": 1.0 }
+          ],
+          "submesh_toggles": []
+        },
+        {
+          "id": 2,
+          "name": "Jacket_Toggle",
+          "exclusive_group": null,
+          "default_active": true,
+          "override_blink": "none",
+          "override_mouth": "none",
+          "morph_bindings": [],
+          "submesh_toggles": [
+            { "submesh_index": 1, "visible": false }
+          ]
+        }
+      ],
+      "exporter_warnings": [
+        "Material 'Jacket_MA_lilToon': AudioLink is not supported and was ignored safely."
+      ]
+    }
+  }
+}

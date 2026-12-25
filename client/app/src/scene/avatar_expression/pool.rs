@@ -121,17 +121,51 @@ impl AvatarExpressionPool {
     }
 
     /// Register Modular Avatar toggles for `entity_id` (replaces any previous toggle list).
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル定義ロードから呼び出されるポート
-    #[allow(dead_code)]
     pub fn register_ma_toggles(&mut self, entity_id: u32, toggles: &[ModularAvatarToggleDef]) {
         if let Some(entry) = self.entries.get_mut(&entity_id) {
             entry.composer.register_ma_toggles(toggles);
         }
     }
 
+    /// Register `entity_id` with its BlendShapes and optional `ALCHEMY_avatar` v1 MA toggles (s-1156).
+    pub fn register_avatar_with_ma_toggles(
+        &mut self,
+        entity_id: u32,
+        blend_shapes: &[BlendShapeTarget],
+        specs: &[alchemy_client_core::avatar_import::AlchemyExpressionToggleSpec],
+        submesh_count: usize,
+    ) -> bool {
+        if !self.register_avatar(entity_id, blend_shapes) {
+            return false;
+        }
+        self.register_alchemy_ma_toggles(entity_id, specs, blend_shapes, submesh_count);
+        true
+    }
+
+    /// Resolve and register `ALCHEMY_avatar` v1 Modular Avatar toggles (including `default_active`
+    /// initial state) for `entity_id` (s-1156).
+    pub fn register_alchemy_ma_toggles(
+        &mut self,
+        entity_id: u32,
+        specs: &[alchemy_client_core::avatar_import::AlchemyExpressionToggleSpec],
+        blend_shapes: &[BlendShapeTarget],
+        submesh_count: usize,
+    ) {
+        if specs.is_empty() {
+            return;
+        }
+        let resolved =
+            super::binding::resolve_alchemy_ma_toggles(specs, blend_shapes, submesh_count);
+        let defs: Vec<_> = resolved.iter().map(|(def, _)| def.clone()).collect();
+        self.register_ma_toggles(entity_id, &defs);
+        for (def, default_active) in &resolved {
+            if *default_active {
+                self.set_ma_toggle_state(entity_id, def.id, ToggleState::Active);
+            }
+        }
+    }
+
     /// Activate or deactivate a Modular Avatar toggle for `entity_id`.
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル操作 UI から呼び出されるポート
-    #[allow(dead_code)]
     pub fn set_ma_toggle_state(
         &mut self,
         entity_id: u32,

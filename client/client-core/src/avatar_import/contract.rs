@@ -15,6 +15,7 @@ use alchemy_shared_sim::avatar_rig::AvatarAnchorKind;
 
 use crate::liltoon_import::{ImportBudget, MAX_IMPORT_JSON_BYTES, MAX_IMPORT_JSON_DEPTH};
 
+use super::alchemy_ext::AlchemyAvatarExtension;
 use super::humanoid::HumanoidBone;
 
 /// Maximum skin joints supported per avatar (GPU palette & safety cap · s-1149).
@@ -271,6 +272,9 @@ pub enum AvatarImportError {
         depth: usize,
         max_depth: usize,
     },
+    UnsupportedAlchemySchemaVersion {
+        found: Option<i64>,
+    },
 }
 
 impl fmt::Display for AvatarImportError {
@@ -306,6 +310,18 @@ impl fmt::Display for AvatarImportError {
             Self::SkeletonDepthExceeded { depth, max_depth } => {
                 write!(f, "skeleton depth {depth} exceeds budget {max_depth}")
             }
+            Self::UnsupportedAlchemySchemaVersion { found: Some(v) } => {
+                write!(
+                    f,
+                    "unsupported ALCHEMY_avatar schema_version {v} (expected 1)"
+                )
+            }
+            Self::UnsupportedAlchemySchemaVersion { found: None } => {
+                write!(
+                    f,
+                    "missing or invalid ALCHEMY_avatar schema_version (expected 1)"
+                )
+            }
         }
     }
 }
@@ -321,6 +337,7 @@ pub struct AvatarMetadataSummary {
     pub max_skeleton_depth: usize,
     pub humanoid_bones: HumanoidBoneMap,
     pub spring_bones: Vec<SpringBoneSpec>,
+    pub alchemy_extension: Option<AlchemyAvatarExtension>,
     pub classification: AvatarStructureClassification,
     pub diagnostics: AvatarImportDiagnostics,
 }

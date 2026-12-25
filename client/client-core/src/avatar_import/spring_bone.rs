@@ -24,9 +24,9 @@ use super::contract::{
 use super::hierarchy::ParsedGltfNode;
 
 const DEFAULT_REST_LENGTH_M: f32 = 0.07;
-const DEFAULT_STIFFNESS: f32 = 1.0;
-const DEFAULT_DAMPING: f32 = 0.4;
-const DEFAULT_GRAVITY_POWER: f32 = 0.0;
+pub(crate) const DEFAULT_STIFFNESS: f32 = 1.0;
+pub(crate) const DEFAULT_DAMPING: f32 = 0.4;
+pub(crate) const DEFAULT_GRAVITY_POWER: f32 = 0.0;
 const DEFAULT_GRAVITY_DIR: [f32; 3] = [0.0, -1.0, 0.0];
 
 /// Extract secondary SpringBone chains from glTF extensions (`VRMC_springBone`, `VRM`,
@@ -62,8 +62,19 @@ pub(crate) fn extract_spring_bones(
         .get("ALCHEMY_avatar")
         .and_then(JsonValue::as_object)
     {
+        if let Some(chains) = alch.get("secondary_chains").and_then(JsonValue::as_array) {
+            return super::alchemy_ext::extract_alchemy_secondary_chains(
+                chains,
+                nodes,
+                humanoid,
+                budget,
+                diagnostics,
+            );
+        }
         if let Some(springs) = alch.get("springBones").and_then(JsonValue::as_array) {
-            return extract_alchemy_spring_bones(springs, nodes, humanoid, budget, diagnostics);
+            let wrapper =
+                BTreeMap::from([("springs".to_string(), JsonValue::Array(springs.to_vec()))]);
+            return extract_vrm1_spring_bones(&wrapper, nodes, humanoid, budget, diagnostics);
         }
     }
 
@@ -358,19 +369,7 @@ fn extract_vrm0_spring_bones(
     out
 }
 
-fn extract_alchemy_spring_bones(
-    springs: &[JsonValue],
-    nodes: &[ParsedGltfNode],
-    humanoid: &HumanoidBoneMap,
-    budget: &AvatarImportBudget,
-    diagnostics: &mut AvatarImportDiagnostics,
-) -> Vec<SpringBoneSpec> {
-    let mut wrapper = BTreeMap::new();
-    wrapper.insert("springs".to_string(), JsonValue::Array(springs.to_vec()));
-    extract_vrm1_spring_bones(&wrapper, nodes, humanoid, budget, diagnostics)
-}
-
-fn resolve_chain_anchor(
+pub(crate) fn resolve_chain_anchor(
     start_node: usize,
     nodes: &[ParsedGltfNode],
     humanoid: &HumanoidBoneMap,
@@ -393,7 +392,7 @@ fn resolve_chain_anchor(
     )
 }
 
-fn estimate_rest_length(nodes: &[ParsedGltfNode], node_index: usize) -> f32 {
+pub(crate) fn estimate_rest_length(nodes: &[ParsedGltfNode], node_index: usize) -> f32 {
     let Some(t) = nodes.get(node_index).map(|n| n.translation) else {
         return DEFAULT_REST_LENGTH_M;
     };
@@ -405,7 +404,7 @@ fn estimate_rest_length(nodes: &[ParsedGltfNode], node_index: usize) -> f32 {
     }
 }
 
-fn stiffness_to_compliance(stiffness: f32) -> f32 {
+pub(crate) fn stiffness_to_compliance(stiffness: f32) -> f32 {
     let s = if stiffness.is_finite() {
         stiffness.clamp(0.0, 4.0)
     } else {
@@ -414,7 +413,7 @@ fn stiffness_to_compliance(stiffness: f32) -> f32 {
     (1.0 / (s.max(0.05) * 20.0)).clamp(0.0, 1.0)
 }
 
-fn sanitize_clamped(
+pub(crate) fn sanitize_clamped(
     raw: Option<f32>,
     default: f32,
     min: f32,
@@ -441,7 +440,7 @@ fn sanitize_clamped(
     v
 }
 
-fn parse_gravity_dir_array(val: Option<&JsonValue>) -> [f32; 3] {
+pub(crate) fn parse_gravity_dir_array(val: Option<&JsonValue>) -> [f32; 3] {
     let Some(arr) = val.and_then(JsonValue::as_array).filter(|a| a.len() == 3) else {
         return DEFAULT_GRAVITY_DIR;
     };
@@ -478,7 +477,7 @@ fn normalize_dir(v: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn record_spring_truncation(
+pub(crate) fn record_spring_truncation(
     budget: &AvatarImportBudget,
     diagnostics: &mut AvatarImportDiagnostics,
     source: &str,

@@ -1,0 +1,24 @@
+{
+  "name": "Alchemy.AvatarExporter.Editor",
+  "rootNamespace": "Alchemy.AvatarExporter",
+  "references": [
+    "nadena.dev.ndmf"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [
+    {
+      "name": "nadena.dev.ndmf",
+      "expression": "1.0.0",
+      "define": "ALCHEMY_HAS_NDMF"
+    }
+  ],
+  "noEngineReferences": false
+}

@@ -81,7 +81,7 @@ fn decode_skinned_document(
 
     // Validate glTF JSON byte-size & nesting depth against ImportBudget BEFORE any
     // serde_json parsing (e.g. targetNames extraction).
-    let materials = extract_materials_from_gltf_json(gltf_json, &ImportBudget::default())
+    let mut materials = extract_materials_from_gltf_json(gltf_json, &ImportBudget::default())
         .map_err(|e| anyhow!("avatar material metadata import: {e}"))?;
     let all_target_names = parse_all_mesh_target_names(gltf_json);
 
@@ -227,6 +227,36 @@ fn decode_skinned_document(
     let base_color = submeshes.first().and_then(|s| s.base_color.clone());
     let radius = framing_radius(&positions);
 
+    let mut alchemy_expressions = Vec::new();
+    let mut diagnostics = meta.diagnostics;
+    if let Some(ext) = meta.alchemy_extension {
+        let max_diag = avatar_budget.max_diagnostics;
+        for (mat_idx, mapped) in ext.liltoon_materials {
+            if let Some(slot) = materials.get_mut(mat_idx) {
+                *slot = mapped;
+            } else {
+                diagnostics.push_warning(
+                    max_diag,
+                    alchemy_client_core::avatar_import::AvatarImportWarningKind::MalformedExtensionField,
+                    format!("ALCHEMY_avatar.liltoon_materials.{mat_idx}"),
+                    format!(
+                        "material index {mat_idx} out of range (materials.len() = {})",
+                        materials.len()
+                    ),
+                );
+            }
+        }
+        for warn in ext.exporter_warnings {
+            diagnostics.push_warning(
+                max_diag,
+                alchemy_client_core::avatar_import::AvatarImportWarningKind::MalformedExtensionField,
+                "ALCHEMY_avatar.exporter_warnings",
+                warn,
+            );
+        }
+        alchemy_expressions = ext.expressions;
+    }
+
     Ok(CpuSkinnedMesh {
         positions,
         normals,
@@ -247,8 +277,9 @@ fn decode_skinned_document(
         },
         materials,
         spring_bones: meta.spring_bones,
+        alchemy_expressions,
         classification: meta.classification,
-        diagnostics: meta.diagnostics,
+        diagnostics,
         radius,
     })
 }
