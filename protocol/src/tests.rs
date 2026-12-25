@@ -428,23 +428,6 @@ fn key_helpers() {
     assert_ne!(PROTOCOL_PIN, PREVIOUS_PROTOCOL_PIN);
 }
 
-/// x0144: zoning enum wire numbers are the shared contract (JWT / Room atoms / future fields).
-#[test]
-fn zoning_enum_wire_values() {
-    assert_eq!(i32::from(AgeTier::Unspecified), 0);
-    assert_eq!(i32::from(AgeTier::Minor), 1);
-    assert_eq!(i32::from(AgeTier::Adult), 2);
-    assert_eq!(AgeTier::try_from(1), Ok(AgeTier::Minor));
-    assert_eq!(AgeTier::try_from(2), Ok(AgeTier::Adult));
-
-    assert_eq!(i32::from(ContentRating::Unspecified), 0);
-    assert_eq!(i32::from(ContentRating::AllAges), 1);
-    assert_eq!(i32::from(ContentRating::AdultSocial), 2);
-    assert_eq!(i32::from(ContentRating::Nsfw), 3);
-    assert_eq!(ContentRating::try_from(2), Ok(ContentRating::AdultSocial));
-    assert_eq!(ContentRating::try_from(3), Ok(ContentRating::Nsfw));
-}
-
 /// Shared vectors with world `World.RoomId` (x002e). Keep Elixir tests in sync.
 #[test]
 fn validate_room_id_shared_vectors() {

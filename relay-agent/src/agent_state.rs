@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::capacity::{AllocationCapacity, CapacityAcquire, CapacityError, CapacitySnapshot};
 use crate::throughput::{SubjectThroughput, ThroughputError};
 
 pub const ISSUER: &str = "alchemy-world";
@@ -137,6 +138,8 @@ pub struct AgentState {
     pub(crate) unknown_kid_until: Mutex<HashMap<String, Instant>>,
     /// Verified sub + peer IP short/long windows (x0088 / P1-5).
     pub(crate) throughput: Mutex<SubjectThroughput>,
+    /// Site-wide concurrent active allocation capacity tracker (s-1118).
+    pub(crate) capacity: Mutex<AllocationCapacity>,
 }
 
 pub(crate) struct CounterGuard {
@@ -389,6 +392,56 @@ impl AgentState {
                 axis,
                 retry_after_secs,
             })
+    }
+
+    /// Reserve a site-wide active allocation capacity slot for `jti` (s-1118).
+    pub fn try_acquire_capacity(&self, jti: &str) -> Result<CapacityAcquire, CapacityError> {
+        let mut guard = self
+            .capacity
+            .lock()
+            .map_err(|_| CapacityError::LockPoisoned)?;
+        guard.try_acquire(jti, Instant::now())
+    }
+
+    /// Renew an active allocation capacity slot in place without double-counting (s-1118).
+    pub fn renew_capacity(&self, jti: &str) -> Result<CapacityAcquire, CapacityError> {
+        let mut guard = self
+            .capacity
+            .lock()
+            .map_err(|_| CapacityError::LockPoisoned)?;
+        guard.renew(jti, Instant::now())
+    }
+
+    /// Release an active allocation capacity slot on rollback/error and return the updated count.
+    pub fn release_capacity(&self, jti: &str) -> usize {
+        match self.capacity.lock() {
+            Ok(mut guard) => guard.release(jti, Instant::now()),
+            Err(_) => 0,
+        }
+    }
+
+    /// Roll back a failed renewal to its prior expiration (or remove if newly re-acquired).
+    pub fn rollback_renew_capacity(
+        &self,
+        jti: &str,
+        acquired_expires_at: Instant,
+        prior_expires_at: Option<Instant>,
+    ) -> usize {
+        match self.capacity.lock() {
+            Ok(mut guard) => {
+                guard.rollback_renew(jti, acquired_expires_at, prior_expires_at, Instant::now())
+            }
+            Err(_) => 0,
+        }
+    }
+
+    /// Return a current snapshot of active allocation capacity (purging expired leases).
+    pub fn capacity_snapshot(&self) -> Result<CapacitySnapshot, CapacityError> {
+        let mut guard = self
+            .capacity
+            .lock()
+            .map_err(|_| CapacityError::LockPoisoned)?;
+        Ok(guard.snapshot(Instant::now()))
     }
 }
 

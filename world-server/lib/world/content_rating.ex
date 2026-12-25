@@ -1,11 +1,11 @@
 defmodule World.ContentRating do
   @moduledoc """
-  Room content rating (x0146): `all_ages` / `adult_social` / `nsfw`.
+  Room content rating (x0146 / s-1125): `all_ages` / `adult_social` / `nsfw`.
 
-  Names mirror `protocol/proto/zoning.proto` (`ContentRating`, x0144): the proto constant
-  `CONTENT_RATING_<NAME>` maps to the lowercase string `<name>` (`ALL_AGES` → `all_ages`).
-  `CONTENT_RATING_UNSPECIFIED` has no string form and is rejected as invalid. Stored as that
-  string on the Room ledger row; default is `all_ages`.
+  HTTP Room API only (s-1125 retired `protocol/proto/zoning.proto` and confirmed that
+  neither `age_tier` nor `content_rating` is carried on peer-to-peer Zenoh wire messages).
+  Unknown / empty values are rejected as invalid. Stored as that lowercase string on the
+  Room ledger row; default is `all_ages`.
 
   Guarantees: a closed set of valid names; one access predicate (`authorize/2`) so the
   catalog, Token / Allocation issue, show, takeover, handover / accept and create paths

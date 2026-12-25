@@ -6,6 +6,7 @@ defmodule World.Application do
   alias World.Federation.ExhibitCache
   alias World.HttpPop.Nonce
   alias World.Moderation.VerifySlots
+  alias World.Relay.HealthMonitor
   alias World.Rooms.RoomKeyGrace
 
   @impl true
@@ -18,6 +19,7 @@ defmodule World.Application do
     Nonce.ensure_table!()
     VerifySlots.ensure_table()
     ExhibitCache.ensure_table!()
+    HealthMonitor.ensure_table()
     # #323: cache openssl detect + warm CLI before first CSR-bearing /tokens.
     World.MtlsIssuer.warmup()
 
@@ -58,6 +60,8 @@ defmodule World.Application do
         World.Moderation.VoiceReportPurger,
         # s-1115: background exhibit federation fetcher (interval 0 in test)
         World.Federation.Fetcher,
+        # s-1118: multi-relay health monitor & ETS selection cache (interval 0 in test)
+        World.Relay.HealthMonitor,
         # x007a: dedicated loopback Bandit — never on Endpoint
         World.Metrics.Server,
         WorldWeb.Endpoint

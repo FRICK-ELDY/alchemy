@@ -18,12 +18,14 @@
 //! and must be **3.4+** (`x509 -not_before/-not_after`); startup refuses an older or unknown
 //! binary with an explicit error (P1-5, see `openssl_version`).
 //!
-//! Non-guarantees: CCU/QoS, multi-relay discovery, L7 Zenoh proxy, TLS-terminated non-loopback,
-//! distributed rate counters, `X-Forwarded-For`, Kick/revoke.
+//! Non-guarantees: distributed cross-process CCU counters, multi-relay auto-discovery, L7 Zenoh
+//! proxy, TLS-terminated non-loopback, distributed rate counters, `X-Forwarded-For`, Kick/revoke.
 
 mod agent_state;
+mod capacity;
 mod csr_signer;
 mod http_server;
+mod http_wire;
 mod metrics;
 mod openssl_version;
 mod throughput;
@@ -37,10 +39,15 @@ pub use agent_state::{
     CN_HOST, ISSUER, JTI_DEDUP_TTL, JWKS_HARD_TTL, JWKS_SOFT_TTL, MAX_BODY_BYTES, MAX_CONNECTIONS,
     MAX_HEADER_BYTES, MAX_IN_FLIGHT, MAX_UNKNOWN_KID_ENTRIES, UNKNOWN_KID_COOLDOWN,
 };
+pub use capacity::{
+    AllocationCapacity, CapacityAcquire, CapacityError, CapacityLimits, CapacitySnapshot,
+    DEFAULT_CAPACITY_RETRY_AFTER_SECS, DEFAULT_HARD_LIMIT, DEFAULT_SOFT_LIMIT,
+};
 pub use csr_signer::asn1_utc_from_unix;
-pub use http_server::{
+pub use http_server::{handle_client, run};
+pub use http_wire::{
     content_length, content_length_over_limit, ensure_bound_loopback, find_body_start,
-    handle_client, is_loopback_listen, run, write_http, write_http_retry_after,
+    is_loopback_listen, write_http, write_http_retry_after,
 };
 
 #[cfg(test)]

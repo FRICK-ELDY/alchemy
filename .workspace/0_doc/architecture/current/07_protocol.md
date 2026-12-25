@@ -37,7 +37,6 @@ flowchart LR
         ss["sim_state.proto<br/>dual_ast_states"]
         sc["scrub.proto"]
         au["audio.proto"]
-        zo["zoning.proto"]
     end
 
     host["host-server<br/>network_worker · sim · edit"]
@@ -48,7 +47,6 @@ flowchart LR
     appInt["client/app<br/>sync/intent_session · spatial_lens"]
     appRep["client/app<br/>voice/report · voice/report_api · room"]
     vprobe["client/voice-e2e-probe"]
-    appCr["client/app<br/>prefs/content_rating"]
     wmod["world-server<br/>moderation（通報 intake Port）"]
 
     rf --> host & bus
@@ -60,11 +58,9 @@ flowchart LR
     sc --> host & appInt
     au --> vbus & wmod & appRep
     au --> vprobe
-    zo -.->|"enum 定義のみ（ワイヤ未搭載）"| world
-    zo -.->|"名前を写す"| appCr
 ```
 
-現行 `PROTOCOL_PIN` は `alchemy-protocol/0.30.0-s899`（詳細は [protocol.md](../protocol.md)）。`zoning.proto` は年齢層・コンテンツレーティングの名前と数値の契約で、実行時は auth JWT の `age_tier`・Room の `content_rating` が **小文字の文字列**（`minor` / `adult`、`all_ages` 等）として使う（auth は同じ文字列を返し、world・client が名前を写す。auth の `age_tier` は `.proto` を参照しない）。ピア間メッセージにはまだ載らない。`audio.proto` の `VoiceReportClip` は Zenoh ではなく **client → world の HTTP 本文**（通報）として使う。
+現行 `PROTOCOL_PIN` は `alchemy-protocol/0.30.0-s899`（詳細は [protocol.md](../protocol.md)）。`age_tier`・`content_rating` は **s-1125** で A 案（`auth-server` JWT ＋ `world-server` Room API の HTTP 専任、ピア間ワイヤ非搭載）を確定し、未接続のまま残っていた `zoning.proto` を廃止した（`PROTOCOL_PIN` 非バンプ；他ピアへ年齢帯を露出しない最小露出原則）。実行時は auth JWT の `age_tier`（`minor` / `adult`）と Room の `content_rating`（`all_ages` / `adult_social` / `nsfw`）を HTTP JSON 文字列としてやり取りし、client の UI フィルタ（`client/app/src/prefs/content_rating.rs`）および近接シールド強制（`alchemy-audio-core::shield::AgeTier`）はローカル JWT から自端末のみで評価する。`audio.proto` の `VoiceReportClip` は Zenoh ではなく **client → world の HTTP 本文**（通報）として使う。
 
 ---
 
