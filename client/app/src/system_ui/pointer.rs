@@ -84,9 +84,7 @@ impl SystemUi {
             self.state.pressed = None;
             self.clear_all_scrollbar_drags();
             self.state.mic_mode_menu_open = false;
-            self.state.gateway_prefs_open = false;
-            self.state.gateway_prefs_focus = None;
-            self.state.gateway_prefs_return_focus = None;
+            self.state.clear_gateway_prefs_modal();
         }
         self.mark_dash_chrome_dirty();
         self.rebuild();

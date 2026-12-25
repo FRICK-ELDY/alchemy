@@ -153,6 +153,7 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
             ui.state.connection.home_password_confirm.clear();
             ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
+            ui.state.clear_gateway_prefs_modal();
             // Release any held onboarding garden crystal grab BEFORE transitioning to Home (s-984).
             on_before_home_transition();
             ui.state.connection.shell = OnboardingShell::MainHub;
@@ -197,6 +198,7 @@ pub(in crate::surface::desktop) fn poll_boot_restore_with_vault_and_handoff(
                 );
                 ui.state.connection.home_affiliation = aff;
                 if is_mismatch {
+                    ui.state.clear_gateway_prefs_modal();
                     ui.state.connection.shell = OnboardingShell::Step1Operator;
                     ui.state.connection.home_focus = None;
                     ui.state.connection.custom_host_focus = false;
