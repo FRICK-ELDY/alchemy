@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use alchemy_shared_sim::avatar_rig::AvatarAnchorKind;
+use alchemy_shared_sim::avatar_rig::{AvatarAnchorKind, SecondaryBoneDynamics};
 
 use crate::liltoon_import::{ImportBudget, MAX_IMPORT_JSON_BYTES, MAX_IMPORT_JSON_DEPTH};
 
@@ -143,8 +143,22 @@ pub struct SpringBoneJointSpec {
     pub gravity_power: f32,
     /// Unit gravity direction (defaults to `[0.0, -1.0, 0.0]`).
     pub gravity_dir: [f32; 3],
-    /// Derived XPBD compliance (`>= 0.0`, finite) for `AvatarRigBuffer::push_secondary`.
+    /// Length compliance (`>= 0.0`, finite) for `AvatarRigBuffer::push_secondary_with_dynamics`.
+    /// VRM spring bones use `0.0` (rigid length); `stiffness` is the rest-pose pull instead.
     pub xpbd_compliance: f32,
+}
+
+impl SpringBoneJointSpec {
+    /// Per-bone dynamics for `AvatarRigBuffer::push_secondary_with_dynamics`.
+    #[must_use]
+    pub fn secondary_dynamics(&self) -> SecondaryBoneDynamics {
+        SecondaryBoneDynamics {
+            stiffness: self.stiffness,
+            damping: self.damping,
+            gravity_power: self.gravity_power,
+            gravity_dir: self.gravity_dir,
+        }
+    }
 }
 
 /// Intermediate description of one SpringBone chain extracted from VRM 1.0 / VRM 0.x / Alchemy.

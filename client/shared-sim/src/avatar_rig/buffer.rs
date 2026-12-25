@@ -1,5 +1,6 @@
 //! SoA secondary-bone buffer + spatial anchor slot refs (x00e8).
 
+use super::dynamics::{SecondaryBoneDynamics, REST_POSE_STIFFNESS_N_PER_M};
 use crate::ids::LocalSlotId;
 
 /// Parent index sentinel: bone is pinned to a spatial [`AvatarAnchorKind`].
@@ -234,6 +235,14 @@ pub struct AvatarRigBuffer {
     pub(crate) rest_dir_y: Vec<f32>,
     pub(crate) rest_dir_z: Vec<f32>,
     pub(crate) compliance: Vec<f32>,
+    /// Secondary-bone dynamics columns (see [`SecondaryBoneDynamics`]).
+    pub(crate) damping: Vec<f32>,
+    pub(crate) gravity_power: Vec<f32>,
+    pub(crate) gravity_dir_x: Vec<f32>,
+    pub(crate) gravity_dir_y: Vec<f32>,
+    pub(crate) gravity_dir_z: Vec<f32>,
+    /// Rest-pose restoring stiffness in N/m (`0` = no pull).
+    pub(crate) restore_k: Vec<f32>,
 }
 
 impl AvatarRigBuffer {
@@ -253,6 +262,12 @@ impl AvatarRigBuffer {
             rest_dir_y: Vec::with_capacity(cap),
             rest_dir_z: Vec::with_capacity(cap),
             compliance: Vec::with_capacity(cap),
+            damping: Vec::with_capacity(cap),
+            gravity_power: Vec::with_capacity(cap),
+            gravity_dir_x: Vec::with_capacity(cap),
+            gravity_dir_y: Vec::with_capacity(cap),
+            gravity_dir_z: Vec::with_capacity(cap),
+            restore_k: Vec::with_capacity(cap),
         }
     }
 
@@ -281,6 +296,12 @@ impl AvatarRigBuffer {
         self.rest_dir_y.clear();
         self.rest_dir_z.clear();
         self.compliance.clear();
+        self.damping.clear();
+        self.gravity_power.clear();
+        self.gravity_dir_x.clear();
+        self.gravity_dir_y.clear();
+        self.gravity_dir_z.clear();
+        self.restore_k.clear();
     }
 
     /// Pin a bone to a spatial anchor (`inv_mass = 0`).
@@ -293,7 +314,16 @@ impl AvatarRigBuffer {
         if !pos.iter().all(|v| v.is_finite()) {
             return None;
         }
-        self.push_row(BONE_PINNED, disc, 0.0, 0.0, [0.0, -1.0, 0.0], 0.0, pos)
+        self.push_row(
+            BONE_PINNED,
+            disc,
+            0.0,
+            0.0,
+            [0.0, -1.0, 0.0],
+            0.0,
+            pos,
+            SecondaryBoneDynamics::default(),
+        )
     }
 
     /// Append a secondary (non-slot) bone under `parent` in this buffer.
@@ -309,6 +339,28 @@ impl AvatarRigBuffer {
         compliance: f32,
         pos: [f32; 3],
     ) -> Option<u32> {
+        self.push_secondary_with_dynamics(
+            parent,
+            rest_len,
+            compliance,
+            pos,
+            SecondaryBoneDynamics::default(),
+        )
+    }
+
+    /// Like [`Self::push_secondary`], with explicit per-bone dynamics (VRM `dragForce` /
+    /// `gravityPower` / `gravityDir`).
+    ///
+    /// `None` also when `dynamics` fails validation (fail-closed; values are not clamped).
+    pub fn push_secondary_with_dynamics(
+        &mut self,
+        parent: u32,
+        rest_len: f32,
+        compliance: f32,
+        pos: [f32; 3],
+        dynamics: SecondaryBoneDynamics,
+    ) -> Option<u32> {
+        let dynamics = dynamics.validated()?;
         if parent == BONE_PINNED || (parent as usize) >= self.bone_count() {
             return None;
         }
@@ -332,7 +384,9 @@ impl AvatarRigBuffer {
             [0.0, -1.0, 0.0]
         };
         // pin_anchor unused for non-pinned; store 0.
-        self.push_row(parent, 0, 1.0, rest_len, rest_dir, compliance, pos)
+        self.push_row(
+            parent, 0, 1.0, rest_len, rest_dir, compliance, pos, dynamics,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -345,6 +399,7 @@ impl AvatarRigBuffer {
         rest_dir: [f32; 3],
         compliance: f32,
         pos: [f32; 3],
+        dynamics: SecondaryBoneDynamics,
     ) -> Option<u32> {
         self.pos_x.push(pos[0]);
         self.pos_y.push(pos[1]);
@@ -360,6 +415,13 @@ impl AvatarRigBuffer {
         self.rest_dir_y.push(rest_dir[1]);
         self.rest_dir_z.push(rest_dir[2]);
         self.compliance.push(compliance);
+        self.damping.push(dynamics.damping);
+        self.gravity_power.push(dynamics.gravity_power);
+        self.gravity_dir_x.push(dynamics.gravity_dir[0]);
+        self.gravity_dir_y.push(dynamics.gravity_dir[1]);
+        self.gravity_dir_z.push(dynamics.gravity_dir[2]);
+        self.restore_k
+            .push(dynamics.stiffness * REST_POSE_STIFFNESS_N_PER_M);
         Some((self.bone_count() - 1) as u32)
     }
 
