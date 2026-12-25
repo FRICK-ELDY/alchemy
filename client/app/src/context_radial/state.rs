@@ -53,6 +53,20 @@ pub enum ContextItemId {
     SetPackingRoot,
     /// Delete selected spatial node (Flux Tool · s-1058).
     DeleteNode,
+    /// Wear the targeted summoned `AvatarRoot` entity (owner-only · s-1154).
+    AvatarWear,
+    /// Cancel summoned-avatar wear radial without mutating wear state (s-1154).
+    AvatarCancel,
+}
+
+/// Active Context Radial mode (standard room actions vs. summoned-avatar wear · s-1154).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextRadialMode {
+    #[default]
+    Standard,
+    AvatarWear {
+        target_entity_id: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +87,7 @@ pub enum ContextEvent {
 pub struct ContextRadialState {
     pub open: bool,
     pub owner: Option<HandSide>,
+    pub mode: ContextRadialMode,
     /// Pointer in canvas pixels (origin top-left).
     pub pointer: Option<(f32, f32)>,
     pub primary_down: bool,
@@ -91,6 +106,7 @@ impl Default for ContextRadialState {
         Self {
             open: false,
             owner: None,
+            mode: ContextRadialMode::Standard,
             pointer: None,
             primary_down: false,
             was_primary_down: false,
@@ -114,9 +130,38 @@ impl ContextRadialState {
     pub fn close(&mut self) {
         self.open = false;
         self.owner = None;
+        self.mode = ContextRadialMode::Standard;
         self.pointer = None;
         self.primary_down = false;
         self.was_primary_down = false;
+        self.hover = None;
+        self.status.clear();
+    }
+
+    /// Return the bound summoned `AvatarRoot` entity ID when in avatar-wear mode (s-1154).
+    #[must_use]
+    pub const fn avatar_wear_target(&self) -> Option<u32> {
+        match self.mode {
+            ContextRadialMode::AvatarWear { target_entity_id } => Some(target_entity_id),
+            ContextRadialMode::Standard => None,
+        }
+    }
+
+    /// Open the dedicated summoned-avatar wear radial from Desktop (s-1154).
+    pub fn open_avatar_wear_desktop(&mut self, target_entity_id: u32) {
+        self.open = true;
+        self.owner = None;
+        self.mode = ContextRadialMode::AvatarWear { target_entity_id };
+        self.hover = None;
+        self.status.clear();
+    }
+
+    /// Open the dedicated summoned-avatar wear radial from an XR hand trigger (s-1154).
+    pub fn open_avatar_wear_xr(&mut self, hand: HandSide, target_entity_id: u32) {
+        self.open = true;
+        self.owner = Some(hand);
+        self.mode = ContextRadialMode::AvatarWear { target_entity_id };
+        self.pointer = None;
         self.hover = None;
         self.status.clear();
     }
@@ -128,6 +173,7 @@ impl ContextRadialState {
         } else {
             self.open = true;
             self.owner = None;
+            self.mode = ContextRadialMode::Standard;
             self.status.clear();
         }
     }
@@ -137,6 +183,7 @@ impl ContextRadialState {
         if !self.open {
             self.open = true;
             self.owner = Some(hand);
+            self.mode = ContextRadialMode::Standard;
             self.status.clear();
             return true;
         }
@@ -145,6 +192,7 @@ impl ContextRadialState {
             return false;
         }
         self.owner = Some(hand);
+        self.mode = ContextRadialMode::Standard;
         self.pointer = None;
         self.status.clear();
         true
@@ -258,6 +306,14 @@ impl ContextRadialState {
                         ContextItemId::DeleteNode => {
                             "Delete Node needs Live edit permission and a selected node"
                         }
+                        ContextItemId::AvatarWear => {
+                            if self.status.is_empty() {
+                                "Wear denied: only the avatar owner can wear this avatar"
+                            } else {
+                                return ContextEvent::None;
+                            }
+                        }
+                        ContextItemId::AvatarCancel => "Cancel unavailable",
                     };
                     self.set_status(msg);
                 }

@@ -12,7 +12,7 @@ use super::super::super::input::{classify_context_board_ray, pose_to_ray, Contex
 use super::super::super::sample::XrInputSample;
 use super::super::laser::{select_laser_hand, snap_and_freeze_context, UiStickySurface};
 use super::super::{XrFrameCore, PRIMARY_TRIGGER_THRESHOLD, UI_CANVAS_H, UI_CANVAS_W};
-use crate::context_radial::{self, ContextEvent, ContextItemId, HandSide};
+use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialMode, HandSide};
 use crate::scene::SharedState;
 use crate::spatial_lens::InteractionLaserConfig;
 use crate::system_ui::InventoryPeerRequest;
@@ -79,6 +79,19 @@ impl XrFrameCore {
                 }
             }
             let scene = shared.scene_store.load();
+            if let ContextRadialMode::AvatarWear { target_entity_id } = self.context_radial.mode {
+                if !self.sync_xr_avatar_wear_radial_items(&scene, shared, target_entity_id) {
+                    self.context_radial.close();
+                    self.context_board = None;
+                    self.context_leave_miss = 0;
+                    self.context_pending_anchor = None;
+                    self.laser.clear_all_ui_stickiness();
+                    return ContextRadialStepResult {
+                        closed_this_frame: true,
+                        sticky_tip: None,
+                    };
+                }
+            }
             // `None` = not grabbing (Save / Duplicate hidden, #408 / S11);
             // `Some(ok)` = grabbing, `ok` = item enabled.
             let grab_save = self.held_grab.map(|held| {
@@ -95,18 +108,20 @@ impl XrFrameCore {
                 .map(|s| (s.can_undo(), s.can_redo()))
                 .unwrap_or((false, false));
             let scale_mode = shared.scale_mode.load(std::sync::atomic::Ordering::Relaxed);
-            self.context_radial
-                .set_items(context_radial::build_items_with_history(
-                    self.build_xr_context_items_input(
-                        &scene,
-                        shared,
-                        grab_save,
-                        grab_duplicate,
-                        can_undo,
-                        can_redo,
-                        scale_mode,
-                    ),
-                ));
+            if self.context_radial.mode == ContextRadialMode::Standard {
+                self.context_radial
+                    .set_items(context_radial::build_items_with_history(
+                        self.build_xr_context_items_input(
+                            &scene,
+                            shared,
+                            grab_save,
+                            grab_duplicate,
+                            can_undo,
+                            can_redo,
+                            scale_mode,
+                        ),
+                    ));
+            }
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
                     self.context_radial.set_status(msg);
@@ -167,6 +182,7 @@ impl XrFrameCore {
                 context_sticky_tip = None;
                 self.laser.clear_all_ui_stickiness();
             } else {
+                let avatar_wear_target = self.context_radial.avatar_wear_target();
                 match self.context_radial.tick_interaction() {
                     ContextEvent::Fired(ContextItemId::Save) => {
                         context_save_eid = self.held_grab.map(|g| g.entity_id);
@@ -323,7 +339,12 @@ impl XrFrameCore {
                             self.lens_kb_hit_active = false;
                         }
                     }
-                    ContextEvent::None => {}
+                    ContextEvent::Fired(ContextItemId::AvatarWear) => {
+                        if let Some(eid) = avatar_wear_target {
+                            shared.avatar_wear.enqueue_request(eid);
+                        }
+                    }
+                    ContextEvent::Fired(ContextItemId::AvatarCancel) | ContextEvent::None => {}
                 }
                 // Any `close_on_press: true` item (Inspector / CreateEntity / ToolEquip /
                 // ToolUnequip) closes `context_radial` inside `tick_interaction()`. Perform

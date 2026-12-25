@@ -297,6 +297,10 @@ impl App {
         for cmd in pending_lens_cmds {
             self.dispatch_spatial_lens_command(cmd);
         }
+        for target_eid in self.shared.avatar_wear.drain_requests() {
+            self.handle_context_avatar_wear(target_eid);
+        }
+        self.drain_avatar_wear_status();
         let pending_radial_cmds = self
             .shared
             .context_radial_commands

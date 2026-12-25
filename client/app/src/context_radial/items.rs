@@ -196,6 +196,28 @@ pub fn build_items_with_history(input: ContextRadialItemsInput) -> Vec<ContextIt
     items
 }
 
+/// Build the 2-sector dedicated Context Radial item list for summoned-avatar wear (s-1154).
+///
+/// - Sector 0: `Wear / 着る` — enabled only when the caller owns the summoned `AvatarRoot`
+///   (`AVATAR_OWNER_SUB == local_sub`) and live room edit preconditions hold.
+/// - Sector 1: `Cancel / キャンセル` — always enabled and closes the radial with zero side effects.
+pub fn build_avatar_wear_items(can_wear: bool) -> Vec<ContextItem> {
+    vec![
+        ContextItem {
+            id: ContextItemId::AvatarWear,
+            label: "Wear / 着る",
+            enabled: can_wear,
+            close_on_press: true,
+        },
+        ContextItem {
+            id: ContextItemId::AvatarCancel,
+            label: "Cancel / キャンセル",
+            enabled: true,
+            close_on_press: true,
+        },
+    ]
+}
+
 /// Build context radial items from the grab state.
 ///
 /// - `None` (not grabbing): no items, so `Save` is hidden (#408).

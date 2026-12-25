@@ -268,6 +268,7 @@ impl SharedState {
         if let Ok(mut sel) = self.pending_hierarchy_select.lock() {
             *sel = None;
         }
+        self.avatar_wear.clear_room_state();
     }
 
     /// Replace scene mesh list used by Inventory put-back (x006e).

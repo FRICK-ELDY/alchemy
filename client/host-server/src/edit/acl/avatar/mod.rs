@@ -33,6 +33,8 @@
 mod batch;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wear_flow_tests;
 
 use std::collections::HashSet;
 

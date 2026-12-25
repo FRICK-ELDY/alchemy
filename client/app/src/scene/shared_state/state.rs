@@ -250,6 +250,8 @@ pub struct SharedState {
     pub avatar_rig_clear_epoch: AtomicU64,
     /// Latest world-space local avatar anchors published by XR `XrFrameCore::step` (s-1111).
     pub local_xr_avatar_anchors: Mutex<Option<crate::scene::avatar_rig::LocalXrAvatarAnchors>>,
+    /// Summoned-avatar wear queue, pending preview cleanups, and decoded mesh cache (s-1154).
+    pub avatar_wear: crate::avatar_wear::AvatarWearSharedState,
 }
 
 /// Completed non-blocking pre-connect probe outcome fenced by epoch, probe generation,
@@ -489,6 +491,7 @@ impl SharedState {
             eye_pose_cache: Mutex::new(None),
             avatar_rig_clear_epoch: AtomicU64::new(0),
             local_xr_avatar_anchors: Mutex::new(None),
+            avatar_wear: crate::avatar_wear::AvatarWearSharedState::new(),
         }
     }
 }

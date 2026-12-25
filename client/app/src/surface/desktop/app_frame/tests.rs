@@ -246,3 +246,99 @@ fn desktop_context_radial_gizmo_mode_cycles_lens_state_and_radial_label_immediat
         assert_eq!(gizmo_item.label, expected_label);
     }
 }
+
+#[test]
+fn desktop_avatar_wear_radial_owner_wear_cancel_non_owner_and_target_disappear() {
+    use alchemy_protocol::{edit_field_id as fid, AVATAR_SCHEMA_VERSION_V1};
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue};
+
+    use crate::avatar_wear::{
+        evaluate_avatar_wear_access, resolve_avatar_root_entity, AvatarWearAccess,
+    };
+    use crate::context_radial::{build_avatar_wear_items, ContextRadialMode};
+
+    const HEX_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let mut store = SceneStore::new();
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(1, 1),
+        node: 100,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::SpawnNode {
+        ts: OpTimestamp::new(2, 1),
+        node: 500,
+        parent: None,
+    });
+    let _ = store.apply_sparse(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(3, 1),
+        component_id: 5001,
+        owner: 500,
+        kind: ComponentKind::AvatarRoot,
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(4, 1),
+        component_id: 5001,
+        prop_key: fid::AVATAR_OWNER_SUB,
+        value: PropValue::Bytes(b"alice".to_vec()),
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(5, 1),
+        component_id: 5001,
+        prop_key: fid::AVATAR_ASSET_URI,
+        value: PropValue::Bytes(format!("alch:///blob/{HEX_A}").into_bytes()),
+    });
+    let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+        ts: OpTimestamp::new(6, 1),
+        component_id: 5001,
+        prop_key: fid::AVATAR_SCHEMA_VERSION,
+        value: PropValue::U32(AVATAR_SCHEMA_VERSION_V1),
+    });
+
+    // 1. Trigger hit resolves AvatarRoot and opens Desktop avatar wear radial for owner.
+    let target = resolve_avatar_root_entity(&store, 500);
+    assert_eq!(target, Some(500));
+
+    let mut radial = ContextRadialState::default();
+    radial.canvas_w = 960.0;
+    radial.canvas_h = 540.0;
+    radial.open_avatar_wear_desktop(500);
+    assert_eq!(
+        evaluate_avatar_wear_access(&store, 500, Some("alice"), true, true, 100),
+        AvatarWearAccess::Allowed
+    );
+    radial.set_items(build_avatar_wear_items(true));
+    assert_eq!(
+        fire_sector(&mut radial, ContextItemId::AvatarWear),
+        ContextEvent::Fired(ContextItemId::AvatarWear)
+    );
+    assert!(!radial.open);
+    assert_eq!(radial.mode, ContextRadialMode::Standard);
+
+    // 2. Non-owner sees disabled Wear sector + denial reason, and Cancel exits cleanly.
+    radial.open_avatar_wear_desktop(500);
+    match evaluate_avatar_wear_access(&store, 500, Some("bob"), true, true, 100) {
+        AvatarWearAccess::Denied(reason) => {
+            radial.set_items(build_avatar_wear_items(false));
+            radial.set_status(reason);
+        }
+        other => panic!("expected Denied for non-owner, got {other:?}"),
+    }
+    assert!(!radial.items[0].enabled);
+    assert_eq!(
+        fire_sector(&mut radial, ContextItemId::AvatarCancel),
+        ContextEvent::Fired(ContextItemId::AvatarCancel)
+    );
+    assert!(!radial.open);
+
+    // 3. Target disappearing mid-interaction reports TargetMissing so Desktop closes safely.
+    radial.open_avatar_wear_desktop(500);
+    let _ = store.move_to_trash_sparse(500, OpTimestamp::new(10, 1));
+    assert_eq!(
+        evaluate_avatar_wear_access(&store, 500, Some("alice"), true, true, 100),
+        AvatarWearAccess::TargetMissing
+    );
+    radial.close();
+    assert!(!radial.open);
+    assert_eq!(radial.mode, ContextRadialMode::Standard);
+}

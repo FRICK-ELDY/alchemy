@@ -1,7 +1,7 @@
 ---
 id: s-1154
 slug: avatar-trigger-radial-wear-and-acl
-status: planned
+status: done
 area: [app, host, docs]
 surface: [desktop, vr]
 depends_on: [s-1148, s-1150, s-1151, s-1153]
@@ -41,12 +41,12 @@ depends_on: [s-1148, s-1150, s-1151, s-1153]
 
 ## 完了条件
 
-- [ ] `client/app/src/context_radial/`（`items.rs` / `state.rs` / `uix.rs`）にアバター着用専用モード（「着る / Wear」「キャンセル / Cancel」、対象 `AvatarRoot` エンティティ束縛、所有者チェック）が追加されている
-- [ ] Desktop（`surface/desktop/`）および OpenXR（`surface/xr/core/frame/`）双方で、召喚アバターへのトリガー→ラジアル表示→「着る」着用切替→召喚プレビュー整理、および「キャンセル」無副作用終了のテストが緑
-- [ ] 権限否定系テスト：① 他ユーザー召喚アバター（`AVATAR_OWNER_SUB != local_sub`）では UI で「着る」が無効 ② 直接 `EditProposal` を発行しても `host-server` が拒否 ③ 対象エンティティが途中消滅してもクラッシュ・誤着用しない ④ 着用拒否時に元アバターと召喚エンティティが維持される ことがすべて緑
-- [ ] 既存の Context Radial（Undo / Redo / Inspector / Scale / DevTool / FluxTool）および Grab / Save の回帰テストがすべて緑
-- [ ] 各変更ファイル 500 行以下・`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
+- [x] `client/app/src/context_radial/`（`items.rs` / `state.rs` / `uix.rs`）にアバター着用専用モード（「着る / Wear」「キャンセル / Cancel」、対象 `AvatarRoot` エンティティ束縛、所有者チェック）が追加されている
+- [x] Desktop（`surface/desktop/`）および OpenXR（`surface/xr/core/frame/`）双方で、召喚アバターへのトリガー→ラジアル表示→「着る」着用切替→召喚プレビュー整理、および「キャンセル」無副作用終了のテストが緑
+- [x] 権限否定系テスト：① 他ユーザー召喚アバター（`AVATAR_OWNER_SUB != local_sub`）では UI で「着る」が無効 ② 直接 `EditProposal` を発行しても `host-server` が拒否 ③ 対象エンティティが途中消滅してもクラッシュ・誤着用しない ④ 着用拒否時に元アバターと召喚エンティティが維持される ことがすべて緑
+- [x] 既存の Context Radial（Undo / Redo / Inspector / Scale / DevTool / FluxTool）および Grab / Save の回帰テストがすべて緑
+- [x] 各変更ファイル 500 行以下・`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
 
 ---
 

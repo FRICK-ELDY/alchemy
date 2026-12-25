@@ -352,6 +352,7 @@ impl XrFrameCore {
         trigger: [f32; 2],
         select_bool: bool,
         laser_hand: Option<HandSide>,
+        head_orient: Quat,
         smooth_left: Option<(Vec3, Quat)>,
         smooth_right: Option<(Vec3, Quat)>,
         world_hit_pairs: &[Option<(BoxHit, HeldGrabState)>; 2],
@@ -438,7 +439,22 @@ impl XrFrameCore {
                         FluxToolSelectResult::IgnoredSelf | FluxToolSelectResult::NotEquipped => {}
                     }
                 }
-                None => {}
+                None => {
+                    let scene = shared.scene_store.load();
+                    if let Some(avatar_eid) = hit_eid
+                        .and_then(|eid| crate::avatar_wear::resolve_avatar_root_entity(&scene, eid))
+                    {
+                        self.open_xr_avatar_wear_radial(
+                            hand,
+                            avatar_eid,
+                            head_orient,
+                            hand_aims[idx],
+                            &scene,
+                            shared,
+                        );
+                        break;
+                    }
+                }
             }
         }
     }

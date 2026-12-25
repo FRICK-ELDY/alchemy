@@ -3,6 +3,7 @@
 //! Guarantees: deterministic Desktop frame step and GPU submission from current `App` state.
 //! Non-guarantees: winit event-loop wiring (see `winit_handler`) or async worker HTTP I/O.
 
+mod avatar_wear;
 mod context_radial;
 mod dev_tool;
 mod grab_scale;
