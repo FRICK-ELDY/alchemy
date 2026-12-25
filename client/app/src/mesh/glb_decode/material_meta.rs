@@ -34,7 +34,7 @@ pub fn extract_glb_materials_with_budget(
         .map_err(|e| anyhow!("GLB material metadata import: {e}"))
 }
 
-fn extract_glb_json_chunk<'a>(
+pub(in crate::mesh) fn extract_glb_json_chunk<'a>(
     bytes: &'a [u8],
     budget: &mut AssetDecodeBudget,
     max_json_bytes: usize,

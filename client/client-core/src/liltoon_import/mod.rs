@@ -22,7 +22,7 @@
 mod contract;
 mod export;
 mod gltf_base;
-mod json_parse;
+pub(crate) mod json_parse;
 mod sanitize;
 #[cfg(test)]
 mod tests;

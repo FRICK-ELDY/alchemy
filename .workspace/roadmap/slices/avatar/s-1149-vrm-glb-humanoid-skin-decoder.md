@@ -1,7 +1,7 @@
 ---
 id: s-1149
 slug: vrm-glb-humanoid-skin-decoder
-status: planned
+status: done
 area: [client-core, app, docs]
 surface: [desktop, vr]
 depends_on: [s-1053, s-1103]
@@ -43,12 +43,12 @@ depends_on: [s-1053, s-1103]
 
 ## 完了条件
 
-- [ ] `client/client-core/src/avatar_import/`（`#![forbid(unsafe_code)]`・二層分割・各 500 行以下）に `HumanoidBone`（55 種）・VRM 1.0 / VRM 0.x / 汎用 glTF Humanoid マッパー・SpringBone メタ変換・アバター構成判定・診断型が実装されている
-- [ ] `client/app/src/mesh/` に `CpuSkinnedMesh`（頂点位置・法線・接線・UV0・`joints: [u16; 4]`・`weights: [f32; 4]`・Submesh・`BlendShapeDelta`・`Skeleton`・`MaterialMeta`・`SpringBoneSpec`）のデコーダが実装され、既存 `load_mesh_from_glb` のテストを破壊しない
-- [ ] VRM 1.0・VRM 0.x・標準 Humanoid GLB・非アバター GLB（箱／建物）の各フィクスチャでアバター構成判定・ボーン解決・ウェイト正規化・`liltoon_import` 連動が正しく動く単体テストが緑
-- [ ] 循環ボーン・深さ超過・ボーン数超過・範囲外 `JOINTS_0`・`NaN`/`Inf`/負ウェイト・パストラバーサル `.gltf` URI に対する fail-closed テストが緑
-- [ ] 新規外部クレート追加なし・各ファイル 500 行以下・`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
-- [ ] [`09_client_workspace.md`](../../../0_doc/architecture/current/09_client_workspace.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
+- [x] `client/client-core/src/avatar_import/`（`#![forbid(unsafe_code)]`・二層分割・各 500 行以下）に `HumanoidBone`（55 種）・VRM 1.0 / VRM 0.x / 汎用 glTF Humanoid マッパー・SpringBone メタ変換・アバター構成判定・診断型が実装されている
+- [x] `client/app/src/mesh/` に `CpuSkinnedMesh`（頂点位置・法線・接線・UV0・`joints: [u16; 4]`・`weights: [f32; 4]`・Submesh・`BlendShapeDelta`・`Skeleton`・`MaterialMeta`・`SpringBoneSpec`）のデコーダが実装され、既存 `load_mesh_from_glb` のテストを破壊しない
+- [x] VRM 1.0・VRM 0.x・標準 Humanoid GLB・非アバター GLB（箱／建物）の各フィクスチャでアバター構成判定・ボーン解決・ウェイト正規化・`liltoon_import` 連動が正しく動く単体テストが緑
+- [x] 循環ボーン・深さ超過・ボーン数超過・範囲外 `JOINTS_0`・`NaN`/`Inf`/負ウェイト・パストラバーサル `.gltf` URI に対する fail-closed テストが緑
+- [x] 新規外部クレート追加なし・各ファイル 500 行以下・`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] [`09_client_workspace.md`](../../../0_doc/architecture/current/09_client_workspace.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
 
 ---
 

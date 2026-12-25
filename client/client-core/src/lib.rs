@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod avatar_import;
 pub mod clock;
 pub mod gizmo;
 pub mod lighting;
@@ -23,6 +24,15 @@ pub mod transport;
 pub mod undo_stack;
 pub mod wt_space;
 
+pub use avatar_import::{
+    classify_avatar_structure, match_generic_humanoid_bone_name,
+    parse_avatar_metadata_from_gltf_json, populate_avatar_rig_buffer, AvatarImportBudget,
+    AvatarImportDiagnostics, AvatarImportError, AvatarImportSourceKind, AvatarImportWarning,
+    AvatarImportWarningKind, AvatarMetadataSummary, AvatarStructureClassification, HumanoidBone,
+    HumanoidBoneMap, NonAvatarReason, SpringBoneJointSpec, SpringBoneSpec, ALL_HUMANOID_BONES,
+    HUMANOID_BONE_COUNT, MAX_AVATAR_DIAGNOSTICS, MAX_AVATAR_JOINTS, MAX_AVATAR_MORPH_TARGETS,
+    MAX_AVATAR_NODES, MAX_AVATAR_SKELETON_DEPTH, MAX_AVATAR_SPRING_BONES, REQUIRED_HUMANOID_BONES,
+};
 pub use clock::{Clock, ManualClock};
 pub use gizmo::{
     GizmoAxis, GizmoCommand, GizmoCommitEntry, GizmoMeshData, GizmoMode, GizmoRuntime, GizmoSpace,
