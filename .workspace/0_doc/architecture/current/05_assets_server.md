@@ -29,6 +29,7 @@ flowchart TB
     subgraph dom["assets/"]
         blobs["blobs/（cas · grant · ref · public_read）· cas/"]:::dom
         drive["drive/"]:::dom
+        profile["profile/（equipped_avatar · s-1155）"]:::dom
         vcs["vcs/ · vcs_object/"]:::dom
         quota["quota/"]:::dom
         q["quarantine/"]:::dom
@@ -60,18 +61,20 @@ flowchart LR
     driveR["GET /drive/nodes<br/>POST take_out / put_back"]
     quotaR["GET /quota"]
     ticketR["POST /spawn_tickets"]
+    profileR["GET/PUT/DELETE /profile/equipped_avatar（RL・s-1155）"]
     vcsR["POST /drive/nodes/:node_id/promote_vcs<br/>POST /vcs/repos/:id/negotiate|push"]
     opPub["GET /api/v1/operator（認証不要・IP RL・s-966）"]
     well["/health · /ready · jwks"]
 
     blobGet --> blobAuth["plugs/AuthenticateBlobRead"]
-    blobsW & driveR & quotaR & ticketR & vcsR --> userAuth["plugs/AuthenticateUser"]
+    blobsW & driveR & quotaR & ticketR & profileR & vcsR --> userAuth["plugs/AuthenticateUser"]
 ```
 
 | コントローラ | ドメインフォルダ |
 |:---|:---|
 | `blob_controller` | `blobs/` + `cas/` + `quarantine/` + `quota/` |
 | `drive_controller` | `drive/` |
+| `profile_controller` | `profile/`（`GET/PUT/DELETE /api/v1/profile/equipped_avatar`・IP×`sub` RL・s-1155） |
 | `quota_controller` | `quota/` |
 | `spawn_ticket_controller` | `spawn_ticket/` |
 | `vcs_controller` | `vcs/` + `vcs_object/` |

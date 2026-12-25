@@ -46,6 +46,7 @@
 | client は受理済み `world_seal` + Room Token で PlaceRead を取得し `x-alchemy-place-read` 付き GET（x006c） | PlaceRead 期限前の専用リフレッシュ UI |
 | `ASSETS_METRICS_ADDR`（または `ASSETS_METRICS=1`→`127.0.0.1:9103`）時のみ **専用 loopback Bandit** で `GET /metrics`（x0049）。公開 Endpoint には載せない | OTLP / PromEx / Tunnel・公網スクレイプ；Phoenix 同一ポート上の `/metrics` |
 | 接続前運営確認 `GET /api/v1/operator`（**s-966 / s-1101**）: `Assets.Operator` が `OPERATOR_ID` / `OPERATOR_DISPLAY_NAME` / `OPERATOR_HANDLE_DOMAIN` を起動時検証（s-963 と同一規則；不正・片欠けは fail-fast、全未設定は従来どおり起動）。認証不要・IP レート制限（`operator_info`・429）付きで公開し、設定時は `{"schema_version": 1, "operator_id", "display_name", "handle_domain"}` の 4 項目のみ、未設定時は `404`（`errors.code == "operator_not_configured"`）を返す。Client 側（`s-1101`）が Auth / World と並列照合し、`operator_id` 不一致・`3xx`・未知 `schema_version` 時はランタイムゲート（`AssetsOperatorGate`）で自動 Bearer 送信を fail-closed 抑止する。既存の `spawn_ticket_issuer`（`alchemy-assets`）・Origin Cert 鍵契約は不変 | DNS / ドメイン所有権の機械的検証・公認フラグ（`verified` 等）付与；複数運営間のクロスドメイン Assets 認可（P2+ 連合） |
+| アカウント紐づけ着用中アバター永続化（**s-1155**）: `Assets.Profile` / `Assets.Profile.EquippedAvatar` と `GET / PUT / DELETE /api/v1/profile/equipped_avatar`（`:user_auth` + IP×`sub` レート制限 `profile_equipped_avatar`）。`PUT` は対象 `drive_node_id` の所有者一致（非所有 `403`・不存在 `404`）・`AvatarRoot (kind=46)` を含む有効な Schema v2 Prefab（非アバター `422`）・全参照 `blake3` の `BlobGrant`（欠落 `403`）を fail-closed 検証して原子的 Upsert。`GET` は毎回再検証し、ノード削除済み・Grant 失効・CAS 欠損時は未所有アバターを返さず `200 {"equipped_avatar": null}` へ fail-closed フォールバック（任意 `?room_id=` 指定時は短命 `SpawnTicket` を同梱）。`DELETE` は冪等 `204`。Prefab Schema v2 `Subtree` は `ComponentKind 1..=46`（揮発 `AvatarWearer = 47` 拒否）および `StaticMesh`/`Texture2D`/`AvatarRoot` の `alch://` URI から参照 `blake3` を抽出して `children` 宣言と Grant 検証を強制 | 未認証・匿名ユーザーの永続アバター保存；複数運営越境の着用権・`market-server` 課金 License Token 検証（BSL 境界）；複数プリセット同期 |
 
 ## GET capability モデル（現行 = 案 B・コード一致）
 
@@ -89,6 +90,9 @@ PUT（`POST /api/v1/blobs`）は実バイト再送（PoP）必須。`x-alchemy-b
 | POST | `/api/v1/drive/take_out` | Bearer + JSON `{node_id, room_id?}` | blob: 単一 blake3；prefab: 子 mesh 列（`blake3`+`local_id`+任意 `trs`・x007f）。`room_id` 指定時は `spawn_ticket` + `expires_in`（x00b5）。host には node_id を渡さない |
 | POST | `/api/v1/drive/put_back` | Bearer + JSON `{name, payload, parent_id?}` | Prefab.Payload 検証 → `save_prefab`（x006e；部屋 entity は変更しない） |
 | POST | `/api/v1/spawn_tickets` | Bearer + JSON `{room_id, blake3s}` | Grant 確認後 SpawnTicket 発行（x00b5） |
+| GET | `/api/v1/profile/equipped_avatar` | Bearer（RL 付き・任意 `?room_id=`） | 自アカウントの現行着用中アバター解決結果（未設定／削除／Grant 失効時は fail-closed `null`、`room_id` 指定時は短命 `spawn_ticket` 同梱・s-1155） |
+| PUT | `/api/v1/profile/equipped_avatar` | Bearer + JSON `{drive_node_id}`（RL 付き） | 所有者・`AvatarRoot` Prefab・全参照 `blake3` Grant 検証後に原子的 Upsert（s-1155） |
+| DELETE | `/api/v1/profile/equipped_avatar` | Bearer（RL 付き） | 着用中アバター解除（冪等 `204`・s-1155） |
 | GET | `/.well-known/jwks.json` | なし | SpawnTicket RS256 公開鍵（秘密鍵は出さない・x00b5） |
 | GET | `/api/v1/quota` | Bearer | `{used_bytes, reserved_bytes, limit_bytes}`（自 `auth_sub`） |
 
@@ -104,6 +108,7 @@ PUT（`POST /api/v1/blobs`）は実バイト再送（PoP）必須。`x-alchemy-b
 | CasOrphanCandidate | `blake3` + `noticed_at`（grace 後 GC・x0074） |
 | Vault（薄皮） | `Assets.Vault.personal/1` — QuotaLedger 上の Personal ビュー（表なし・x0058）。`vault_id = owner_sub`（暫定） |
 | DriveNode | `node_id` UUID PK + `owner_sub` + `parent_id` nullable + `kind`（folder/blob/prefab/vcs_repo）+ `name` + `blake3` nullable + `vcs_repo_id` nullable（x005c/x005d） |
+| EquippedAvatar | `owner_sub` PK + `drive_node_id`（アカウント単位 1 件の着用中アバター参照正本・s-1155） |
 | Prefab.Payload | JSON スキーマ（schema_version=1 + children[{local_id, blake3, trs?}]）+ 非有限 TRS 拒否（x005e） |
 | VcsRepo | `repo_id` UUID PK + `owner_sub` + `node_id` nullable（x0062） |
 | VcsCommit | `commit_hash` PK + `tree_hash` + `generation` + `author_sub` + `created_at_ms` + `message`（内容アドレス・x00c9） |

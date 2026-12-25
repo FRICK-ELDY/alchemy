@@ -55,10 +55,38 @@ pub(super) fn run_paced_inventory_take_out(
         }
     };
     // Schema v2 subtree Prefab Take Out: single atomic EditSpawnPrefab with ExternalRefPolicy::Clear (S13).
-    if let Some(doc) = take_out.subtree {
+    if let Some(mut doc) = take_out.subtree {
         let ticket = take_out.spawn_ticket.unwrap_or_default();
         if !take_out.blobs.is_empty() && ticket.is_empty() {
             return "take_out missing spawn_ticket".into();
+        }
+        // s-1155: stamp `AVATAR_OWNER_SUB = local_sub` when taking out an AvatarRoot prefab from Drive,
+        // and warm the local decoded avatar mesh cache so the summoned avatar renders immediately.
+        if let Some(avatar_b3) = doc.avatar_root_blake3() {
+            let local_sub = shared
+                .auth
+                .lock()
+                .ok()
+                .and_then(|g| g.local_sub.clone())
+                .filter(|s| !s.is_empty());
+            let Some(local_sub) = local_sub else {
+                return "take_out avatar failed: sign in required".into();
+            };
+            if !doc.stamp_avatar_root_owner_sub(&local_sub) {
+                return "take_out avatar failed: invalid local_sub".into();
+            }
+            if shared.avatar_wear.get_skinned_mesh(&avatar_b3).is_none() {
+                if let Ok(mesh) = crate::api::equipped_avatar::fetch_avatar_blob_and_decode_checked(
+                    &shared.assets_operator_gate,
+                    assets,
+                    access,
+                    &avatar_b3,
+                ) {
+                    if shared.auth_work_is_current(epoch) {
+                        shared.avatar_wear.insert_skinned_mesh(avatar_b3, mesh);
+                    }
+                }
+            }
         }
         let batch_gen = match begin_spawn_take_out_batch(shared) {
             Some(g) => g,

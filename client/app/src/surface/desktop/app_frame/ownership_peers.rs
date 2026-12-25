@@ -301,6 +301,9 @@ impl App {
             self.handle_context_avatar_wear(target_eid);
         }
         self.drain_avatar_wear_status();
+        if let Some(ref zenoh) = self.zenoh {
+            crate::avatar_wear::maybe_start_equipped_avatar_restore(&self.shared, zenoh);
+        }
         let pending_radial_cmds = self
             .shared
             .context_radial_commands

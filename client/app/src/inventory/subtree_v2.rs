@@ -64,11 +64,11 @@ pub fn subtree_prefab_to_v2_payload_json(
         };
 
     let children: Vec<serde_json::Value> = doc
-        .mesh_children()
+        .referenced_blob_children()
         .into_iter()
         .map(|(local_id, blake3, trs)| {
             json!({
-                "local_id": local_id.to_string(),
+                "local_id": local_id,
                 "blake3": blake3,
                 "trs": {
                     "translation": trs.translation,

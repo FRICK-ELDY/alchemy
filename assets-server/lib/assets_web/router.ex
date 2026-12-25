@@ -46,6 +46,10 @@ defmodule AssetsWeb.Router do
     post "/inventory/blobs", BlobController, :create_inventory
     # x00b5: Grant-backed SpawnTicket for world scene/overlay append.
     post "/spawn_tickets", SpawnTicketController, :create
+    # s-1155: account-scoped equipped avatar persistence (SSoT; owner + Grant checked).
+    get "/profile/equipped_avatar", ProfileController, :show_equipped_avatar
+    put "/profile/equipped_avatar", ProfileController, :put_equipped_avatar
+    delete "/profile/equipped_avatar", ProfileController, :delete_equipped_avatar
     # x00cd / s-1105: Spatial VCS promote / negotiate / push (owner JWT; blobs via POST /blobs).
     post "/drive/nodes/:node_id/promote_vcs", VcsController, :promote_prefab
     post "/vcs/repos/:repo_id/negotiate", VcsController, :negotiate

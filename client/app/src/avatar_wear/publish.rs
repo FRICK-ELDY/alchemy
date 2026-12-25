@@ -36,6 +36,11 @@ use crate::mesh::CpuSkinnedMesh;
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
 use crate::spatial_lens::inspector_edit::publish_despawn_node_no_undo;
 
+use super::persistence::{
+    capture_wear_persist_payload, handle_restore_spawn_commit,
+    spawn_persist_worn_avatar_background, EquippedAvatarPersistenceState, WearPersistPayload,
+};
+
 /// Upper bound on cached decoded `CpuSkinnedMesh` entries held in [`AvatarWearSharedState`].
 const MAX_CACHED_AVATAR_MESHES: usize = 32;
 /// Upper bound on in-flight wear proposals waiting for host `EditCommit` cleanup.
@@ -48,14 +53,18 @@ struct SkinnedMeshCache {
 }
 
 /// In-flight wear proposal waiting for host `EditCommit(accepted=true)` before despawning
-/// the summoned preview `AvatarRoot` entity (s-1154).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// the summoned preview `AvatarRoot` entity (s-1154) and persisting equipped state (s-1155).
+#[derive(Clone, Debug)]
 pub struct PendingAvatarWearCleanup {
     pub target_avatar_entity_id: EntityId,
+    pub persist_payload: Option<WearPersistPayload>,
+    /// True for auto-restore temporary spawns so a rejected wear commit still cleans up
+    /// the temporary `AvatarRoot` instead of leaving an orphan at the origin (s-1155).
+    pub despawn_on_reject: bool,
 }
 
-/// Thread-safe shared state owned by [`SharedState`] for summoned-avatar wearing and decoded
-/// avatar mesh caching (s-1154).
+/// Thread-safe shared state owned by [`SharedState`] for summoned-avatar wearing, decoded
+/// avatar mesh caching (s-1154), and account-scoped Drive/profile persistence (s-1155).
 #[derive(Default)]
 pub struct AvatarWearSharedState {
     /// XR Context Radial → Desktop Zenoh queue of summoned `AvatarRoot` entity IDs to wear.
@@ -64,6 +73,8 @@ pub struct AvatarWearSharedState {
     pub pending_ops: Mutex<HashMap<u64, PendingAvatarWearCleanup>>,
     /// Latest user-facing wear status message (e.g. host rejection hint) surfaced to UI/HUD.
     pub status: Mutex<Option<String>>,
+    /// Account-scoped Drive / equipped_avatar persistence and auto-restore state (s-1155).
+    pub persistence: EquippedAvatarPersistenceState,
     /// Decoded `CpuSkinnedMesh` FIFO-bounded cache keyed by lowercase 64-hex `blake3`.
     skinned_meshes: Mutex<SkinnedMeshCache>,
     /// Monotonic epoch bumped whenever `skinned_meshes` changes so `SceneGpu` syncs in O(1).
@@ -88,6 +99,21 @@ impl AvatarWearSharedState {
         if let Ok(mut st) = self.status.lock() {
             *st = None;
         }
+        self.persistence.clear_room_state();
+    }
+
+    /// Immediately clear all account/operator-scoped avatar caches and bump persistence
+    /// generation on logout, account switch, or operator endpoint switch (s-1155).
+    pub fn clear_account_state(&self) {
+        self.persistence.clear_account_state();
+        if let Ok(mut cache) = self.skinned_meshes.lock() {
+            if !cache.map.is_empty() {
+                cache.map.clear();
+                cache.order.clear();
+                self.skinned_meshes_epoch.fetch_add(1, Ordering::Release);
+            }
+        }
+        self.clear_room_state();
     }
 
     /// Enqueue a summoned-avatar wear request from XR for Desktop's Zenoh-owning loop.
@@ -278,13 +304,25 @@ where
 }
 
 /// Sign and publish an atomic `EditBatch` wearing `target_avatar_entity_id` onto the local
-/// user's `user_root`, registering the pending preview cleanup prior to publish (s-1154).
+/// user's `user_root`, registering the pending preview cleanup and background persistence
+/// payload prior to publish (s-1154 / s-1155).
 ///
 /// Does not push any entry onto `SharedState::undo_stack`.
 pub fn publish_avatar_wear_proposal(
     shared: &SharedState,
     zenoh: &zenoh::Session,
     target_avatar_entity_id: EntityId,
+) -> Result<u64> {
+    publish_avatar_wear_proposal_with_persist(shared, zenoh, target_avatar_entity_id, true)
+}
+
+/// Internal wear publisher allowing auto-restore (s-1155) to wear without re-PUTting the
+/// already-persisted equipped avatar.
+pub(super) fn publish_avatar_wear_proposal_with_persist(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    target_avatar_entity_id: EntityId,
+    persist_on_commit: bool,
 ) -> Result<u64> {
     let Some(wire_cap) = shared.wire_cap() else {
         return Err(anyhow!("no wire_cap"));
@@ -310,6 +348,14 @@ pub fn publish_avatar_wear_proposal(
         || alchemy_client_core::undo_stack::allocate_undo_component_id(actor_id),
     )
     .map_err(|err| anyhow!("avatar wear rejected: {err}"))?;
+
+    let persist_payload = if persist_on_commit {
+        entity_avatar_root_view(&scene, target_avatar_entity_id)
+            .map(|v| encode_blake3_hex_32(&v.blake3))
+            .and_then(|b3| capture_wear_persist_payload(shared, target_avatar_entity_id, b3))
+    } else {
+        None
+    };
 
     let room_id = shared.get_room_id();
     let proposal = {
@@ -339,6 +385,8 @@ pub fn publish_avatar_wear_proposal(
             op_id,
             PendingAvatarWearCleanup {
                 target_avatar_entity_id,
+                persist_payload,
+                despawn_on_reject: !persist_on_commit,
             },
         );
     }
@@ -378,10 +426,18 @@ fn is_local_author(shared: &SharedState, commit: &EditCommit) -> bool {
 /// Returns `Some(target_avatar_entity_id)` to despawn **only** when `commit` is local-authored,
 /// matches a pending wear `op_id`, and `commit.accepted == true`. On rejection, removes the
 /// pending entry, records a failure status, and returns `None` (preview preserved fail-closed).
+#[cfg(test)]
 pub(super) fn resolve_avatar_wear_commit_action(
     shared: &SharedState,
     commit: &EditCommit,
 ) -> Option<EntityId> {
+    resolve_avatar_wear_commit_outcome(shared, commit).and_then(|(eid, _)| eid)
+}
+
+fn resolve_avatar_wear_commit_outcome(
+    shared: &SharedState,
+    commit: &EditCommit,
+) -> Option<(Option<EntityId>, Option<WearPersistPayload>)> {
     if !is_local_author(shared, commit) {
         return None;
     }
@@ -399,27 +455,36 @@ pub(super) fn resolve_avatar_wear_commit_action(
             _ => "Wear rejected by host",
         };
         shared.avatar_wear.set_status(msg);
-        return None;
+        let target = pending.target_avatar_entity_id;
+        return (pending.despawn_on_reject && shared.scene_store.load().is_live(target))
+            .then_some((Some(target), None));
     }
 
     shared.avatar_wear.set_status("Avatar equipped");
     let target = pending.target_avatar_entity_id;
-    if shared.scene_store.load().is_live(target) {
-        Some(target)
-    } else {
-        None
-    }
+    let preview_eid = shared.scene_store.load().is_live(target).then_some(target);
+    Some((preview_eid, pending.persist_payload))
 }
 
-/// Post-commit hook invoked by `bus::edit::subscriber` on every verified `EditCommit` (s-1154).
-///
-/// Despawns the summoned preview `AvatarRoot` without Undo entry **only** after the host accepts
-/// the wear `EditBatch`.
-pub fn note_avatar_wear_commit(shared: &SharedState, zenoh: &zenoh::Session, commit: &EditCommit) {
-    let Some(preview_eid) = resolve_avatar_wear_commit_action(shared, commit) else {
+/// Post-commit hook invoked by `bus::edit::subscriber` on every verified `EditCommit` (s-1154 / s-1155).
+pub fn note_avatar_wear_commit(
+    shared: &Arc<SharedState>,
+    zenoh: &zenoh::Session,
+    commit: &EditCommit,
+) {
+    if is_local_author(shared, commit) && handle_restore_spawn_commit(shared, zenoh, commit) {
+        return;
+    }
+    let Some((preview_eid, persist_payload)) = resolve_avatar_wear_commit_outcome(shared, commit)
+    else {
         return;
     };
-    if let Err(err) = publish_despawn_node_no_undo(shared, zenoh, preview_eid) {
-        log::warn!("avatar wear preview despawn failed entity={preview_eid}: {err:#}");
+    if let Some(eid) = preview_eid {
+        if let Err(err) = publish_despawn_node_no_undo(shared, zenoh, eid) {
+            log::warn!("avatar wear preview despawn failed entity={eid}: {err:#}");
+        }
+    }
+    if let Some(payload) = persist_payload {
+        spawn_persist_worn_avatar_background(Arc::clone(shared), payload);
     }
 }

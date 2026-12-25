@@ -50,6 +50,7 @@ pub(in crate::surface::desktop) fn clear_operator_runtime_caches(
     ui.state.connection.home_password.clear();
     ui.state.connection.home_password_confirm.clear();
     shared.voice.on_sign_out();
+    shared.avatar_wear.clear_account_state();
 }
 
 /// x0148 / s-965: refresh the UI-visible age tier from the current access token (fail-closed → minor)
@@ -189,6 +190,7 @@ pub(in crate::surface::desktop) fn auth_login(
                         return;
                     }
                     gate.apply_auth_session(session);
+                    shared_job.avatar_wear.clear_account_state();
                     gate.access_token
                         .clone()
                         .zip(gate.access_expires_in_remaining())
@@ -289,6 +291,7 @@ pub(in crate::surface::desktop) fn auth_register(
                         return;
                     }
                     gate.apply_auth_session(session);
+                    shared_job.avatar_wear.clear_account_state();
                     gate.access_token
                         .clone()
                         .zip(gate.access_expires_in_remaining())

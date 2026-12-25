@@ -1,7 +1,7 @@
 ---
 id: s-1155
 slug: avatar-drive-save-and-equipped-persistence
-status: planned
+status: done
 area: [assets, app, docs]
 surface: [desktop, vr]
 depends_on: [s-1148, s-1154, s-1101, s-1104]
@@ -42,12 +42,12 @@ depends_on: [s-1148, s-1154, s-1101, s-1104]
 
 ## 完了条件
 
-- [ ] `assets-server` にマイグレーション・`Assets.Profile` ドメイン・`ProfileController`（`GET/PUT/DELETE /api/v1/profile/equipped_avatar`、レート制限・所有者＆Grant 検証）が実装され、非所有者 `drive_node_id`・Grant 失効・削除済みノードに対する fail-closed 拒否を含む Elixir ConnCase テストが緑
-- [ ] `client/app` で召喚アバターの Drive `put_back` → 別セッションでの `take_out` 召喚 → トリガー着用の往復テストが緑
-- [ ] `client/app` でアバター着用 → `PUT` 永続化 → クライアント再起動／ワールド移動（Leave → 別ルーム Join）時の自動 `GET` 復元着用、および `AssetsOperatorGate` 停止中・ログアウト・会員切替・接続切替時のキャッシュ即時クリア＆遅着破棄テストが緑
-- [ ] 復元失敗・ノード削除済み時にデフォルトアバターへ安全フォールバックし、入室や描画を阻害しないテストが緑
-- [ ] 各変更ファイル 500 行以下・`mix format` / `mix test` / `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
-- [ ] [`assets-server.md`](../../../0_doc/architecture/assets-server.md)・[`05_assets_server.md`](../../../0_doc/architecture/current/05_assets_server.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
+- [x] `assets-server` にマイグレーション・`Assets.Profile` ドメイン・`ProfileController`（`GET/PUT/DELETE /api/v1/profile/equipped_avatar`、レート制限・所有者＆Grant 検証）が実装され、非所有者 `drive_node_id`・Grant 失効・削除済みノードに対する fail-closed 拒否を含む Elixir ConnCase テストが緑
+- [x] `client/app` で召喚アバターの Drive `put_back` → 別セッションでの `take_out` 召喚 → トリガー着用の往復テストが緑
+- [x] `client/app` でアバター着用 → `PUT` 永続化 → クライアント再起動／ワールド移動（Leave → 別ルーム Join）時の自動 `GET` 復元着用、および `AssetsOperatorGate` 停止中・ログアウト・会員切替・接続切替時のキャッシュ即時クリア＆遅着破棄テストが緑
+- [x] 復元失敗・ノード削除済み時にデフォルトアバターへ安全フォールバックし、入室や描画を阻害しないテストが緑
+- [x] 各変更ファイル 500 行以下・`mix format` / `mix test` / `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] [`assets-server.md`](../../../0_doc/architecture/assets-server.md)・[`05_assets_server.md`](../../../0_doc/architecture/current/05_assets_server.md)・[`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
 
 ---
 
