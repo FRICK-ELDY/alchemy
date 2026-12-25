@@ -181,6 +181,8 @@ pub fn scene_contains_blob_blake3(store: &SceneStore, blake3_hex: &str) -> bool 
             let uri_field_id = match rec.kind {
                 ComponentKind::StaticMesh => edit_field_id::STATIC_MESH_ASSET_URI,
                 ComponentKind::Texture2D => edit_field_id::TEXTURE_2D_ASSET_URI,
+                ComponentKind::AvatarRoot => edit_field_id::AVATAR_ASSET_URI,
+                ComponentKind::AvatarWearer => edit_field_id::AVATAR_WEARER_ASSET_URI,
                 _ => continue,
             };
             let Some(PropValue::Bytes(bytes)) = store.component_property(rec.id, uri_field_id)

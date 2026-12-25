@@ -125,22 +125,24 @@ pub(in crate::edit) fn validate_and_decode_set_field(
 }
 
 /// True when `field_id` carries an `alch://` Asset URI subject to provenance checks & canonicalization
-/// (`StaticMesh` s-814 / `Texture2D` s-1042).
+/// (`StaticMesh` s-814 / `Texture2D` s-1042 / `AvatarRoot` & `AvatarWearer` s-1148).
 #[inline]
 pub(in crate::edit) fn is_asset_uri_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
         alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
             | alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+            | alchemy_protocol::edit_field_id::AVATAR_ASSET_URI
+            | alchemy_protocol::edit_field_id::AVATAR_WEARER_ASSET_URI
     )
 }
 
-/// Fail-closed ownership-laundering guard for `StaticMesh` / `Texture2D` `asset_uri` live edits
-/// (s-814 / s-1042).
+/// Fail-closed ownership-laundering guard for `StaticMesh` / `Texture2D` / `AvatarRoot` /
+/// `AvatarWearer` `asset_uri` live edits (s-814 / s-1042 / s-1148).
 ///
 /// Permits clearing (`""`) or referencing a BLAKE3 digest already present in the live room
-/// (`SceneStore` node `BLAKE3` or existing `StaticMesh` / `Texture2D` component); rejects
-/// unauthenticated foreign digests with `edit_reject::AUTH`.
+/// (`SceneStore` node `BLAKE3` or existing asset URI component); rejects unauthenticated foreign
+/// digests with `edit_reject::AUTH`.
 pub(in crate::edit) fn check_asset_uri_provenance(
     led: &LiveEditLedger,
     field_id: u32,

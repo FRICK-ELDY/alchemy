@@ -44,13 +44,20 @@ pub(crate) fn logic_ring1_target_allowed(
         return false;
     }
     if let Some(kind) = target_component_kind {
-        if kind == ComponentKind::ContextRadialRoot || kind.role() == ComponentRole::Logic {
+        if kind == ComponentKind::ContextRadialRoot
+            || kind.role() == ComponentRole::Logic
+            || kind.role() == ComponentRole::Avatar
+        {
             return false;
         }
     }
     if matches!(
         target_field_id,
-        Some(edit_field_id::FLAGS | edit_field_id::EDIT_SCOPE_OWNER_SUB)
+        Some(
+            edit_field_id::FLAGS
+                | edit_field_id::EDIT_SCOPE_OWNER_SUB
+                | edit_field_id::AVATAR_OWNER_SUB
+        )
     ) {
         return false;
     }

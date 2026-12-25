@@ -22,6 +22,15 @@ pub(super) fn is_volatile_ui_component_kind(kind: u16) -> bool {
     )
 }
 
+/// True when `kind` is a volatile session component attached to a canonical entity (`user_root`)
+/// whose component record alone must be excluded from Room Save (`AvatarWearer` · s-1148).
+pub(super) fn is_volatile_avatar_component_kind(kind: u16) -> bool {
+    matches!(
+        alchemy_shared_sim::ComponentKind::from_u16(kind),
+        Some(alchemy_shared_sim::ComponentKind::AvatarWearer)
+    )
+}
+
 pub(super) fn collect_volatile_ui_subtree_ids(
     led: &LiveEditLedger,
     components: &[SceneComponentRecord],

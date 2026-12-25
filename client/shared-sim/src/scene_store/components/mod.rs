@@ -8,6 +8,7 @@
 //! - Dynamic/untrusted runtime component registration or Ring 2 dense transforms.
 
 mod assets;
+mod avatar;
 mod catalog;
 mod data;
 mod interaction;
@@ -19,6 +20,8 @@ mod spec;
 mod ui;
 mod world;
 
+#[cfg(test)]
+mod avatar_tests;
 #[cfg(test)]
 mod cone_tests;
 #[cfg(test)]
@@ -70,6 +73,10 @@ pub use assets::{
     TEXTURE_2D_DEFAULT_COLOR_SPACE, TEXTURE_2D_DEFAULT_FILTER_MODE, TEXTURE_2D_DEFAULT_WRAP_MODE,
     TEXTURE_2D_FIELD_SPECS, TEXTURE_2D_FILTER_MODE_LABELS, TEXTURE_2D_WRAP_MODE_LABELS,
 };
+pub use avatar::{
+    AVATAR_ROOT_COMPONENT_SPEC, AVATAR_ROOT_FIELD_SPECS, AVATAR_WEARER_COMPONENT_SPEC,
+    AVATAR_WEARER_FIELD_SPECS,
+};
 pub use catalog::{
     categories_with_component_specs, category_path_children, category_path_children_from,
     component_specs_in_category, component_specs_with_role, lookup_field_spec,
@@ -89,8 +96,8 @@ pub use physics::{
 };
 pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
 pub use roles::{
-    ColliderAssetView, ComponentRole, MaterialAssetView, MeshAssetView, ResolvedRendererView,
-    RigidBodyView, ShaderAssetView, Texture2DAssetView,
+    AvatarRootView, AvatarWearerView, ColliderAssetView, ComponentRole, MaterialAssetView,
+    MeshAssetView, ResolvedRendererView, RigidBodyView, ShaderAssetView, Texture2DAssetView,
 };
 pub use spec::{
     decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,

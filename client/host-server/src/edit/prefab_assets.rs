@@ -1,13 +1,14 @@
-//! Prefab `StaticMesh` / `Texture2D` `alch://` URI provenance and `SpawnTicket` pre-flight helpers (s-814 / s-1042 / s-1102).
+//! Prefab `StaticMesh` / `Texture2D` / `AvatarRoot` `alch://` URI provenance and `SpawnTicket` pre-flight helpers (s-814 / s-1042 / s-1102 / s-1148).
 //!
 //! Guarantees:
 //! - Rejects malformed `alch://` URIs with `edit_reject::PAYLOAD`.
-//! - Rejects unknown `blake3` digests not already present in the room or covered by a mesh child /
-//!   matching `SpawnTicket` payload (`typ`, `aud`, unexpired `exp`, `room_id`, `blake3s`) with
-//!   `edit_reject::AUTH`.
+//! - Rejects unknown `blake3` digests not already present in the room (for `AvatarRoot`, strictly
+//!   scoped to `AvatarRoot`s owned by `editor_sub` so another user's avatar blob cannot be hijacked)
+//!   or covered by a mesh child / matching `SpawnTicket` payload (`typ`, `aud`, unexpired `exp`,
+//!   `room_id`, `sub == editor_sub` for `AvatarRoot`, `blake3s`) with `edit_reject::AUTH`.
 //! - Caps `pending_asset_tickets` growth at [`MAX_PENDING_ASSET_TICKETS`] (`edit_reject::PAYLOAD`).
-//! - Returns deduplicated lowercase 64-hex digests for standalone `Texture2D` blobs that require
-//!   forwarding `spawn_ticket` via Room Save `asset_tickets`.
+//! - Returns deduplicated lowercase 64-hex digests for standalone `Texture2D` / `AvatarRoot` blobs
+//!   that require forwarding `spawn_ticket` via Room Save `asset_tickets`.
 //!
 //! Non-guarantees:
 //! - Cryptographic signature, participant, or single-use replay verification of `SpawnTicket`
@@ -41,6 +42,15 @@ fn now_unix_secs() -> Option<u64> {
 pub(super) fn spawn_ticket_claims_cover_blake3(
     ticket: &str,
     room_id: &str,
+    blake3_hex: &str,
+) -> bool {
+    spawn_ticket_claims_cover_blake3_for_sub(ticket, room_id, None, blake3_hex)
+}
+
+pub(super) fn spawn_ticket_claims_cover_blake3_for_sub(
+    ticket: &str,
+    room_id: &str,
+    required_sub: Option<&str>,
     blake3_hex: &str,
 ) -> bool {
     use base64::Engine as _;
@@ -80,6 +90,11 @@ pub(super) fn spawn_ticket_claims_cover_blake3(
     if val.get("room_id").and_then(serde_json::Value::as_str) != Some(room_id) {
         return false;
     }
+    if let Some(sub) = required_sub {
+        if sub.is_empty() || val.get("sub").and_then(serde_json::Value::as_str) != Some(sub) {
+            return false;
+        }
+    }
     val.get("blake3s")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|list| {
@@ -89,29 +104,40 @@ pub(super) fn spawn_ticket_claims_cover_blake3(
         })
 }
 
-/// Validate `StaticMesh` / `Texture2D` `alch://` URIs embedded in a `SpawnPrefab` (s-814 / s-1042 / s-1102).
+/// Validate `StaticMesh` / `Texture2D` / `AvatarRoot` `alch://` URIs embedded in a `SpawnPrefab`
+/// (s-814 / s-1042 / s-1102 / s-1148).
 ///
-/// Returns deduplicated lowercase 64-hex `blake3` digests for standalone `Texture2D` blobs that
-/// require forwarding `p.spawn_ticket` in Room Save `asset_tickets`.
+/// Returns deduplicated lowercase 64-hex `blake3` digests for standalone `Texture2D` / `AvatarRoot`
+/// blobs that require forwarding `p.spawn_ticket` in Room Save `asset_tickets`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_prefab_asset_uris(
     components: &[alchemy_shared_sim::PrefabComponent],
     mesh_children: &[(u32, String, alchemy_shared_sim::PrefabNodeTrs)],
     store: &alchemy_shared_sim::SceneStore,
     existing_pending_tickets: &HashMap<String, String>,
     room_id: &str,
+    editor_sub: &str,
     spawn_ticket: &str,
 ) -> std::result::Result<Vec<String>, u32> {
     let mut standalone_textures = Vec::new();
     let mut new_ticket_slots = 0usize;
     for comp in components {
-        let (expected_uri_field, allow_standalone_ticket) = match comp.kind {
+        let (expected_uri_field, allow_standalone_ticket, is_avatar_root) = match comp.kind {
             alchemy_shared_sim::ComponentKind::StaticMesh => (
                 alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI,
                 false,
+                false,
             ),
-            alchemy_shared_sim::ComponentKind::Texture2D => {
-                (alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI, true)
-            }
+            alchemy_shared_sim::ComponentKind::Texture2D => (
+                alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI,
+                true,
+                false,
+            ),
+            alchemy_shared_sim::ComponentKind::AvatarRoot => (
+                alchemy_protocol::edit_field_id::AVATAR_ASSET_URI,
+                true,
+                true,
+            ),
             _ => continue,
         };
         for (prop_key, value) in &comp.props {
@@ -130,14 +156,33 @@ pub(super) fn validate_prefab_asset_uris(
                     let covered_by_mesh_child = mesh_children
                         .iter()
                         .any(|(_, b, _)| b.eq_ignore_ascii_case(blake3_hex));
-                    if covered_by_mesh_child
-                        || alchemy_shared_sim::scene_contains_blob_blake3(store, blake3_hex)
-                    {
+                    // s-1148: `AvatarRoot` must NOT treat another user's avatar blob in the room
+                    // as already owned; only the editor's own live `AvatarRoot` blobs qualify.
+                    // Even when a matching `mesh_children` entry is present, `AvatarRoot` still
+                    // requires `sub == editor_sub` in `spawn_ticket` so another participant's
+                    // ticket cannot bypass owner binding.
+                    let already_owned_or_present = if is_avatar_root {
+                        super::acl::owned_avatar_root_contains_blake3(store, editor_sub, blake3_hex)
+                    } else {
+                        alchemy_shared_sim::scene_contains_blob_blake3(store, blake3_hex)
+                    };
+                    if already_owned_or_present || (!is_avatar_root && covered_by_mesh_child) {
                         continue;
                     }
-                    if allow_standalone_ticket
-                        && spawn_ticket_claims_cover_blake3(spawn_ticket, room_id, blake3_hex)
-                    {
+                    let ticket_ok = if is_avatar_root {
+                        spawn_ticket_claims_cover_blake3_for_sub(
+                            spawn_ticket,
+                            room_id,
+                            Some(editor_sub),
+                            blake3_hex,
+                        )
+                    } else {
+                        spawn_ticket_claims_cover_blake3(spawn_ticket, room_id, blake3_hex)
+                    };
+                    if allow_standalone_ticket && ticket_ok {
+                        if covered_by_mesh_child {
+                            continue;
+                        }
                         let lower = blake3_hex.to_ascii_lowercase();
                         if !standalone_textures.contains(&lower) {
                             if !existing_pending_tickets.contains_key(&lower) {

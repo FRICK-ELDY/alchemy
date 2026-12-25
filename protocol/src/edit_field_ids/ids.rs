@@ -481,4 +481,10 @@ pub mod edit_field_id {
         TEXT_FIELD_PLACEHOLDER, TEXT_FIELD_READ_ONLY, TEXT_FIELD_SELECTION_COLOR, TEXT_FIELD_TEXT,
         TEXT_FIELD_TEXT_COLOR,
     };
+
+    // --- AvatarRoot (46) / AvatarWearer (47) (s-1148) ---
+    pub use super::super::avatar_ids::{
+        AVATAR_ASSET_URI, AVATAR_EYE_HEIGHT_M, AVATAR_OWNER_SUB, AVATAR_SCHEMA_VERSION,
+        AVATAR_WEARER_ASSET_URI, AVATAR_WEARER_SOURCE_NODE,
+    };
 }

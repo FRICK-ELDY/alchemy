@@ -124,6 +124,20 @@ impl PresenceIntents {
         self.slot_count
     }
 
+    /// Return the occupied `user_root` entity ID currently assigned to `sub`, if any (s-1148).
+    pub(crate) fn user_root_entity_for_sub(&self, sub: &str) -> Option<u32> {
+        if sub.is_empty() {
+            return None;
+        }
+        self.occupied_sub
+            .iter()
+            .take(self.slot_count)
+            .enumerate()
+            .find_map(|(i, occupied)| {
+                (occupied.as_deref() == Some(sub)).then(|| PhysicsWorld::user_root_entity_id(i))
+            })
+    }
+
     pub(crate) fn take_manifest_join_assist(&mut self) -> bool {
         let v = self.manifest_join_assist;
         self.manifest_join_assist = false;

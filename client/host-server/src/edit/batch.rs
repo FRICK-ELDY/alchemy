@@ -5,9 +5,10 @@
 //! Non-guarantees: Save persistence or overlay world-HTTP deletes inside a batch.
 
 use super::acl::{
-    batch_sub_op_blocked_by_context_radial_acl_locked, despawn_logic_author_root,
-    logic_author_target_for_component, record_logic_author_for_component_target,
-    record_logic_author_for_create_node, record_logic_author_for_reparent,
+    batch_sub_op_blocked_by_avatar_acl_locked, batch_sub_op_blocked_by_context_radial_acl_locked,
+    despawn_logic_author_root, logic_author_target_for_component,
+    record_logic_author_for_component_target, record_logic_author_for_create_node,
+    record_logic_author_for_reparent,
 };
 use super::commit::{
     accept_commit, reject_commit, reject_soft_lease_with_holder, BatchSubOp, ReadyEdit,
@@ -38,6 +39,8 @@ fn lease_holder_or_zero(led: &crate::live_edit::LiveEditLedger, eid: u32) -> u64
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_batch(
     proposal: &EditProposal,
     items: Vec<BatchSubOp>,
@@ -46,6 +49,29 @@ pub(super) fn apply_batch(
     actor_id: u64,
     editor_sub: &str,
     is_privileged: bool,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    apply_batch_with_user_root(
+        proposal,
+        items,
+        shared_scene,
+        live_edit,
+        actor_id,
+        editor_sub,
+        is_privileged,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_batch_with_user_root(
+    proposal: &EditProposal,
+    items: Vec<BatchSubOp>,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+    editor_sub: &str,
+    is_privileged: bool,
+    actor_user_root: Option<u32>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let max_eid = max_scene_entity_id(shared_scene)?;
     let mut led = live_edit
@@ -66,41 +92,47 @@ pub(super) fn apply_batch(
     let mut reject_lease_holder: Option<u64> = None;
 
     let mut batch_err: Option<u32> = None;
+    macro_rules! fail {
+        ($err:expr) => {{
+            batch_err = Some($err);
+            break;
+        }};
+    }
 
     for item in items {
         if batch_sub_op_blocked_by_context_radial_acl_locked(&item, &led, editor_sub, is_privileged)
+            || batch_sub_op_blocked_by_avatar_acl_locked(
+                &item,
+                &led,
+                editor_sub,
+                is_privileged,
+                actor_user_root,
+            )
         {
-            batch_err = Some(edit_reject::AUTH);
-            break;
+            fail!(edit_reject::AUTH);
         }
         match item {
             BatchSubOp::SetField(mut f) => {
                 if !known_field_id(f.field_id) {
-                    batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                    break;
+                    fail!(edit_reject::OP_UNSUPPORTED);
                 }
                 if f.component_id > 0 {
                     if is_transform_field_id(f.field_id) {
-                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                        break;
+                        fail!(edit_reject::OP_UNSUPPORTED);
                     }
                     let Some((owner, kind)) = led.component_owner_and_kind(f.component_id) else {
-                        batch_err = Some(edit_reject::NOT_FOUND);
-                        break;
+                        fail!(edit_reject::NOT_FOUND);
                     };
                     if f.entity_id != owner {
-                        batch_err = Some(edit_reject::PAYLOAD);
-                        break;
+                        fail!(edit_reject::PAYLOAD);
                     }
                     let Some(spec) =
                         alchemy_shared_sim::ComponentSpec::lookup(kind).field(f.field_id)
                     else {
-                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                        break;
+                        fail!(edit_reject::OP_UNSUPPORTED);
                     };
                     if is_box_collider_field_driven(led.store(), f.component_id, f.field_id) {
-                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                        break;
+                        fail!(edit_reject::OP_UNSUPPORTED);
                     }
                     let prop = match validate_and_decode_set_field(
                         spec,
@@ -109,21 +141,16 @@ pub(super) fn apply_batch(
                         false,
                     ) {
                         Ok((_, p)) => p,
-                        Err(reason) => {
-                            batch_err = Some(reason);
-                            break;
-                        }
+                        Err(reason) => fail!(reason),
                     };
                     if let Err(reason) =
                         super::ops::check_asset_uri_provenance(&led, f.field_id, &prop)
                     {
-                        batch_err = Some(reason);
-                        break;
+                        fail!(reason);
                     }
                     if led.soft_lease_allows(owner, actor_id).is_err() {
                         reject_lease_holder = Some(lease_holder_or_zero(&led, owner));
-                        batch_err = Some(edit_reject::SOFT_LEASE);
-                        break;
+                        fail!(edit_reject::SOFT_LEASE);
                     }
                     if super::ops::is_asset_uri_field_id(f.field_id) {
                         if let PropValue::Bytes(ref b) = prop {
@@ -132,8 +159,7 @@ pub(super) fn apply_batch(
                     }
                     let out = led.apply_set_component_field(f.component_id, f.field_id, prop);
                     if !out.is_success() {
-                        batch_err = Some(edit_reject_for_apply(out));
-                        break;
+                        fail!(edit_reject_for_apply(out));
                     }
                     let t = logic_author_target_for_component(&led, f.component_id);
                     record_logic_author_for_component_target(&mut led, t, la);
@@ -143,8 +169,7 @@ pub(super) fn apply_batch(
                     });
                 } else {
                     if !led.contains_entity(f.entity_id) {
-                        batch_err = Some(edit_reject::NOT_FOUND);
-                        break;
+                        fail!(edit_reject::NOT_FOUND);
                     }
                     if is_transform_field_id(f.field_id) {
                         // S14: Transform edits move the entire subtree; check descendants too.
@@ -152,13 +177,11 @@ pub(super) fn apply_batch(
                             led.soft_lease_conflict_in_subtree(f.entity_id, actor_id)
                         {
                             reject_lease_holder = Some(holder);
-                            batch_err = Some(edit_reject::SOFT_LEASE);
-                            break;
+                            fail!(edit_reject::SOFT_LEASE);
                         }
                     } else if led.soft_lease_allows(f.entity_id, actor_id).is_err() {
                         reject_lease_holder = Some(lease_holder_or_zero(&led, f.entity_id));
-                        batch_err = Some(edit_reject::SOFT_LEASE);
-                        break;
+                        fail!(edit_reject::SOFT_LEASE);
                     }
                     if is_transform_field_id(f.field_id) {
                         let payload_ok = if alchemy_protocol::is_rot_field_id(f.field_id) {
@@ -170,20 +193,17 @@ pub(super) fn apply_batch(
                             decode_f64(&f.value).is_some()
                         };
                         if !payload_ok || !matches!(f.expected_value_hash.len(), 0 | 32) {
-                            batch_err = Some(edit_reject::PAYLOAD);
-                            break;
+                            fail!(edit_reject::PAYLOAD);
                         }
                         physics_ops.push(BatchPhysicsOp::SetField(f.clone()));
                     } else {
                         if alchemy_protocol::is_logic_field_id(f.field_id)
                             || !alchemy_protocol::edit_field_id::is_legacy_frozen(f.field_id)
                         {
-                            batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                            break;
+                            fail!(edit_reject::OP_UNSUPPORTED);
                         }
                         let Some(spec) = lookup_field_spec(f.field_id) else {
-                            batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                            break;
+                            fail!(edit_reject::OP_UNSUPPORTED);
                         };
                         let prop = match validate_and_decode_set_field(
                             spec,
@@ -237,19 +257,16 @@ pub(super) fn apply_batch(
                 if !led.contains_entity(r.child_entity_id)
                     || (r.new_parent_entity_id != 0 && !led.contains_entity(r.new_parent_entity_id))
                 {
-                    batch_err = Some(edit_reject::NOT_FOUND);
-                    break;
+                    fail!(edit_reject::NOT_FOUND);
                 }
                 if led.parent_of(r.child_entity_id) != r.expected_parent_entity_id {
-                    batch_err = Some(edit_reject::STALE_PRECONDITION);
-                    break;
+                    fail!(edit_reject::STALE_PRECONDITION);
                 }
                 if let Some(holder) =
                     led.soft_lease_conflict_in_subtree(r.child_entity_id, actor_id)
                 {
                     reject_lease_holder = Some(holder);
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 if r.new_parent_entity_id != 0
                     && led
@@ -257,14 +274,12 @@ pub(super) fn apply_batch(
                         .is_err()
                 {
                     reject_lease_holder = Some(lease_holder_or_zero(&led, r.new_parent_entity_id));
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 let prev_parent = led.parent_of(r.child_entity_id);
                 let out = led.apply_reparent(r.child_entity_id, r.new_parent_entity_id);
                 if !out.is_success() {
-                    batch_err = Some(edit_reject_for_apply(out));
-                    break;
+                    fail!(edit_reject_for_apply(out));
                 }
                 let _ = record_logic_author_for_reparent(
                     &mut led,
@@ -285,26 +300,21 @@ pub(super) fn apply_batch(
                     .ok()
                     .and_then(alchemy_shared_sim::ComponentKind::from_u16)
                 else {
-                    batch_err = Some(edit_reject::PAYLOAD);
-                    break;
+                    fail!(edit_reject::PAYLOAD);
                 };
                 if a.entity_id == 0 || a.component_id == 0 {
-                    batch_err = Some(edit_reject::PAYLOAD);
-                    break;
+                    fail!(edit_reject::PAYLOAD);
                 }
                 if !led.contains_entity(a.entity_id) {
-                    batch_err = Some(edit_reject::NOT_FOUND);
-                    break;
+                    fail!(edit_reject::NOT_FOUND);
                 }
                 if led.soft_lease_allows(a.entity_id, actor_id).is_err() {
                     reject_lease_holder = Some(lease_holder_or_zero(&led, a.entity_id));
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 let out = led.apply_attach_component(a.entity_id, a.component_id, kind);
                 if !out.is_success() {
-                    batch_err = Some(edit_reject_for_apply(out));
-                    break;
+                    fail!(edit_reject_for_apply(out));
                 }
                 let t = logic_author_target_for_component(&led, a.component_id);
                 record_logic_author_for_component_target(&mut led, t, la);
@@ -315,23 +325,19 @@ pub(super) fn apply_batch(
             }
             BatchSubOp::DetachComponent(d) => {
                 if d.component_id == 0 {
-                    batch_err = Some(edit_reject::PAYLOAD);
-                    break;
+                    fail!(edit_reject::PAYLOAD);
                 }
                 let Some(owner) = led.component_owner(d.component_id) else {
-                    batch_err = Some(edit_reject::NOT_FOUND);
-                    break;
+                    fail!(edit_reject::NOT_FOUND);
                 };
                 if led.soft_lease_allows(owner, actor_id).is_err() {
                     reject_lease_holder = Some(lease_holder_or_zero(&led, owner));
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 let t = logic_author_target_for_component(&led, d.component_id);
                 let out = led.apply_detach_component(d.component_id);
                 if !out.is_success() {
-                    batch_err = Some(edit_reject_for_apply(out));
-                    break;
+                    fail!(edit_reject_for_apply(out));
                 }
                 record_logic_author_for_component_target(&mut led, t, la);
                 leased_entities.push(owner);
@@ -341,23 +347,19 @@ pub(super) fn apply_batch(
             }
             BatchSubOp::SetComponentEnabled(e) => {
                 if e.component_id == 0 {
-                    batch_err = Some(edit_reject::PAYLOAD);
-                    break;
+                    fail!(edit_reject::PAYLOAD);
                 }
                 let Some(owner) = led.component_owner(e.component_id) else {
-                    batch_err = Some(edit_reject::NOT_FOUND);
-                    break;
+                    fail!(edit_reject::NOT_FOUND);
                 };
                 if led.soft_lease_allows(owner, actor_id).is_err() {
                     reject_lease_holder = Some(lease_holder_or_zero(&led, owner));
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 let t = logic_author_target_for_component(&led, e.component_id);
                 let out = led.apply_set_component_enabled(e.component_id, e.enabled);
                 if !out.is_success() {
-                    batch_err = Some(edit_reject_for_apply(out));
-                    break;
+                    fail!(edit_reject_for_apply(out));
                 }
                 record_logic_author_for_component_target(&mut led, t, la);
                 leased_entities.push(owner);
@@ -374,28 +376,22 @@ pub(super) fn apply_batch(
                     break;
                 }
                 if !led.contains_entity(eid) {
-                    batch_err = Some(edit_reject::NOT_FOUND);
-                    break;
+                    fail!(edit_reject::NOT_FOUND);
                 }
                 // Overlay deletes require external world-server HTTP and cannot be rolled back atomically.
                 if led.overlay_entity_ids.contains(&eid) {
-                    batch_err = Some(edit_reject::OP_UNSUPPORTED);
-                    break;
+                    fail!(edit_reject::OP_UNSUPPORTED);
                 }
                 if let Some(holder) = led.soft_lease_conflict_in_subtree(eid, actor_id) {
                     reject_lease_holder = Some(holder);
-                    batch_err = Some(edit_reject::SOFT_LEASE);
-                    break;
+                    fail!(edit_reject::SOFT_LEASE);
                 }
                 let restore_parent = led.parent_of(eid);
                 let despawn_root = despawn_logic_author_root(&led, eid);
                 let to_trash = match led.note_live_despawn(eid) {
                     NoteLiveDespawn::Trashed { .. } => true,
                     NoteLiveDespawn::SessionRecycled => false,
-                    NoteLiveDespawn::Failed => {
-                        batch_err = Some(edit_reject::APPLY);
-                        break;
-                    }
+                    NoteLiveDespawn::Failed => fail!(edit_reject::APPLY),
                 };
                 record_logic_author_for_component_target(&mut led, despawn_root, la);
                 physics_ops.push(BatchPhysicsOp::Despawn {
@@ -411,18 +407,15 @@ pub(super) fn apply_batch(
             }
             BatchSubOp::CreateNode(c) => {
                 let Some(pose) = validate_create_node_payload(&c) else {
-                    batch_err = Some(edit_reject::PAYLOAD);
-                    break;
+                    fail!(edit_reject::PAYLOAD);
                 };
                 if c.parent_entity_id != 0 {
                     if !led.contains_entity(c.parent_entity_id) {
-                        batch_err = Some(edit_reject::NOT_FOUND);
-                        break;
+                        fail!(edit_reject::NOT_FOUND);
                     }
                     if led.soft_lease_allows(c.parent_entity_id, actor_id).is_err() {
                         reject_lease_holder = Some(lease_holder_or_zero(&led, c.parent_entity_id));
-                        batch_err = Some(edit_reject::SOFT_LEASE);
-                        break;
+                        fail!(edit_reject::SOFT_LEASE);
                     }
                 }
                 let Some(new_eid) = led.prepare_create_node(

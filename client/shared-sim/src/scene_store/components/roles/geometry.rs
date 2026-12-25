@@ -41,11 +41,13 @@ pub enum ComponentRole {
     Shader = 11,
     /// Texture asset provider (e.g. `Texture2D` · s-1042).
     Texture = 12,
+    /// Avatar prefab root / wearer reference provider (`AvatarRoot`, `AvatarWearer` · s-1148).
+    Avatar = 13,
 }
 
 impl ComponentRole {
     /// Total number of defined [`ComponentRole`] variants.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
 
     /// All defined roles in deterministic order.
     pub const ALL: &'static [ComponentRole] = &[
@@ -61,6 +63,7 @@ impl ComponentRole {
         Self::PhysicsBody,
         Self::Shader,
         Self::Texture,
+        Self::Avatar,
     ];
 
     /// Dense 0-based index (`0..Self::COUNT`), exhaustively covering every variant.
@@ -79,6 +82,7 @@ impl ComponentRole {
             Self::PhysicsBody => 9,
             Self::Shader => 10,
             Self::Texture => 11,
+            Self::Avatar => 12,
         }
     }
 

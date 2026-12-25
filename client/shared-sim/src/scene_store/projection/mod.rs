@@ -20,6 +20,7 @@
 //! outside ObjectRoot; auto-upgrade of Manifest-only cuboids to MeshRenderer.
 
 mod asset_views;
+mod avatar_views;
 mod body_scope;
 mod canvas_drive;
 mod draw;
@@ -39,6 +40,11 @@ pub use asset_views::{
     entity_procedural_box_half_extents, entity_rigid_body_view, material_asset_view,
     mesh_asset_view, rigid_body_view, scene_contains_blob_blake3, static_mesh_asset_uri,
     uniform_half_extent,
+};
+pub use avatar_views::{
+    avatar_root_asset_uri, avatar_root_owner_sub, avatar_root_view, avatar_wearer_asset_uri,
+    avatar_wearer_view, entity_avatar_root_owner_sub, entity_avatar_root_view,
+    entity_avatar_wearer_view,
 };
 pub use body_scope::{
     entity_collider_promote_target, entity_component_grabbable,

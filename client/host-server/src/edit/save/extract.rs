@@ -8,7 +8,8 @@
 
 use super::pose::{
     apply_live_pose_to_entry, collect_volatile_ui_subtree_ids, decode_hex_bytes,
-    diff_canonical_pose, live_entry_meta, live_pose_tuple, topo_order_entity_ids,
+    diff_canonical_pose, is_volatile_avatar_component_kind, live_entry_meta, live_pose_tuple,
+    topo_order_entity_ids,
 };
 use crate::edit::*;
 
@@ -269,7 +270,10 @@ pub(in crate::edit) fn save_patches_from_ledger(
 
     let live_components: Vec<_> = all_components
         .into_iter()
-        .filter(|c| !volatile_ui_ids.contains(&c.owner_entity_id))
+        .filter(|c| {
+            !volatile_ui_ids.contains(&c.owner_entity_id)
+                && !is_volatile_avatar_component_kind(c.kind)
+        })
         .collect();
     let components = if live_components == scene.components {
         None
@@ -287,11 +291,17 @@ pub(in crate::edit) fn save_patches_from_ledger(
         let mut referenced_blake3s: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
         for comp in comps {
-            if comp.kind != alchemy_shared_sim::ComponentKind::Texture2D.as_u16() {
-                continue;
-            }
+            let expected_prop_key = match alchemy_shared_sim::ComponentKind::from_u16(comp.kind) {
+                Some(alchemy_shared_sim::ComponentKind::Texture2D) => {
+                    alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+                }
+                Some(alchemy_shared_sim::ComponentKind::AvatarRoot) => {
+                    alchemy_protocol::edit_field_id::AVATAR_ASSET_URI
+                }
+                _ => continue,
+            };
             for prop in &comp.props {
-                if prop.prop_key != alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI {
+                if prop.prop_key != expected_prop_key {
                     continue;
                 }
                 if let Some(raw) = decode_hex_bytes(&prop.value_hex) {

@@ -13,11 +13,16 @@
 //!
 //! Non-guarantees: session signature verification or SoftLease arbitration.
 
+mod avatar;
 mod context_radial;
 mod inspector;
 mod logic_ring1;
 mod subtree_lock;
 
+pub(super) use avatar::{
+    batch_sub_op_blocked_by_avatar_acl_locked, op_blocked_by_avatar_acl_locked,
+    owned_avatar_root_contains_blake3,
+};
 pub(super) use context_radial::{
     batch_sub_op_blocked_by_context_radial_acl_locked, op_blocked_by_context_radial_acl_locked,
 };

@@ -105,8 +105,10 @@ pub(super) fn apply_spawn_prefab_with_author(
         ));
     }
 
-    // s-814 / s-1042 / s-1102: Prevent ownership laundering via StaticMesh / Texture2D components
-    // embedded in SpawnPrefab. Standalone Texture2D blobs require a matching SpawnTicket.
+    // s-814 / s-1042 / s-1102 / s-1148: Prevent ownership laundering via StaticMesh / Texture2D /
+    // AvatarRoot components embedded in SpawnPrefab. Standalone Texture2D / AvatarRoot blobs
+    // require a matching SpawnTicket (for AvatarRoot, also bound to `editor_sub`).
+    let editor_sub_for_uri = author.map(|a| a.editor_sub.as_str()).unwrap_or("");
     {
         let led = live_edit
             .lock()
@@ -117,6 +119,7 @@ pub(super) fn apply_spawn_prefab_with_author(
             led.store(),
             &led.pending_asset_tickets,
             room_id,
+            editor_sub_for_uri,
             &p.spawn_ticket,
         ) {
             return Ok((Some(reject_commit(proposal, reason, led.tip)), None));
@@ -229,14 +232,15 @@ pub(super) fn apply_spawn_prefab_with_author(
         }
     }
 
-    // s-814 / s-1042 / s-1102: Re-verify StaticMesh / Texture2D blake3 provenance under the final
-    // lock to close any TOCTOU window between the pre-HTTP check and commit.
+    // s-814 / s-1042 / s-1102 / s-1148: Re-verify StaticMesh / Texture2D / AvatarRoot blake3
+    // provenance under the final lock to close any TOCTOU window between pre-HTTP check and commit.
     let standalone_texture_blake3s = match validate_prefab_asset_uris(
         &doc.prefab.components,
         &mesh_children,
         led.store(),
         &led.pending_asset_tickets,
         room_id,
+        editor_sub_for_uri,
         &p.spawn_ticket,
     ) {
         Ok(list) => list,
@@ -336,13 +340,16 @@ pub(super) fn apply_spawn_prefab_with_author(
     let standalone_ticket = p.spawn_ticket.clone();
     let mut committed = p;
     committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
-                                    // s-814 / s-1042: align broadcast EditSpawnPrefab StaticMesh / Texture2D URI bytes with canonical SceneStore form.
+                                    // s-814 / s-1042 / s-1148: align broadcast EditSpawnPrefab StaticMesh / Texture2D / AvatarRoot
+                                    // URI bytes with canonical SceneStore form.
     for comp in &mut committed.components {
         let expected_uri_field =
             if comp.component_kind == alchemy_shared_sim::ComponentKind::StaticMesh as u32 {
                 alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
             } else if comp.component_kind == alchemy_shared_sim::ComponentKind::Texture2D as u32 {
                 alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+            } else if comp.component_kind == alchemy_shared_sim::ComponentKind::AvatarRoot as u32 {
+                alchemy_protocol::edit_field_id::AVATAR_ASSET_URI
             } else {
                 continue;
             };
