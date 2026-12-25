@@ -253,7 +253,8 @@ impl SceneGpu {
         }
     }
 
-    /// Drive client-local secondary-bone XPBD for local + remote Presence avatars once per frame (s-1111).
+    /// Drive client-local Humanoid IK (s-1151) and secondary-bone XPBD (s-1111) for local +
+    /// remote Presence avatars once per frame.
     ///
     /// Runs outside `SceneStore` / `SimArena` slots and exports bone segments into the reusable
     /// `draw_cache.avatar_bone_segments` buffer so steady-state frames do not allocate.
@@ -261,6 +262,7 @@ impl SceneGpu {
         let clear_epoch = self.shared.avatar_rig_clear_epoch();
         if clear_epoch != self.last_avatar_rig_clear_epoch {
             self.avatar_rig_pool.clear();
+            self.avatar_ik_pool.clear();
             self.draw_cache.avatar_bone_segments.clear();
             self.clear_skinned_avatars();
             self.last_avatar_rig_step = None;
@@ -275,36 +277,52 @@ impl SceneGpu {
         self.last_avatar_rig_step = Some(now);
 
         self.avatar_rig_pool.begin_frame();
+        self.avatar_ik_pool.begin_frame();
 
         let local_root = self.shared.local_user_root();
         if local_root != LOCAL_USER_ROOT_UNSET {
-            let local_input = self
-                .shared
-                .local_xr_avatar_anchors()
-                .map(|xr| xr.input)
-                .or_else(|| {
-                    let user_scale = self.shared.user_scale_uniform();
-                    let eye =
-                        crate::scene::desktop_display_eye(self.shared.user_root_pose(), user_scale);
-                    let look = self.look();
-                    crate::scene::avatar_rig::derive_local_desktop_avatar_anchors(
-                        eye, look, user_scale,
-                    )
-                });
-            if let Some(input) = local_input {
+            if let Some(xr) = self.shared.local_xr_avatar_anchors() {
+                let root_rot = self.shared.user_root_pose().rotation();
+                let ik_in = crate::scene::avatar_rig::derive_local_xr_ik_input(&xr, root_rot);
+                let _ = self
+                    .avatar_ik_pool
+                    .upsert_and_solve(local_root, true, &ik_in, dt);
                 let _ = self
                     .avatar_rig_pool
-                    .upsert_and_step(local_root, true, input, dt);
+                    .upsert_and_step(local_root, true, xr.input, dt);
+            } else {
+                let user_scale = self.shared.user_scale_uniform();
+                let eye =
+                    crate::scene::desktop_display_eye(self.shared.user_root_pose(), user_scale);
+                let look = self.look();
+                if let Some(ik_in) =
+                    crate::scene::avatar_rig::derive_local_desktop_ik_input(eye, look, user_scale)
+                {
+                    let _ = self
+                        .avatar_ik_pool
+                        .upsert_and_solve(local_root, true, &ik_in, dt);
+                }
+                if let Some(input) = crate::scene::avatar_rig::derive_local_desktop_avatar_anchors(
+                    eye, look, user_scale,
+                ) {
+                    let _ = self
+                        .avatar_rig_pool
+                        .upsert_and_step(local_root, true, input, dt);
+                }
             }
         }
 
         for &(id, pose) in &self.draw_cache.remote_poses {
             let (display, _) = self.shared.display_pose_for_draw(id, pose);
+            if let Some(ik_in) = crate::scene::avatar_rig::derive_remote_ik_input(display) {
+                let _ = self.avatar_ik_pool.upsert_and_solve(id, false, &ik_in, dt);
+            }
             if let Some(input) = crate::scene::avatar_rig::derive_remote_avatar_anchors(display) {
                 let _ = self.avatar_rig_pool.upsert_and_step(id, false, input, dt);
             }
         }
 
+        let _ = self.avatar_ik_pool.prune_unseen();
         let _ = self.avatar_rig_pool.prune_unseen();
         crate::scene::avatar_rig::collect_bone_segments(
             &self.avatar_rig_pool,

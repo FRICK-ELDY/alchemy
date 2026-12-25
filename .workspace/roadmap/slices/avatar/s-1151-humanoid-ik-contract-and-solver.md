@@ -1,7 +1,7 @@
 ---
 id: s-1151
 slug: humanoid-ik-contract-and-solver
-status: planned
+status: done
 area: [shared-sim, app, docs]
 surface: [desktop, vr]
 depends_on: [s-1149, s-1150, s-1111]
@@ -52,12 +52,12 @@ depends_on: [s-1149, s-1150, s-1111]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/avatar_ik/`（`#![forbid(unsafe_code)]`・二層分割・各ファイル 500 行以下）に SoA 入出力型・Desktop 歩行／視線 IK・VR 3点 IK・任意 Full-Body 追加アンカー対応・キャリブレーションが実装されている
-- [ ] 単体・プロパティテストで ① 全 55 ボーン出力の有限性・正規化クォータニオン保証 ② 到達不能ターゲットでの安定クランプ ③ 肘／膝の逆折れ・急激フリップ抑止 ④ `NaN`/`Inf`・ゼロ長ボーン・テレポート時の fail-closed 安全性 ⑤ 1 アバターあたり反復上限遵守を固定している
-- [ ] `client/app` の Desktop / OpenXR / XR Emulator 共通フレーム更新で自アバター・リモートアバター双方が IK 駆動され、[s-1150](s-1150-gpu-skinned-mesh-and-blendshape-render.md) スキニングパレットおよび `avatar_rig` 二次ボーンへ定常 0 アロケーションで接続されている
-- [ ] `SceneStore` / `SimArena` の `Slot` 数と Zenoh 30Hz 帯域が増加しないことをテストで確認している
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p alchemy-shared-sim` / `cargo test -p client` が緑
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同一 PR で更新する
+- [x] `client/shared-sim/src/avatar_ik/`（`#![forbid(unsafe_code)]`・二層分割・各ファイル 500 行以下）に SoA 入出力型・Desktop 歩行／視線 IK・VR 3点 IK・任意 Full-Body 追加アンカー対応・キャリブレーションが実装されている
+- [x] 単体・プロパティテストで ① 全 55 ボーン出力の有限性・正規化クォータニオン保証 ② 到達不能ターゲットでの安定クランプ ③ 肘／膝の逆折れ・急激フリップ抑止 ④ `NaN`/`Inf`・ゼロ長ボーン・テレポート時の fail-closed 安全性 ⑤ 1 アバターあたり反復上限遵守を固定している
+- [x] `client/app` の Desktop / OpenXR / XR Emulator 共通フレーム更新で自アバター・リモートアバター双方が IK 駆動され、[s-1150](s-1150-gpu-skinned-mesh-and-blendshape-render.md) スキニングパレットおよび `avatar_rig` 二次ボーンへ定常 0 アロケーションで接続されている
+- [x] `SceneStore` / `SimArena` の `Slot` 数と Zenoh 30Hz 帯域が増加しないことをテストで確認している
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p alchemy-shared-sim` / `cargo test -p client` が緑
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md) をコードと同一 PR で更新する
 
 ---
 

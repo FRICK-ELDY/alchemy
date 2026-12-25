@@ -20,10 +20,14 @@
 #![forbid(unsafe_code)]
 
 mod anchors;
+mod ik_input;
+mod ik_pool;
 mod pool;
 mod render_export;
 mod skinning_bridge;
 
+#[cfg(test)]
+mod ik_tests;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +37,12 @@ pub use anchors::{
     derive_local_desktop_avatar_anchors, derive_local_xr_avatar_anchors,
     derive_remote_avatar_anchors, AvatarAnchorInput, LocalXrAvatarAnchors,
 };
+pub use ik_input::{
+    derive_local_desktop_ik_input, derive_local_xr_ik_input, derive_remote_ik_input,
+};
+#[cfg(test)]
+pub use ik_pool::write_humanoid_pose_overrides;
+pub use ik_pool::AvatarIkPool;
 pub use pool::{AvatarRigPool, AvatarRigStepOutcome};
 pub use render_export::{
     bone_segment_model_matrix, collect_bone_segments, AvatarBoneSegment,

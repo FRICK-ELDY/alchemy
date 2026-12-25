@@ -291,9 +291,7 @@ fn shared_state_lifecycle_bumps_avatar_rig_clear_epoch_and_clears_xr_anchors() {
     let shared = crate::scene::SharedState::new_for_test();
     let e0 = shared.avatar_rig_clear_epoch();
 
-    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors {
-        input: sample_input(1.0),
-    }));
+    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors::from_input(sample_input(1.0))));
     assert!(shared.local_xr_avatar_anchors().is_some());
 
     // Leave room must bump clear epoch and clear XR anchors.
@@ -303,9 +301,7 @@ fn shared_state_lifecycle_bumps_avatar_rig_clear_epoch_and_clears_xr_anchors() {
     assert!(shared.local_xr_avatar_anchors().is_none());
 
     // Host generation rotation must also bump clear epoch and clear XR anchors.
-    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors {
-        input: sample_input(2.0),
-    }));
+    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors::from_input(sample_input(2.0))));
     shared.reset_for_host_generation();
     let e2 = shared.avatar_rig_clear_epoch();
     assert!(
@@ -315,9 +311,7 @@ fn shared_state_lifecycle_bumps_avatar_rig_clear_epoch_and_clears_xr_anchors() {
     assert!(shared.local_xr_avatar_anchors().is_none());
 
     // Endpoint switch must also bump clear epoch and clear XR anchors.
-    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors {
-        input: sample_input(3.0),
-    }));
+    shared.set_local_xr_avatar_anchors(Some(LocalXrAvatarAnchors::from_input(sample_input(3.0))));
     let _env_lock = crate::prefs::operator::prefs_env_lock_for_tests();
     let saved = [
         ("AUTH_URL", std::env::var("AUTH_URL").ok()),
