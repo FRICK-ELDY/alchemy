@@ -37,5 +37,6 @@ pub use contract::{
     MAX_IMPORT_JSON_BYTES, MAX_IMPORT_JSON_DEPTH, MAX_IMPORT_MATERIALS, MAX_IMPORT_PROPERTIES,
     UNITY_LILTOON_OUTLINE_WIDTH_TO_METERS,
 };
+pub(crate) use unity_liltoon::map_liltoon_json_object;
 pub use unity_liltoon::{map_liltoon_json, map_liltoon_properties};
 pub use vrm_mtoon::{extract_materials_from_gltf_json, map_vrm_mtoon_json};

@@ -112,6 +112,24 @@ impl SceneGpu {
             log::warn!(
                 "avatar expression pool at capacity; entity {entity_id} will evaluate zeroed morphs"
             );
+        } else if !mesh.alchemy_expressions.is_empty() {
+            let resolved = crate::scene::avatar_expression::resolve_alchemy_ma_toggles(
+                &mesh.alchemy_expressions,
+                &mesh.blend_shapes,
+                mesh.submeshes.len(),
+            );
+            let defs: Vec<_> = resolved.iter().map(|(def, _)| def.clone()).collect();
+            self.avatar_expression_pool
+                .register_ma_toggles(entity_id, &defs);
+            for (def, default_active) in &resolved {
+                if *default_active {
+                    self.avatar_expression_pool.set_ma_toggle_state(
+                        entity_id,
+                        def.id,
+                        crate::scene::avatar_expression::ToggleState::Active,
+                    );
+                }
+            }
         }
 
         self.skinned_avatars.insert(

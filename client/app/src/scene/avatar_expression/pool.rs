@@ -121,8 +121,6 @@ impl AvatarExpressionPool {
     }
 
     /// Register Modular Avatar toggles for `entity_id` (replaces any previous toggle list).
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル定義ロードから呼び出されるポート
-    #[allow(dead_code)]
     pub fn register_ma_toggles(&mut self, entity_id: u32, toggles: &[ModularAvatarToggleDef]) {
         if let Some(entry) = self.entries.get_mut(&entity_id) {
             entry.composer.register_ma_toggles(toggles);
@@ -130,8 +128,6 @@ impl AvatarExpressionPool {
     }
 
     /// Activate or deactivate a Modular Avatar toggle for `entity_id`.
-    // 未結線 (s-1152): s-1154 / s-1156 MA トグル操作 UI から呼び出されるポート
-    #[allow(dead_code)]
     pub fn set_ma_toggle_state(
         &mut self,
         entity_id: u32,

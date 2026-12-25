@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use alchemy_client_core::avatar_import::{
-    AvatarImportDiagnostics, AvatarImportSourceKind, AvatarStructureClassification,
-    HumanoidBoneMap, SpringBoneSpec,
+    AlchemyExpressionToggleSpec, AvatarImportDiagnostics, AvatarImportSourceKind,
+    AvatarStructureClassification, HumanoidBoneMap, SpringBoneSpec,
 };
 use alchemy_client_core::liltoon_import::LilToonImportResult;
 use glam::Mat4;
@@ -86,6 +86,7 @@ pub struct CpuSkinnedMesh {
     pub skeleton: Skeleton,
     pub materials: Vec<LilToonImportResult>,
     pub spring_bones: Vec<SpringBoneSpec>,
+    pub alchemy_expressions: Vec<AlchemyExpressionToggleSpec>,
     pub classification: AvatarStructureClassification,
     pub diagnostics: AvatarImportDiagnostics,
     pub radius: f32,

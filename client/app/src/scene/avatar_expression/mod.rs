@@ -32,6 +32,8 @@ mod pool;
 #[cfg(test)]
 mod tests;
 
+pub use binding::resolve_alchemy_ma_toggles;
+pub use composer::ToggleState;
 pub use pool::AvatarExpressionPool;
 #[cfg(test)]
 pub use {
@@ -40,6 +42,6 @@ pub use {
         ModularAvatarToggleDef, SubmeshVisibility, VrmExpressionPreset, VISEME_COUNT,
     },
     blink::AutoBlinkState,
-    composer::{ExpressionComposer, ToggleState},
+    composer::ExpressionComposer,
     lip_sync::LipSyncState,
 };

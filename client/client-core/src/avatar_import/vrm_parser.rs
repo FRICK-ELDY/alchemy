@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::liltoon_import::json_parse::{parse_json_bounded, JsonValue};
 use crate::liltoon_import::LilToonImportError;
 
+use super::alchemy_ext::parse_alchemy_avatar_extension;
 use super::classify::classify_avatar_structure;
 use super::contract::{
     AvatarImportBudget, AvatarImportDiagnostics, AvatarImportError, AvatarImportSourceKind,
@@ -41,6 +42,8 @@ pub fn parse_avatar_metadata_from_gltf_json(
     let (nodes, max_skeleton_depth) = parse_and_validate_nodes(root, budget, &mut diagnostics)?;
     let parents: Vec<Option<usize>> = nodes.iter().map(|n| n.parent).collect();
 
+    let alchemy_extension = parse_alchemy_avatar_extension(root, budget, &mut diagnostics)?;
+
     let (source_kind, humanoid_bones, title) =
         resolve_humanoid_and_title(root, &nodes, budget, &mut diagnostics);
 
@@ -64,6 +67,7 @@ pub fn parse_avatar_metadata_from_gltf_json(
         max_skeleton_depth,
         humanoid_bones,
         spring_bones,
+        alchemy_extension,
         classification,
         diagnostics,
     })

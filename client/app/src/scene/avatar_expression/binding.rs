@@ -1,7 +1,9 @@
 //! VRM / VRC BlendShape name binding, Expression / Modular Avatar toggle schemas, and
 //! fail-closed weight sanitization (s-1152).
 
-use alchemy_client_core::avatar_import::MAX_AVATAR_MORPH_TARGETS;
+use alchemy_client_core::avatar_import::{
+    AlchemyExpressionToggleSpec, AlchemyOverrideMode, MAX_AVATAR_MORPH_TARGETS,
+};
 
 use crate::mesh::BlendShapeTarget;
 
@@ -400,4 +402,55 @@ fn match_preset_name(name: &str) -> Option<VrmExpressionPreset> {
         return Some(VrmExpressionPreset::Surprised);
     }
     None
+}
+
+/// Resolve `ALCHEMY_avatar` v1 Modular Avatar expression toggle specs against decoded
+/// `blend_shapes` and `submesh_count`, returning `(ModularAvatarToggleDef, default_active)` pairs
+/// bounded by [`MAX_MA_TOGGLES_PER_AVATAR`] fail-closed (s-1156).
+#[must_use]
+pub fn resolve_alchemy_ma_toggles(
+    specs: &[AlchemyExpressionToggleSpec],
+    blend_shapes: &[BlendShapeTarget],
+    submesh_count: usize,
+) -> Vec<(ModularAvatarToggleDef, bool)> {
+    let mut out = Vec::with_capacity(specs.len().min(MAX_MA_TOGGLES_PER_AVATAR));
+    for spec in specs.iter().take(MAX_MA_TOGGLES_PER_AVATAR) {
+        let mut def = ModularAvatarToggleDef::new(spec.id, spec.exclusive_group);
+        def.override_blink = match spec.override_blink {
+            AlchemyOverrideMode::None => ExpressionOverrideMode::None,
+            AlchemyOverrideMode::Block => ExpressionOverrideMode::Block,
+            AlchemyOverrideMode::Blend => ExpressionOverrideMode::Blend,
+        };
+        def.override_mouth = match spec.override_mouth {
+            AlchemyOverrideMode::None => ExpressionOverrideMode::None,
+            AlchemyOverrideMode::Block => ExpressionOverrideMode::Block,
+            AlchemyOverrideMode::Blend => ExpressionOverrideMode::Blend,
+        };
+        for mb in &spec.morph_bindings {
+            if let Some(target_idx) =
+                blend_shapes
+                    .iter()
+                    .take(MAX_AVATAR_MORPH_TARGETS)
+                    .position(|t| {
+                        t.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&mb.target_name))
+                    })
+            {
+                def.push_morph(target_idx, mb.weight);
+            }
+        }
+        for st in &spec.submesh_toggles {
+            if st.submesh_index < submesh_count {
+                let vis = if st.visible {
+                    SubmeshVisibility::Visible
+                } else {
+                    SubmeshVisibility::Hidden
+                };
+                def.push_submesh(st.submesh_index, vis);
+            }
+        }
+        out.push((def, spec.default_active));
+    }
+    out
 }
