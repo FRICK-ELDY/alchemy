@@ -72,7 +72,9 @@ pub(crate) fn extract_spring_bones(
             );
         }
         if let Some(springs) = alch.get("springBones").and_then(JsonValue::as_array) {
-            return extract_alchemy_spring_bones(springs, nodes, humanoid, budget, diagnostics);
+            let wrapper =
+                BTreeMap::from([("springs".to_string(), JsonValue::Array(springs.to_vec()))]);
+            return extract_vrm1_spring_bones(&wrapper, nodes, humanoid, budget, diagnostics);
         }
     }
 
@@ -365,18 +367,6 @@ fn extract_vrm0_spring_bones(
     }
 
     out
-}
-
-fn extract_alchemy_spring_bones(
-    springs: &[JsonValue],
-    nodes: &[ParsedGltfNode],
-    humanoid: &HumanoidBoneMap,
-    budget: &AvatarImportBudget,
-    diagnostics: &mut AvatarImportDiagnostics,
-) -> Vec<SpringBoneSpec> {
-    let mut wrapper = BTreeMap::new();
-    wrapper.insert("springs".to_string(), JsonValue::Array(springs.to_vec()));
-    extract_vrm1_spring_bones(&wrapper, nodes, humanoid, budget, diagnostics)
 }
 
 pub(crate) fn resolve_chain_anchor(
