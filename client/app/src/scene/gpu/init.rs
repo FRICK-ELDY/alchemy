@@ -106,6 +106,8 @@ pub struct SceneGpu {
     pub(super) coedit_presence_buf: HashMap<u32, crate::sync::soft_lease_hint::CoeditPresenceKind>,
     /// Client-local secondary-bone XPBD pool for local and remote Presence avatars (s-1111).
     pub(super) avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool,
+    /// Client-local 55-bone Humanoid IK pool for local and remote Presence avatars (s-1151).
+    pub(super) avatar_ik_pool: crate::scene::avatar_rig::AvatarIkPool,
     /// Monotonic timestamp of the previous local avatar rig XPBD step (s-1111).
     pub(super) last_avatar_rig_step: Option<Instant>,
     /// Last observed [`SharedState::avatar_rig_clear_epoch`] on this surface (s-1111).
@@ -406,6 +408,7 @@ impl SceneGpu {
             epoch_entity_pack: HashMap::new(),
             coedit_presence_buf: HashMap::new(),
             avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool::new(),
+            avatar_ik_pool: crate::scene::avatar_rig::AvatarIkPool::new(),
             last_avatar_rig_step: None,
             last_avatar_rig_clear_epoch: 0,
             skinned_pipelines,

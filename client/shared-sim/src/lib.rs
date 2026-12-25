@@ -15,6 +15,8 @@
 //! `entity_id: u32`); [`SequencedOp`] / op_chain fold + [`RoomSnapshot`] 枠 (x00e5);
 //! [`avatar_rig::AvatarRigBuffer`] secondary-bone XPBD outside Scene Store slots
 //! (x00e8; host tick unwired);
+//! [`avatar_ik::solve_humanoid_ik`] 55-bone Humanoid IK contract & Desktop / VR 3-Point /
+//! Full-Body solver outside Scene Store slots (s-1151; client-local only);
 //! [`rigid_solver::RigidSolver`] Ring 2 Step 2 boundary + [`rigid_solver::NoopRigidSolver`]
 //! (x00e9; host tick unwired / Noop — solver body は別決).
 //! Non-guarantees: Rapier / client-side Dual-AST prediction; contact/gaze Logic
@@ -36,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 
 use alchemy_protocol::{scene_entry_is_user_root, SceneEntry};
 
+pub mod avatar_ik;
 pub mod avatar_rig;
 pub mod bridge;
 pub mod delta_codec;

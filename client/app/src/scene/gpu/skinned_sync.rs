@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use alchemy_client_core::avatar_import::MAX_AVATAR_MORPH_TARGETS;
+use alchemy_shared_sim::avatar_ik::HUMANOID_BONE_COUNT;
 use anyhow::Result;
 use glam::Mat4;
 
@@ -103,13 +104,16 @@ impl SceneGpu {
             self.avatar_rig_pool.remove_rig(entity_id);
         }
 
+        self.avatar_ik_pool
+            .register_skeleton_profile(entity_id, &mesh.skeleton);
+
         self.skinned_avatars.insert(
             entity_id,
             SkinnedAvatarInstance {
                 mesh_key: key,
                 slot,
                 morph_weights: [0.0; MAX_AVATAR_MORPH_TARGETS],
-                local_pose_overrides: Vec::new(),
+                local_pose_overrides: Vec::with_capacity(HUMANOID_BONE_COUNT),
                 secondary_bindings,
                 rig_gen,
                 is_local,
@@ -126,6 +130,7 @@ impl SceneGpu {
         self.skinned_avatars.remove(&entity_id);
         self.skinned_palette_pool.release_avatar(entity_id);
         self.avatar_rig_pool.remove_rig(entity_id);
+        self.avatar_ik_pool.remove_avatar(entity_id);
         self.prune_unused_skinned_meshes();
     }
 
@@ -136,6 +141,7 @@ impl SceneGpu {
         self.skinned_avatars.clear();
         self.skinned_meshes.clear();
         self.skinned_palette_pool.clear();
+        self.avatar_ik_pool.clear();
         self.draw_cache.skinned_avatar_ids.clear();
         self.draw_cache.skinned_draws.clear();
         if had_meshes {
@@ -153,21 +159,6 @@ impl SceneGpu {
         avatar.morph_weights.fill(0.0);
         let n = weights.len().min(MAX_AVATAR_MORPH_TARGETS);
         avatar.morph_weights[..n].copy_from_slice(&weights[..n]);
-    }
-
-    /// Update an avatar's local bone transform overrides (e.g. from future Humanoid IK s-1151).
-    // 未結線 (s-1150): s-1151 Humanoid IK ソルバから呼び出されるポート
-    #[allow(dead_code)]
-    pub fn set_skinned_avatar_pose_overrides(
-        &mut self,
-        entity_id: u32,
-        overrides: &[(usize, Mat4)],
-    ) {
-        let Some(avatar) = self.skinned_avatars.get_mut(&entity_id) else {
-            return;
-        };
-        avatar.local_pose_overrides.clear();
-        avatar.local_pose_overrides.extend_from_slice(overrides);
     }
 
     /// Toggle whether the local user's camera is in first-person mode (head mask active) or
@@ -191,14 +182,26 @@ impl SceneGpu {
 
         for idx in 0..self.draw_cache.skinned_avatar_ids.len() {
             let entity_id = self.draw_cache.skinned_avatar_ids[idx];
-            let Some(avatar) = self.skinned_avatars.get(&entity_id) else {
+            let Some(avatar) = self.skinned_avatars.get_mut(&entity_id) else {
                 continue;
             };
             let Some(gpu_mesh) = self.skinned_meshes.get(avatar.mesh_key.as_ref()) else {
                 continue;
             };
+            // s-1151: Apply solved Humanoid IK local overrides in place (zero steady-state alloc,
+            // cached rest TRS); fail-closed clears to rest pose when IK pose is absent.
+            self.avatar_ik_pool.write_pose_overrides_for(
+                entity_id,
+                &gpu_mesh.skeleton,
+                &mut avatar.local_pose_overrides,
+            );
+            let is_local = avatar.is_local;
+            let rig_gen = avatar.rig_gen;
+            let slot = avatar.slot;
+            let morph_weights = avatar.morph_weights;
+
             let avatar_world = self
-                .resolve_skinned_avatar_pose(entity_id, avatar.is_local)
+                .resolve_skinned_avatar_pose(entity_id, is_local)
                 .filter(|pose| pose.is_draw_safe())
                 .map_or(Mat4::IDENTITY, |pose| {
                     Mat4::from_scale_rotation_translation(
@@ -210,14 +213,19 @@ impl SceneGpu {
 
             // Only merge secondary bones when the pool still holds the exact custom rig generation
             // registered for this avatar (fail-closed if pruned and recreated as a default proxy rig).
-            let rig = if avatar.rig_gen != 0
-                && self.avatar_rig_pool.rig_gen_for(entity_id) == Some(avatar.rig_gen)
-            {
-                self.avatar_rig_pool.rig_for(entity_id)
-            } else {
-                None
+            let rig =
+                if rig_gen != 0 && self.avatar_rig_pool.rig_gen_for(entity_id) == Some(rig_gen) {
+                    self.avatar_rig_pool.rig_for(entity_id)
+                } else {
+                    None
+                };
+            let Some(avatar) = self.skinned_avatars.get(&entity_id) else {
+                continue;
             };
-            let palette_slice = self.skinned_palette_pool.cpu.palette_slice_mut(avatar.slot);
+            let Some(gpu_mesh) = self.skinned_meshes.get(avatar.mesh_key.as_ref()) else {
+                continue;
+            };
+            let palette_slice = self.skinned_palette_pool.cpu.palette_slice_mut(slot);
             let joint_count = evaluate_skinned_bone_palette(
                 &gpu_mesh.skeleton,
                 &avatar.local_pose_overrides,
@@ -228,19 +236,18 @@ impl SceneGpu {
                 palette_slice,
             );
 
-            let view_mode = if avatar.is_local
-                || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root)
-            {
-                if self.local_avatar_first_person {
-                    AvatarViewMode::LocalFirstPerson
+            let view_mode =
+                if is_local || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root) {
+                    if self.local_avatar_first_person {
+                        AvatarViewMode::LocalFirstPerson
+                    } else {
+                        AvatarViewMode::LocalThirdPersonOrMirror
+                    }
                 } else {
-                    AvatarViewMode::LocalThirdPersonOrMirror
-                }
-            } else {
-                AvatarViewMode::Remote
-            };
+                    AvatarViewMode::Remote
+                };
 
-            let (packed_weights, active_morphs) = pack_active_morph_weights(&avatar.morph_weights);
+            let (packed_weights, active_morphs) = pack_active_morph_weights(&morph_weights);
             let mut base_flags = 0u32;
             if active_morphs > 0 && gpu_mesh.morph_target_count > 0 {
                 base_flags |= SKIN_FLAG_APPLY_MORPHS;
@@ -248,7 +255,7 @@ impl SceneGpu {
 
             let params_unmasked = SkinParamsUniform {
                 skin_info: [
-                    avatar.slot.joint_base,
+                    slot.joint_base,
                     joint_count as u32,
                     gpu_mesh.vertex_count,
                     base_flags,
@@ -258,7 +265,7 @@ impl SceneGpu {
             };
             self.skinned_palette_pool
                 .cpu
-                .write_params(avatar.slot, &params_unmasked);
+                .write_params(slot, &params_unmasked);
 
             let mut params_masked = params_unmasked;
             if view_mode == AvatarViewMode::LocalFirstPerson {
@@ -266,7 +273,7 @@ impl SceneGpu {
             }
             self.skinned_palette_pool
                 .cpu
-                .write_params_masked(avatar.slot, &params_masked);
+                .write_params_masked(slot, &params_masked);
         }
 
         self.skinned_palette_pool.upload_if_dirty(&self.queue);

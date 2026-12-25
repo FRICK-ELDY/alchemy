@@ -28,10 +28,36 @@ pub struct AvatarAnchorInput {
     pub right_hand: [f32; 3],
 }
 
-/// World-space local avatar anchors published by XR `XrFrameCore::step` (s-1111).
+/// World-space local avatar anchors published by XR `XrFrameCore::step` (s-1111 / s-1151).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalXrAvatarAnchors {
     pub input: AvatarAnchorInput,
+    /// Head orientation in world space.
+    pub head_rot: Quat,
+    /// Optional left hand orientation in world space (`None` when controller untracked).
+    pub left_hand_rot: Option<Quat>,
+    /// Optional right hand orientation in world space (`None` when controller untracked).
+    pub right_hand_rot: Option<Quat>,
+    /// Stage floor height in world Y (meters).
+    pub floor_y: f32,
+    /// Active uniform user scale.
+    pub user_scale: f32,
+}
+
+impl LocalXrAvatarAnchors {
+    /// Construct anchors from positions alone with identity orientations (for tests / fallback).
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_input(input: AvatarAnchorInput) -> Self {
+        Self {
+            input,
+            head_rot: Quat::IDENTITY,
+            left_hand_rot: None,
+            right_hand_rot: None,
+            floor_y: (input.head[1] - 1.6).max(0.0),
+            user_scale: 1.0,
+        }
+    }
 }
 
 /// True when `pos` is finite and within client draw-safety bounds.
@@ -166,37 +192,70 @@ pub fn derive_local_xr_avatar_anchors(
     let s = clamp_avatar_scale(user_scale);
     let root = head - Vec3::Y * (TORSO_DROP_FROM_HEAD_M * s);
 
-    let head_rot_world = {
+    let stage_rot = {
         let (_, rot, _) = stage_to_world.to_scale_rotation_translation();
-        let q = rot * head_stage.1;
+        if rot.is_finite() && rot.length_squared() >= 1e-12 {
+            rot.normalize()
+        } else {
+            Quat::IDENTITY
+        }
+    };
+    let head_rot_world = {
+        let q = stage_rot * head_stage.1;
         if q.length_squared() < 1e-12 || !q.is_finite() {
             Quat::IDENTITY
         } else {
             q.normalize()
         }
     };
+    let floor_origin_world = stage_to_world.transform_point3(Vec3::ZERO);
+    let floor_y = if floor_origin_world.y.is_finite()
+        && floor_origin_world.y.abs() <= DRAW_SAFE_MAX_ABS_POS
+    {
+        floor_origin_world.y
+    } else {
+        (head.y - 1.6 * s).max(-DRAW_SAFE_MAX_ABS_POS)
+    };
 
-    let left_hand = match aim_left_stage {
-        Some((pos, _)) => stage_to_world.transform_point3(pos),
-        None => {
+    let (left_hand, left_hand_rot) = match aim_left_stage {
+        Some((pos, rot)) => {
+            let q = stage_rot * rot;
+            let q_safe = if q.is_finite() && q.length_squared() >= 1e-12 {
+                q.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            (stage_to_world.transform_point3(pos), Some(q_safe))
+        }
+        None => (
             head + head_rot_world
                 * Vec3::new(
                     -HAND_SIDE_OFFSET_M * s,
                     HAND_DROP_OFFSET_M * s,
                     HAND_FORWARD_OFFSET_M * s,
-                )
-        }
+                ),
+            None,
+        ),
     };
-    let right_hand = match aim_right_stage {
-        Some((pos, _)) => stage_to_world.transform_point3(pos),
-        None => {
+    let (right_hand, right_hand_rot) = match aim_right_stage {
+        Some((pos, rot)) => {
+            let q = stage_rot * rot;
+            let q_safe = if q.is_finite() && q.length_squared() >= 1e-12 {
+                q.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            (stage_to_world.transform_point3(pos), Some(q_safe))
+        }
+        None => (
             head + head_rot_world
                 * Vec3::new(
                     HAND_SIDE_OFFSET_M * s,
                     HAND_DROP_OFFSET_M * s,
                     HAND_FORWARD_OFFSET_M * s,
-                )
-        }
+                ),
+            None,
+        ),
     };
 
     let input = AvatarAnchorInput {
@@ -210,7 +269,14 @@ pub fn derive_local_xr_avatar_anchors(
         && is_anchor_pos_safe(input.left_hand)
         && is_anchor_pos_safe(input.right_hand)
     {
-        Some(LocalXrAvatarAnchors { input })
+        Some(LocalXrAvatarAnchors {
+            input,
+            head_rot: head_rot_world,
+            left_hand_rot,
+            right_hand_rot,
+            floor_y,
+            user_scale: s,
+        })
     } else {
         None
     }
