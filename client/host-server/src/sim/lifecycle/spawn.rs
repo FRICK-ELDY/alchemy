@@ -145,6 +145,8 @@ impl PhysicsWorld {
                 return false;
             }
             self.rigid_body_rows.remove(&handle.row_id);
+            self.arena.clear_holder(handle.row_id);
+            self.wire_dirty.clear_slot(handle.row_id);
             self.meshes.remove(pos);
             self.component_authored_entities.remove(&entity_id);
             self.colors.remove(&entity_id);
@@ -164,7 +166,8 @@ impl PhysicsWorld {
                 return false;
             }
             self.rigid_body_rows.remove(&handle.row_id);
-            // Detach any active grab referencing this box and shift higher indices down.
+            // Detach any active grab referencing this box and clear durable holder_slot / wire_dirty
+            // explicitly because `entity_rows` has already removed `entity_id`.
             for slot in 0..self.slot_count {
                 if let Some(g) = self.grabs[slot] {
                     if g.index == pos {
@@ -172,6 +175,8 @@ impl PhysicsWorld {
                     }
                 }
             }
+            self.arena.clear_holder(handle.row_id);
+            self.wire_dirty.clear_slot(handle.row_id);
             self.boxes.entity_ids.remove(pos);
             self.boxes.grabbable.remove(pos);
             self.boxes.half_extents.remove(pos);
@@ -195,6 +200,8 @@ impl PhysicsWorld {
         if self.empty_nodes.remove(&entity_id) {
             if let Some(handle) = self.unregister_entity_row(entity_id) {
                 self.rigid_body_rows.remove(&handle.row_id);
+                self.arena.clear_holder(handle.row_id);
+                self.wire_dirty.clear_slot(handle.row_id);
                 let _ = self.world.curr.tombstone(handle);
             }
             self.component_authored_entities.remove(&entity_id);

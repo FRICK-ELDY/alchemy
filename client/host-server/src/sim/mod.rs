@@ -9,34 +9,29 @@
 //! wire TRS authority is Epoch Curr after [`PhysicsWorld::step_dt`] (x0093);
 //! **#404 / resting contact**: ground clamp zeros **full** `frame_delta` (xz+y) so
 //! frictionless floor cannot keep a leftover Verlet slide; meshes/spawn start at rest;
-//! **x00ad**: [`SimBackendKind`] switch; LBVH body-body contacts **on** (`bounds: Some`);
-//! `mvcc_xpbd` is a **temporary bridge** (page steps XPBD; wire still samples Epoch Curr);
-//! **x00dc**: tick barrier runs Sim Arena Carry-Over +
-//! [`alchemy_shared_sim::publish_arena_then_rotate`] (publish then rotate; no live face
-//! across rotate). Classification via `alchemy-shared-sim` [`EntityKind`] (x0030).
+//! **x00ad / s-1122**: [`SimBackendKind::EpochXpbd`] 一本化（旧 MVCC 経路を引退）;
+//! LBVH body-body contacts **on** (`bounds: Some`);
+//! **x00dc / s-1122**: tick barrier runs Sim Arena Carry-Over + direct Work writes
+//! (XPBD / RigidSolver / hierarchy / Inspector / SimPatch) +
+//! [`alchemy_shared_sim::ArenaSnapshotPair`] & [`alchemy_shared_sim::publish_arena_then_rotate`]
+//! (publish then rotate; no live face across rotate). Classification via `alchemy-shared-sim` [`EntityKind`] (x0030).
 //! Non-guarantees: Grab aim **rotation** follow (translation only); throw impulse;
 //! floor sliding / Coulomb friction; grounded parent-follow horizontal Verlet handoff;
 //! Rapier bit-exact parity; capsule Walk extrude; PROTOCOL_PIN bump for quantized poses;
-//! (shared-sim `delta_codec` is x00ae; host dirty 30Hz cutover is x00b1;
+//! (shared-sim `delta_codec` is x00ae; host dirty 30Hz backed by `SimArena::published()` is s-1122;
 //! `…/sim_state` export/import is x00b0);
 //! non-uniform collider scale; Frame parent fields / pass-place Intent wiring;
-//! exact OBB box-box (sphere approx via LBVH); production default `mvcc_xpbd`;
-//! `mvcc_xpbd` cell_origin always 0（近傍デモ向け；遠方は f32 量子化）;
-//! sheet↔page 毎 tick 往復の zero-alloc;
-//! Epoch 二重管理の完全解消（page-only 権威）; `drot` 復元（予約 0）;
+//! exact OBB box-box (sphere approx via LBVH); `drot` 復元（予約 0）;
 //! GlobalAlloc / full-heap zero（x0106 は sheet/scratch grow カウンタ）.
 //! **x0106**: 既定 Epoch 経路は `clone_columns_from` + publish Arc recycle + XPBD scratch
 //! 再利用。容量安定後 **計測対象** `hot_grows` ≤ 0/tick（1k×500；LBVH nodes/radix は対象外）。
 //! aspirational p95 は SceneBudget 4096 / 60 Hz / 16.6 ms（`#[ignore]` 計測・CI SLA 非保証）。
 //! recycle 失敗は `publish_recycle_misses` 累積（メトリクス export 未配線）.
-//! **x0116**: Sheet→Arena 写しは `last_sheet_arena_sync_*` + HostMetrics
-//! `alchemy_host_sheet_arena_sync_*`（全 tick 壁時計とは別）。
-//! **S26 / P2-3**: `drain_sim_patches` → `apply_sim_patches` は tick 前の
-//! remap/enqueue。Arena 適用（`SimArena::apply_patches`）は Carry-Over + Sheet
-//! sync の**後**（同一列は SimPatch 勝ち）。順序表は `sim/epoch.rs`。
+//! **S26 / s-1122**: `drain_sim_patches` → `apply_sim_patches` は tick 前の
+//! remap/enqueue。Arena 適用（`SimArena::apply_patches`）は Carry-Over + 直接 Work
+//! 書込の**後**（同一列は SimPatch 勝ち）。順序表は `sim/epoch/mod.rs`。
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 #[cfg(test)]
 use alchemy_protocol::Message;
@@ -46,23 +41,18 @@ use alchemy_protocol::{
     DEFAULT_MOVE_SPEED, ENTITY_HOLDER_NONE, PROTOCOL_PIN,
 };
 use alchemy_shared_sim::delta_codec::{
-    extract_dirty_records_into, unpack_quaternion_smallest_three, EntityDeltaRecord,
+    extract_dirty_records_from_face_into, unpack_quaternion_smallest_three, EntityDeltaRecord,
     WireDirtyAccumulator,
 };
-use alchemy_shared_sim::sim_arena::SimArena;
-#[cfg(test)]
-use alchemy_shared_sim::sim_pages::KinematicPoseF32;
-use alchemy_shared_sim::sim_pages::{
-    HotPhysicsPage, PageXpbdAdapter, ENTITIES_PER_PAGE, NO_HOLDER,
-};
+use alchemy_shared_sim::sim_arena::{SimArena, SimFace};
 use alchemy_shared_sim::spatial::SceneBounds;
 use alchemy_shared_sim::xpbd::{self, XpbdWorld};
 use alchemy_shared_sim::{
     classify_scene_entry, publish_arena_then_rotate, publish_arena_then_rotate_recycle,
     recompute_local_from_world, resolve_hierarchy_depth_bucket, scene_entry_color_rgba,
-    seed_arena_from_sheet, stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work,
-    ColliderShape, EntityKind, EpochSheet, EpochSnapshotPair, FlatTopology, FrameBridge,
-    NodeHandle, PendingPatch, ReadinessMask, SlotGraph, WorldTransformf64, PHYS_BALL_RADIUS,
+    seed_arena_from_sheet, stamp_teleport_flags_from_arena_work, ArenaSnapshotPair, ColliderShape,
+    EntityKind, EpochSheet, EpochSnapshotPair, FlatTopology, FrameBridge, NodeHandle, PendingPatch,
+    ReadinessMask, SlotGraph, WorldTransformf64, PHYS_BALL_RADIUS,
 };
 
 use crate::network_worker::Pose;
@@ -72,12 +62,12 @@ mod cone_tests;
 mod epoch;
 mod grab;
 mod lifecycle;
-mod mvcc;
 mod projection;
 mod query;
 mod resume;
 mod triggers;
 mod triggers_geom;
+mod wire_dirty;
 mod wire_map;
 #[cfg(test)]
 pub use triggers::{MAX_GAZE_DISTANCE_M, MAX_GAZE_EVAL_TARGETS};
@@ -90,9 +80,6 @@ mod wire_to_local_tests;
 
 use epoch::{alloc_dynamic_sphere, entry_quat_xyzw, entry_scale_f32, user_root_slot_of, xf_at};
 
-/// Single live page slot for host `WireDirtyAccumulator` (x00b1; no arena pool yet).
-const WIRE_DIRTY_PAGE_SLOT: usize = 0;
-
 pub use crate::sim_backend::SimBackendKind;
 pub use alchemy_protocol::{USER_ROOT_ENTITY_FIRST, USER_ROOT_SLOTS_MAX};
 
@@ -100,21 +87,6 @@ const USER_ROOT_SENSOR_RADIUS: f32 = 0.3;
 const DEMO_GRAVITY_Y: f64 = -2.2;
 const DEFAULT_DT: f64 = 1.0 / 60.0;
 const GROUND_Y: f64 = 0.0;
-
-/// Page-path XPBD state for [`SimBackendKind::MvccXpbd`] (x00ad) + wire dirty (x00b1).
-///
-/// Large SoA faces stay behind [`Box`] so constructing this value (and nesting it
-/// under [`PhysicsWorld`]) does not enlarge every stack frame that moves a world.
-struct HostMvccState {
-    adapter: PageXpbdAdapter,
-    page: Box<HotPhysicsPage>,
-    /// OR-accumulator across skipped net ticks (capacity 1 · contract A slot 0).
-    wire_dirty: WireDirtyAccumulator,
-    /// Wire `entity_id` per page local (filled before extract).
-    entity_of: Box<[u32; ENTITIES_PER_PAGE]>,
-    /// Reused extract buffer (avoid per-net-tick `Vec` alloc).
-    delta_scratch: Vec<EntityDeltaRecord>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocoMode {
@@ -226,7 +198,7 @@ pub struct PhysicsWorld {
     rigid_solver: ActiveRigidSolver,
     /// Sheet row indices currently driven by an active dynamic `RigidBody` component (s-790).
     rigid_body_rows: HashSet<u32>,
-    /// Reusable scratch storing `(row, inv_mass)` temporarily paused before `xpbd`/`mvcc` (s-790).
+    /// Reusable scratch storing `(row, inv_mass)` temporarily paused before `xpbd` (s-790).
     paused_rigid_scratch: Vec<(u32, f64)>,
     /// Structural edits queued to the next tick boundary (x00b3).
     frame_bridge: FrameBridge,
@@ -306,38 +278,27 @@ pub struct PhysicsWorld {
     lbvh_pairs_scratch: Vec<(u32, u32)>,
     /// Lifetime count of publish faces that failed Arc recycle (x0106 observability).
     pub publish_recycle_misses: u64,
-    /// Last tick: `sync_dirty_sheet_to_arena_work` ran on the publish path (x0116).
-    /// Lifetime rows SSoT is HostMetrics `alchemy_host_sheet_arena_sync_rows_total` only.
-    pub(crate) last_sheet_arena_sync_ran: bool,
-    /// Last tick wall time of Sheet→Arena sync (µs); 0 when skipped (x0116).
-    pub(crate) last_sheet_arena_sync_us: u64,
-    /// Last tick dirty rows written by Sheet→Arena sync; 0 when skipped (x0116).
-    pub(crate) last_sheet_arena_sync_rows: u32,
     backend: SimBackendKind,
     scene_bounds: SceneBounds,
-    /// `Option<Box<_>>` (not `Option<HostMvccState>`): [`HotPhysicsPage`] is ~79KiB.
-    ///
-    /// Root cause of the Windows cold-start overflow (`0xc00000fd`):
-    /// `size_of::<PhysicsWorld>()` itself was ~80KiB+ because `Option<HostMvccState>`
-    /// reserves the full `Some` layout even when `epoch_xpbd` leaves this `None`.
-    /// That alone, moved through `from_entries_with_backend` → `main` → `HostLoop`
-    /// on the 1MiB main stack (with Zenoh already framed), was enough — sheet clones
-    /// are heap `Vec`s and were not the primary driver. Box the branch so the
-    /// epoch path stays thin; mvcc construct still spikes once inside
-    /// [`HotPhysicsPage::zeroed_boxed`].
-    mvcc: Option<Box<HostMvccState>>,
-    /// Sim Arena 3-face + Carry-Over (x00dc). Boxed so [`PhysicsWorld`] stays under
-    /// [`PHYSICS_WORLD_STACK_BUDGET`] (faces are heap `Vec`s, but three `SimFace`s
-    /// plus dirty rings still cost hundreds of bytes on the stack).
+    /// Sim Arena 3-face + Carry-Over (x00dc / s-1122). Boxed so [`PhysicsWorld`] stays under
+    /// [`PHYSICS_WORLD_STACK_BUDGET`].
     arena: Box<SimArena>,
+    /// Lock-free Ring3 publication boundary backed by `SimArena` Prev/Published faces (s-1122).
+    arena_snapshots: ArenaSnapshotPair,
+    /// Recycled `SimFace` publish scratches for `arena_snapshots` (zero steady alloc · s-1122).
+    arena_publish_prev_scratch: SimFace,
+    arena_publish_curr_scratch: SimFace,
+    /// 30Hz wire dirty bitset accumulator fed by `SimArena::prev_dirty_slots()` (s-1122).
+    wire_dirty: WireDirtyAccumulator,
+    /// Reused delta-record extraction buffer (zero steady alloc).
+    delta_scratch: Vec<EntityDeltaRecord>,
     /// Ring 1 → Ring 2 SimPatch queue remapped to dense Arena row IDs (applied post-Carry-Over · S26).
     pending_sim_patches: Vec<alchemy_shared_sim::SimPatch>,
     pub barrier_ticks: u64,
     pub publishes: u64,
 }
 
-/// Compile-time budget for [`PhysicsWorld`] (canonical). By-value [`HotPhysicsPage`]
-/// inside `Option<HostMvccState>` made this ~80KiB+ and overflowed Windows main.
+/// Compile-time budget for [`PhysicsWorld`] (canonical).
 const PHYSICS_WORLD_STACK_BUDGET: usize = 8 * 1024;
 const _: () = assert!(std::mem::size_of::<PhysicsWorld>() < PHYSICS_WORLD_STACK_BUDGET);
 
@@ -354,6 +315,12 @@ impl PhysicsWorld {
     #[allow(dead_code)]
     pub fn snapshots(&self) -> &EpochSnapshotPair {
         &self.snapshots
+    }
+
+    // 公開API (s-1122): Ring 3 購読者およびテスト向け ArenaSnapshotPair アクセサ
+    #[allow(dead_code)]
+    pub fn arena_snapshots(&self) -> &ArenaSnapshotPair {
+        &self.arena_snapshots
     }
 
     #[allow(dead_code)]

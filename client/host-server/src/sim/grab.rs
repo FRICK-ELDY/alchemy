@@ -34,7 +34,7 @@ impl PhysicsWorld {
         self.grabs[from_slot] = None;
         self.grab_aims[to_slot] = [tx, ty, tz];
         self.grabs[to_slot] = Some(new_g);
-        self.set_grabbed_bit(held_id, true);
+        self.set_grabbed_bit(held_id, true, Some(to_slot as u8));
         true
     }
 
@@ -146,7 +146,7 @@ impl PhysicsWorld {
             index,
             offset: [ox, oy, oz],
         });
-        self.set_grabbed_bit(held_id, true);
+        self.set_grabbed_bit(held_id, true, Some(slot as u8));
         self.apply_held_grab_rotation(index, grab_rot);
     }
 
@@ -170,7 +170,7 @@ impl PhysicsWorld {
         }
     }
 
-    pub(super) fn set_grabbed_bit(&mut self, held_id: u32, grabbed: bool) {
+    pub(super) fn set_grabbed_bit(&mut self, held_id: u32, grabbed: bool, holder_slot: Option<u8>) {
         let Some(handle) = self.entity_rows.get(&held_id).copied() else {
             return;
         };
@@ -182,6 +182,14 @@ impl PhysicsWorld {
         } else {
             mask.without_bits(ReadinessMask::GRABBED)
         };
+        // s-1122: single holder_slot authority on SimArena (durable + STATE_IS_GRABBED bit).
+        if grabbed {
+            if let Some(slot) = holder_slot {
+                self.arena.set_holder(handle.row_id, slot);
+            }
+        } else {
+            self.arena.clear_holder(handle.row_id);
+        }
     }
 
     /// Release only the active grab held by `slot` without resetting the user root pose (S14).
@@ -258,7 +266,7 @@ impl PhysicsWorld {
         };
         let held_id = self.boxes.entity_ids[g.index];
         self.slots.clear_held(held_id);
-        self.set_grabbed_bit(held_id, false);
+        self.set_grabbed_bit(held_id, false, None);
         self.clear_logic_base_pose(held_id);
         if let Some(handle) = self.entity_rows.get(&held_id).copied() {
             let idx = handle.row_id as usize;

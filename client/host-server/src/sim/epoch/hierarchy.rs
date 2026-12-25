@@ -112,5 +112,13 @@ impl PhysicsWorld {
             self.queue_teleport_row(row);
         }
         self.hierarchy_teleport_scratch.clear();
+        // s-1122: write hierarchy-composed dirty rows directly onto Arena Work.
+        self.dirty_rows_scratch.clear();
+        self.dirty_rows_scratch
+            .extend(self.world.curr.iter_dirty_rows());
+        for i in 0..self.dirty_rows_scratch.len() {
+            let row = self.dirty_rows_scratch[i];
+            self.write_row_to_arena_work(row);
+        }
     }
 }

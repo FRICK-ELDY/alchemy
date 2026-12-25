@@ -2,7 +2,6 @@ use super::coalesce::{POSE_SCRATCH_CAPACITY, POSE_SCRATCH_POOLED};
 use super::publish::CellPublisherCache;
 use super::*;
 use alchemy_protocol::{Entity, PresenceState};
-use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -819,10 +818,8 @@ fn submit_frame_coalesces_latest_poses() {
 fn coalesce_dirty_authored_unions_poses_and_or_masks() {
     // x00b1: delayed worker must not drop the earlier dirty pack when coalescing.
     let pool = PoseScratchPool::new(8);
-    let mut mask_a = [0u64; BITMASK_WORDS];
-    mask_a[0] = 1 << 1;
-    let mut mask_b = [0u64; BITMASK_WORDS];
-    mask_b[0] = 1 << 3;
+    let mask_a = vec![1u64 << 1];
+    let mask_b = vec![1u64 << 3];
     let prev = FrameSample {
         poses: scratch_one(
             &pool,
@@ -896,7 +893,7 @@ fn coalesce_dirty_same_entity_lww_next_wins() {
         sim_tick: 1,
         acked_intent_seq: vec![],
         dirty_authored: true,
-        dirty_inflight_mask: Some([1u64 << 0; BITMASK_WORDS]),
+        dirty_inflight_mask: Some(vec![1u64 << 0]),
         scene_rev: 0,
         visual_overrides: vec![],
     };
@@ -917,7 +914,7 @@ fn coalesce_dirty_same_entity_lww_next_wins() {
         sim_tick: 2,
         acked_intent_seq: vec![],
         dirty_authored: true,
-        dirty_inflight_mask: Some([1u64 << 1; BITMASK_WORDS]),
+        dirty_inflight_mask: Some(vec![1u64 << 1]),
         scene_rev: 0,
         visual_overrides: vec![],
     };
@@ -931,8 +928,7 @@ fn coalesce_dirty_same_entity_lww_next_wins() {
 #[test]
 fn coalesce_dirty_into_full_keeps_prev_inflight_mask() {
     let pool = PoseScratchPool::new(8);
-    let mut mask = [0u64; BITMASK_WORDS];
-    mask[0] = 1 << 5;
+    let mask = vec![1u64 << 5];
     let prev = FrameSample {
         poses: scratch_one(&pool, 5, Pose::default()),
         removes: vec![],

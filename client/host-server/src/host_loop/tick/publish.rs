@@ -48,7 +48,7 @@ impl HostLoop {
 
         // Pose sample only on net ticks (delta/encode/put live on zenoh-publish).
         // x0095: recycled scratch — worker / coalesce returns the Vec to the pool.
-        // x00b1: mvcc + publish_allowed + !catchup → dirty-authored sample (else full scan).
+        // x00b1 / s-1122: SimArena wire_dirty + publish_allowed + !catchup → dirty-authored sample (else full scan).
         let mut all_poses = self.outbound.acquire_poses();
         let dirty_authored =
             pub_snap.publish_allowed && !resume_catchup && self.physics.uses_wire_dirty();

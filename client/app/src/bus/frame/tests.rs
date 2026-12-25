@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use alchemy_protocol::{Entity, RenderFrame, MOORE_NEIGHBORHOOD_LEN};
-use alchemy_shared_sim::sim_pages::CellId;
+use alchemy_shared_sim::spatial::CellId;
 use zenoh::bytes::ZBytes;
 
 use super::apply::{apply_delta_entities, ApplyFrameOutcome};

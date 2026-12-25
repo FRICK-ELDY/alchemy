@@ -47,13 +47,6 @@ pub(in crate::sim) fn entry_scale_f32(entry: &SceneEntry) -> [f32; 3] {
     [sx as f32, sy as f32, sz as f32]
 }
 
-fn boxed_zero_entity_of() -> Box<[u32; ENTITIES_PER_PAGE]> {
-    vec![0u32; ENTITIES_PER_PAGE]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("len == ENTITIES_PER_PAGE"))
-}
-
 pub(in crate::sim) fn xf_at(
     pos: [f64; 3],
     rot: [f32; 4],
@@ -356,38 +349,18 @@ impl PhysicsWorld {
 
         let snapshots = EpochSnapshotPair::new(world.prev.clone(), world.curr.clone());
         let scene_bounds = SceneBounds::default();
-        let mvcc = match backend {
-            SimBackendKind::EpochXpbd => None,
-            SimBackendKind::MvccXpbd => {
-                if world.curr.len() > ENTITIES_PER_PAGE {
-                    return Err(format!(
-                        "mvcc_xpbd requires sheet len ≤ {ENTITIES_PER_PAGE}, got {}",
-                        world.curr.len()
-                    ));
-                }
-                let mut adapter = PageXpbdAdapter::new(scene_bounds);
-                adapter.set_gravity(world.gravity);
-                adapter.set_substeps(world.substeps);
-                // Page / entity_of allocated first so `Box::new(HostMvccState { … })`
-                // does not also keep a by-value ~79KiB page in that temporary.
-                let page = HotPhysicsPage::zeroed_boxed();
-                let entity_of = boxed_zero_entity_of();
-                Some(Box::new(HostMvccState {
-                    adapter,
-                    page,
-                    // Single live page: capacity 1 (not snapshot cap 64).
-                    wire_dirty: WireDirtyAccumulator::from_arena_capacity(1),
-                    entity_of,
-                    delta_scratch: Vec::with_capacity(64),
-                }))
-            }
-        };
         // Creative hierarchy from SceneEntry.parent_entity_id (x00b8); fall back to flat roots.
         let topo = seed_topo_from_scene_parents(&entity_rows, entries, world.curr.len());
 
         let host_cap = world.curr.len().max(8);
         let mut arena = Box::new(SimArena::with_slots(world.curr.len()));
         seed_arena_from_sheet(&mut arena, &world.curr);
+        let arena_snapshots = ArenaSnapshotPair::new(
+            arena.published().clone(),
+            arena.work().clone(),
+            arena.epoch(),
+        );
+        let wire_dirty = WireDirtyAccumulator::new(host_cap);
 
         let mut host = Self {
             world,
@@ -440,13 +413,14 @@ impl PhysicsWorld {
             contact_pairs_scratch: Vec::with_capacity(64),
             lbvh_pairs_scratch: Vec::with_capacity(64),
             publish_recycle_misses: 0,
-            last_sheet_arena_sync_ran: false,
-            last_sheet_arena_sync_us: 0,
-            last_sheet_arena_sync_rows: 0,
             backend,
             scene_bounds,
-            mvcc,
             arena,
+            arena_snapshots,
+            arena_publish_prev_scratch: SimFace::with_slots(host_cap),
+            arena_publish_curr_scratch: SimFace::with_slots(host_cap),
+            wire_dirty,
+            delta_scratch: Vec::with_capacity(64),
             pending_sim_patches: Vec::new(),
             barrier_ticks: 0,
             publishes: 0,
@@ -454,7 +428,12 @@ impl PhysicsWorld {
         // x00ef: seed locals from boot topo + world (roots local==world; children A).
         host.refresh_locals_preserve_world();
         // Initial Ring3 faces: seed already matched curr on all Arena faces; publish
-        // owned sheets then rotate so leave-clear / dirty rings start from a clean barrier.
+        // owned faces/sheets then rotate so leave-clear / dirty rings start from a clean barrier.
+        host.arena_snapshots.publish(
+            host.arena.published().clone(),
+            host.arena.work().clone(),
+            host.arena.work_epoch(),
+        );
         publish_arena_then_rotate(
             &mut host.arena,
             &host.snapshots,

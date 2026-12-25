@@ -13,7 +13,7 @@ use alchemy_protocol::{
     cell_to_lod_cell, frame_cell_key, frame_lod_key, moore_neighborhood_cells,
     scene_entry_is_user_root, MOORE_NEIGHBORHOOD_LEN,
 };
-use alchemy_shared_sim::sim_pages::{CellId, EntityDirectory};
+use alchemy_shared_sim::spatial::CellId;
 use anyhow::Result;
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;
@@ -51,7 +51,7 @@ pub(crate) fn maybe_advance_interest_center(current: CellId, xyz: [f64; 3]) -> C
         (xyz[1] - origin[1]) as f32,
         (xyz[2] - origin[2]) as f32,
     ];
-    match EntityDirectory::should_cross_cell(current, local) {
+    match current.should_cross_cell(local) {
         Some(_) => CellId::from_world_f64(xyz[0], xyz[1], xyz[2]),
         None => current,
     }

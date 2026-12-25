@@ -1,6 +1,6 @@
-//! naga validation + layout helpers for [`super::shaders::INTERP_WGSL`] (x00ac).
+//! naga validation + layout helpers for [`super::shaders::INTERP_WGSL`] (s-1122).
 
-use alchemy_shared_sim::sim_pages::GpuTransferableSoA;
+use crate::sync::epoch_view::GpuEpochRow;
 
 use super::shaders::INTERP_WGSL;
 
@@ -25,36 +25,50 @@ pub fn validate_interp_wgsl() -> Result<(), String> {
     Ok(())
 }
 
-/// CPU-side size of one SoA face (upload budgeting).
-pub fn gpu_soa_bytes() -> usize {
-    std::mem::size_of::<GpuTransferableSoA>()
+/// CPU-side byte size of one `SimFace` GPU row (`GpuEpochRow`).
+pub fn gpu_face_row_bytes() -> usize {
+    std::mem::size_of::<GpuEpochRow>()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bytemuck::Zeroable;
 
     #[test]
     fn interp_wgsl_naga_validates() {
-        validate_interp_wgsl().expect("interp.wgsl must parse under naga");
+        let res = validate_interp_wgsl();
+        assert!(res.is_ok(), "interp.wgsl must parse under naga: {res:?}");
     }
 
     #[test]
-    fn interp_wgsl_mentions_layout_contract() {
-        assert!(INTERP_WGSL.contains("GpuTransferableSoA"));
-        assert!(INTERP_WGSL.contains("drot_x"));
-        assert!(INTERP_WGSL.contains("inv_inertia_z"));
+    fn interp_wgsl_mentions_sim_face_layout_contract() {
+        assert!(INTERP_WGSL.contains("SimFaceRow"));
+        assert!(INTERP_WGSL.contains("teleport"));
         assert!(INTERP_WGSL.contains("cell_rel_offset"));
         assert!(INTERP_WGSL.contains(INTERP_ENTRY_POINT));
         assert!(INTERP_WGSL.contains("@compute"));
-    }
+        assert_eq!(gpu_face_row_bytes(), 48);
 
-    #[test]
-    fn soa_entity_cap_matches_shader_arrays() {
-        assert_eq!(alchemy_shared_sim::sim_pages::ENTITIES_PER_PAGE, 1024);
-        assert!(INTERP_WGSL.contains("array<f32, 1024>"));
-        let _ = GpuTransferableSoA::zeroed();
-        assert!(gpu_soa_bytes() > 64 * 1024);
+        let module = match wgpu::naga::front::wgsl::parse_str(INTERP_WGSL) {
+            Ok(m) => m,
+            Err(e) => panic!("parse_str failed: {e}"),
+        };
+        let mut row_span = None;
+        let mut uniform_span = None;
+        for (_, ty) in module.types.iter() {
+            if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner {
+                match ty.name.as_deref() {
+                    Some("SimFaceRow") => row_span = Some(span),
+                    Some("InterpUniforms") => uniform_span = Some(span),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(row_span, Some(48), "WGSL SimFaceRow must be 48 bytes");
+        assert_eq!(
+            uniform_span,
+            Some(32),
+            "WGSL InterpUniforms must be 32 bytes (no vec3<u32> align-16 inflation)"
+        );
     }
 }

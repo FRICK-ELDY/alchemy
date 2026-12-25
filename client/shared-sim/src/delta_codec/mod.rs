@@ -1,154 +1,121 @@
-//! Dirty-delta codec for wire publish (x00ae / mvcc_xpbd §4.5).
+//! Dirty-delta codec for wire publish backed by [`SimFace`] (s-1122).
 //!
-//! Guarantees: OR-accumulate dirty across skipped net ticks; page_slot key contract A
-//! (`clear_slot` on alloc/reuse); capacity must match the MVCC **pool** size
-//! ([`WireDirtyAccumulator::from_arena_capacity`]); Smallest-Three pack with
-//! `q ≡ -q` pose identity; `extract_dirty_records_into` reuses `out`.
-//! Pose deltas only cover **active** locals (`acc & active`); quarantine /
-//! despawn / structure edits stay on §4.7 `…/edit` + x0024 snapshot — not this lane.
-//! Non-guarantees: PROTOCOL_PIN quantized pose bump; host wiring is x00b1 (`host-server`);
-//! `…/sim_state`; K>1 redundancy window (Q6); Spatial Interest.
+//! Guarantees: OR-accumulate dirty [`LocalSlotId`] across skipped net ticks in a flat
+//! bitset; Smallest-Three pack with `q ≡ -q` pose identity;
+//! [`extract_dirty_records_from_face_into`] reuses `out` and filters inactive slots via
+//! the caller's `is_active` predicate (quarantine / despawn / structure edits stay on
+//! `…/edit` + snapshot, not this pose lane).
+//! Non-guarantees: PROTOCOL_PIN quantized pose bump; `…/sim_state`; K>1 redundancy.
 
-use crate::sim_pages::{HotPhysicsPage, MvccPageArena, BITMASK_WORDS, ENTITIES_PER_PAGE};
+use crate::ids::LocalSlotId;
+use crate::sim_arena::SimFace;
 
-/// One entity pose delta for a publish (entity_id is authoritative on the wire).
+/// One entity pose delta for a publish (`entity_id` is authoritative on the wire).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EntityDeltaRecord {
     pub entity_id: u32,
-    pub local_hint: u16,
-    pub pos_xyz: [f32; 3],
+    pub local_hint: LocalSlotId,
+    /// Full-precision world `f64` position reconstructed from `SimFace` 2-tier coordinates.
+    pub pos_xyz: [f64; 3],
     /// Smallest-Three 32-bit quaternion.
     pub packed_quat: u32,
 }
 
-/// Out-of-range page pool slot for absorb / clear (contract A keys = `PageId.0`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DirtyAccumError {
-    SlotOutOfRange { page_slot: usize, capacity: usize },
-}
-
-/// OR-accumulator keyed by page **pool** index (`PageId.0`; contract A: clear on alloc/reuse).
-///
-/// Capacity must equal [`crate::sim_pages::MvccPageArena`] pool size (often
-/// `HISTORY_TICKS + N`, not [`crate::sim_pages::MAX_PAGES_PER_SNAPSHOT`]). Snapshot page
-/// count is a per-commit bound; pool slots can be `>= 64`.
+/// Flat OR-accumulator of dirty [`LocalSlotId`] bits across skipped network ticks (s-1122).
+#[derive(Clone, Debug, Default)]
 pub struct WireDirtyAccumulator {
-    acc: Box<[[u64; BITMASK_WORDS]]>,
+    words: Vec<u64>,
 }
 
 impl WireDirtyAccumulator {
-    /// Allocate masks for `page_slot_capacity` pool slots (tests / low-level).
-    ///
-    /// Host wiring must not invent sizes like `64` (= snapshot page cap). Use
-    /// [`Self::for_arena`] so capacity tracks [`MvccPageArena::capacity`].
-    pub fn new(page_slot_capacity: usize) -> Self {
-        let cap = page_slot_capacity.max(1);
-        let acc = vec![[0u64; BITMASK_WORDS]; cap].into_boxed_slice();
-        Self { acc }
-    }
-
-    /// Preferred host constructor: capacity is taken from the live arena pool.
-    #[inline]
-    pub fn for_arena(arena: &MvccPageArena) -> Self {
-        Self::from_arena_capacity(arena.capacity())
-    }
-
-    /// Capacity = pool length (same domain as `PageId.0`). Prefer [`Self::for_arena`].
-    #[inline]
-    pub fn from_arena_capacity(pool_capacity_pages: usize) -> Self {
-        Self::new(pool_capacity_pages)
-    }
-
-    #[inline]
-    pub fn slot_capacity(&self) -> usize {
-        self.acc.len()
-    }
-
-    /// OR `page.dirty_entity_mask` into the accumulator for `page_slot`.
-    pub fn absorb(
-        &mut self,
-        page_slot: usize,
-        page: &HotPhysicsPage,
-    ) -> Result<(), DirtyAccumError> {
-        let capacity = self.acc.len();
-        let Some(slot) = self.acc.get_mut(page_slot) else {
-            return Err(DirtyAccumError::SlotOutOfRange {
-                page_slot,
-                capacity,
-            });
-        };
-        for (dst, src) in slot.iter_mut().zip(page.dirty_entity_mask.iter()) {
-            *dst |= *src;
+    /// Allocate a zeroed bitset covering at least `slot_capacity` slots.
+    pub fn new(slot_capacity: usize) -> Self {
+        let word_len = slot_capacity.div_ceil(64);
+        Self {
+            words: vec![0u64; word_len],
         }
-        Ok(())
     }
 
-    /// Clear one page slot (required on alloc / pool reuse — contract A).
-    pub fn clear_slot(&mut self, page_slot: usize) -> Result<(), DirtyAccumError> {
-        let capacity = self.acc.len();
-        let Some(slot) = self.acc.get_mut(page_slot) else {
-            return Err(DirtyAccumError::SlotOutOfRange {
-                page_slot,
-                capacity,
-            });
-        };
-        *slot = [0u64; BITMASK_WORDS];
-        Ok(())
+    /// Ensure the bitset can address `0..slot_count` slots.
+    pub fn ensure_slot_capacity(&mut self, slot_count: usize) {
+        let needed = slot_count.div_ceil(64);
+        if self.words.len() < needed {
+            self.words.resize(needed, 0);
+        }
     }
 
-    /// Clear all slots after a successful publish.
+    /// Number of 64-bit words currently allocated.
+    #[inline]
+    pub fn word_len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Current accumulated dirty bitset words.
+    #[inline]
+    pub fn words(&self) -> &[u64] {
+        &self.words
+    }
+
+    /// `true` when no slot is currently marked dirty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    /// OR a slice of dirty [`LocalSlotId`]s (e.g. `SimArena::prev_dirty_slots()`) into the accumulator.
+    pub fn absorb_slots(&mut self, slots: &[LocalSlotId]) {
+        for &slot in slots {
+            self.mark_dirty(slot);
+        }
+    }
+
+    /// Mark a single [`LocalSlotId`] dirty, growing the bitset if needed.
+    #[inline]
+    pub fn mark_dirty(&mut self, slot: LocalSlotId) {
+        let idx = slot as usize;
+        let word = idx >> 6;
+        let bit = idx & 63;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1u64 << bit;
+    }
+
+    /// Clear a single [`LocalSlotId`] (e.g. on slot recycle / despawn).
+    #[inline]
+    pub fn clear_slot(&mut self, slot: LocalSlotId) {
+        let idx = slot as usize;
+        let word = idx >> 6;
+        let bit = idx & 63;
+        if let Some(w) = self.words.get_mut(word) {
+            *w &= !(1u64 << bit);
+        }
+    }
+
+    /// Clear all dirty bits after a successful publish.
     pub fn clear_after_publish(&mut self) {
-        for slot in self.acc.iter_mut() {
-            *slot = [0u64; BITMASK_WORDS];
-        }
+        self.words.fill(0);
     }
 
-    /// Move bits into an in-flight sample (x00b1): clear them from the accumulator now.
+    /// Move bits into an in-flight sample: clear them from the accumulator now.
     ///
-    /// Pack-time detach so a later delayed outcome cannot erase re-dirties absorbed after
+    /// Pack-time detach so a delayed outcome cannot erase re-dirties absorbed after
     /// pack. On publish **failure** / empty delta, callers must [`Self::restore_bits`];
-    /// on **success**, discard the mask (already removed from `acc`).
-    pub fn detach_bits(
-        &mut self,
-        page_slot: usize,
-        inflight_mask: &[u64; BITMASK_WORDS],
-    ) -> Result<(), DirtyAccumError> {
-        let capacity = self.acc.len();
-        let Some(slot) = self.acc.get_mut(page_slot) else {
-            return Err(DirtyAccumError::SlotOutOfRange {
-                page_slot,
-                capacity,
-            });
-        };
-        for (dst, bit) in slot.iter_mut().zip(inflight_mask.iter()) {
+    /// on **success**, discard the mask (already removed from `words`).
+    pub fn detach_bits(&mut self, inflight_words: &[u64]) {
+        for (dst, &bit) in self.words.iter_mut().zip(inflight_words.iter()) {
             *dst &= !bit;
         }
-        Ok(())
     }
 
     /// OR bits back after a failed / empty publish (inverse of [`Self::detach_bits`]).
-    pub fn restore_bits(
-        &mut self,
-        page_slot: usize,
-        inflight_mask: &[u64; BITMASK_WORDS],
-    ) -> Result<(), DirtyAccumError> {
-        let capacity = self.acc.len();
-        let Some(slot) = self.acc.get_mut(page_slot) else {
-            return Err(DirtyAccumError::SlotOutOfRange {
-                page_slot,
-                capacity,
-            });
-        };
-        for (dst, bit) in slot.iter_mut().zip(inflight_mask.iter()) {
-            *dst |= *bit;
+    pub fn restore_bits(&mut self, inflight_words: &[u64]) {
+        if self.words.len() < inflight_words.len() {
+            self.words.resize(inflight_words.len(), 0);
         }
-        Ok(())
-    }
-
-    /// Accumulated dirty mask for a page slot, if in range.
-    #[inline]
-    pub fn slot_mask(&self, page_slot: usize) -> Option<&[u64; BITMASK_WORDS]> {
-        self.acc.get(page_slot)
+        for (dst, &bit) in self.words.iter_mut().zip(inflight_words.iter()) {
+            *dst |= bit;
+        }
     }
 }
 
@@ -250,47 +217,41 @@ fn dequantize_smallest_three_component(bits: u32) -> f32 {
     (t * 2.0 - 1.0) * SMALLEST_THREE_RANGE
 }
 
-/// Append dirty **active** entities into `out` (cleared first; buffer reused by caller).
+/// Append dirty **active** entities from [`SimFace`] into `out` (cleared first; buffer reused).
 ///
 /// # Caller invariants
-/// - `entity_of[local]` must be the wire-authoritative `entity_id` for every local that
-///   can be `active & dirty`. This function emits that value as-is (including `0` if the
-///   mapping was left unset) — it does not invent or validate IDs.
-/// - Inactive locals (quarantine / despawn) are filtered by `acc & active` even if their
-///   dirty bit remains; structure removal is §4.7 / snapshot, not this pose lane.
-pub fn extract_dirty_records_into(
-    page: &HotPhysicsPage,
-    entity_of: &[u32; ENTITIES_PER_PAGE],
-    acc_mask: &[u64; BITMASK_WORDS],
+/// - `is_active(slot)` filters out quarantined / despawned slots even if their dirty bit
+///   remains set; structure removal is `…/edit` + snapshot, not this pose lane.
+/// - `entity_of(slot)` supplies the wire-authoritative `entity_id` (emitted verbatim).
+pub fn extract_dirty_records_from_face_into(
+    face: &SimFace,
+    is_active: impl Fn(LocalSlotId) -> bool,
+    entity_of: impl Fn(LocalSlotId) -> u32,
+    acc_words: &[u64],
     out: &mut Vec<EntityDeltaRecord>,
 ) {
     out.clear();
-    for (word_i, (acc_word, active_word)) in
-        acc_mask.iter().zip(page.active_mask.iter()).enumerate()
-    {
-        let mut remaining = *acc_word & *active_word;
+    let slot_count = face.slot_count();
+    for (word_i, &acc_word) in acc_words.iter().enumerate() {
+        let mut remaining = acc_word;
         while remaining != 0 {
             let bit = remaining.trailing_zeros() as usize;
             remaining &= remaining - 1;
-            let local = word_i * 64 + bit;
-            if local >= ENTITIES_PER_PAGE {
+            let idx = word_i * 64 + bit;
+            if idx >= slot_count {
                 break;
             }
-            let packed = pack_quaternion_smallest_three(
-                page.soa.rot_x[local],
-                page.soa.rot_y[local],
-                page.soa.rot_z[local],
-                page.soa.rot_w[local],
-            );
+            let slot = idx as LocalSlotId;
+            if !is_active(slot) {
+                continue;
+            }
+            let pos = face.world_pos_f64(slot);
+            let rot = face.rot(slot);
+            let packed = pack_quaternion_smallest_three(rot[0], rot[1], rot[2], rot[3]);
             out.push(EntityDeltaRecord {
-                // Caller fills `entity_of`; unset slots emit `0` as wire id (see tests).
-                entity_id: entity_of[local],
-                local_hint: local as u16,
-                pos_xyz: [
-                    page.soa.pos_x[local],
-                    page.soa.pos_y[local],
-                    page.soa.pos_z[local],
-                ],
+                entity_id: entity_of(slot),
+                local_hint: slot,
+                pos_xyz: pos,
                 packed_quat: packed,
             });
         }

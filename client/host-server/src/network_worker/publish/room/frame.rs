@@ -17,7 +17,6 @@ use crate::network_worker::{
 use crate::wire_tick;
 use alchemy_protocol::wire_crypto::SigningKey;
 use alchemy_protocol::{Entity, RenderFrame};
-use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -383,7 +382,7 @@ impl WorkerState {
     }
 }
 
-fn queue_dirty_inflight_restore(stats: &PublishStats, mask: Option<[u64; BITMASK_WORDS]>) {
+fn queue_dirty_inflight_restore(stats: &PublishStats, mask: Option<Vec<u64>>) {
     let Some(mask) = mask else {
         return;
     };

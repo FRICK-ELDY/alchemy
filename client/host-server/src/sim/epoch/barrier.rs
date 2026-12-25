@@ -220,6 +220,7 @@ impl PhysicsWorld {
                 self.local_transforms[row] = world_xf;
             }
             self.world.curr.mark_dirty(row_id);
+            self.write_row_to_arena_work(row_id);
             self.queue_teleport_row(row_id);
             self.publish_dirty = true;
         }

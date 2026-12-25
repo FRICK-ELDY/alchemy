@@ -48,7 +48,7 @@ flowchart TB
         mat["material/<br/>texture_cache · lil_toon · async_pso · dual_ast"]
         garden["gateway_scene/<br/>錬成の庭・scenery"]
         scene["scene/<br/>avatar_rig · gpu · mesh_gpu · pose_uniforms · shared_state<br/>動的 draw uniform（S23）"]
-        epoch["sync/ (epoch_mirror · epoch_view · mvcc_mirror)"]
+        epoch["sync/ (epoch_mirror · epoch_view · SimArena Ring3)"]
         pred["sync/ (owned_prediction · pending_local_ops)"]
     end
 

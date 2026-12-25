@@ -1,4 +1,4 @@
-//! WGSL sources for MVCC page interpolate (x00ac).
+//! WGSL sources for `SimArena` `SimFace` interpolate (s-1122).
 
-/// HotPhysicsPage SoA interpolate kernel (layout = `GpuTransferableSoA`).
+/// `SimArena` `SimFace` interpolate compute kernel (layout = `SimFaceRow` / `GpuEpochRow`).
 pub const INTERP_WGSL: &str = include_str!("interp.wgsl");

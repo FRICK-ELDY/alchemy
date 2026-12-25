@@ -243,14 +243,6 @@ impl PhysicsWorld {
 
     #[cfg(test)]
     pub fn last_tick_hot_grows_for_test(&self) -> u32 {
-        let outer = self.world.hot_grows.tick_grows();
-        match self.backend {
-            SimBackendKind::EpochXpbd => outer,
-            SimBackendKind::MvccXpbd => outer.saturating_add(
-                self.mvcc
-                    .as_ref()
-                    .map_or(0, |m| m.adapter.last_tick_hot_grows()),
-            ),
-        }
+        self.world.hot_grows.tick_grows()
     }
 }

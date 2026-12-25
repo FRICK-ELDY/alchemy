@@ -31,6 +31,5 @@ pub use server::{
     ObservabilityMode,
 };
 pub use window::{
-    DurationPercentiles, DurationWindow, INPUT_DURATION_BUCKET_LE_US,
-    SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US, TICK_DURATION_BUCKET_LE_US,
+    DurationPercentiles, DurationWindow, INPUT_DURATION_BUCKET_LE_US, TICK_DURATION_BUCKET_LE_US,
 };

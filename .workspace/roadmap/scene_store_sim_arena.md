@@ -447,51 +447,45 @@ pub struct NetTransformDelta {
 
 ---
 
-## 9. 移行期クローズ（P2-1 / x0116 · S26 / P2-3）
+## 9. 移行期クローズ（P2-1 / x0116 · S26 / P2-3 · **s-1122 完了**）
 
-Phase 1–3 枠クローズ後も、既定 host tick は **EpochSheet（f64・Ring3 正本）→ `sync_dirty_sheet_to_arena_work` → SimArena（補助）→ sheet as-is 出版** の二重化が走る。S26 で `SceneStore::drain_patches` → `PhysicsWorld::apply_sim_patches`（tick 前 remap/enqueue）が結線され、publish 経路では Sheet sync と `SimArena::apply_patches` が同一 Work 面へ並ぶ。並走を常態化させないため、引退条件・削除期日・Ring3 化スライスと、**当面の競合規則**をここに固定する。
+**s-1122 で完了:** §9.2 の 4 条件すべてを達成し、旧 `sim_pages/`・`sync_dirty_sheet_to_arena_work`・`sim/mvcc.rs`・`sync/mvcc_mirror.rs`・`SimBackendKind::MvccXpbd` を完全引退した。
 
-### 9.0 Sheet sync × SimPatch 実行順（host `step_dt` publish 経路）
+### 9.0 `SimArena` Work 直接更新 × `SimPatch` 実行順（host `step_dt` publish 経路 · s-1122）
 
-正本コメント: `client/host-server/src/sim/epoch/mod.rs` モジュール文書。テスト: `sim_patch_wins_over_same_tick_sheet_arena_sync`。
+正本コメント: `client/host-server/src/sim/epoch/mod.rs` モジュール文書。テスト: `sim_patch_wins_over_same_tick_direct_arena_work_write`。
 
 | 段階 | 書き手 | 対象列 | 同一列競合時 |
 |:---|:---|:---|:---|
-| 1 | `SimArena::carry_over` | dirty 窓の pos/rot/state_bits | 前 Published → Work の種 |
-| 2 | `sync_dirty_sheet_to_arena_work` | dirty EpochSheet 行の pos/rot | Sheet（f64→f32）が Work を上書き |
-| 3 | `pending_sim_patches` → `SimArena::apply_patches` | remapped `SimPatch` | **SimPatch が勝ち**（Sheet sync を上書き）。`SetLocalTransform.teleport` は sticky OR（`false` は消さない） |
+| 1 | `SimArena::carry_over` | dirty 窓の pos/rot/scale/state_bits | 前 Published → Work の種 |
+| 2 | pre-step / XPBD / RigidSolver / ground / sanitize / Inspector / Step 3 階層伝播 | 更新行の world pos (`f64`→セル相対 `f32`) / rot / scale | 後段のステップが Work を直接上書き |
+| 3 | `pending_sim_patches` → `SimArena::apply_patches` | remapped `SimPatch` | **SimPatch が勝ち**。`SetLocalTransform.teleport` は sticky OR（`false` は消さない） |
 | 4 | `pending_teleport_rows` / enabled rising | TELEPORT ビット | `write_teleport(..., true)` の再主張のみ |
+| 5 | `ArenaSnapshotPair` + `EpochSnapshotPair` 出版 → `SimArena::rotate_faces` → `wire_dirty.absorb_slots` | Published 面 & 30Hz デルタ | Idle は `clear_this_tick_dirty` のみで rotate しない |
 
 - 未マップ / 高 wire ID の patch は remap で fail-closed スキップ（Arena 非リサイズ）。
-- **Sheet sync の残範囲（s-947 明文化）**: (1) `EpochSheet` dirty 行 → `SimArena` Work 面への `pos`/`rot` 写し（`sync_dirty_sheet_to_arena_work`）、(2) Facade の `apply_sparse` 経由の構造編集（密 Reparent/SetField は FrameBridge 経由で Sheet を更新し SimPatch を積まない；drain 経路自体は S26 で本番結線済み）、(3) `EpochSnapshotPair` / 30Hz dirty 配送が Sheet Arc を直接読む Ring3 出力経路。これらは §9.2 の条件ゲート（x0117–x0119）で段階的に SimPatch / Arena 正本へ一本化する。
 
-### 9.1 期日
+### 9.1 達成状況（s-1122）
 
-| 項目 | 期日 / 条件 |
+| 項目 | 状態 |
 |:---|:---|
-| Ring3 化着手（[x0117](slices/x0117-arena-work-write-ssot.md) 開放） | **2027-01-31** 以降（移行専用キュー） |
-| EpochSheet 引退 | **条件ゲート**（§9.2）。目標レビュー **2027-03-31** |
-| `sim_pages` 削除 | **2027-03-31** に delete-or-reaffirm。既定 path 参照ゼロかつ [x0118](slices/x0118-arena-ring3-published-read.md) 完了、または明示延期を本節に書く |
+| Work 直接書き込み正本化（旧 x0117 相当） | **完了（s-1122）** |
+| Ring3 `SimArena` Published 読み取り一本化（旧 x0118 相当） | **完了（s-1122）** |
+| `sync_dirty_sheet_to_arena_work` / `sim_pages` 削除（旧 x0119 相当） | **完了（s-1122）** |
 
-写しコストは全 tick 壁時計（#321）と**別**に測る（[x0116](slices/x0116-sheet-arena-sync-metrics.md) · `alchemy_host_sheet_arena_sync_*`）。
+### 9.2 EpochSheet 引退条件（s-1122 で全 4 条件達成）
 
-### 9.2 EpochSheet 引退条件（すべて満たすまで引退しない）
-
-1. Ring3（GPU / 30Hz dirty）が Arena `Published`（または同等の実行面 SSoT）を読み、sheet Arc が Ring3 正本でない
-2. 既定 `EpochXpbd` で `sync_dirty_sheet_to_arena_work` が毎 publish 必須ではない（Work への直接書きが正）
-3. 先祖返りゼロ・TELEPORT snap の既存否定系が Arena 正本経路でも緑
-4. `holder_slot` / grab 物理権威が二重化していない
+1. [x] Ring3（GPU 補間 `ArenaSnapshotPair` / 30Hz dirty `sim/wire_dirty.rs`）が `SimArena` `Published` 由来へ一本化済み
+2. [x] 既定 `EpochXpbd` で `sync_dirty_sheet_to_arena_work` を完全除去し、Work 面への直接書き込みが正本
+3. [x] 先祖返りゼロ・`STATE_TELEPORT_THIS_TICK` 即スナップ・階層伝播・idle barrier の既存否定系テストが Arena 一本化経路で全緑
+4. [x] `holder_slot` / grab 物理権威が `SimArena::holder_slot` 単一権威へ統合済み
 
 ### 9.3 Ring3 化スライス列
 
 | ID | status | 内容 |
 |:---|:---|:---|
-| [x0116](slices/x0116-sheet-arena-sync-metrics.md) | **done** | 本節の期日固定 + Sheet→Arena 写しコスト別カウンタ |
-| [x0117](slices/x0117-arena-work-write-ssot.md) | planned | XPBD/hierarchy が Work を書き、sheet は投影または段階 dual-write |
-| [x0118](slices/x0118-arena-ring3-published-read.md) | planned | `EpochSnapshotPair` / dirty 配送が Arena Published 由来 |
-| [x0119](slices/x0119-epoch-sheet-retire-sim-pages-delete.md) | planned | §9.2 達成後の sheet 縮小/削除と `sim_pages` 削除 |
-
-**保証しない**: 本節はカレンダーとゲートの宣言であり、x0117–x0119 の実装本体は含まない。
+| [x0116](slices/x0116-sheet-arena-sync-metrics.md) | **done** | 本節の期日固定 + 移行期カウンタ（s-1122 で橋渡し廃止に伴い撤去） |
+| [s-1122](slices/code-hygiene/s-1122-retire-sim-pages-and-epoch-sheet-ring3.md) | **done** | 旧 x0117–x0119 を統合実施：Work 直接書込・Ring3 Published 一本化・`sync_dirty_sheet_to_arena_work` / `sim_pages` 完全削除 |
 
 ---
 

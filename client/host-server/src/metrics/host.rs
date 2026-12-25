@@ -7,8 +7,7 @@ use std::time::Instant;
 use super::overlay_resync::OverlayResyncTracker;
 use super::window::{
     window_percentiles, DurationPercentiles, DurationWindow, UsHistogram,
-    INPUT_DURATION_BUCKET_LE_US, INPUT_WINDOW_CAP, SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US,
-    SHEET_ARENA_SYNC_WINDOW_CAP, TICK_DURATION_BUCKET_LE_US, TICK_WINDOW_CAP,
+    INPUT_DURATION_BUCKET_LE_US, INPUT_WINDOW_CAP, TICK_DURATION_BUCKET_LE_US, TICK_WINDOW_CAP,
 };
 
 /// Ticks late by more than this many ms count toward `alchemy_host_tick_late_total`.
@@ -52,9 +51,6 @@ pub struct HostMetrics {
     pub(super) jwks_hard_stale_total: AtomicU64,
     pub(super) tick_duration: UsHistogram,
     tick_window: Mutex<DurationWindow>,
-    pub(super) sheet_arena_sync_duration: UsHistogram,
-    sheet_arena_sync_window: Mutex<DurationWindow>,
-    pub(super) sheet_arena_sync_rows_total: AtomicU64,
     pub(super) input_duration: UsHistogram,
     input_window: Mutex<DurationWindow>,
     input_accepted: AtomicU64,
@@ -80,9 +76,6 @@ impl Default for HostMetrics {
             jwks_hard_stale_total: AtomicU64::new(0),
             tick_duration: UsHistogram::new(TICK_DURATION_BUCKET_LE_US),
             tick_window: Mutex::new(DurationWindow::new(TICK_WINDOW_CAP)),
-            sheet_arena_sync_duration: UsHistogram::new(SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US),
-            sheet_arena_sync_window: Mutex::new(DurationWindow::new(SHEET_ARENA_SYNC_WINDOW_CAP)),
-            sheet_arena_sync_rows_total: AtomicU64::new(0),
             input_duration: UsHistogram::new(INPUT_DURATION_BUCKET_LE_US),
             input_window: Mutex::new(DurationWindow::new(INPUT_WINDOW_CAP)),
             input_accepted: AtomicU64::new(0),
@@ -121,29 +114,6 @@ impl HostMetrics {
         if let Ok(mut w) = self.tick_window.try_lock() {
             w.push(us);
         }
-    }
-
-    /// Record one Sheet→Arena sync wall time (µs) and dirty rows copied (x0116).
-    ///
-    /// Call only when sync ran on the publish path (idle skip must not observe). Separate
-    /// from [`Self::observe_tick_duration_us`]. Histogram + rows counter are lock-free;
-    /// window uses `try_lock` (may skip).
-    pub fn observe_sheet_arena_sync(&self, duration_us: u64, rows: u32) {
-        self.sheet_arena_sync_duration.observe(duration_us);
-        self.sheet_arena_sync_rows_total
-            .fetch_add(u64::from(rows), Ordering::Relaxed);
-        if let Ok(mut w) = self.sheet_arena_sync_window.try_lock() {
-            w.push(duration_us);
-        }
-    }
-
-    pub fn sheet_arena_sync_window_percentiles(&self) -> Option<DurationPercentiles> {
-        window_percentiles(&self.sheet_arena_sync_window)
-    }
-
-    #[cfg(test)]
-    pub fn sheet_arena_sync_rows_total(&self) -> u64 {
-        self.sheet_arena_sync_rows_total.load(Ordering::Relaxed)
     }
 
     /// Record one zenoh-input sample wall time (µs), including early drops.

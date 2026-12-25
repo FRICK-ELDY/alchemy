@@ -1,7 +1,7 @@
 ---
 id: s-1122
 slug: retire-sim-pages-and-epoch-sheet-ring3
-status: planned
+status: done
 area: [shared-sim, host-server, app]
 retires: [shared-sim/sim_pages, host-server/sync_dirty_sheet_to_arena_work]
 ---

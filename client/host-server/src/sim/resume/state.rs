@@ -136,12 +136,6 @@ impl PhysicsWorld {
         // `fallback_store` so canonical procedural boxes (e.g. DemoScene) exist before Grab restore.
         if let Some(ref store) = snapshot_store {
             host.materialize_snapshot_only_entities(store, &state.entities)?;
-            if host.mvcc.is_some() && host.world.curr.len() > ENTITIES_PER_PAGE {
-                return Err(format!(
-                    "mvcc_xpbd requires sheet len ≤ {ENTITIES_PER_PAGE} after snapshot materialize, got {}",
-                    host.world.curr.len()
-                ));
-            }
             host.sync_procedural_box_projection(store);
             host.apply_snapshot_node_attributes(store);
         } else if let Some(store) = fallback_store {
@@ -163,6 +157,21 @@ impl PhysicsWorld {
             *host.arena = SimArena::with_slots(host.world.curr.len());
         }
         seed_arena_from_sheet(&mut host.arena, &host.world.curr);
+        // Re-apply durable holder_slot onto the freshly seeded Arena.
+        for slot in 0..host.slot_count {
+            if let Some(ag) = host.grabs[slot] {
+                if let Some(&eid) = host.boxes.entity_ids.get(ag.index) {
+                    if let Some(handle) = host.entity_rows.get(&eid).copied() {
+                        host.arena.set_holder(handle.row_id, slot as u8);
+                    }
+                }
+            }
+        }
+        host.arena_snapshots.publish(
+            host.arena.published().clone(),
+            host.arena.work().clone(),
+            host.arena.work_epoch(),
+        );
         publish_arena_then_rotate(
             &mut host.arena,
             &host.snapshots,
@@ -251,7 +260,7 @@ impl PhysicsWorld {
         // Drop any residual GRABBED from wire flags before holder restore.
         for e in &state.entities {
             if e.holder == ENTITY_HOLDER_NONE {
-                self.set_grabbed_bit(e.id, false);
+                self.set_grabbed_bit(e.id, false, None);
             }
         }
         for e in &state.entities {
@@ -260,11 +269,11 @@ impl PhysicsWorld {
             };
             let slot = slot as usize;
             if slot >= self.slot_count || self.grabs[slot].is_some() {
-                self.set_grabbed_bit(e.id, false);
+                self.set_grabbed_bit(e.id, false, None);
                 continue;
             }
             let Some(box_index) = self.boxes.entity_ids.iter().position(|&id| id == e.id) else {
-                self.set_grabbed_bit(e.id, false);
+                self.set_grabbed_bit(e.id, false, None);
                 continue;
             };
             if !self
@@ -274,7 +283,7 @@ impl PhysicsWorld {
                 .copied()
                 .unwrap_or(false)
             {
-                self.set_grabbed_bit(e.id, false);
+                self.set_grabbed_bit(e.id, false, None);
                 continue;
             }
             let (ux, uy, uz) = self.user_root_translation(slot);
@@ -282,7 +291,7 @@ impl PhysicsWorld {
             let (ox, oy, oz) = crate::finite::clamp_hold_offset(bx - ux, by - uy, bz - uz);
             let holder_id = Self::user_root_entity_id(slot);
             if self.slots.attach_held(holder_id, e.id).is_err() {
-                self.set_grabbed_bit(e.id, false);
+                self.set_grabbed_bit(e.id, false, None);
                 continue;
             }
             self.grabs[slot] = Some(ActiveGrab {
@@ -290,7 +299,7 @@ impl PhysicsWorld {
                 offset: [ox, oy, oz],
             });
             self.grab_aims[slot] = [ux, uy, uz];
-            self.set_grabbed_bit(e.id, true);
+            self.set_grabbed_bit(e.id, true, Some(slot as u8));
         }
         Ok(())
     }

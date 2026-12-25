@@ -105,7 +105,7 @@ impl PhysicsWorld {
     /// Queue a Dual-AST Ring 2 relative transform offset (`MoveDoorY` / `RotateDoorYaw` · S15).
     ///
     /// Must be called **before** [`Self::step_dt`] so `apply_pending_inspector_pos`,
-    /// `step3_hierarchy_resolve`, Arena publish, and MVCC `absorb_sheet_dirty_into_wire` all run
+    /// `step3_hierarchy_resolve`, Arena publish, and `wire_dirty` absorption all run
     /// in the canonical tick order. `None` axes are left untouched so Y and Yaw compose cleanly.
     pub fn queue_logic_transform_delta(
         &mut self,

@@ -5,14 +5,18 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use alchemy_shared_sim::bridge::{EpochFaces, EpochSnapshotPair};
+use alchemy_shared_sim::bridge::{
+    ArenaPublishedFaces, ArenaSnapshotPair, EpochFaces, EpochSnapshotPair,
+};
+use alchemy_shared_sim::sim_arena::SimFace;
 use alchemy_shared_sim::spatial::SceneBounds;
 use alchemy_shared_sim::tape::{EpochSheet, ReadinessMask};
 use alchemy_shared_sim::topology::FlatTopology;
 
-use super::gpu::{aligned_row_ids_into, lerp_gpu_rows, pack_aligned_gpu_faces_into, GpuEpochRow};
+use super::gpu::{
+    aligned_row_ids_into, lerp_gpu_rows, pack_aligned_gpu_faces_from_arena_into, GpuEpochRow,
+};
 use crate::sync::epoch_mirror::EpochFrameMirror;
-use crate::sync::mvcc_mirror::MvccFrameMirror;
 use crate::sync::sim_jitter::SimJitterState;
 
 /// One display-frame freeze: same faces + α + packed rows + dense entity pose lookup.
@@ -23,6 +27,7 @@ use crate::sync::sim_jitter::SimJitterState;
 #[derive(Debug)]
 pub struct DisplayFrame {
     pub faces: Arc<EpochFaces>,
+    pub arena_faces: Arc<ArenaPublishedFaces>,
     pub alpha: f32,
     pub prev_rows: Vec<GpuEpochRow>,
     pub curr_rows: Vec<GpuEpochRow>,
@@ -51,6 +56,7 @@ impl DisplayFrame {
 fn fill_display_frame_into(
     frame: &mut DisplayFrame,
     faces: Arc<EpochFaces>,
+    arena_faces: Arc<ArenaPublishedFaces>,
     alpha: f32,
     scratch_ids: &mut Vec<u32>,
 ) -> u64 {
@@ -62,9 +68,11 @@ fn fill_display_frame_into(
     let cap_index = frame.pose_index.capacity();
 
     aligned_row_ids_into(&faces.prev, &faces.curr, false, scratch_ids);
-    pack_aligned_gpu_faces_into(
+    pack_aligned_gpu_faces_from_arena_into(
         &faces.prev,
         &faces.curr,
+        &arena_faces.prev,
+        &arena_faces.published,
         scratch_ids,
         &mut frame.prev_rows,
         &mut frame.curr_rows,
@@ -100,6 +108,7 @@ fn fill_display_frame_into(
         frame.pose_index.truncate(write + 1);
     }
     frame.faces = faces;
+    frame.arena_faces = arena_faces;
     frame.alpha = alpha;
 
     let mut reallocs = 0u64;
@@ -121,10 +130,28 @@ fn fill_display_frame_into(
     reallocs
 }
 
+fn empty_arena_faces() -> Arc<ArenaPublishedFaces> {
+    Arc::new(ArenaPublishedFaces {
+        prev: Arc::new(SimFace::default()),
+        published: Arc::new(SimFace::default()),
+        epoch: 0,
+        published_at_ns: 0,
+    })
+}
+
 /// Build a display-frame snap from one `load_pair` + explicit α (testable pure helper).
 pub fn build_display_frame_with_alpha(faces: Arc<EpochFaces>, alpha: f32) -> Arc<DisplayFrame> {
+    build_display_frame_with_arena_alpha(faces, empty_arena_faces(), alpha)
+}
+
+fn build_display_frame_with_arena_alpha(
+    faces: Arc<EpochFaces>,
+    arena_faces: Arc<ArenaPublishedFaces>,
+    alpha: f32,
+) -> Arc<DisplayFrame> {
     let mut frame = DisplayFrame {
         faces: Arc::clone(&faces),
+        arena_faces: Arc::clone(&arena_faces),
         alpha: 0.0,
         prev_rows: Vec::new(),
         curr_rows: Vec::new(),
@@ -132,7 +159,7 @@ pub fn build_display_frame_with_alpha(faces: Arc<EpochFaces>, alpha: f32) -> Arc
         pose_index: Vec::new(),
     };
     let mut scratch_ids = Vec::new();
-    let _ = fill_display_frame_into(&mut frame, faces, alpha, &mut scratch_ids);
+    let _ = fill_display_frame_into(&mut frame, faces, arena_faces, alpha, &mut scratch_ids);
     Arc::new(frame)
 }
 
@@ -156,14 +183,14 @@ struct DisplayFrameSlots {
 /// Owns lock-free snapshots + topology for Hierarchy / X-Ray.
 pub struct EpochViewState {
     pub snapshots: Arc<EpochSnapshotPair>,
+    /// Lock-free `SimArena` Prev/Published face pair (s-1122 Ring3 pose SSoT).
+    pub arena_snapshots: Arc<ArenaSnapshotPair>,
     pub topology: Mutex<FlatTopology>,
     /// Selected row for X-Ray (`u32::MAX` = none).
     pub xray_row: AtomicU32,
     pub scene_bounds: Mutex<SceneBounds>,
-    /// Frame → tape kinematic mirror (x0090).
+    /// Frame → `SimArena` + tape kinematic mirror (x0090 / s-1122).
     pub mirror: Mutex<EpochFrameMirror>,
-    /// Frame → MVCC tip page publish pair (x00aa; coexists with Epoch draw).
-    pub mvcc: Mutex<MvccFrameMirror>,
     /// `sim_tick` / `host_time_ms` jitter clock (x00aa).
     pub jitter: Mutex<SimJitterState>,
     /// Frozen display faces/α/poses + recycled double-buffer slot (x0091 / S17).
@@ -184,11 +211,15 @@ impl EpochViewState {
                 EpochSheet::default(),
                 EpochSheet::default(),
             )),
+            arena_snapshots: Arc::new(ArenaSnapshotPair::new(
+                SimFace::default(),
+                SimFace::default(),
+                0,
+            )),
             topology: Mutex::new(FlatTopology::default()),
             xray_row: AtomicU32::new(u32::MAX),
             scene_bounds: Mutex::new(SceneBounds::default()),
             mirror: Mutex::new(EpochFrameMirror::default()),
-            mvcc: Mutex::new(MvccFrameMirror::new()),
             jitter: Mutex::new(SimJitterState::default()),
             display_frame: Mutex::new(DisplayFrameSlots::default()),
             scratch_row_ids: Mutex::new(Vec::new()),
@@ -221,7 +252,20 @@ impl EpochViewState {
     /// Reuses a recycled `Arc<DisplayFrame>` in-place via [`Arc::get_mut`] when uniquely
     /// owned so steady-state frames incur zero heap allocations (S17).
     pub fn begin_display_frame(&self, now: Instant) {
-        let faces = self.snapshots.load_pair();
+        // Lock-free pair load with generation consistency check (`published_at_ns` is written
+        // identically to both pairs on every ingest; retry briefly if a publish landed between).
+        let mut faces = self.snapshots.load_pair();
+        let mut arena_faces = self.arena_snapshots.load_pair();
+        for _ in 0..4 {
+            if faces.published_at_ns == arena_faces.published_at_ns
+                || faces.published_at_ns == 0
+                || arena_faces.published_at_ns == 0
+            {
+                break;
+            }
+            faces = self.snapshots.load_pair();
+            arena_faces = self.arena_snapshots.load_pair();
+        }
         let alpha = self.display_alpha(&faces, now);
 
         let recycled = self
@@ -236,6 +280,7 @@ impl EpochViewState {
                 } else {
                     Arc::new(DisplayFrame {
                         faces: Arc::clone(&faces),
+                        arena_faces: Arc::clone(&arena_faces),
                         alpha: 0.0,
                         prev_rows: Vec::new(),
                         curr_rows: Vec::new(),
@@ -246,6 +291,7 @@ impl EpochViewState {
             }
             None => Arc::new(DisplayFrame {
                 faces: Arc::clone(&faces),
+                arena_faces: Arc::clone(&arena_faces),
                 alpha: 0.0,
                 prev_rows: Vec::new(),
                 curr_rows: Vec::new(),
@@ -256,10 +302,10 @@ impl EpochViewState {
 
         let frame_mut = Arc::get_mut(&mut frame_arc).expect("fresh or uniquely owned DisplayFrame");
         let reallocs = if let Ok(mut scratch) = self.scratch_row_ids.lock() {
-            fill_display_frame_into(frame_mut, faces, alpha, &mut scratch)
+            fill_display_frame_into(frame_mut, faces, arena_faces, alpha, &mut scratch)
         } else {
             let mut scratch = Vec::new();
-            fill_display_frame_into(frame_mut, faces, alpha, &mut scratch)
+            fill_display_frame_into(frame_mut, faces, arena_faces, alpha, &mut scratch)
         };
         if reallocs > 0 {
             self.display_frame_realloc_count
@@ -297,8 +343,9 @@ impl EpochViewState {
             .unwrap_or(true);
         if needs_build {
             let faces = self.snapshots.load_pair();
+            let arena_faces = self.arena_snapshots.load_pair();
             let alpha = self.display_alpha(&faces, now);
-            let frame = build_display_frame_with_alpha(faces, alpha);
+            let frame = build_display_frame_with_arena_alpha(faces, arena_faces, alpha);
             if let Ok(mut slot) = self.display_frame.lock() {
                 if slot.current.is_none() {
                     slot.current = Some(frame);
@@ -320,8 +367,9 @@ impl EpochViewState {
         if needs_build {
             let now = Instant::now();
             let faces = self.snapshots.load_pair();
+            let arena_faces = self.arena_snapshots.load_pair();
             let alpha = self.display_alpha(&faces, now);
-            let frame = build_display_frame_with_alpha(faces, alpha);
+            let frame = build_display_frame_with_arena_alpha(faces, arena_faces, alpha);
             if let Ok(mut slot) = self.display_frame.lock() {
                 if slot.current.is_none() {
                     slot.current = Some(frame);

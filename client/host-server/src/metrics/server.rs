@@ -2,7 +2,6 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -132,25 +131,12 @@ fn spawn_duration_timing_logger(metrics: Arc<HostMetrics>) {
                 }
                 if Instant::now() >= next_tick {
                     if let Some(p) = metrics.tick_window_percentiles() {
-                        let sync = metrics
-                            .sheet_arena_sync_window_percentiles()
-                            .map(|s| {
-                                format!(
-                                    " sheet_arena_sync_samples={} sheet_arena_sync_p50_us={} sheet_arena_sync_p99_us={} sheet_arena_sync_max_us={}",
-                                    s.count, s.p50, s.p99, s.max
-                                )
-                            })
-                            .unwrap_or_default();
-                        let sync_rows = metrics
-                            .sheet_arena_sync_rows_total
-                            .load(Ordering::Relaxed);
                         log::info!(
-                            "tick_timing: samples={} p50_us={} p99_us={} max_us={} sheet_arena_sync_rows_total={}{sync}",
+                            "tick_timing: samples={} p50_us={} p99_us={} max_us={}",
                             p.count,
                             p.p50,
                             p.p99,
                             p.max,
-                            sync_rows,
                         );
                     }
                     next_tick += tick_period;

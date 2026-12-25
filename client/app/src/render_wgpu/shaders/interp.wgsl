@@ -1,45 +1,38 @@
-// HotPhysicsPage GpuTransferableSoA interpolate (x00ac / mvcc_xpbd.md §4.6).
-// Layout must match alchemy_shared_sim::sim_pages::page::GpuTransferableSoA field order.
+// SimArena SimFace interpolate compute kernel (s-1122).
+// Layout matches crate::sync::epoch_view::GpuEpochRow (packed from SimFace).
 
-struct GpuTransferableSoA {
-    pos_x: array<f32, 1024>,
-    pos_y: array<f32, 1024>,
-    pos_z: array<f32, 1024>,
-    inv_mass: array<f32, 1024>,
-
-    delta_x: array<f32, 1024>,
-    delta_y: array<f32, 1024>,
-    delta_z: array<f32, 1024>,
-    damping: array<f32, 1024>,
-
-    rot_x: array<f32, 1024>,
-    rot_y: array<f32, 1024>,
-    rot_z: array<f32, 1024>,
-    rot_w: array<f32, 1024>,
-
-    // Reserved rotation / inertia columns (x00a6); unused by this kernel.
-    drot_x: array<f32, 1024>,
-    drot_y: array<f32, 1024>,
-    drot_z: array<f32, 1024>,
-    inv_inertia_x: array<f32, 1024>,
-    inv_inertia_y: array<f32, 1024>,
-    inv_inertia_z: array<f32, 1024>,
+struct SimFaceRow {
+    pos: vec3<f32>,
+    teleport: f32,
+    rot: vec4<f32>,
+    scale: vec3<f32>,
+    row_id: u32,
 };
 
 struct InterpUniforms {
-    /// Camera cell origin − page cell origin (CPU f64 subtract → f32).
+    /// SimFace cell origin - Camera cell origin (CPU f64 subtract -> f32).
     cell_rel_offset: vec3<f32>,
     interp_alpha: f32,
     entity_count: u32,
-    _pad0: vec3<u32>,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
-@group(0) @binding(0) var<storage, read> state_prev: GpuTransferableSoA;
-@group(0) @binding(1) var<storage, read> state_curr: GpuTransferableSoA;
-@group(0) @binding(2) var<storage, read_write> out_matrices: array<mat4x4<f32>, 1024>;
+@group(0) @binding(0) var<storage, read> state_prev: array<SimFaceRow>;
+@group(0) @binding(1) var<storage, read> state_curr: array<SimFaceRow>;
+@group(0) @binding(2) var<storage, read_write> out_matrices: array<mat4x4<f32>>;
 @group(0) @binding(3) var<uniform> uniforms: InterpUniforms;
 
-fn quat_to_mat4(pos: vec3<f32>, q: vec4<f32>) -> mat4x4<f32> {
+fn safe_normalize_quat(q: vec4<f32>) -> vec4<f32> {
+    let len_sq = dot(q, q);
+    if (len_sq < 1e-12) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return q * inverseSqrt(len_sq);
+}
+
+fn trs_to_mat4(pos: vec3<f32>, q: vec4<f32>, sc: vec3<f32>) -> mat4x4<f32> {
     let x2 = q.x + q.x;
     let y2 = q.y + q.y;
     let z2 = q.z + q.z;
@@ -54,9 +47,9 @@ fn quat_to_mat4(pos: vec3<f32>, q: vec4<f32>) -> mat4x4<f32> {
     let wz = q.w * z2;
 
     return mat4x4<f32>(
-        vec4<f32>(1.0 - (yy + zz), xy + wz, xz - wy, 0.0),
-        vec4<f32>(xy - wz, 1.0 - (xx + zz), yz + wx, 0.0),
-        vec4<f32>(xz + wy, yz - wx, 1.0 - (xx + yy), 0.0),
+        vec4<f32>((1.0 - (yy + zz)) * sc.x, (xy + wz) * sc.x, (xz - wy) * sc.x, 0.0),
+        vec4<f32>((xy - wz) * sc.y, (1.0 - (xx + zz)) * sc.y, (yz + wx) * sc.y, 0.0),
+        vec4<f32>((xz + wy) * sc.z, (yz - wx) * sc.z, (1.0 - (xx + yy)) * sc.z, 0.0),
         vec4<f32>(pos.x, pos.y, pos.z, 1.0)
     );
 }
@@ -68,18 +61,36 @@ fn cs_interpolate_entities(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let p = state_prev[idx];
+    let c = state_curr[idx];
+
+    // STATE_TELEPORT_THIS_TICK contract: snap directly to Curr without lerp/slerp.
+    if (c.teleport != 0.0) {
+        var sc = c.scale;
+        if (dot(sc, sc) < 1e-12) {
+            sc = vec3<f32>(1.0, 1.0, 1.0);
+        }
+        out_matrices[idx] = trs_to_mat4(
+            c.pos + uniforms.cell_rel_offset,
+            safe_normalize_quat(c.rot),
+            sc,
+        );
+        return;
+    }
+
     let alpha = clamp(uniforms.interp_alpha, 0.0, 1.0);
+    let camera_rel_pos = mix(p.pos, c.pos, alpha) + uniforms.cell_rel_offset;
 
-    let p0 = vec3<f32>(state_prev.pos_x[idx], state_prev.pos_y[idx], state_prev.pos_z[idx]);
-    let p1 = vec3<f32>(state_curr.pos_x[idx], state_curr.pos_y[idx], state_curr.pos_z[idx]);
-    let camera_rel_pos = mix(p0, p1, alpha) + uniforms.cell_rel_offset;
-
-    let q0 = vec4<f32>(state_prev.rot_x[idx], state_prev.rot_y[idx], state_prev.rot_z[idx], state_prev.rot_w[idx]);
-    var q1 = vec4<f32>(state_curr.rot_x[idx], state_curr.rot_y[idx], state_curr.rot_z[idx], state_curr.rot_w[idx]);
-    if (dot(q0, q1) < 0.0) {
+    var q1 = c.rot;
+    if (dot(p.rot, q1) < 0.0) {
         q1 = -q1;
     }
-    let rot = normalize(mix(q0, q1, alpha));
+    let rot = safe_normalize_quat(mix(p.rot, q1, alpha));
 
-    out_matrices[idx] = quat_to_mat4(camera_rel_pos, rot);
+    var sc = mix(p.scale, c.scale, alpha);
+    if (dot(sc, sc) < 1e-12) {
+        sc = vec3<f32>(1.0, 1.0, 1.0);
+    }
+
+    out_matrices[idx] = trs_to_mat4(camera_rel_pos, rot, sc);
 }

@@ -8,9 +8,9 @@ impl PhysicsWorld {
     ///
     /// Returns `Err` when the FrameBridge reparent barrier fail-closed (physics still stepped).
     ///
-    /// On the publish path (`moved` or pending SimPatches), Arena Work writers run in
-    /// fixed order — see the module-level Sheet sync × SimPatch table (Carry-Over →
-    /// Sheet sync → SimPatch → TELEPORT re-assert → publish/rotate).
+    /// Arena Work writers run in fixed order — see the module-level table (Carry-Over →
+    /// direct XPBD/RigidSolver/ground/sanitize/Inspector/hierarchy writes → SimPatch →
+    /// TELEPORT re-assert → publish/rotate → wire dirty absorb).
     pub fn step_dt(&mut self, dt: f32) -> Result<(), &'static str> {
         let dt = if dt.is_finite() && dt > 0.0 {
             f64::from(dt)
@@ -21,6 +21,16 @@ impl PhysicsWorld {
         let barrier = self.apply_frame_bridge_barrier();
 
         self.world.hot_grows.begin_tick();
+        if self.arena.slot_count() < self.world.curr.len() {
+            self.arena.resize(self.world.curr.len());
+        }
+        self.wire_dirty.ensure_slot_capacity(self.world.curr.len());
+        // Step 0: Carry-Over previous Published dirty window into Work before direct writes.
+        self.arena.carry_over();
+        // Flush any pre-step row mutations (Intent, spawn, release_slot, grab rot, barrier)
+        // directly onto Arena Work without calling the retired Sheet->Arena bridge.
+        self.flush_dirty_rows_to_arena_work();
+
         self.collect_grab_targets_into();
         xpbd::sync_prev_capacity(&mut self.world);
         // x0106: reuse tick-start scratch instead of full `curr.clone()`.
@@ -30,7 +40,7 @@ impl PhysicsWorld {
                 .clone_columns_from(&self.world.curr, grows);
         }
         // s-790: temporarily mask DYNAMIC and inv_mass on non-grabbed RigidBody rows so
-        // both EpochXpbd and MvccXpbd skip double-integration and spurious dirty bits.
+        // XPBD skips double-integration and spurious dirty bits.
         self.paused_rigid_scratch.clear();
         for &row in &self.rigid_body_rows {
             let idx = row as usize;
@@ -45,28 +55,20 @@ impl PhysicsWorld {
                 }
             }
         }
-        match self.backend {
-            SimBackendKind::EpochXpbd => {
-                // Host barrier: restore Verlet prev from frame_delta (epoch path only).
-                // mvcc_xpbd rebuilds Prev inside PageXpbdAdapter::pull_page — do not dual-apply.
-                self.apply_frame_delta_to_prev();
-                // x00ad: body-body LBVH contacts on (x0093 had bounds: None).
-                xpbd::step(
-                    &mut self.world,
-                    &mut self.topo,
-                    &[],
-                    &self.grab_targets_scratch,
-                    Some(self.scene_bounds),
-                    dt,
-                );
-            }
-            SimBackendKind::MvccXpbd => {
-                // Take/restore avoids split-borrow with page mut (no clone).
-                let grabs = std::mem::take(&mut self.grab_targets_scratch);
-                self.step_mvcc_page(&grabs, dt);
-                self.grab_targets_scratch = grabs;
-            }
-        }
+        // Host barrier: restore Verlet prev from frame_delta.
+        self.apply_frame_delta_to_prev();
+        // x00ad: body-body LBVH contacts on (bounds: Some).
+        xpbd::step(
+            &mut self.world,
+            &mut self.topo,
+            &[],
+            &self.grab_targets_scratch,
+            Some(self.scene_bounds),
+            dt,
+        );
+        // Write XPBD-moved rows directly onto Arena Work.
+        self.write_changed_rows_from_tick_start_to_arena_work();
+
         for &(row, saved_inv_mass) in &self.paused_rigid_scratch {
             let idx = row as usize;
             if idx < self.world.curr.readiness.len() && idx < self.world.curr.world_transforms.len()
@@ -88,6 +90,16 @@ impl PhysicsWorld {
         );
         alchemy_shared_sim::rigid_solver::step2_rigid(&mut self.rigid_solver, dt);
         self.rigid_solver.write_back_to_sheet(&mut self.world.curr);
+        self.active_row_scratch.clear();
+        self.active_row_scratch
+            .extend(self.rigid_body_rows.iter().copied());
+        for i in 0..self.active_row_scratch.len() {
+            let row = self.active_row_scratch[i];
+            if self.world.curr.is_row_dirty(row) {
+                self.write_row_to_arena_work(row);
+            }
+        }
+
         self.resolve_ground_plane();
         self.sanitize_non_finite_dynamics();
         // Re-run sleep against tick-start pose (step's update_sleeping saw Verlet prev).
@@ -101,7 +113,6 @@ impl PhysicsWorld {
         // frame_delta is written **after** so airborne parent-follow is included;
         // grounded rows still get full delta = 0 (#404 resting contact).
         self.step3_hierarchy_resolve();
-        self.sync_rigid_body_rows_to_mvcc_page();
         self.write_frame_deltas_from_tick_start();
         // x00f0 Step 1: enabled 0→1 (after delta write so zero sticks; TELEPORT after Carry-Over).
         self.enabled_rising_scratch.clear();
@@ -127,31 +138,9 @@ impl PhysicsWorld {
             || !self.sanitize_scratch.is_empty()
             || self.has_active_grab()
             || enabled_rising_nonempty;
-        // x0116: reset per-tick Sheet→Arena sync observability (idle → ran=false / 0).
-        self.last_sheet_arena_sync_ran = false;
-        self.last_sheet_arena_sync_us = 0;
-        self.last_sheet_arena_sync_rows = 0;
         if moved || !self.pending_sim_patches.is_empty() {
-            // x00dc: Carry-Over → sync sheet dirty into Arena Work → publish **sheet**
-            // SSoT (start / curr) as-is → rotate. Arena f32 poses are never overlaid onto
-            // Ring3 (keeps f64 sheet / live `epoch_id` aligned). x00eb stamps teleport
-            // **flags only** onto a publish clone (live curr stays clean).
-            // MvccXpbd page→sheet marks dirty on pose change so this Arena sync stays fed.
-            //
-            // Idle (`moved == false` and no queued SimPatches) skips carry/rotate entirely:
-            // Arena dirty window and TELEPORT Published lifetime advance on **publish count**,
-            // not every sim tick.
-            self.arena.carry_over();
-            // Grow Arena to sheet first — pending rows from same-tick spawn+reparent
-            // are past the pre-sync slot_count and would be silently dropped (x00eb review).
-            // x0116: time + row count are HostMetrics-separate from full-tick #321.
-            let sync_started = Instant::now();
-            let sync_rows = sync_dirty_sheet_to_arena_work(&mut self.arena, &self.world.curr);
-            self.last_sheet_arena_sync_ran = true;
-            self.last_sheet_arena_sync_us = sync_started.elapsed().as_micros() as u64;
-            self.last_sheet_arena_sync_rows = sync_rows;
-            // S26: apply remapped Ring 1 -> Ring 2 SimPatches after Carry-Over + Sheet sync
-            // so Carry-Over / Sheet sync never clobbers fresh SimPatch writes.
+            // S26 / s-1122: apply remapped Ring 1 -> Ring 2 SimPatches after Carry-Over
+            // and direct Work writes so fresh SimPatch writes always win on overlap.
             let sim_patches = std::mem::take(&mut self.pending_sim_patches);
             if !sim_patches.is_empty() {
                 self.arena.apply_patches(&sim_patches);
@@ -163,7 +152,7 @@ impl PhysicsWorld {
                     self.arena.write_teleport(row, true);
                 } else {
                     log::warn!(
-                        "pending_teleport_rows row {row} oob after sync (arena={}); drop",
+                        "pending_teleport_rows row {row} oob after resize (arena={}); drop",
                         self.arena.slot_count()
                     );
                 }
@@ -173,7 +162,25 @@ impl PhysicsWorld {
                     self.arena.write_teleport(slot, true);
                 }
             }
-            // x0106: fill publish scratches (capacity reuse) then Arc-recycle prior faces.
+            // s-1122: publish immutable Arena Prev/Published faces (Arc-recycled) before rotate.
+            {
+                let grows = &mut self.world.hot_grows;
+                self.arena_publish_prev_scratch
+                    .clone_columns_from(self.arena.published(), grows);
+                self.arena_publish_curr_scratch
+                    .clone_columns_from(self.arena.work(), grows);
+            }
+            let arena_prev_pub = std::mem::take(&mut self.arena_publish_prev_scratch);
+            let arena_curr_pub = std::mem::take(&mut self.arena_publish_curr_scratch);
+            let arena_misses = self.arena_snapshots.publish_recycling(
+                arena_prev_pub,
+                arena_curr_pub,
+                self.arena.work_epoch(),
+                0,
+                &mut self.arena_publish_prev_scratch,
+                &mut self.arena_publish_curr_scratch,
+            );
+            // x0106: fill Epoch publish scratches (capacity reuse) then Arc-recycle + single rotate.
             {
                 let grows = &mut self.world.hot_grows;
                 self.publish_prev_scratch
@@ -194,16 +201,63 @@ impl PhysicsWorld {
             );
             self.publish_recycle_misses = self
                 .publish_recycle_misses
-                .saturating_add(u64::from(misses));
+                .saturating_add(u64::from(misses.saturating_add(arena_misses)));
+            // Feed 30Hz wire dirty accumulator from the just-rotated Published dirty window.
+            self.wire_dirty.absorb_slots(self.arena.prev_dirty_slots());
             self.publishes = self.publishes.wrapping_add(1);
             self.publish_dirty = false;
+        } else {
+            // Idle tick: do not rotate Arena faces so Published TELEPORT lifetime is preserved.
+            self.arena.clear_this_tick_dirty();
         }
-        // Intent / ground / sanitize dirties land on the sheet after page step — OR in (x00b1).
-        self.absorb_sheet_dirty_into_wire();
         self.world.curr.clear_dirty();
         self.world.commit_prev_from_curr();
         self.barrier_ticks = self.barrier_ticks.wrapping_add(1);
         barrier
+    }
+
+    /// Write one row's current world pose (`f64` -> cell-relative `f32`), rot, and scale
+    /// directly onto `SimArena` Work (s-1122).
+    pub(in crate::sim) fn write_row_to_arena_work(&mut self, row: u32) {
+        let idx = row as usize;
+        if idx >= self.world.curr.world_transforms.len() {
+            return;
+        }
+        if idx >= self.arena.slot_count() {
+            self.arena.resize(idx + 1);
+        }
+        let xf = &self.world.curr.world_transforms[idx];
+        self.arena.write_world_pos_f64(row, xf.position);
+        self.arena.write_rot(
+            row,
+            xf.rotation[0],
+            xf.rotation[1],
+            xf.rotation[2],
+            xf.rotation[3],
+        );
+        self.arena
+            .write_scale(row, xf.scale[0], xf.scale[1], xf.scale[2]);
+    }
+
+    fn flush_dirty_rows_to_arena_work(&mut self) {
+        self.dirty_rows_scratch.clear();
+        self.dirty_rows_scratch
+            .extend(self.world.curr.iter_dirty_rows());
+        for i in 0..self.dirty_rows_scratch.len() {
+            let row = self.dirty_rows_scratch[i];
+            self.write_row_to_arena_work(row);
+        }
+    }
+
+    fn write_changed_rows_from_tick_start_to_arena_work(&mut self) {
+        let n = self.world.curr.len().min(self.tick_start_scratch.len());
+        for i in 0..n {
+            let a = &self.tick_start_scratch.world_transforms[i];
+            let b = &self.world.curr.world_transforms[i];
+            if a.position != b.position || a.rotation != b.rotation || a.scale != b.scale {
+                self.write_row_to_arena_work(i as u32);
+            }
+        }
     }
 
     /// Restore Verlet `prev` from last tick's **frame** displacement.
@@ -292,7 +346,8 @@ impl PhysicsWorld {
         self.active_row_scratch.clear();
         self.active_row_scratch
             .extend(self.world.curr.iter_active_rows());
-        for &row in &self.active_row_scratch {
+        for i in 0..self.active_row_scratch.len() {
+            let row = self.active_row_scratch[i];
             let idx = row as usize;
             let mask = self.world.curr.readiness[idx];
             if !mask.is_ready(ReadinessMask::DYNAMIC) || mask.contains(ReadinessMask::GRABBED) {
@@ -319,6 +374,7 @@ impl PhysicsWorld {
                 fixed.scale = [1.0, 1.0, 1.0];
             }
             let _ = self.world.curr.set_transform(row, fixed);
+            self.write_row_to_arena_work(row);
             self.sanitize_scratch.insert(row);
             self.publish_dirty = true;
         }
@@ -331,7 +387,8 @@ impl PhysicsWorld {
         self.active_row_scratch.clear();
         self.active_row_scratch
             .extend(self.world.curr.iter_active_rows());
-        for &row in &self.active_row_scratch {
+        for i in 0..self.active_row_scratch.len() {
+            let row = self.active_row_scratch[i];
             // s-790: RigidBody rows use RigidSolver's static ground plane (rotation-aware OBB).
             if self.rigid_body_rows.contains(&row) {
                 continue;
@@ -349,6 +406,8 @@ impl PhysicsWorld {
             let y = self.world.curr.world_transforms[idx].position[1];
             if y < min_y {
                 self.world.curr.world_transforms[idx].position[1] = min_y;
+                let pos = self.world.curr.world_transforms[idx].position;
+                self.arena.write_world_pos_f64(row, pos);
                 self.ground_scratch.insert(row);
                 self.world.curr.mark_dirty(row);
             }

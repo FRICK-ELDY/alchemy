@@ -14,7 +14,7 @@ use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::VerifyingKey;
 #[cfg(test)]
 use alchemy_protocol::RenderFrame;
-use alchemy_shared_sim::sim_pages::CellId;
+use alchemy_shared_sim::spatial::CellId;
 use zenoh::bytes::ZBytes;
 
 use super::apply::WireEntityPose;

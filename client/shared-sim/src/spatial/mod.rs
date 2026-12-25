@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod aabb;
+mod cell;
 mod lbvh;
 mod morton;
 mod query;
@@ -30,6 +31,7 @@ mod cone_tests;
 mod tests;
 
 pub use aabb::{collider_world_aabb, Aabb, SceneBounds, StaticSdfAtomRef};
+pub use cell::{CellId, CELL_HYSTERESIS_M, CELL_SIZE_M};
 pub use lbvh::{collect_overlap_pairs, FlatLbvh, LbvhNode};
 pub use morton::{morton_code30, radix_sort_morton, radix_sort_morton_with_scratch};
 pub use query::{extrude_capsule, ray_aabb, ray_collider, raycast, RayHit};

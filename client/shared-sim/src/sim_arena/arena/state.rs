@@ -1,6 +1,6 @@
 //! Triple-buffered `SimArena` state, face/durable accessors, and Work writers.
 
-use super::super::LocalSlotId;
+use super::super::{LocalSlotId, NO_HOLDER};
 use super::face::{FaceRole, SimFace};
 
 /// Sentinel in durable parent column: no parent (world root / free).
@@ -20,8 +20,9 @@ pub(super) const PARENT_ABSENT: u32 = u32::MAX;
 ///    leaving Published; shift dirty rings; advance [`Self::epoch`].
 ///
 /// Durable (non-rotated) columns hold parent / attached / enabled / scale /
-/// procedural-box params updated by patches. Face Carry-Over still copies only
-/// **pos + rot + state_bits** (x00db contract unchanged).
+/// procedural-box params / `holder_slot` updated by patches and grab APIs.
+/// Face Carry-Over copies **pos + rot + scale + state_bits** while keeping
+/// `STATE_IS_GRABBED` aligned with durable `holder_slot`.
 ///
 /// Durable columns are **Arena-internal / Work-update-side**: reading them
 /// mid-tick can mix Published face pose with newer parent/scale. Ring3 must not
@@ -70,6 +71,8 @@ pub struct SimArena {
     pub(super) bounds_offset_y: Vec<f32>,
     pub(super) bounds_offset_z: Vec<f32>,
     pub(super) bounds_corner_radius: Vec<f32>,
+    /// Single physical grab authority per slot (`NO_HOLDER` = unheld · s-1122).
+    pub(super) holder_slot: Vec<u8>,
 }
 
 impl SimArena {
@@ -106,6 +109,7 @@ impl SimArena {
             bounds_offset_y: vec![0.0; slot_count],
             bounds_offset_z: vec![0.0; slot_count],
             bounds_corner_radius: vec![0.0; slot_count],
+            holder_slot: vec![NO_HOLDER; slot_count],
         }
     }
 
@@ -134,6 +138,7 @@ impl SimArena {
         self.bounds_offset_y.resize(slot_count, 0.0);
         self.bounds_offset_z.resize(slot_count, 0.0);
         self.bounds_corner_radius.resize(slot_count, 0.0);
+        self.holder_slot.resize(slot_count, NO_HOLDER);
         self.this_tick_dirty.retain(|&s| (s as usize) < slot_count);
         self.prev_dirty_slots.retain(|&s| (s as usize) < slot_count);
         self.prev2_dirty_slots
@@ -244,6 +249,40 @@ impl SimArena {
         }
     }
 
+    /// Bootstrap helper: seed world `f64` position + rotation + scale onto all three faces.
+    pub fn seed_slot_full(
+        &mut self,
+        slot: LocalSlotId,
+        pos: [f64; 3],
+        rot: [f32; 4],
+        scale: [f32; 3],
+    ) {
+        let i = slot as usize;
+        assert!(
+            i < self.slot_count(),
+            "LocalSlotId {slot} out of range (slot_count={})",
+            self.slot_count()
+        );
+        self.scale_x[i] = scale[0];
+        self.scale_y[i] = scale[1];
+        self.scale_z[i] = scale[2];
+        for face in &mut self.faces {
+            face.set_world_pos_f64(slot, pos);
+            face.set_rot(slot, rot[0], rot[1], rot[2], rot[3]);
+            face.set_scale(slot, scale[0], scale[1], scale[2]);
+        }
+    }
+
+    /// Set world `f64` cell origin on all three faces (2-tier coordinate contract).
+    ///
+    /// Bootstrap-only: updates the origin metadata without rebasing already-stored
+    /// cell-relative `pos_x/y/z` coordinates. Call before seeding slots.
+    pub fn set_cell_origin(&mut self, origin: [f64; 3]) {
+        for face in &mut self.faces {
+            face.set_cell_origin(origin);
+        }
+    }
+
     /// Record `slot` as written this Work tick (idempotent per tick).
     ///
     /// Prefer [`Self::write_pos`] / [`Self::write_rot`] / [`Self::write_teleport`],
@@ -265,9 +304,27 @@ impl SimArena {
         self.this_tick_dirty.push(slot);
     }
 
+    /// Clear `this_tick_dirty` marks without rotating faces (idle tick cleanup).
+    pub fn clear_this_tick_dirty(&mut self) {
+        for &slot in &self.this_tick_dirty {
+            let i = slot as usize;
+            if i < self.this_tick_marked.len() {
+                self.this_tick_marked[i] = false;
+            }
+        }
+        self.this_tick_dirty.clear();
+    }
+
     /// Write Work position, mark dirty, bump [`Self::transform_dirty_epoch`].
     pub fn write_pos(&mut self, slot: LocalSlotId, x: f32, y: f32, z: f32) {
         self.work_mut().set_pos(slot, x, y, z);
+        self.mark_dirty(slot);
+        self.transform_dirty_epoch = self.work_epoch();
+    }
+
+    /// Write Work position from world `f64` (2-tier cell-relative `f32`), mark dirty.
+    pub fn write_world_pos_f64(&mut self, slot: LocalSlotId, pos: [f64; 3]) {
+        self.work_mut().set_world_pos_f64(slot, pos);
         self.mark_dirty(slot);
         self.transform_dirty_epoch = self.work_epoch();
     }
@@ -279,143 +336,21 @@ impl SimArena {
         self.transform_dirty_epoch = self.work_epoch();
     }
 
+    /// Write Work scale (face + durable column), mark dirty, bump [`Self::transform_dirty_epoch`].
+    pub fn write_scale(&mut self, slot: LocalSlotId, sx: f32, sy: f32, sz: f32) {
+        let i = slot as usize;
+        self.work_mut().set_scale(slot, sx, sy, sz);
+        self.scale_x[i] = sx;
+        self.scale_y[i] = sy;
+        self.scale_z[i] = sz;
+        self.mark_dirty(slot);
+        self.transform_dirty_epoch = self.work_epoch();
+    }
+
     /// Write Work teleport bit, mark dirty, bump [`Self::state_bits_dirty_epoch`].
     pub fn write_teleport(&mut self, slot: LocalSlotId, on: bool) {
         self.work_mut().set_teleport(slot, on);
         self.mark_dirty(slot);
         self.state_bits_dirty_epoch = self.work_epoch();
-    }
-
-    /// Durable parent for `slot` (`None` = world root / free / absent).
-    ///
-    /// Work-update-side only — not co-published with face Published pose (x00df).
-    #[inline]
-    pub fn parent(&self, slot: LocalSlotId) -> Option<LocalSlotId> {
-        let i = slot as usize;
-        if i >= self.parent_slot.len() {
-            return None;
-        }
-        let p = self.parent_slot[i];
-        if p == PARENT_ABSENT {
-            None
-        } else {
-            Some(p)
-        }
-    }
-
-    /// Durable attached mask. Work-update-side only (see [`Self::parent`]).
-    #[inline]
-    pub fn attached_bits(&self, slot: LocalSlotId) -> u64 {
-        let i = slot as usize;
-        if i >= self.attached_masks.len() {
-            0
-        } else {
-            self.attached_masks[i]
-        }
-    }
-
-    /// Durable enabled mask. Work-update-side only (see [`Self::parent`]).
-    #[inline]
-    pub fn enabled_bits(&self, slot: LocalSlotId) -> u64 {
-        let i = slot as usize;
-        if i >= self.enabled_masks.len() {
-            0
-        } else {
-            self.enabled_masks[i]
-        }
-    }
-
-    /// Step 1 bitmask edge Observer (x00f0 F0-3): detect enabled `0 → 1` rising edges.
-    ///
-    /// Clears and fills `out` (caller-owned reuse buffer — 60Hz hot path). Updates
-    /// the internal prev snapshot. Does **not** set [`super::super::STATE_TELEPORT_THIS_TICK`] —
-    /// caller must `write_teleport` **after** [`Self::carry_over`]. Physical grab
-    /// SSoT remains `holder_slot` / Epoch (SoftLease is unrelated).
-    pub fn take_enabled_rising_edges_into(&mut self, out: &mut Vec<LocalSlotId>) {
-        out.clear();
-        let n = self.slot_count();
-        if self.prev_enabled_masks.len() < n {
-            self.prev_enabled_masks.resize(n, 0);
-        } else if self.prev_enabled_masks.len() > n {
-            self.prev_enabled_masks.truncate(n);
-        }
-        for i in 0..n {
-            let curr = self.enabled_masks[i];
-            let prev = self.prev_enabled_masks[i];
-            let just_on = (curr ^ prev) & curr;
-            if just_on != 0 {
-                out.push(i as LocalSlotId);
-            }
-            self.prev_enabled_masks[i] = curr;
-        }
-    }
-
-    /// Durable scale. Work-update-side only (see [`Self::parent`]).
-    #[inline]
-    pub fn scale(&self, slot: LocalSlotId) -> [f32; 3] {
-        let i = slot as usize;
-        if i >= self.scale_x.len() {
-            [1.0, 1.0, 1.0]
-        } else {
-            [self.scale_x[i], self.scale_y[i], self.scale_z[i]]
-        }
-    }
-
-    /// Durable role-projected procedural bounds (`half_extents`, `corner_radius`).
-    ///
-    /// Work-update-side only (see [`Self::parent`]).
-    #[inline]
-    pub fn procedural_bounds(&self, slot: LocalSlotId) -> ([f32; 3], f32) {
-        let i = slot as usize;
-        if i >= self.bounds_half_x.len() {
-            ([0.0, 0.0, 0.0], 0.0)
-        } else {
-            (
-                [
-                    self.bounds_half_x[i],
-                    self.bounds_half_y[i],
-                    self.bounds_half_z[i],
-                ],
-                self.bounds_corner_radius[i],
-            )
-        }
-    }
-
-    /// Durable role-projected procedural bounds local center offset `[ox, oy, oz]` (s-883).
-    ///
-    /// Work-update-side only (see [`Self::parent`]).
-    #[inline]
-    pub fn procedural_bounds_offset(&self, slot: LocalSlotId) -> [f32; 3] {
-        let i = slot as usize;
-        if i >= self.bounds_offset_x.len() {
-            [0.0, 0.0, 0.0]
-        } else {
-            [
-                self.bounds_offset_x[i],
-                self.bounds_offset_y[i],
-                self.bounds_offset_z[i],
-            ]
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn durable_columns_aligned(&self) -> bool {
-        let n = self.slot_count();
-        self.parent_slot.len() == n
-            && self.attached_masks.len() == n
-            && self.enabled_masks.len() == n
-            && self.prev_enabled_masks.len() == n
-            && self.scale_x.len() == n
-            && self.scale_y.len() == n
-            && self.scale_z.len() == n
-            && self.bounds_half_x.len() == n
-            && self.bounds_half_y.len() == n
-            && self.bounds_half_z.len() == n
-            && self.bounds_offset_x.len() == n
-            && self.bounds_offset_y.len() == n
-            && self.bounds_offset_z.len() == n
-            && self.bounds_corner_radius.len() == n
-            && self.this_tick_marked.len() == n
-            && self.carry_seen.len() == n
     }
 }

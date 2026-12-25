@@ -12,15 +12,8 @@ pub const TICK_DURATION_BUCKET_LE_US: &[u64] = &[
 pub const INPUT_DURATION_BUCKET_LE_US: &[u64] =
     &[50, 100, 250, 500, 1_000, 2_000, 5_000, 10_000, 20_000];
 
-/// Inclusive upper bounds (µs) for Sheet→Arena sync; finer than full-tick buckets (x0116).
-pub const SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US: &[u64] =
-    &[10, 25, 50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000];
-
 /// Tick rolling window: 256 samples ≈ 4.3s wall at 60Hz (when every observe lands).
 pub(super) const TICK_WINDOW_CAP: usize = 256;
-
-/// Sheet→Arena sync rolling window (samples only when sync ran; same depth as tick).
-pub(super) const SHEET_ARENA_SYNC_WINDOW_CAP: usize = 256;
 
 /// Input rolling window: same depth in *samples*, not wall time — at high input rates
 /// this may cover only hundreds of ms; do not read it as a multi-second window.
