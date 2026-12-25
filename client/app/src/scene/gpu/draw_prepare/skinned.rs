@@ -13,13 +13,19 @@ use super::super::skinned::{resolve_submesh_first_person_visibility, AvatarViewM
 use super::super::uniform_pool::{
     should_draw_toon_outline, PreparedSkinnedDraw, PreparedTransparentDraw, TransparentDrawGeometry,
 };
-use super::presence_outline_mode;
+use super::{presence_outline_mode, DrawPassKind};
 
 impl SceneGpu {
-    pub(super) fn prepare_skinned_avatar_draws(&mut self, view_proj: Mat4, camera_pos: Vec3) {
+    pub(in crate::scene::gpu) fn prepare_skinned_avatar_draws(
+        &mut self,
+        view_proj: Mat4,
+        camera_pos: Vec3,
+        pass_kind: DrawPassKind,
+    ) {
         if self.skinned_avatars.is_empty() {
             return;
         }
+        let mirrored = pass_kind == DrawPassKind::Mirror;
         let local_root = self.shared.local_user_root();
         let eye = self.shared.user_root_pose().position();
         let encode_srgb = !self.surface_format.is_srgb();
@@ -54,7 +60,7 @@ impl SceneGpu {
                 && crate::scene::is_user_root_entity(entity_id);
             let view_mode =
                 if is_local || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root) {
-                    if self.local_avatar_first_person {
+                    if self.local_avatar_first_person && !mirrored {
                         AvatarViewMode::LocalFirstPerson
                     } else {
                         AvatarViewMode::LocalThirdPersonOrMirror
@@ -174,8 +180,13 @@ impl SceneGpu {
                     .with_encode_srgb(encode_srgb)
                     .with_camera_pos(camera_pos)
                     .with_opacity(opacity)
-                    .with_presence_outline(presence_mode);
-                let Some(uniform_offset) = self.draw_uniforms.push(&uniforms) else {
+                    .with_presence_outline(presence_mode)
+                    .with_mirror_winding(mirrored);
+                let pool = match pass_kind {
+                    DrawPassKind::Main => &mut self.draw_uniforms,
+                    DrawPassKind::Mirror => &mut self.mirror.draw_uniforms,
+                };
+                let Some(uniform_offset) = pool.push(&uniforms) else {
                     return;
                 };
 

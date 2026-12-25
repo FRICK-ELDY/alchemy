@@ -38,15 +38,18 @@ pub(crate) fn presence_outline_mode(
     }
 }
 
+/// Target pass selecting uniform buffer pool, mirror winding, and local avatar view mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::scene::gpu) enum DrawPassKind {
+    Main,
+    Mirror,
+}
+
 impl SceneGpu {
-    /// Phase 1 (before render pass): pack all uniforms into the dynamic-offset pool with zero
-    /// fixed 16-slot cap and zero `shared.world.lock()` inside `draw_world` (S23 / s-1103).
-    pub(super) fn prepare_draw_lists(
-        &mut self,
-        view_proj: Mat4,
-        camera_pos: Vec3,
-        highlight_entity: Option<u32>,
-    ) {
+    /// Refresh per-draw-call shared frame state (co-editing presence hints + Toon bind-group
+    /// cache frame gate) **before** any pass (`planar-mirror-pass` or main `scene-pass`) runs
+    /// so mirror and main passes observe identical texture bindings and presence outlines.
+    pub(super) fn begin_frame_draw_state(&mut self) {
         let local_actor_id = self.shared.local_actor_id();
         if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
             hints.fill_active_presence(
@@ -57,9 +60,22 @@ impl SceneGpu {
         } else {
             self.coedit_presence_buf.clear();
         }
-
-        self.draw_uniforms.begin_pass();
         self.toon_bg_cache.begin_frame();
+    }
+
+    /// Phase 1 (before render pass): pack all uniforms into the dynamic-offset pool with zero
+    /// fixed 16-slot cap and zero `shared.world.lock()` inside `draw_world` (S23 / s-1103).
+    ///
+    /// # Precondition
+    /// Callers must call [`Self::begin_frame_draw_state`] once before mirror / main preparation.
+    pub(super) fn prepare_draw_lists(
+        &mut self,
+        view_proj: Mat4,
+        camera_pos: Vec3,
+        highlight_entity: Option<u32>,
+        active_mirror_entity: Option<u32>,
+    ) {
+        self.draw_uniforms.begin_pass();
         self.draw_cache.mesh_draws.clear();
         self.draw_cache.static_mesh_draws.clear();
         self.draw_cache.pbs_box_draws.clear();
@@ -69,6 +85,7 @@ impl SceneGpu {
         self.draw_cache.remote_draws.clear();
         self.draw_cache.avatar_rig_draws.clear();
         self.draw_cache.skinned_draws.clear();
+        self.draw_cache.active_mirror_draw = None;
 
         self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
         let pass_gen = self.mesh_lod_state.pass_gen;
@@ -81,10 +98,15 @@ impl SceneGpu {
             .entries
             .retain(|_, (_, gen)| *gen == pass_gen);
 
-        self.prepare_procedural_draws(view_proj, camera_pos, highlight_entity);
-        self.prepare_remote_draws(view_proj, camera_pos);
-        self.prepare_avatar_rig_draws(view_proj, camera_pos);
-        self.prepare_skinned_avatar_draws(view_proj, camera_pos);
+        self.prepare_procedural_draws(
+            view_proj,
+            camera_pos,
+            highlight_entity,
+            active_mirror_entity,
+        );
+        self.prepare_remote_draws(view_proj, camera_pos, DrawPassKind::Main);
+        self.prepare_avatar_rig_draws(view_proj, camera_pos, DrawPassKind::Main);
+        self.prepare_skinned_avatar_draws(view_proj, camera_pos, DrawPassKind::Main);
 
         // Sort Transparent-pass Toon draws back-to-front by squared camera distance (s-1046).
         sort_back_to_front_by_dist_sq(&mut self.draw_cache.transparent_draws, |d| d.dist_sq);

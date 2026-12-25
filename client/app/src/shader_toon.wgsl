@@ -518,7 +518,8 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     let alpha_mask_sample = clamp(textureSample(alpha_mask_tex, base_color_sampler, uv).r, 0.0, 1.0);
 
     let n_raw = safe_normalize(in.world_normal);
-    let n_geom = select(-n_raw, n_raw, is_front);
+    let effective_front = select(is_front, !is_front, uniforms.opacity.w > 0.5);
+    let n_geom = select(-n_raw, n_raw, effective_front);
     let n = apply_tangent_normal(
         n_geom,
         in.world_tangent,

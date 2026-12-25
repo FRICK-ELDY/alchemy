@@ -32,6 +32,7 @@ impl SceneGpu {
             self.texture_cache.clear();
             self.toon_bg_cache.invalidate_glb_meshes();
             self.clear_skinned_avatars();
+            self.mirror.release_rtt();
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
             return;
@@ -209,6 +210,13 @@ impl SceneGpu {
         }
     }
 
+    /// Update the active render-target pixel dimensions used to scale planar mirror RTTs.
+    pub fn set_render_target_size(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.mirror.viewport_dims = (width, height);
+        }
+    }
+
     /// Snapshot world poses once per frame into reusable scratch buffers so [`Self::draw_world`]
     /// never locks `shared.world` or allocates per-eye `Vec`s (S23).
     fn refresh_draw_pose_cache(&mut self) {
@@ -216,6 +224,7 @@ impl SceneGpu {
         self.draw_cache.static_mesh_poses.clear();
         self.draw_cache.box_poses.clear();
         self.draw_cache.remote_poses.clear();
+        self.draw_cache.mirror_candidates.clear();
 
         let listed = self.shared.scene_meshes();
         let box_defs = self.shared.box_defs_snapshot();
@@ -243,6 +252,22 @@ impl SceneGpu {
                         .push((id, Arc::clone(blake3), pose));
                 } else if let Some(shape) = box_defs.draw_shape(id) {
                     self.draw_cache.box_poses.push((id, pose, shape));
+                    if let (
+                        crate::scene::ProceduralDrawShape::Quad { width, depth },
+                        Some(&mirror_view),
+                    ) = (shape, box_defs.planar_mirrors.get(&id))
+                    {
+                        let (display, _) = self.shared.display_pose_for_draw(id, pose);
+                        self.draw_cache
+                            .mirror_candidates
+                            .push(super::mirror::MirrorCandidate {
+                                entity_id: id,
+                                pose: display,
+                                width,
+                                depth,
+                                view: mirror_view,
+                            });
+                    }
                 }
                 if is_user_root_entity(id)
                     && (local_root == LOCAL_USER_ROOT_UNSET || id != local_root)
@@ -265,6 +290,7 @@ impl SceneGpu {
             self.avatar_ik_pool.clear();
             self.draw_cache.avatar_bone_segments.clear();
             self.clear_skinned_avatars();
+            self.mirror.release_rtt();
             self.last_avatar_rig_step = None;
             self.last_avatar_rig_clear_epoch = clear_epoch;
         }
@@ -337,6 +363,8 @@ impl SceneGpu {
             &self.draw_bgl,
             &self.epoch_buffers.out,
         );
+        self.mirror
+            .rebuild_draw_bind_group(&self.device, &self.draw_bgl, &self.epoch_buffers.out);
     }
 
     /// Resolve draw uniforms: epoch pack when mirrored, else CPU `EntityPose` model.

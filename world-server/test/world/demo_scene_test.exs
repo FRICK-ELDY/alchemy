@@ -7,7 +7,7 @@ defmodule World.DemoSceneTest do
     scene = DemoScene.build()
     assert scene["revision"] == 1
     assert scene["locomotion"]["mode"] == "noclip"
-    assert length(scene["entries"]) == 1 + 4 + 9 + 1 + 1 + 1
+    assert length(scene["entries"]) == 1 + 4 + 9 + 1 + 1 + 1 + 1
 
     coin = Enum.find(scene["entries"], &(&1["entity_id"] == 1))
     assert is_binary(coin["blake3"])
@@ -34,13 +34,31 @@ defmodule World.DemoSceneTest do
     assert_in_delta floor["g"], 0.24, 1.0e-6
     assert_in_delta floor["b"], 0.28, 1.0e-6
 
+    mirror = Enum.find(scene["entries"], &(&1["entity_id"] == 22))
+    assert mirror["blake3"] == ""
+    assert mirror["half_extent"] == 0.0
+    assert mirror["flags"] == 0
+    assert_in_delta mirror["x"], -2.4, 1.0e-6
+    assert_in_delta mirror["y"], 1.25, 1.0e-6
+    assert_in_delta mirror["z"], 3.0, 1.0e-6
+    assert_in_delta mirror["qx"], 0.7071067811865476, 1.0e-9
+    assert_in_delta mirror["qw"], 0.7071067811865476, 1.0e-9
+
     components = scene["components"]
     assert is_list(components)
 
-    # 9 boxes * 7 + 1 static box * 5 + 1 light * 1 + 1 floor * 3 = 72 components.
-    assert length(components) == 9 * 7 + 5 + 1 + 3
+    # 9 boxes * 7 + 1 static box * 5 + 1 light * 1 + 1 floor * 3 + 1 mirror * 4 = 76 components.
+    assert length(components) == 9 * 7 + 5 + 1 + 3 + 4
 
     by_owner = Enum.group_by(components, & &1["owner_entity_id"])
+
+    mirror_kinds = by_owner[22] |> Enum.map(& &1["kind"]) |> Enum.sort()
+    assert mirror_kinds == [1, 7, 18, 48]
+    mirror_comp = Enum.find(by_owner[22], &(&1["kind"] == 48))
+    mirror_props = Map.new(mirror_comp["props"], &{&1["prop_key"], &1["value_hex"]})
+    assert mirror_props[4800] == Base.encode16(<<10.0::little-float-32>>, case: :lower)
+    assert mirror_props[4801] == Base.encode16(<<0.5::little-float-32>>, case: :lower)
+    assert mirror_props[4802] == Base.encode16(<<0::little-unsigned-32>>, case: :lower)
 
     floor_kinds = by_owner[21] |> Enum.map(& &1["kind"]) |> Enum.sort()
     assert floor_kinds == [1, 7, 18]

@@ -212,6 +212,19 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
         assert!(is_procedural_quad_field_id(id));
     }
 
+    // PlanarMirror component band (`k=48` → `4800..=4899`).
+    let planar_mirror_fields = [
+        (48u16, edit_field_id::PLANAR_MIRROR_MAX_DISTANCE),
+        (48u16, edit_field_id::PLANAR_MIRROR_RESOLUTION_SCALE),
+        (48u16, edit_field_id::PLANAR_MIRROR_LAYER_MODE),
+    ];
+    for (kind_disc, id) in planar_mirror_fields {
+        assert!(!edit_field_id::is_legacy_frozen(id));
+        assert!(edit_field_id::is_in_component_band(kind_disc, id));
+        assert!(known_field_id(id), "expected known_field_id({id})");
+        assert!(is_planar_mirror_field_id(id));
+    }
+
     // StaticMesh component band (`k=19` → `1900..=1999`; s-814).
     let static_mesh_fields = [(19u16, edit_field_id::STATIC_MESH_ASSET_URI)];
     for (kind_disc, id) in static_mesh_fields {
@@ -235,9 +248,9 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4799).
+    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4899).
     assert!(!known_field_id(0));
-    for id in 1..=4800 {
+    for id in 1..=4900 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
@@ -247,7 +260,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
                     || edit_field_id::is_in_component_band(37, id)
                     || edit_field_id::is_in_component_band(38, id)
                     || edit_field_id::is_in_component_band(39, id)
-                    || (41u16..=47u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (41u16..=48u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }

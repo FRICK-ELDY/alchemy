@@ -2134,6 +2134,26 @@ mod refresh_aead_tests {
             })
         );
         assert!(!defs.grabbable.contains(&DEMO_FLOOR_ENTITY_ID));
+        assert!(!defs.planar_mirrors.contains_key(&DEMO_FLOOR_ENTITY_ID));
+
+        let mirror_id = alchemy_shared_sim::demo::DEMO_MIRROR_ENTITY_ID;
+        assert_eq!(
+            defs.draw_shape(mirror_id),
+            Some(ProceduralDrawShape::Quad {
+                width: alchemy_shared_sim::demo::DEMO_MIRROR_WIDTH_M,
+                depth: alchemy_shared_sim::demo::DEMO_MIRROR_HEIGHT_M,
+            })
+        );
+        let mirror_view = defs.planar_mirrors.get(&mirror_id).copied();
+        assert_eq!(
+            mirror_view,
+            Some(alchemy_shared_sim::PlanarMirrorView {
+                max_distance: alchemy_shared_sim::PLANAR_MIRROR_DEFAULT_MAX_DISTANCE,
+                resolution_scale: alchemy_shared_sim::PLANAR_MIRROR_DEFAULT_RESOLUTION_SCALE,
+                layer_mode: alchemy_shared_sim::PlanarMirrorLayerMode::AvatarsOnly,
+            })
+        );
+        assert!(!defs.grabbable.contains(&mirror_id));
     }
 
     #[test]

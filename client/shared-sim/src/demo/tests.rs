@@ -74,4 +74,30 @@ fn demo_scene_components_project_ten_procedural_boxes_with_3x3_rigid_bodies() {
         super::DEMO_FLOOR_ENTITY_ID
     ));
     assert!(entity_rigid_body_view(&store, super::DEMO_FLOOR_ENTITY_ID).is_none());
+
+    let mirror_mesh =
+        crate::scene_store::entity_projected_draw_mesh(&store, super::DEMO_MIRROR_ENTITY_ID);
+    assert_eq!(
+        mirror_mesh,
+        Some(crate::scene_store::MeshAssetView::Quad {
+            width: super::DEMO_MIRROR_WIDTH_M,
+            depth: super::DEMO_MIRROR_HEIGHT_M,
+        })
+    );
+    let Some(mirror) =
+        crate::scene_store::entity_planar_mirror_view(&store, super::DEMO_MIRROR_ENTITY_ID)
+    else {
+        panic!("default room must attach PlanarMirror to DEMO_MIRROR_ENTITY_ID");
+    };
+    assert!((mirror.max_distance - 10.0).abs() < 1e-6);
+    assert!((mirror.resolution_scale - 0.5).abs() < 1e-6);
+    assert_eq!(
+        mirror.layer_mode,
+        crate::scene_store::PlanarMirrorLayerMode::AvatarsOnly
+    );
+    assert!(!entity_component_grabbable(
+        &store,
+        super::DEMO_MIRROR_ENTITY_ID
+    ));
+    assert!(entity_rigid_body_view(&store, super::DEMO_MIRROR_ENTITY_ID).is_none());
 }

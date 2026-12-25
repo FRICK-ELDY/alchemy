@@ -25,6 +25,9 @@ pub struct SkinnedPipelines {
     pub toon_pipelines: [wgpu::RenderPipeline; TOON_PIPELINE_VARIANT_COUNT],
     pub toon_outline_pipeline: wgpu::RenderPipeline,
     pub toon_outline_transparent_pipeline: wgpu::RenderPipeline,
+    /// Flipped-cull (`Face::Back`) outline pipelines for planar mirror passes (`det(view) < 0`).
+    pub toon_outline_mirror_pipeline: wgpu::RenderPipeline,
+    pub toon_outline_transparent_mirror_pipeline: wgpu::RenderPipeline,
     // 未結線 (s-1150): アバターアップロード時の @group(3) BindGroup 構築で s-1151/headless テストから使用
     #[allow(dead_code)]
     pub skinning_bgl: wgpu::BindGroupLayout,
@@ -110,19 +113,29 @@ fn build_skinned_outline_pipeline(
     toon_shader: &wgpu::ShaderModule,
     vertex_layout: &wgpu::VertexBufferLayout<'_>,
     transparent: bool,
+    cull_face: wgpu::Face,
 ) -> wgpu::RenderPipeline {
-    let (blend, depth_write_enabled, label) = if transparent {
-        (
+    let (blend, depth_write_enabled, label) = match (transparent, cull_face) {
+        (true, wgpu::Face::Front) => (
             wgpu::BlendState::ALPHA_BLENDING,
             false,
             "skinned-toon-outline-transparent-pipeline",
-        )
-    } else {
-        (
+        ),
+        (true, wgpu::Face::Back) => (
+            wgpu::BlendState::ALPHA_BLENDING,
+            false,
+            "skinned-toon-outline-transparent-mirror-pipeline",
+        ),
+        (false, wgpu::Face::Front) => (
             wgpu::BlendState::REPLACE,
             true,
             "skinned-toon-outline-pipeline",
-        )
+        ),
+        (false, wgpu::Face::Back) => (
+            wgpu::BlendState::REPLACE,
+            true,
+            "skinned-toon-outline-mirror-pipeline",
+        ),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -145,7 +158,7 @@ fn build_skinned_outline_pipeline(
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: Some(wgpu::Face::Front),
+            cull_mode: Some(cull_face),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -293,6 +306,7 @@ pub fn create_skinned_pipelines(
         &toon_shader,
         &vertex_layout,
         false,
+        wgpu::Face::Front,
     );
     let toon_outline_transparent_pipeline = build_skinned_outline_pipeline(
         device,
@@ -301,6 +315,25 @@ pub fn create_skinned_pipelines(
         &toon_shader,
         &vertex_layout,
         true,
+        wgpu::Face::Front,
+    );
+    let toon_outline_mirror_pipeline = build_skinned_outline_pipeline(
+        device,
+        surface_format,
+        &toon_layout,
+        &toon_shader,
+        &vertex_layout,
+        false,
+        wgpu::Face::Back,
+    );
+    let toon_outline_transparent_mirror_pipeline = build_skinned_outline_pipeline(
+        device,
+        surface_format,
+        &toon_layout,
+        &toon_shader,
+        &vertex_layout,
+        true,
+        wgpu::Face::Back,
     );
 
     SkinnedPipelines {
@@ -308,6 +341,8 @@ pub fn create_skinned_pipelines(
         toon_pipelines,
         toon_outline_pipeline,
         toon_outline_transparent_pipeline,
+        toon_outline_mirror_pipeline,
+        toon_outline_transparent_mirror_pipeline,
         skinning_bgl,
     }
 }

@@ -29,7 +29,8 @@ pub struct Uniforms {
     /// `x` = draw opacity `0.0..=1.0` (screen-door dither in `fs_main`; the opaque pipeline has
     /// no alpha blending). `y` = `1.0` when the shader must encode Linear→sRGB (non-sRGB target),
     /// `0.0` when the render target is already sRGB (hardware encodes).
-    /// `z` = co-editing presence outline mode (S10: `0.0` none, `1.0` self, `2.0` peer). `w` reserved.
+    /// `z` = co-editing presence outline mode (S10: `0.0` none, `1.0` self, `2.0` peer).
+    /// `w` = `1.0` during planar mirror reflection pass (`det(view) < 0` flips `front_facing`).
     pub opacity: [f32; 4],
     /// `xyz` = world-space camera position for specular view vector `V`. `w` = `0.0`.
     pub camera_pos: [f32; 4],
@@ -113,6 +114,13 @@ impl Uniforms {
     /// Set co-editing SoftLease presence outline mode (S10: `0.0` none, `1.0` self, `2.0` peer).
     pub(in crate::scene) fn with_presence_outline(mut self, mode: f32) -> Self {
         self.opacity[2] = if mode.is_finite() { mode } else { 0.0 };
+        self
+    }
+
+    /// Flip fragment `front_facing` normal interpretation during planar mirror reflection passes
+    /// (`det(view) < 0` reverses screen-space triangle winding).
+    pub(in crate::scene) fn with_mirror_winding(mut self, mirrored: bool) -> Self {
+        self.opacity[3] = if mirrored { 1.0 } else { 0.0 };
         self
     }
 

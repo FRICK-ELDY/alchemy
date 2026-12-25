@@ -332,6 +332,7 @@ pub(crate) fn project_render_defs_from_scene_store(
         box_defs.grab_hit_obbs.retain(|&eid, _| store.is_live(eid));
         box_defs.grabbable.retain(|&eid| store.is_live(eid));
         box_defs.static_meshes.retain(|&eid, _| store.is_live(eid));
+        box_defs.planar_mirrors.retain(|&eid, _| store.is_live(eid));
         scene_meshes.retain(|(eid, _)| store.is_live(*eid));
     }
 
@@ -349,6 +350,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.grab_hit_obbs.remove(&eid);
             box_defs.grabbable.remove(&eid);
             box_defs.static_meshes.remove(&eid);
+            box_defs.planar_mirrors.remove(&eid);
             scene_meshes.retain(|(id, _)| *id != eid);
             continue;
         }
@@ -359,6 +361,7 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.grab_hit_obbs.remove(&eid);
             box_defs.grabbable.remove(&eid);
             box_defs.static_meshes.remove(&eid);
+            box_defs.planar_mirrors.remove(&eid);
             if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
                 *existing = hex;
             } else {
@@ -430,6 +433,20 @@ pub(crate) fn project_render_defs_from_scene_store(
                 box_defs.draw_shapes.remove(&eid);
                 box_defs.static_meshes.remove(&eid);
             }
+        }
+
+        // PlanarMirror applies only to entities with a resolved procedural QuadMesh (fail-closed).
+        if matches!(
+            box_defs.draw_shapes.get(&eid),
+            Some(ProceduralDrawShape::Quad { .. })
+        ) {
+            if let Some(mirror) = alchemy_shared_sim::entity_planar_mirror_view(store, eid) {
+                box_defs.planar_mirrors.insert(eid, mirror);
+            } else {
+                box_defs.planar_mirrors.remove(&eid);
+            }
+        } else {
+            box_defs.planar_mirrors.remove(&eid);
         }
 
         // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grab + Collider roles.

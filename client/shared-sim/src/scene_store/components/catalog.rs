@@ -26,7 +26,7 @@ use super::physics::{
     BOX_COLLIDER_COMPONENT_SPEC, CONE_COLLIDER_COMPONENT_SPEC, RIGID_BODY_COMPONENT_SPEC,
     SPHERE_COLLIDER_COMPONENT_SPEC,
 };
-use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
+use super::rendering::{MESH_RENDERER_COMPONENT_SPEC, PLANAR_MIRROR_COMPONENT_SPEC};
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
 use super::ui::{
@@ -230,6 +230,8 @@ define_component_registry! {
     AvatarRoot = 46 => AVATAR_ROOT_COMPONENT_SPEC,
     /// Volatile equipped-avatar reference attached to a participant `user_root` (s-1148; band `4700..=4799`).
     AvatarWearer = 47 => AVATAR_WEARER_COMPONENT_SPEC,
+    /// Planar reflection surface marker attached alongside `QuadMesh` + `MeshRenderer` (band `4800..=4899`).
+    PlanarMirror = 48 => PLANAR_MIRROR_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

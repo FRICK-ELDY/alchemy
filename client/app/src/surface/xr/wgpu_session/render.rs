@@ -199,6 +199,7 @@ pub(super) fn render_stereo_frame(
             );
             drew_garden_any |= drew_garden;
             if !drew_garden {
+                scene.set_render_target_size(eye_width, eye_height);
                 scene.draw_world(
                     &mut encoder,
                     &eyes[eye],

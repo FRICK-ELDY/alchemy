@@ -18,15 +18,11 @@
 //! Color literals use `f32` (not `f64 as f32`) so they match the
 //! JSON → `manifest-seal-hash` path that world uses for the shared vector.
 
+use crate::DEFAULT_BOX_HALF_EXTENT;
 use alchemy_protocol::{
-    edit_field_id, normalize_scene_entry_trs, SceneEntry, ENTITY_QUAT_IDENTITY, ENTITY_SCALE_ONE,
+    normalize_scene_entry_trs, SceneEntry, ENTITY_QUAT_IDENTITY, ENTITY_SCALE_ONE,
     USER_ROOT_ENTITY_FIRST,
 };
-
-use crate::scene_store::{
-    ComponentKind, CrdtOp, OpTimestamp, PropValue, RigidBodyMotionType, SceneStore,
-};
-use crate::DEFAULT_BOX_HALF_EXTENT;
 
 /// Coin / primary mesh entity id in DemoScene.
 pub const DEMO_MESH_ENTITY_ID: u32 = 1;
@@ -42,6 +38,15 @@ pub const DEMO_FLOOR_ENTITY_ID: u32 = 21;
 
 /// Default ground QuadMesh full width & depth in meters (`40m × 40m` → `[-20, +20]` · s-812).
 pub const DEMO_FLOOR_SPAN_M: f32 = 40.0;
+
+/// Standing avatar preview PlanarMirror entity id in DemoScene.
+pub const DEMO_MIRROR_ENTITY_ID: u32 = 22;
+
+/// Default standing mirror QuadMesh width in meters (`2.2m`).
+pub const DEMO_MIRROR_WIDTH_M: f32 = 2.2;
+
+/// Default standing mirror QuadMesh height (`QuadMesh.depth`) in meters (`2.5m`).
+pub const DEMO_MIRROR_HEIGHT_M: f32 = 2.5;
 
 /// Coin blake3 hex used by DemoScene (assets fixture).
 pub const DEMO_COIN_BLAKE3: &str =
@@ -60,6 +65,10 @@ const YAW45_QW: f64 = f64::from_bits(0x3fed_906b_cf32_8d47);
 const LIGHT_QX: f64 = f64::from_bits(0x3fc6_e088_68a4_0425);
 const LIGHT_QZ: f64 = f64::from_bits(0xbfcd_69d3_f440_979d);
 const LIGHT_QW: f64 = f64::from_bits(0x3fee_9d30_6b8c_5c5c);
+
+/// Standing mirror rotation (`+90°` around `+X`): rotates QuadMesh `+Y` normal onto world `+Z`.
+const MIRROR_QX: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const MIRROR_QW: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 /// Rust mirror of `World.DemoScene.build()["entries"]` (x0027 / x002c / x004d / x0079).
 ///
@@ -261,219 +270,45 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         e
     };
 
+    // Standing avatar preview PlanarMirror entity (local +Y rotated onto +Z).
+    let mirror = {
+        let mut e = SceneEntry {
+            entity_id: DEMO_MIRROR_ENTITY_ID,
+            blake3: String::new(),
+            x: -2.4,
+            y: 1.25,
+            z: 3.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 0.78,
+            g: 0.82,
+            b: 0.88,
+            a: 1.0,
+            qx: MIRROR_QX,
+            qy: 0.0,
+            qz: 0.0,
+            qw: MIRROR_QW,
+            sx: ENTITY_SCALE_ONE[0],
+            sy: ENTITY_SCALE_ONE[1],
+            sz: ENTITY_SCALE_ONE[2],
+            parent_entity_id: 0,
+        };
+        normalize_scene_entry_trs(&mut e);
+        e
+    };
+
     std::iter::once(coin)
         .chain(roots)
         .chain(boxes)
         .chain(std::iter::once(static_box))
         .chain(std::iter::once(light))
         .chain(std::iter::once(floor))
+        .chain(std::iter::once(mirror))
         .collect()
 }
 
-/// Seed the 10 procedural demo box components and the primary Directional Light component
-/// into `store` (mirror of `World.DemoScene` · s-808 / s-810).
-///
-/// Guarantees:
-/// - Attaches `ObjectRoot`, `BoxMesh`, `Material`, `MeshRenderer` (explicit refs), and `BoxCollider`
-///   to live box entities `10..=19` using deterministic `component_id = entity_id * 100 + slot`.
-/// - Additionally attaches `Grabbable` and `RigidBody` (`Dynamic`, `mass = 1.0`) to the 3x3 grid
-///   (`10..=18`); entity `19` remains a static procedural box.
-/// - Attaches Directional `Light` (`component_id = 2001`, `LIGHT_KIND = 1`, default sun color)
-///   to live [`DEMO_LIGHT_ENTITY_ID`] (`20`).
-/// - Skips any entity id that is not currently live in `store`.
-///
-/// Non-guarantees:
-/// - Does not create nodes in `store` (callers must seed `demo_scene_entries()` nodes first).
-pub fn seed_demo_scene_components(store: &mut SceneStore) {
-    let half = [DEFAULT_BOX_HALF_EXTENT; 3];
-    let mut seq = 1u64;
-    let mut next_ts = || {
-        let ts = OpTimestamp::new(seq, 0);
-        seq += 1;
-        ts
-    };
-
-    for eid in DEMO_BOX_ENTITY_BASE..=(DEMO_BOX_ENTITY_BASE + 9) {
-        if !store.is_live(eid) {
-            continue;
-        }
-        let base = u64::from(eid) * 100;
-        let object_root_cid = base + 1;
-        let box_mesh_cid = base + 2;
-        let material_cid = base + 3;
-        let mesh_renderer_cid = base + 4;
-        let box_collider_cid = base + 5;
-
-        let mut common = vec![
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: object_root_cid,
-                owner: eid,
-                kind: ComponentKind::ObjectRoot,
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: box_mesh_cid,
-                owner: eid,
-                kind: ComponentKind::BoxMesh,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: box_mesh_cid,
-                prop_key: edit_field_id::BOX_MESH_SIZE,
-                value: PropValue::F32x3(half),
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: material_cid,
-                owner: eid,
-                kind: ComponentKind::Material,
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                owner: eid,
-                kind: ComponentKind::MeshRenderer,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                prop_key: edit_field_id::MESH_RENDERER_MESH,
-                value: PropValue::ComponentRef(box_mesh_cid),
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
-                value: PropValue::ComponentRef(material_cid),
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: box_collider_cid,
-                owner: eid,
-                kind: ComponentKind::BoxCollider,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: box_collider_cid,
-                prop_key: edit_field_id::BOX_COLLIDER_SIZE,
-                value: PropValue::F32x3(half),
-            },
-        ];
-
-        if eid <= DEMO_BOX_ENTITY_BASE + 8 {
-            let grabbable_cid = base + 6;
-            let rigid_body_cid = base + 7;
-            common.push(CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: grabbable_cid,
-                owner: eid,
-                kind: ComponentKind::Grabbable,
-            });
-            common.push(CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: rigid_body_cid,
-                owner: eid,
-                kind: ComponentKind::RigidBody,
-            });
-            common.push(CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: rigid_body_cid,
-                prop_key: edit_field_id::RIGID_BODY_MOTION_TYPE,
-                value: PropValue::U32(RigidBodyMotionType::Dynamic.as_u32()),
-            });
-            common.push(CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: rigid_body_cid,
-                prop_key: edit_field_id::RIGID_BODY_MASS,
-                value: PropValue::F32(1.0),
-            });
-        }
-
-        for op in common {
-            let _ = store.apply(op);
-        }
-    }
-
-    if store.is_live(DEMO_LIGHT_ENTITY_ID) {
-        let light_cid = u64::from(DEMO_LIGHT_ENTITY_ID) * 100 + 1;
-        for op in [
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: light_cid,
-                owner: DEMO_LIGHT_ENTITY_ID,
-                kind: ComponentKind::Light,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: light_cid,
-                prop_key: edit_field_id::LIGHT_KIND,
-                value: PropValue::U32(1),
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: light_cid,
-                prop_key: edit_field_id::LIGHT_COLOR_RGBA,
-                value: PropValue::F32x4([1.0, 0.98, 0.94, 1.15]),
-            },
-        ] {
-            let _ = store.apply(op);
-        }
-    }
-
-    if store.is_live(DEMO_FLOOR_ENTITY_ID) {
-        let base = u64::from(DEMO_FLOOR_ENTITY_ID) * 100;
-        let quad_mesh_cid = base + 1;
-        let material_cid = base + 2;
-        let mesh_renderer_cid = base + 3;
-        for op in [
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: quad_mesh_cid,
-                owner: DEMO_FLOOR_ENTITY_ID,
-                kind: ComponentKind::QuadMesh,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: quad_mesh_cid,
-                prop_key: edit_field_id::QUAD_MESH_WIDTH,
-                value: PropValue::F32(DEMO_FLOOR_SPAN_M),
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: quad_mesh_cid,
-                prop_key: edit_field_id::QUAD_MESH_DEPTH,
-                value: PropValue::F32(DEMO_FLOOR_SPAN_M),
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: material_cid,
-                owner: DEMO_FLOOR_ENTITY_ID,
-                kind: ComponentKind::Material,
-            },
-            CrdtOp::AttachComponent {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                owner: DEMO_FLOOR_ENTITY_ID,
-                kind: ComponentKind::MeshRenderer,
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                prop_key: edit_field_id::MESH_RENDERER_MESH,
-                value: PropValue::ComponentRef(quad_mesh_cid),
-            },
-            CrdtOp::SetComponentProperty {
-                ts: next_ts(),
-                component_id: mesh_renderer_cid,
-                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
-                value: PropValue::ComponentRef(material_cid),
-            },
-        ] {
-            let _ = store.apply(op);
-        }
-    }
-}
+mod seed;
+pub use seed::seed_demo_scene_components;
 
 #[cfg(test)]
 mod tests;

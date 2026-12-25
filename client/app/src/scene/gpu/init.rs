@@ -18,6 +18,7 @@ use crate::scene::{
 
 use super::draw_prepare::MeshLodCache;
 use super::dual_ast_pipeline::{create_dual_ast_pipeline_layout, DualAstGpuBinding};
+use super::mirror::MirrorGpu;
 use super::primitives::{
     create_box_buffers, create_cone_meshes, create_quad_buffers, create_sphere_meshes,
     GpuPrimitiveMesh,
@@ -130,6 +131,8 @@ pub struct SceneGpu {
     pub(super) local_avatar_first_person: bool,
     /// Last synced `(scene.mutation_rev(), skinned_meshes_epoch, local_user_root)` key (s-1154).
     pub(super) last_avatar_sync_key: (u64, u64, u32),
+    /// Phase-1 planar mirror offscreen RTT, surface pipeline, and isolated uniform pool.
+    pub(super) mirror: MirrorGpu,
 }
 
 impl SceneGpu {
@@ -368,6 +371,12 @@ impl SceneGpu {
             &epoch_buffers.out,
             INITIAL_DRAW_UNIFORM_CAPACITY,
         );
+        let mirror = MirrorGpu::new(
+            &device,
+            surface_format,
+            &bind_group_layout,
+            &epoch_buffers.out,
+        );
 
         Ok(Self {
             device,
@@ -426,6 +435,7 @@ impl SceneGpu {
             skinned_avatars: HashMap::new(),
             local_avatar_first_person: true,
             last_avatar_sync_key: (u64::MAX, u64::MAX, crate::scene::LOCAL_USER_ROOT_UNSET),
+            mirror,
         })
     }
 }

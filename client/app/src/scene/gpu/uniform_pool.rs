@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::material::ToonPipelineVariant;
 use crate::scene::{EntityPose, ProceduralDrawShape, Uniforms, MAX_DRAW_UNIFORM_CAPACITY};
 
+use super::mirror::MirrorCandidate;
 use super::primitives::PrimitiveMeshSlot;
 use super::toon_bind_group_cache::ToonBindGroupKey;
 
@@ -287,6 +288,10 @@ pub(super) struct DrawFrameCache {
     pub(super) skinned_avatar_ids: Vec<u32>,
     /// Prepared opaque / cutout skinned avatar submesh draws (s-1150).
     pub(super) skinned_draws: Vec<PreparedSkinnedDraw>,
+    /// Reusable planar mirror candidates populated once per frame in `refresh_draw_pose_cache`.
+    pub(super) mirror_candidates: Vec<MirrorCandidate>,
+    /// Dynamic uniform offset of the single active planar mirror quad in the main pass, if any.
+    pub(super) active_mirror_draw: Option<u32>,
 }
 
 fn make_draw_bind_group(

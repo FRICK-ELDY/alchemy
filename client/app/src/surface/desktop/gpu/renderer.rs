@@ -363,6 +363,8 @@ impl DesktopGpu {
             // Once per frame (not inside draw_world — XR shares that path per-eye).
             self.scene
                 .set_local_avatar_first_person(desktop_pov == DesktopPov::FirstPerson);
+            self.scene
+                .set_render_target_size(self.config.width, self.config.height);
             self.scene.sync_epoch_gpu(&mut encoder);
             self.scene.apply_frame_material_light(frame_pair);
             self.scene.draw_world(

@@ -21,9 +21,10 @@ impl SceneGpu {
     /// Render the world into `color_view` / `depth_view`.
     ///
     /// # Precondition
-    /// Callers must call [`Self::sync_epoch_gpu`] once per displayed frame before calling
-    /// [`Self::draw_world`] (Desktop once; XR once before the eye loop) so `draw_cache` and
-    /// `epoch_buffers` hold the current frame's frozen pose snapshot.
+    /// - Call [`Self::sync_epoch_gpu`] once per displayed frame before [`Self::draw_world`]
+    ///   (Desktop once; XR once before the eye loop) to freeze `draw_cache` / `epoch_buffers`.
+    /// - Call at most once per `queue.submit` (XR stereo submits each eye separately), as
+    ///   `draw_uniforms`, `mirror.draw_uniforms`, and `MirrorRtt` are overwritten per call.
     #[allow(clippy::too_many_arguments)] // render pass bundling; highlight is Desktop-only pad
     pub fn draw_world(
         &mut self,
@@ -44,7 +45,9 @@ impl SceneGpu {
             Vec3::ZERO
         };
 
-        self.prepare_draw_lists(view_proj, camera_pos, highlight_entity);
+        self.begin_frame_draw_state();
+        let active_mirror_id = self.run_mirror_pass_if_active(encoder, view, proj, camera_pos);
+        self.prepare_draw_lists(view_proj, camera_pos, highlight_entity, active_mirror_id);
 
         // Phase 2: render pass reading the single dynamic-offset uniform bind group.
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -382,9 +385,12 @@ impl SceneGpu {
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
         }
+        if self.encode_active_mirror_surface(&mut pass) {
+            bound_primitive = Some(PrimitiveMeshSlot::Quad);
+        }
         if !self.draw_cache.skinned_draws.is_empty() {
             bound_primitive = None;
-            self.encode_opaque_skinned_draws(&mut pass);
+            self.encode_opaque_skinned_draws(&mut pass, &self.draw_uniforms.bind_group, false);
         }
 
         // --- Pass B: Transparent Toon (depth write OFF, back-to-front sorted, ALPHA_BLENDING · s-1046) ---
@@ -398,6 +404,8 @@ impl SceneGpu {
                 bound_primitive = None;
                 self.encode_transparent_skinned_draw(
                     &mut pass,
+                    &self.draw_uniforms.bind_group,
+                    false,
                     entity_id,
                     submesh_idx,
                     params_offset,
