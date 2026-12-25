@@ -55,6 +55,61 @@ pub(super) fn decode_budgeted_image(
     Ok(rgba)
 }
 
+/// Decode one already-validated external `.gltf` image file under [`AssetDecodeBudget`] (s-1149).
+///
+/// Checks on-disk file size against `max_input_bytes` and `expanded_bytes` BEFORE reading into RAM,
+/// probes PNG/JPEG header dimensions before full decode, decodes directly from the already-read
+/// in-memory bytes (eliminating TOCTOU / double disk I/O), verifies decoded dimensions match, and
+/// converts to shared RGBA8.
+pub(super) fn decode_budgeted_external_image(
+    safe_path: &std::path::Path,
+    budget: &mut AssetDecodeBudget,
+) -> Result<ImportedRgba> {
+    let meta = std::fs::metadata(safe_path)
+        .with_context(|| format!("stat external image {}", safe_path.display()))?;
+    let file_len = usize::try_from(meta.len()).context("external image file size overflow")?;
+    budget.check_input_bytes(file_len)?;
+    budget.add_expanded_bytes(file_len)?;
+
+    let encoded = std::fs::read(safe_path)
+        .with_context(|| format!("read external image {}", safe_path.display()))?;
+    if encoded.len() > file_len {
+        budget.check_input_bytes(encoded.len())?;
+        budget.add_expanded_bytes(encoded.len() - file_len)?;
+    }
+    let (decl_w, decl_h) = probe_image_dimensions(&encoded)
+        .context("external image header dimensions (before decode)")?;
+    budget.add_image_pixels(decl_w, decl_h)?;
+
+    let mime = sniff_image_mime(&encoded)?;
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded);
+    let data_uri = format!("data:{mime};base64,{b64}");
+    let mem_source = gltf::image::Source::Uri {
+        uri: &data_uri,
+        mime_type: Some(mime),
+    };
+    let data = gltf::image::Data::from_source(mem_source, None, &[])
+        .map_err(|e| anyhow!("gltf external image decode: {e}"))?;
+    ensure_decoded_matches_header(decl_w, decl_h, &data)?;
+    budget.add_expanded_bytes(data.pixels.len())?;
+    let rgba = image_to_rgba8(&data).map(Arc::new);
+    if let Some(ref img) = rgba {
+        budget.add_expanded_bytes(img.pixels.len())?;
+    }
+    Ok(rgba)
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Result<&'static str> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        Ok("image/png")
+    } else if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        Ok("image/jpeg")
+    } else {
+        bail!("unsupported external image format (expected PNG or JPEG)")
+    }
+}
+
 /// Buffers + images; dimensions are budgeted **before** full decode (x00d1 / P2-3).
 pub(super) fn import_glb_with_images(
     bytes: &[u8],

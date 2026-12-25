@@ -20,6 +20,7 @@ mod glb_decode;
 mod glb_rig;
 mod image_budget;
 mod primitives;
+mod skinned_decode;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,14 @@ pub use primitives::{
     blake3_hex, empty_shell_mesh, placeholder_error_mesh, unit_cone_cpu_mesh, unit_cube_cpu_mesh,
     unit_octahedron_cpu_mesh, unit_sphere_cpu_mesh, verify_blake3, CpuMesh, CpuRgbaImage,
     CpuSubmesh, CpuTexturedMesh, RigNode, COIN_BLAKE3_HEX, DEFAULT_NORMAL, DEFAULT_TANGENT,
+};
+// 未結線 (s-1149): s-1150 / s-1153 から利用するスキンドメッシュデコーダ・型の再エクスポート
+#[allow(unused_imports)]
+pub use skinned_decode::{
+    load_skinned_mesh_from_glb, load_skinned_mesh_from_glb_with_budget,
+    load_skinned_mesh_from_gltf_path, load_skinned_mesh_from_gltf_path_with_budget,
+    resolve_safe_gltf_external_path, validate_safe_relative_gltf_uri, BlendShapeDelta,
+    BlendShapeTarget, CpuSkinnedMesh, Skeleton, SkeletonNode, SkinJoint,
 };
 
 #[cfg(test)]
