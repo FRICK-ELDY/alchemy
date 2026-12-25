@@ -317,6 +317,7 @@ impl PhysicsWorld {
         &self.snapshots
     }
 
+    // 公開API (s-1122): Ring 3 購読者およびテスト向け ArenaSnapshotPair アクセサ
     #[allow(dead_code)]
     pub fn arena_snapshots(&self) -> &ArenaSnapshotPair {
         &self.arena_snapshots
