@@ -51,7 +51,7 @@ use gpu::{
     DrawUniformStaging,
 };
 #[cfg(all(test, feature = "headless-gpu-tests"))]
-pub(crate) use gpu::{create_toon_pipelines, toon_pipeline_variant_index, ToonPipelines};
+pub(crate) use gpu::{create_toon_pipelines, skinned, toon_pipeline_variant_index, ToonPipelines};
 #[cfg(test)]
 use pose_uniforms::inherit_grab_prediction_under_parent;
 #[cfg(test)]

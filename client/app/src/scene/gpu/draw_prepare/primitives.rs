@@ -200,6 +200,10 @@ impl SceneGpu {
             * crate::scene::avatar_rig::LOCAL_AVATAR_NEAR_CLIP_DIST_M;
 
         for &seg in &self.draw_cache.avatar_bone_segments {
+            // Skip proxy bone cubes for avatars rendered with a full skinned mesh (s-1150).
+            if self.skinned_avatars.contains_key(&seg.entity_id) {
+                continue;
+            }
             let start = Vec3::from_array(seg.start);
             let end = Vec3::from_array(seg.end);
             let mid = (start + end) * 0.5;

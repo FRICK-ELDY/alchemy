@@ -1,7 +1,7 @@
 ---
 id: s-1150
 slug: gpu-skinned-mesh-and-blendshape-render
-status: planned
+status: done
 area: [app, docs]
 surface: [desktop, vr]
 depends_on: [s-1149, s-1111]
@@ -41,12 +41,12 @@ depends_on: [s-1149, s-1111]
 
 ## 完了条件
 
-- [ ] スキニング対応 WGSL（PBS および `LilToonMaterial` 全バリアント＋Outline、BlendShape 適用含む）が `wgpu::naga` 検証テストを通過する
-- [ ] `GpuSkinnedMesh`・ボーンパレットプール・BlendShape バッファが責務別二層分割（各ファイル 500 行以下）で実装され、最大アクティブアバター数・最大ボーン数・最大モーフ数超過時にパニック・OOM せず fail-closed スキップ／フォールバックするテストが緑
-- [ ] 一人称自アバターの頭部マスク／クリップと、三人称・リモートアバターでの全身描画、および既存 `avatar_rig` 二次ボーンのスキニングパレット合流が自動テストで検証されている
-- [ ] 退室・接続切替・アバター切替時に GPU バッファとパレットスロットがリークせず解放されるテストが緑
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p client`（ヘッドレス `wgpu` レンダーテスト含む）が緑
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
+- [x] スキニング対応 WGSL（PBS および `LilToonMaterial` 全バリアント＋Outline、BlendShape 適用含む）が `wgpu::naga` 検証テストを通過する
+- [x] `GpuSkinnedMesh`・ボーンパレットプール・BlendShape バッファが責務別二層分割（各ファイル 500 行以下）で実装され、最大アクティブアバター数・最大ボーン数・最大モーフ数超過時にパニック・OOM せず fail-closed スキップ／フォールバックするテストが緑
+- [x] 一人称自アバターの頭部マスク／クリップと、三人称・リモートアバターでの全身描画、および既存 `avatar_rig` 二次ボーンのスキニングパレット合流が自動テストで検証されている
+- [x] 退室・接続切替・アバター切替時に GPU バッファとパレットスロットがリークせず解放されるテストが緑
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p client`（ヘッドレス `wgpu` レンダーテスト含む）が緑
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
 
 ---
 

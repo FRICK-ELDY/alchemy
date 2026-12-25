@@ -221,7 +221,20 @@ pub(super) struct PreparedToonBoxDraw {
     pub(super) mesh_slot: PrimitiveMeshSlot,
 }
 
-/// Geometry source for a Transparent-pass Toon draw (s-1046 / s-1103).
+/// Prepared opaque / cutout skinned avatar submesh draw (s-1150).
+pub(super) struct PreparedSkinnedDraw {
+    pub(super) entity_id: u32,
+    pub(super) submesh_idx: usize,
+    pub(super) uniform_offset: u32,
+    pub(super) params_offset: u32,
+    pub(super) entity_is_toon: bool,
+    pub(super) mat_offset: u32,
+    pub(super) toon_bg_key: Option<ToonBindGroupKey>,
+    pub(super) toon_variant: ToonPipelineVariant,
+    pub(super) draw_outline: bool,
+}
+
+/// Geometry source for a Transparent-pass Toon draw (s-1046 / s-1103 / s-1150).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TransparentDrawGeometry {
     WorldMesh {
@@ -235,6 +248,11 @@ pub(super) enum TransparentDrawGeometry {
         use_proxy_box: bool,
     },
     Primitive(PrimitiveMeshSlot),
+    SkinnedAvatar {
+        entity_id: u32,
+        submesh_idx: usize,
+        params_offset: u32,
+    },
 }
 
 /// Transparent-pass Toon draw sorted back-to-front by squared camera distance (s-1046).
@@ -265,6 +283,10 @@ pub(super) struct DrawFrameCache {
     pub(super) avatar_bone_segments: Vec<crate::scene::avatar_rig::AvatarBoneSegment>,
     /// Dynamic uniform offsets for secondary-bone chain draws (s-1111).
     pub(super) avatar_rig_draws: Vec<u32>,
+    /// Reusable entity ID scratch list for zero-allocation skinned avatar iteration (s-1150).
+    pub(super) skinned_avatar_ids: Vec<u32>,
+    /// Prepared opaque / cutout skinned avatar submesh draws (s-1150).
+    pub(super) skinned_draws: Vec<PreparedSkinnedDraw>,
 }
 
 fn make_draw_bind_group(

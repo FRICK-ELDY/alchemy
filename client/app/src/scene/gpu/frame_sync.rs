@@ -31,6 +31,7 @@ impl SceneGpu {
             self.mesh_lod_state.entries.clear();
             self.texture_cache.clear();
             self.toon_bg_cache.invalidate_glb_meshes();
+            self.clear_skinned_avatars();
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
             return;
@@ -165,6 +166,7 @@ impl SceneGpu {
         self.apply_pending_texture_uploads();
         self.refresh_draw_pose_cache();
         self.step_avatar_rigs();
+        self.sync_skinned_avatars();
         // Reuse frame-start freeze (Grab/color); only begin here if nothing froze yet.
         let Some(frame) = self.shared.epoch.display_frame_snapshot() else {
             return;
@@ -260,6 +262,7 @@ impl SceneGpu {
         if clear_epoch != self.last_avatar_rig_clear_epoch {
             self.avatar_rig_pool.clear();
             self.draw_cache.avatar_bone_segments.clear();
+            self.clear_skinned_avatars();
             self.last_avatar_rig_step = None;
             self.last_avatar_rig_clear_epoch = clear_epoch;
         }

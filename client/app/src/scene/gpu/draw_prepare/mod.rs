@@ -11,6 +11,7 @@
 
 mod meshes;
 mod primitives;
+mod skinned;
 
 use std::collections::HashMap;
 
@@ -67,6 +68,7 @@ impl SceneGpu {
         self.draw_cache.transparent_draws.clear();
         self.draw_cache.remote_draws.clear();
         self.draw_cache.avatar_rig_draws.clear();
+        self.draw_cache.skinned_draws.clear();
 
         self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
         let pass_gen = self.mesh_lod_state.pass_gen;
@@ -82,6 +84,7 @@ impl SceneGpu {
         self.prepare_procedural_draws(view_proj, camera_pos, highlight_entity);
         self.prepare_remote_draws(view_proj, camera_pos);
         self.prepare_avatar_rig_draws(view_proj, camera_pos);
+        self.prepare_skinned_avatar_draws(view_proj, camera_pos);
 
         // Sort Transparent-pass Toon draws back-to-front by squared camera distance (s-1046).
         sort_back_to_front_by_dist_sq(&mut self.draw_cache.transparent_draws, |d| d.dist_sq);
