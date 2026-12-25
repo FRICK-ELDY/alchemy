@@ -205,8 +205,14 @@ pub(super) fn parse_cluster(node: &FbxNode) -> Result<RawCluster, FbxImportError
             arr[i] = vf;
         }
         let m = Mat4::from_cols_array(&arr);
-        if m.determinant().abs() > 1e-8 {
-            m.inverse().to_cols_array()
+        let det = m.determinant();
+        if det.is_finite() && det.abs() > 1e-8 {
+            let inv = m.inverse().to_cols_array();
+            if inv.iter().all(|v| v.is_finite()) {
+                inv
+            } else {
+                Mat4::IDENTITY.to_cols_array()
+            }
         } else {
             Mat4::IDENTITY.to_cols_array()
         }
@@ -273,8 +279,7 @@ pub(super) fn extract_skinning(
 > {
     let skin_id = parent_to_children
         .get(&geom_id)
-        .and_then(|kids| kids.iter().find(|id| skins.contains(id)).copied())
-        .or_else(|| skins.first().copied());
+        .and_then(|kids| kids.iter().find(|id| skins.contains(id)).copied());
     let Some(skin_id) = skin_id else {
         return Ok((None, None, None));
     };
@@ -355,21 +360,30 @@ pub(super) fn extract_skinning(
 
 pub(super) fn build_morph_targets(
     shapes: &HashMap<i64, RawShape>,
+    connected_shape_ids: &[i64],
     vcount: usize,
     budget: &mut AssetDecodeBudget,
 ) -> Result<Vec<ExtractedMorphTarget>, FbxImportError> {
-    if shapes.len() > MAX_AVATAR_MORPH_TARGETS {
+    let mut sorted_ids: Vec<i64> = connected_shape_ids
+        .iter()
+        .copied()
+        .filter(|id| shapes.contains_key(id))
+        .collect();
+    sorted_ids.sort_unstable();
+    sorted_ids.dedup();
+
+    if sorted_ids.len() > MAX_AVATAR_MORPH_TARGETS {
         return Err(FbxImportError::BudgetExceeded);
     }
     let bytes_per_target = vcount
         .checked_mul(std::mem::size_of::<[f32; 3]>())
         .ok_or(FbxImportError::BudgetExceeded)?;
 
-    let mut sorted: Vec<(&i64, &RawShape)> = shapes.iter().collect();
-    sorted.sort_by_key(|(&id, _)| id);
-
-    let mut out = Vec::with_capacity(sorted.len());
-    for (_, shape) in sorted {
+    let mut out = Vec::with_capacity(sorted_ids.len());
+    for id in sorted_ids {
+        let Some(shape) = shapes.get(&id) else {
+            continue;
+        };
         budget
             .add_expanded_bytes(bytes_per_target)
             .map_err(|_| FbxImportError::BudgetExceeded)?;

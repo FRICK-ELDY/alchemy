@@ -191,7 +191,7 @@ fn build_humanoid_fbx(
         );
     objects = objects.child(geom);
 
-    // BlendShape target
+    // BlendShape target connected via BlendShape -> BlendShapeChannel -> Shape
     let shape = FbxNodeSpec::new("Geometry")
         .prop(FbxPropSpec::I64(101))
         .prop(FbxPropSpec::Str("Geometry::Blink".to_string()))
@@ -200,7 +200,34 @@ fn build_humanoid_fbx(
         .child(
             FbxNodeSpec::new("Vertices").prop(FbxPropSpec::F64Array(vec![0.0, 0.05, 0.0], false)),
         );
-    objects = objects.child(shape);
+    let bs_deformer = FbxNodeSpec::new("Deformer")
+        .prop(FbxPropSpec::I64(102))
+        .prop(FbxPropSpec::Str("Deformer::BlendShape".to_string()))
+        .prop(FbxPropSpec::Str("BlendShape".to_string()));
+    let bs_channel = FbxNodeSpec::new("Deformer")
+        .prop(FbxPropSpec::I64(103))
+        .prop(FbxPropSpec::Str("SubDeformer::Blink".to_string()))
+        .prop(FbxPropSpec::Str("BlendShapeChannel".to_string()));
+    objects = objects.child(shape).child(bs_deformer).child(bs_channel);
+    conns = conns
+        .child(
+            FbxNodeSpec::new("C")
+                .prop(FbxPropSpec::Str("OO".to_string()))
+                .prop(FbxPropSpec::I64(102))
+                .prop(FbxPropSpec::I64(100)),
+        )
+        .child(
+            FbxNodeSpec::new("C")
+                .prop(FbxPropSpec::Str("OO".to_string()))
+                .prop(FbxPropSpec::I64(103))
+                .prop(FbxPropSpec::I64(102)),
+        )
+        .child(
+            FbxNodeSpec::new("C")
+                .prop(FbxPropSpec::Str("OO".to_string()))
+                .prop(FbxPropSpec::I64(101))
+                .prop(FbxPropSpec::I64(103)),
+        );
 
     // Mesh Model
     let mesh_model = FbxNodeSpec::new("Model")
@@ -429,4 +456,194 @@ fn zlib_fixed_huffman_decompresses_and_rejects_zip_bomb() -> Result<(), Box<dyn 
     let err = decompress_zlib_bounded(compressed_1024_zeros, 128);
     assert_eq!(err, Err(FbxImportError::BudgetExceeded));
     Ok(())
+}
+
+#[test]
+fn cluster_nonfinite_det_or_inverse_falls_back_to_identity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::binary::{FbxNode, FbxProperty};
+    use super::geometry::parse_cluster;
+
+    let make_cluster = |mat: Vec<f64>| FbxNode {
+        name: "Deformer".to_string(),
+        properties: vec![],
+        children: vec![FbxNode {
+            name: "TransformLink".to_string(),
+            properties: vec![FbxProperty::F64Array(mat)],
+            children: vec![],
+        }],
+    };
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+
+    // Determinant overflows to +inf
+    let det_inf = parse_cluster(&make_cluster(vec![
+        1e20, 0.0, 0.0, 0.0, 0.0, 1e20, 0.0, 0.0, 0.0, 0.0, 1e20, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]))?;
+    assert_eq!(det_inf.inv_bind, identity);
+
+    // Finite determinant > 1e-8, but inverse translation overflows to -inf
+    let inv_mat_vals = vec![
+        1e-2, 0.0, 0.0, 0.0, 0.0, 1e-2, 0.0, 0.0, 0.0, 0.0, 1e-2, 0.0, 1e37, 0.0, 0.0, 1.0,
+    ];
+    let inv_mat_f32: [f32; 16] = [
+        1e-2, 0.0, 0.0, 0.0, 0.0, 1e-2, 0.0, 0.0, 0.0, 0.0, 1e-2, 0.0, 1e37, 0.0, 0.0, 1.0,
+    ];
+    let check_m = glam::Mat4::from_cols_array(&inv_mat_f32);
+    assert!(check_m.determinant().is_finite() && check_m.determinant().abs() > 1e-8);
+    assert!(!check_m
+        .inverse()
+        .to_cols_array()
+        .iter()
+        .all(|v| v.is_finite()));
+    let inv_nonfinite = parse_cluster(&make_cluster(inv_mat_vals))?;
+    assert_eq!(inv_nonfinite.inv_bind, identity);
+    Ok(())
+}
+
+#[test]
+fn multi_geometry_strict_connections_and_embedded_video_priority(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = |child: i64, parent: i64| {
+        FbxNodeSpec::new("C")
+            .prop(FbxPropSpec::Str("OO".to_string()))
+            .prop(FbxPropSpec::I64(child))
+            .prop(FbxPropSpec::I64(parent))
+    };
+    // Geometry 100 (primary, 3 verts, NO skin, 1 shape 101)
+    // Geometry 200 (secondary, 4 verts, HAS skin 300 + shape 201 with index=3 out of range for geom 100)
+    // External Texture node appears BEFORE embedded Video node.
+    let objects = FbxNodeSpec::new("Objects")
+        .child(
+            FbxNodeSpec::new("Texture")
+                .prop(FbxPropSpec::I64(3999))
+                .child(
+                    FbxNodeSpec::new("RelativeFilename")
+                        .prop(FbxPropSpec::Str("../blocked.png".to_string())),
+                ),
+        )
+        .child(
+            FbxNodeSpec::new("Video")
+                .prop(FbxPropSpec::I64(4000))
+                .child(FbxNodeSpec::new("Content").prop(FbxPropSpec::Raw(minimal_png_bytes()?))),
+        )
+        .child(
+            FbxNodeSpec::new("Geometry")
+                .prop(FbxPropSpec::I64(100))
+                .prop(FbxPropSpec::Str("Geometry::Primary".to_string()))
+                .prop(FbxPropSpec::Str("Mesh".to_string()))
+                .child(FbxNodeSpec::new("Vertices").prop(FbxPropSpec::F64Array(
+                    vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    false,
+                )))
+                .child(
+                    FbxNodeSpec::new("PolygonVertexIndex")
+                        .prop(FbxPropSpec::I32Array(vec![0, 1, -3], false)),
+                ),
+        )
+        .child(
+            FbxNodeSpec::new("Geometry")
+                .prop(FbxPropSpec::I64(200))
+                .prop(FbxPropSpec::Str("Geometry::Secondary".to_string()))
+                .prop(FbxPropSpec::Str("Mesh".to_string()))
+                .child(FbxNodeSpec::new("Vertices").prop(FbxPropSpec::F64Array(
+                    vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0],
+                    false,
+                )))
+                .child(
+                    FbxNodeSpec::new("PolygonVertexIndex")
+                        .prop(FbxPropSpec::I32Array(vec![0, 1, -3], false)),
+                ),
+        )
+        .child(
+            FbxNodeSpec::new("Geometry")
+                .prop(FbxPropSpec::I64(101))
+                .prop(FbxPropSpec::Str("Geometry::PrimaryBlink".to_string()))
+                .prop(FbxPropSpec::Str("Shape".to_string()))
+                .child(FbxNodeSpec::new("Indexes").prop(FbxPropSpec::I32Array(vec![1], false)))
+                .child(
+                    FbxNodeSpec::new("Vertices")
+                        .prop(FbxPropSpec::F64Array(vec![0.0, 0.1, 0.0], false)),
+                ),
+        )
+        .child(
+            FbxNodeSpec::new("Geometry")
+                .prop(FbxPropSpec::I64(201))
+                .prop(FbxPropSpec::Str("Geometry::SecondaryShape".to_string()))
+                .prop(FbxPropSpec::Str("Shape".to_string()))
+                .child(FbxNodeSpec::new("Indexes").prop(FbxPropSpec::I32Array(vec![3], false)))
+                .child(
+                    FbxNodeSpec::new("Vertices")
+                        .prop(FbxPropSpec::F64Array(vec![0.0, 0.2, 0.0], false)),
+                ),
+        )
+        .child(
+            FbxNodeSpec::new("Deformer")
+                .prop(FbxPropSpec::I64(102))
+                .prop(FbxPropSpec::Str("Deformer::BS1".to_string()))
+                .prop(FbxPropSpec::Str("BlendShape".to_string())),
+        )
+        .child(
+            FbxNodeSpec::new("Deformer")
+                .prop(FbxPropSpec::I64(202))
+                .prop(FbxPropSpec::Str("Deformer::BS2".to_string()))
+                .prop(FbxPropSpec::Str("BlendShape".to_string())),
+        )
+        .child(
+            FbxNodeSpec::new("Deformer")
+                .prop(FbxPropSpec::I64(300))
+                .prop(FbxPropSpec::Str("Deformer::Skin2".to_string()))
+                .prop(FbxPropSpec::Str("Skin".to_string())),
+        )
+        .child(
+            FbxNodeSpec::new("Deformer")
+                .prop(FbxPropSpec::I64(301))
+                .prop(FbxPropSpec::Str("SubDeformer::Bone2".to_string()))
+                .prop(FbxPropSpec::Str("Cluster".to_string()))
+                .child(FbxNodeSpec::new("Indexes").prop(FbxPropSpec::I32Array(vec![3], false)))
+                .child(FbxNodeSpec::new("Weights").prop(FbxPropSpec::F64Array(vec![1.0], false))),
+        )
+        .child(
+            FbxNodeSpec::new("Model")
+                .prop(FbxPropSpec::I64(1000))
+                .prop(FbxPropSpec::Str("Model::Hips".to_string()))
+                .prop(FbxPropSpec::Str("LimbNode".to_string())),
+        );
+    let conns = FbxNodeSpec::new("Connections")
+        .child(conn(102, 100))
+        .child(conn(101, 102))
+        .child(conn(202, 200))
+        .child(conn(201, 202))
+        .child(conn(300, 200))
+        .child(conn(301, 300))
+        .child(conn(1000, 301));
+
+    let fbx = encode_fbx74(&[objects, conns]);
+    let glb = fbx_to_normalized_glb(
+        Path::new("multi.fbx"),
+        &fbx,
+        &mut AssetDecodeBudget::standard(),
+    )?;
+    let mesh = load_skinned_mesh_from_glb_with_budget(&glb, &mut AssetDecodeBudget::standard())?;
+    assert_eq!(mesh.blend_shapes.len(), 1);
+    assert_eq!(mesh.blend_shapes[0].name.as_deref(), Some("PrimaryBlink"));
+    assert!(mesh.skeleton.joints.is_empty());
+    assert!(mesh.base_color.is_some());
+    Ok(())
+}
+
+#[test]
+fn fbx75_64bit_header_rejects_out_of_bounds_u64() {
+    let mut fbx = Vec::new();
+    fbx.extend_from_slice(b"Kaydara FBX Binary  \0\x1a\0");
+    fbx.extend_from_slice(&7500u32.to_le_bytes());
+    fbx.extend_from_slice(&u64::MAX.to_le_bytes()); // end_offset
+    fbx.extend_from_slice(&0u64.to_le_bytes()); // num_properties
+    fbx.extend_from_slice(&0u64.to_le_bytes()); // property_list_len
+    fbx.push(0u8); // name_len
+    let err = fbx_to_normalized_glb(
+        Path::new("v75.fbx"),
+        &fbx,
+        &mut AssetDecodeBudget::standard(),
+    );
+    assert_eq!(err, Err(FbxImportError::MalformedBinary));
 }
