@@ -1,7 +1,7 @@
 ---
 id: s-1125
 slug: zoning-proto-wire-decision
-status: planned
+status: done
 area: [protocol, world, client]
 ---
 
@@ -30,10 +30,18 @@ area: [protocol, world, client]
 4. `protocol`・影響クレートの `cargo test`・`cargo clippy --all-targets -- -D warnings`（および該当 Elixir テスト）が緑である。
 5. [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md) および [trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) の `zoning.proto` 記述を確定方針へ同期する。
 
+## 設計判断（ADR）
+
+- **採用案:** **A 案（HTTP JWT ＋ `world-server` Room API 専任・ピア間ワイヤ非搭載、`protocol/proto/zoning.proto` 廃止削除）**
+- **根拠:**
+  1. **プライバシー最小露出・未成年保護:** `age_tier` をピア間ワイヤ（Presence / Frame / Input / Audio 等）へ載せると、同室ピアや悪意ある host へ「誰が未成年か」という属性を直接露出してしまい、未成年保護（グルーミング・標的化抑止）に逆行する。生年月日だけでなく年齢帯も他ピアへ配布しない。
+  2. **HTTP 制御面と自端末評価で完結している:** 未成年保護の強制ゲートはすべて `auth-server` JWT `age_tier`（x0145）と `world-server` HTTP Room API 門番（`World.ContentRating`・`World.AgeTier`・`World.VoiceRouting.allow_p2p/1`、x0146 / x0147 / x014b）で完結しており、レーティング昇格時も `room_key_epoch` 回転＋再 Token 時の HTTP ゲート再評価で遮断する。クライアント側の UI フィルタ（`client/app/src/prefs/content_rating.rs`）および近接シールド強制（`alchemy-audio-core::shield::AgeTier`）も自端末が保持する JWT のみから fail-closed 評価しており、他ピアの `AgeTier` やピア間 `ContentRating` フィールドを要求する実行時コンシューマは存在しない。
+  3. **未使用生成物・誤解の解消（`PROTOCOL_PIN` 非バンプ）:** `alchemy_protocol::{AgeTier, ContentRating}` はどのピア間メッセージにも含まれておらず、`protocol` 外からの参照はゼロだった。`protocol/proto/zoning.proto`・`protocol/build.rs` 登録・`protocol/src/lib.rs` の `include!` を廃止削除することで、`PROTOCOL_PIN` や既存ワイヤ互換性を一切壊さずにコード・生成物・正本ドキュメントを単一正本化できる。
+
 ## 主変更境界
 
-- `protocol/proto/zoning.proto`・`protocol/src/`・`protocol/build.rs`
-- （B 案選択時のみ）`client/host-server/src/`・`client/app/src/`
-- `.workspace/0_doc/architecture/current/07_protocol.md`・`.workspace/0_doc/architecture/trust-boundary.md`
+- `protocol/proto/zoning.proto`（削除）・`protocol/src/lib.rs`・`protocol/src/tests.rs`・`protocol/build.rs`
+- `world-server/lib/world/content_rating.ex`（`@moduledoc` 同期）
+- `.workspace/0_doc/architecture/current/07_protocol.md`・`.workspace/0_doc/architecture/trust-boundary.md`・`.workspace/0_doc/architecture/world-server.md`
 
 ← [親計画](../../memo/foundation-hardening-and-retirement-plan.md) · [目次](../../README.md)

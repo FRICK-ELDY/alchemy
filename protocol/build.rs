@@ -6,7 +6,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/sim_state.proto");
     println!("cargo:rerun-if-changed=proto/edit.proto");
     println!("cargo:rerun-if-changed=proto/scrub.proto");
-    println!("cargo:rerun-if-changed=proto/zoning.proto");
     println!("cargo:rerun-if-changed=proto/audio.proto");
     let protoc = protoc_bin_vendored::protoc_bin_path()?;
     std::env::set_var("PROTOC", protoc);
@@ -19,7 +18,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "proto/sim_state.proto",
             "proto/edit.proto",
             "proto/scrub.proto",
-            "proto/zoning.proto",
             "proto/audio.proto",
         ],
         &["proto/"],
