@@ -7,6 +7,7 @@
 //! Non-guarantees:
 //! - Value encoding/decoding or BLAKE3 hashing (see [`crate::edit_field`]).
 
+mod avatar_ids;
 mod enums;
 mod ids;
 mod lil_toon_ids;

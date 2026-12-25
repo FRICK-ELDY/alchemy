@@ -55,6 +55,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ModalOverlay,
         ComponentKind::GridLayout,
         ComponentKind::ContentSizeFitter,
+        ComponentKind::AvatarRoot,
+        ComponentKind::AvatarWearer,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -130,7 +132,12 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(45),
         Some(ComponentKind::ContentSizeFitter)
     );
-    assert_eq!(ComponentKind::from_u16(46), None);
+    assert_eq!(ComponentKind::from_u16(46), Some(ComponentKind::AvatarRoot));
+    assert_eq!(
+        ComponentKind::from_u16(47),
+        Some(ComponentKind::AvatarWearer)
+    );
+    assert_eq!(ComponentKind::from_u16(48), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -623,6 +630,8 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ModalOverlay, ComponentRole::Ui),
         (ComponentKind::GridLayout, ComponentRole::Ui),
         (ComponentKind::ContentSizeFitter, ComponentRole::Ui),
+        (ComponentKind::AvatarRoot, ComponentRole::Avatar),
+        (ComponentKind::AvatarWearer, ComponentRole::Avatar),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {

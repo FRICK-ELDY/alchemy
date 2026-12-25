@@ -282,18 +282,27 @@ pub fn hash_component_ref(component_id: u64) -> [u8; 32] {
     field_value_hash(&encode_component_ref(component_id))
 }
 
+mod avatar;
+mod avatar_band_checks;
 mod band_checks;
 mod known;
 mod lil_toon_band_checks;
 mod material_dynamic_params;
 mod ui_phase_b_band_checks;
 
+pub use avatar::{
+    decode_avatar_eye_height_m, decode_avatar_owner_sub, decode_avatar_schema_version,
+    encode_avatar_eye_height_m, encode_avatar_owner_sub, encode_avatar_schema_version,
+    is_valid_avatar_eye_height_m, is_valid_avatar_owner_sub, is_valid_avatar_schema_version,
+    is_valid_non_empty_avatar_owner_sub, AVATAR_EYE_HEIGHT_DEFAULT_M, AVATAR_EYE_HEIGHT_MAX_M,
+    AVATAR_EYE_HEIGHT_MIN_M, AVATAR_SCHEMA_VERSION_V1, MAX_AVATAR_OWNER_SUB_BYTES,
+};
 pub use known::{
-    is_formula_field_id, is_lil_toon_field_id, is_logic_field_id, is_material_or_light_field_id,
-    is_procedural_box_field_id, is_procedural_cone_field_id, is_procedural_quad_field_id,
-    is_procedural_sphere_field_id, is_rigid_body_field_id, is_shader_node_field_id,
-    is_shader_root_field_id, is_static_mesh_field_id, is_texture_2d_field_id, is_ui_field_id,
-    known_field_id,
+    is_avatar_field_id, is_formula_field_id, is_lil_toon_field_id, is_logic_field_id,
+    is_material_or_light_field_id, is_procedural_box_field_id, is_procedural_cone_field_id,
+    is_procedural_quad_field_id, is_procedural_sphere_field_id, is_rigid_body_field_id,
+    is_shader_node_field_id, is_shader_root_field_id, is_static_mesh_field_id,
+    is_texture_2d_field_id, is_ui_field_id, known_field_id,
 };
 pub use material_dynamic_params::{
     is_valid_material_dynamic_param_name, is_valid_material_dynamic_params_bytes,
@@ -394,6 +403,8 @@ pub fn pos_field_axis(field_id: u32) -> Option<usize> {
     }
 }
 
+#[cfg(test)]
+mod avatar_tests;
 #[cfg(test)]
 mod cone_tests;
 #[cfg(test)]

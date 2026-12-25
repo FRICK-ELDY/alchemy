@@ -1,7 +1,7 @@
 ---
 id: s-1148
 slug: avatar-component-and-ownership-acl
-status: planned
+status: done
 area: [protocol, shared-sim, host, world, docs]
 surface: [desktop, vr]
 depends_on: [s-1104, s-1111]
@@ -42,12 +42,12 @@ depends_on: [s-1104, s-1111]
 
 ## 完了条件
 
-- [ ] `protocol/src/edit_field*` に `AvatarRoot`（`4600..`）および `AvatarWearer`（`4700..`）のフィールド定数・値域検証・コンパイル時バンド検証（`band_checks`）が追加され、未割当オフセット・非有限値・不正 URI・過長 `sub` が fail-closed 拒否されるテストが緑
-- [ ] `client/shared-sim/src/scene_store/components/` に `AvatarRoot` / `AvatarWearer` が登録され、`ComponentKind::from_u16` 往復・`duplicate/remap.rs` 整合・`scene_contains_blob_blake3` 抽出・値型ビュー（`Copy`・ゼロアロケーション）の単体テストが緑
-- [ ] `client/host-server/src/edit/acl/` に所有者限定着用権 ACL（① 他人 `sub` での `AvatarRoot` 召喚拒否 ② 非所有者による他者召喚アバターの着用拒否 ③ 他者の `user_root` 着用書換拒否 ④ 未認証・`view-only` 拒否 ⑤ 所有者本人の正常着用受理）のテストが緑
-- [ ] `world-server` の `World.PlaceHashes.from_scene/1` および Save 検証（揮発 `AvatarWearer` 除外・`AvatarRoot` URI 検疫）の Elixir テストが緑
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `mix format` / `mix test` がすべて緑
-- [ ] [`06_world_server.md`](../../../0_doc/architecture/current/06_world_server.md)・[`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)・[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)・[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
+- [x] `protocol/src/edit_field*` に `AvatarRoot`（`4600..`）および `AvatarWearer`（`4700..`）のフィールド定数・値域検証・コンパイル時バンド検証（`band_checks`）が追加され、未割当オフセット・非有限値・不正 URI・過長 `sub` が fail-closed 拒否されるテストが緑
+- [x] `client/shared-sim/src/scene_store/components/` に `AvatarRoot` / `AvatarWearer` が登録され、`ComponentKind::from_u16` 往復・`duplicate/remap.rs` 整合・`scene_contains_blob_blake3` 抽出・値型ビュー（`Copy`・ゼロアロケーション）の単体テストが緑
+- [x] `client/host-server/src/edit/acl/` に所有者限定着用権 ACL（① 他人 `sub` での `AvatarRoot` 召喚拒否 ② 非所有者による他者召喚アバターの着用拒否 ③ 他者の `user_root` 着用書換拒否 ④ 未認証・`view-only` 拒否 ⑤ 所有者本人の正常着用受理）のテストが緑
+- [x] `world-server` の `World.PlaceHashes.from_scene/1` および Save 検証（揮発 `AvatarWearer` 除外・`AvatarRoot` URI 検疫）の Elixir テストが緑
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `mix format` / `mix test` がすべて緑
+- [x] [`06_world_server.md`](../../../0_doc/architecture/current/06_world_server.md)・[`07_protocol.md`](../../../0_doc/architecture/current/07_protocol.md)・[`11_host_server.md`](../../../0_doc/architecture/current/11_host_server.md)・[`12_shared_sim.md`](../../../0_doc/architecture/current/12_shared_sim.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
 
 ---
 

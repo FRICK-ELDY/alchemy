@@ -235,9 +235,9 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
     ));
 
     // Every known_field_id must lie either in legacy frozen 1..=99 or in an allocated
-    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4599).
+    // component band (100..=199, 700..=3499, 3600..=3999, 4100..=4799).
     assert!(!known_field_id(0));
-    for id in 1..=4600 {
+    for id in 1..=4800 {
         if known_field_id(id) {
             assert!(
                 edit_field_id::is_legacy_frozen(id)
@@ -247,7 +247,7 @@ fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
                     || edit_field_id::is_in_component_band(37, id)
                     || edit_field_id::is_in_component_band(38, id)
                     || edit_field_id::is_in_component_band(39, id)
-                    || (41u16..=45u16).any(|k| edit_field_id::is_in_component_band(k, id)),
+                    || (41u16..=47u16).any(|k| edit_field_id::is_in_component_band(k, id)),
                 "known_field_id({id}) outside frozen 1..=99 and registered component bands"
             );
         }

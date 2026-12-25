@@ -297,6 +297,7 @@ fn main() -> Result<()> {
         &room_aead,
         &world_url,
         &sessions,
+        &presence,
         &http_auth,
         &shared_scene,
         &live_edit,

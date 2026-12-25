@@ -15,5 +15,6 @@ mod render_physics;
 
 pub use geometry::{ColliderAssetView, ComponentRole, MeshAssetView};
 pub use render_physics::{
-    MaterialAssetView, ResolvedRendererView, RigidBodyView, ShaderAssetView, Texture2DAssetView,
+    AvatarRootView, AvatarWearerView, MaterialAssetView, ResolvedRendererView, RigidBodyView,
+    ShaderAssetView, Texture2DAssetView,
 };

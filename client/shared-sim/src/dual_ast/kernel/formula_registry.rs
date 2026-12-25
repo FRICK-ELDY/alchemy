@@ -165,6 +165,7 @@ pub(super) fn build_component_prop_write(
         || !known_field_id(target_field_id)
         || target_field_id == edit_field_id::FLAGS
         || target_field_id == edit_field_id::EDIT_SCOPE_OWNER_SUB
+        || target_field_id == edit_field_id::AVATAR_OWNER_SUB
         || !value.is_finite()
     {
         return None;
@@ -174,6 +175,7 @@ pub(super) fn build_component_prop_write(
         || !comp.enabled
         || !store.is_live(comp.owner)
         || comp.kind.role() == ComponentRole::Logic
+        || comp.kind.role() == ComponentRole::Avatar
         || comp.kind == ComponentKind::ContextRadialRoot
         || store.effective_context_radial_owner(comp.owner).is_err()
         || store.effective_edit_scope_owner(comp.owner).is_err()

@@ -329,10 +329,26 @@ pub fn is_lil_toon_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is an `AvatarRoot` or `AvatarWearer` component property
+/// (bands `4600..=4699` and `4700..=4799` · s-1148).
+#[inline]
+pub fn is_avatar_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::AVATAR_ASSET_URI
+            | edit_field_id::AVATAR_OWNER_SUB
+            | edit_field_id::AVATAR_EYE_HEIGHT_M
+            | edit_field_id::AVATAR_SCHEMA_VERSION
+            | edit_field_id::AVATAR_WEARER_ASSET_URI
+            | edit_field_id::AVATAR_WEARER_SOURCE_NODE
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
 /// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula
-/// + s-926 procedural cone + s-1041 ShaderRoot + s-1042 Texture2D + s-1043 LilToonMaterial).
+/// + s-926 procedural cone + s-1041 ShaderRoot + s-1042 Texture2D + s-1043 LilToonMaterial
+/// + s-1148 AvatarRoot/AvatarWearer).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -362,4 +378,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_shader_node_field_id(field_id)
         || is_texture_2d_field_id(field_id)
         || is_lil_toon_field_id(field_id)
+        || is_avatar_field_id(field_id)
 }

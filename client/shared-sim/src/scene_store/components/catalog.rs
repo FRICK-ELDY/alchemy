@@ -16,6 +16,7 @@ use super::assets::{
     SHADER_ROOT_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC, STATIC_MESH_COMPONENT_SPEC,
     TEXTURE_2D_COMPONENT_SPEC,
 };
+use super::avatar::{AVATAR_ROOT_COMPONENT_SPEC, AVATAR_WEARER_COMPONENT_SPEC};
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::{
     DEV_TOOL_COMPONENT_SPEC, FLUX_TOOL_COMPONENT_SPEC, GRABBABLE_COMPONENT_SPEC,
@@ -225,6 +226,10 @@ define_component_registry! {
     GridLayout = 44 => GRID_LAYOUT_COMPONENT_SPEC,
     /// Content-driven size fitter for UI containers under a `Canvas` (s-1119; band `4500..=4599`).
     ContentSizeFitter = 45 => CONTENT_SIZE_FITTER_COMPONENT_SPEC,
+    /// Summoned / saved avatar prefab root marker and ownership metadata (s-1148; band `4600..=4699`).
+    AvatarRoot = 46 => AVATAR_ROOT_COMPONENT_SPEC,
+    /// Volatile equipped-avatar reference attached to a participant `user_root` (s-1148; band `4700..=4799`).
+    AvatarWearer = 47 => AVATAR_WEARER_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser

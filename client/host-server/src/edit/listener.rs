@@ -7,10 +7,11 @@
 //! Non-guarantees: physics barrier confirmation (deferred to HostLoop).
 
 use super::acl::{
-    edit_caps_allow_op_locked, op_blocked_by_context_radial_acl_locked,
-    op_blocked_by_protection_lock_locked, op_blocked_by_subtree_acl_locked,
+    edit_caps_allow_op_locked, op_blocked_by_avatar_acl_locked,
+    op_blocked_by_context_radial_acl_locked, op_blocked_by_protection_lock_locked,
+    op_blocked_by_subtree_acl_locked,
 };
-use super::batch::apply_batch;
+use super::batch::apply_batch_with_user_root;
 use super::commit::{classify_ops, publish_commit, reject_commit, OpKind, ReadyEdit};
 use super::ops::{
     apply_attach_component_with_author, apply_create_node_with_author, apply_despawn_with_author,
@@ -24,6 +25,7 @@ use crate::control_rate::SharedControlRate;
 use crate::inventory_despawn::ReadyDespawn;
 use crate::inventory_spawn::{compensate_overlay_spawn_delete, ReadySpawn};
 use crate::live_edit::{ReadyLiveEdit, SharedLiveEdit};
+use crate::presence::PresenceIntents;
 use crate::room_aead::{self, SharedRoomAead};
 use crate::room_token::{RoomScene, SharedHostHttpAuth};
 use crate::session::SessionTable;
@@ -48,6 +50,7 @@ pub fn edit_listener(
     room_aead: SharedRoomAead,
     world_url: String,
     sessions: Arc<Mutex<SessionTable>>,
+    presence: Arc<Mutex<PresenceIntents>>,
     http_auth: SharedHostHttpAuth,
     shared_scene: Arc<RwLock<RoomScene>>,
     live_edit: SharedLiveEdit,
@@ -86,11 +89,12 @@ pub fn edit_listener(
                     Ok(p) => p,
                     Err(_) => continue,
                 };
-                match process_proposal(
+                match process_proposal_with_presence(
                     &plain,
                     &room_id,
                     &world_url,
                     &sessions,
+                    Some(&presence),
                     &http_auth,
                     &shared_scene,
                     &live_edit,
@@ -243,12 +247,42 @@ pub fn edit_listener(
     Ok(())
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_proposal(
     plain: &[u8],
     room_id: &str,
     world_url: &str,
     sessions: &Arc<Mutex<SessionTable>>,
+    http_auth: &SharedHostHttpAuth,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    control_rate: &Arc<Mutex<SharedControlRate>>,
+    force_reseal: &AtomicBool,
+    snapshot_cache: &Arc<Mutex<alchemy_protocol::RenderFrame>>,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    process_proposal_with_presence(
+        plain,
+        room_id,
+        world_url,
+        sessions,
+        None,
+        http_auth,
+        shared_scene,
+        live_edit,
+        control_rate,
+        force_reseal,
+        snapshot_cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn process_proposal_with_presence(
+    plain: &[u8],
+    room_id: &str,
+    world_url: &str,
+    sessions: &Arc<Mutex<SessionTable>>,
+    presence: Option<&Arc<Mutex<PresenceIntents>>>,
     http_auth: &SharedHostHttpAuth,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
@@ -263,39 +297,20 @@ pub(super) fn process_proposal(
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
         led.tip
     };
-    if proposal.room_id != room_id {
-        return Ok((
-            Some(reject_commit(&proposal, edit_reject::PAYLOAD, reject_rev)),
-            None,
-        ));
-    }
-    if proposal.session_pub.len() != PUBLIC_KEY_LENGTH {
-        return Ok((
-            Some(reject_commit(&proposal, edit_reject::PAYLOAD, reject_rev)),
-            None,
-        ));
+    let rej = |code| Ok((Some(reject_commit(&proposal, code, reject_rev)), None));
+    if proposal.room_id != room_id || proposal.session_pub.len() != PUBLIC_KEY_LENGTH {
+        return rej(edit_reject::PAYLOAD);
     }
     if verify_edit_proposal(&proposal).is_err() {
-        return Ok((
-            Some(reject_commit(&proposal, edit_reject::SIG, reject_rev)),
-            None,
-        ));
+        return rej(edit_reject::SIG);
     }
     let op = match classify_ops(&proposal) {
         Ok(op) => op,
-        Err(reason) => {
-            return Ok((Some(reject_commit(&proposal, reason, reject_rev)), None));
-        }
+        Err(reason) => return rej(reason),
     };
 
-    let auth = match http_auth.snapshot() {
-        Ok(a) => a,
-        Err(_) => {
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-                None,
-            ));
-        }
+    let Ok(auth) = http_auth.snapshot() else {
+        return rej(edit_reject::AUTH);
     };
     let owner_sub = shared_scene
         .read()
@@ -315,10 +330,7 @@ pub(super) fn process_proposal(
             )
             .is_err()
         {
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-                None,
-            ));
+            return rej(edit_reject::AUTH);
         }
     }
     {
@@ -326,10 +338,7 @@ pub(super) fn process_proposal(
             .lock()
             .map_err(|_| anyhow!("SharedControlRate poisoned"))?;
         if !rate.allow() {
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::RATE, reject_rev)),
-                None,
-            ));
+            return rej(edit_reject::RATE);
         }
     }
     let (actor_id, editor_sub, auth_level, edit_caps) = {
@@ -345,17 +354,11 @@ pub(super) fn process_proposal(
             if let Ok(mut rate) = control_rate.lock() {
                 rate.refund();
             }
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-                None,
-            ));
+            return rej(edit_reject::AUTH);
         };
         // SoftLease holder from Room Token `sub` (RBAC already bound this pub).
         let Some(sub) = table.sub_for_pub(&proposal.session_pub) else {
-            return Ok((
-                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-                None,
-            ));
+            return rej(edit_reject::AUTH);
         };
         let caps =
             table.edit_caps_for_session(&proposal.session_pub, &auth.sub, owner_sub.as_deref());
@@ -367,12 +370,25 @@ pub(super) fn process_proposal(
     // `ContextRadialRoot` owner-only ACL under a single ledger lock.
     // `Privileged` overrides regular S22 zones, but is fail-closed blocked from operating on
     // another user's `ContextRadialRoot` subtree (only `Despawn` is permitted for moderation).
+    let actor_user_root = presence.and_then(|p| {
+        p.lock()
+            .ok()
+            .and_then(|g| g.user_root_entity_for_sub(&editor_sub))
+    });
     let is_privileged = auth_level == crate::session::EditAuthLevel::Privileged;
     let blocked = {
         let led = live_edit
             .lock()
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
-        if !edit_caps_allow_op_locked(edit_caps, &op, &led) {
+        if !edit_caps_allow_op_locked(edit_caps, &op, &led)
+            || op_blocked_by_avatar_acl_locked(
+                &op,
+                &led,
+                &editor_sub,
+                is_privileged,
+                actor_user_root,
+            )
+        {
             true
         } else if is_privileged {
             op_blocked_by_context_radial_acl_locked(&op, &led, &editor_sub, true)
@@ -462,7 +478,7 @@ pub(super) fn process_proposal(
             actor_id,
             la,
         ),
-        OpKind::Batch(items) => apply_batch(
+        OpKind::Batch(items) => apply_batch_with_user_root(
             &proposal,
             items,
             shared_scene,
@@ -470,6 +486,7 @@ pub(super) fn process_proposal(
             actor_id,
             &editor_sub,
             is_privileged,
+            actor_user_root,
         ),
     }
 }

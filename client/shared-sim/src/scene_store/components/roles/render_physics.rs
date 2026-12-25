@@ -164,3 +164,27 @@ pub struct Texture2DAssetView {
     pub wrap_mode: TextureWrapMode,
     pub filter_mode: TextureFilterMode,
 }
+
+/// Ring 1 zero-allocation `Copy` view over a live, enabled `AvatarRoot` component (s-1148).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AvatarRootView {
+    pub blake3: [u8; 32],
+    pub eye_height_m: f32,
+    pub schema_version: u32,
+}
+
+impl AvatarRootView {
+    /// True iff `eye_height_m` and `schema_version` satisfy the protocol field bounds.
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        alchemy_protocol::is_valid_avatar_eye_height_m(self.eye_height_m)
+            && alchemy_protocol::is_valid_avatar_schema_version(self.schema_version)
+    }
+}
+
+/// Ring 1 zero-allocation `Copy` view over a live, enabled `AvatarWearer` component (s-1148).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AvatarWearerView {
+    pub blake3: [u8; 32],
+    pub source_node: crate::scene_store::EntityId,
+}

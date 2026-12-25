@@ -22,7 +22,7 @@ defmodule World.PlaceHashes do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Extract sorted unique non-empty blake3 hex strings from a scene map (entries + StaticMesh / Texture2D components)."
+  @doc "Extract sorted unique non-empty blake3 hex strings from a scene map (entries + StaticMesh / Texture2D / AvatarRoot / AvatarWearer components)."
   @spec from_scene(map()) :: [String.t()]
   def from_scene(scene) when is_map(scene) do
     entries =

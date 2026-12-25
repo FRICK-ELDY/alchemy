@@ -9,8 +9,9 @@ defmodule World.AssetUri do
     `alch://<public-dns-authority>/blob/<64-hex>` within `max_bytes/0` (256 bytes).
   - Rejects non-ASCII, control chars, whitespace, `%`, `?`, `#`, `@`, `\\`, ports, IPv4/IPv6
     literals, single-label hosts, trailing dots, and reserved/private TLDs.
-  - Extracts `StaticMesh` (`kind = 19`, `prop_key = 1900`) and `Texture2D`
-    (`kind = 38`, `prop_key = 3800`) blob BLAKE3 digests from scene component
+  - Extracts `StaticMesh` (`kind = 19`, `prop_key = 1900`), `Texture2D`
+    (`kind = 38`, `prop_key = 3800`), `AvatarRoot` (`kind = 46`, `prop_key = 4600`), and
+    `AvatarWearer` (`kind = 47`, `prop_key = 4700`) blob BLAKE3 digests from scene component
     records for `World.PlaceHashes` and Save ownership-laundering quarantine.
 
   Non-guarantees:
@@ -25,6 +26,10 @@ defmodule World.AssetUri do
   @prop_static_mesh_asset_uri 1900
   @kind_texture_2d 38
   @prop_texture_2d_asset_uri 3800
+  @kind_avatar_root 46
+  @prop_avatar_asset_uri 4600
+  @kind_avatar_wearer 47
+  @prop_avatar_wearer_asset_uri 4700
 
   @forbidden_tlds MapSet.new([
                     "local",
@@ -62,10 +67,28 @@ defmodule World.AssetUri do
   @spec prop_texture_2d_asset_uri() :: pos_integer()
   def prop_texture_2d_asset_uri, do: @prop_texture_2d_asset_uri
 
-  @doc "True iff `(kind, prop_key)` is a validated `alch://` Asset URI component property (`StaticMesh` or `Texture2D`)."
+  @doc "ComponentKind discriminant for `AvatarRoot` (`46`)."
+  @spec kind_avatar_root() :: pos_integer()
+  def kind_avatar_root, do: @kind_avatar_root
+
+  @doc "Component property key for `AvatarRoot.asset_uri` (`4600`)."
+  @spec prop_avatar_asset_uri() :: pos_integer()
+  def prop_avatar_asset_uri, do: @prop_avatar_asset_uri
+
+  @doc "ComponentKind discriminant for `AvatarWearer` (`47`)."
+  @spec kind_avatar_wearer() :: pos_integer()
+  def kind_avatar_wearer, do: @kind_avatar_wearer
+
+  @doc "Component property key for `AvatarWearer.asset_uri` (`4700`)."
+  @spec prop_avatar_wearer_asset_uri() :: pos_integer()
+  def prop_avatar_wearer_asset_uri, do: @prop_avatar_wearer_asset_uri
+
+  @doc "True iff `(kind, prop_key)` is a validated `alch://` Asset URI component property (`StaticMesh`, `Texture2D`, `AvatarRoot`, or `AvatarWearer`)."
   @spec asset_uri_prop?(term(), term()) :: boolean()
   def asset_uri_prop?(@kind_static_mesh, @prop_static_mesh_asset_uri), do: true
   def asset_uri_prop?(@kind_texture_2d, @prop_texture_2d_asset_uri), do: true
+  def asset_uri_prop?(@kind_avatar_root, @prop_avatar_asset_uri), do: true
+  def asset_uri_prop?(@kind_avatar_wearer, @prop_avatar_wearer_asset_uri), do: true
   def asset_uri_prop?(_, _), do: false
 
   @doc "Parse and validate an `alch://` Asset URI, returning canonical lowercase components."
@@ -123,8 +146,9 @@ defmodule World.AssetUri do
   def blob_blake3(_), do: {:error, :invalid_asset_uri}
 
   @doc """
-  Normalize a single `alch://` component prop hex payload (`StaticMesh.asset_uri` or
-  `Texture2D.asset_uri`: `value_hex` -> canonical UTF-8 hex).
+  Normalize a single `alch://` component prop hex payload (`StaticMesh.asset_uri`,
+  `Texture2D.asset_uri`, `AvatarRoot.asset_uri`, or `AvatarWearer.asset_uri`:
+  `value_hex` -> canonical UTF-8 hex).
 
   Fail-closed on malformed hex, invalid UTF-8, or invalid `alch://` URI.
   """
@@ -153,8 +177,9 @@ defmodule World.AssetUri do
   def normalize_static_mesh_prop_hex(hex), do: normalize_asset_uri_prop_hex(hex)
 
   @doc """
-  Extract sorted unique lowercase 64-hex BLAKE3 digests referenced by `StaticMesh` (`19`/`1900`)
-  and `Texture2D` (`38`/`3800`) components.
+  Extract sorted unique lowercase 64-hex BLAKE3 digests referenced by `StaticMesh` (`19`/`1900`),
+  `Texture2D` (`38`/`3800`), `AvatarRoot` (`46`/`4600`), and `AvatarWearer` (`47`/`4700`)
+  components.
 
   Other components and invalid/empty props are skipped (for PlaceHashes collection).
   """
@@ -193,6 +218,12 @@ defmodule World.AssetUri do
 
       {@kind_texture_2d, list} when is_list(list) ->
         Enum.flat_map(list, &prop_asset_uri_blake3(&1, @prop_texture_2d_asset_uri))
+
+      {@kind_avatar_root, list} when is_list(list) ->
+        Enum.flat_map(list, &prop_asset_uri_blake3(&1, @prop_avatar_asset_uri))
+
+      {@kind_avatar_wearer, list} when is_list(list) ->
+        Enum.flat_map(list, &prop_asset_uri_blake3(&1, @prop_avatar_wearer_asset_uri))
 
       _ ->
         []

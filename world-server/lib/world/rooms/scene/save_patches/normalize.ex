@@ -6,8 +6,9 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
   Guarantees:
   - Fail-closed validation of types, ranges, hex strings, and user-root entity IDs
     without touching storage.
-  - `StaticMesh.asset_uri` (`19`/`1900`) and `Texture2D.asset_uri` (`38`/`3800`) component
-    properties are canonicalized via `World.AssetUri`.
+  - `StaticMesh.asset_uri` (`19`/`1900`), `Texture2D.asset_uri` (`38`/`3800`), and
+    `AvatarRoot.asset_uri` (`46`/`4600`) component properties are canonicalized via
+    `World.AssetUri`; volatile `AvatarWearer` (`47`) components are rejected fail-closed.
   - `asset_tickets` patch entries are normalized to `{blake3, spawn_ticket}` pairs (signature
     verification and single-use consumption stay in `World.Rooms.Scene.Save`).
 
@@ -38,9 +39,9 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
   alias World.Rooms.Scene.SavePatches.CreatedNode
   alias World.Rooms.Scene.SavePatches.Duplicate
 
-  # s-1104: volatile session UI component kinds (SceneInspector=29, ContextRadialRoot=30,
-  # NodeBrowser=41) must never be persisted into canonical Room Save.
-  @volatile_ui_component_kinds [29, 30, 41]
+  # s-1104 / s-1148: volatile session component kinds (SceneInspector=29, ContextRadialRoot=30,
+  # NodeBrowser=41, AvatarWearer=47) must never be persisted into canonical Room Save.
+  @volatile_component_kinds [29, 30, 41, 47]
   @field_scale_max 1000.0
   @max_node_name_bytes 64
   @max_owner_sub_bytes 128
@@ -127,7 +128,7 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
     if pos_int_le?(cid, 0xFFFFFFFFFFFFFFFF) and
          pos_int_le?(owner, 0xFFFFFFFF) and
          pos_int_le?(kind, 0xFFFF) and
-         kind not in @volatile_ui_component_kinds and
+         kind not in @volatile_component_kinds and
          is_boolean(enabled) do
       :ok
     else
@@ -161,7 +162,7 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
 
   defp normalize_component_prop(_kind, _), do: {:error, :invalid_entry}
 
-  # s-814 / s-1102: fail-closed StaticMesh / Texture2D asset_uri validation & canonicalization on Save.
+  # s-814 / s-1102 / s-1148: fail-closed StaticMesh / Texture2D / AvatarRoot asset_uri validation & canonicalization on Save.
   defp normalize_typed_component_prop(kind, key, hex) do
     if World.AssetUri.asset_uri_prop?(kind, key) do
       case World.AssetUri.normalize_asset_uri_prop_hex(hex) do
