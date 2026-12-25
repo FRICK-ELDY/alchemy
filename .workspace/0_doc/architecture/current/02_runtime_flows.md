@@ -20,12 +20,15 @@ flowchart TB
     auth["auth-server"]:::elx
     assets["assets-server"]:::elx
     world["world-server"]:::elx
+    worldExt["相手運営 world-server B<br/>(任意・案内の連合 s-1115)"]:::elx
+    assetsExt["外部承認済み assets-server<br/>(任意・alch:// s-1116)"]:::elx
     zenohd["relay-server<br/>(zenohd)"]:::cfg
     agent["relay-agent"]:::wire
 
     client -->|"① HTTPS 認証・社交 API"| auth
     client -->|"② HTTPS アセット API"| assets
-    client -->|"③ HTTPS ルーム・モデレーション API"| world
+    client -.->|"②′ HTTPS 外部 alch:// 取得<br/>(許可台帳一致・Bearer 非送出 s-1116)"| assetsExt
+    client -->|"③ HTTPS ルーム・モデレーション・連合 API"| world
     host -->|"④ HTTPS Room Token・ホスト API"| world
     host -->|"⑤ JWKS 取得"| world
     host -->|"⑥ SpawnTicket / Place 関連で JWKS"| assets
@@ -36,6 +39,8 @@ flowchart TB
     world -->|"⑩ JWKS fetch (SpawnTicket)"| assets
     assets -->|"⑪ JWKS fetch"| auth
     assets -->|"⑫ JWKS fetch (PlaceRead 等)"| world
+    world -.->|"⑫′ S2S 展示カタログ定期取得<br/>(FederationS2S s-1115)"| worldExt
+    assetsExt -.->|"⑫″ 連合 JWKS / place_hashes<br/>(BoundedGet s-1116)"| world
 
     client -->|"⑬ spawn / loopback IPC"| host
     client <-->|"⑭ Zenoh Session<br/>(zenoh-connect)"| zenohd
