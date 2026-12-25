@@ -4,9 +4,9 @@
 //! [`ManifestIndex`] one-pass mesh / box / grabbable maps; shared interaction +
 //! demo id constants; [`scene_entry_color_rgba`]; runtime held slots via
 //! [`slot_graph::SlotGraph`] (x0056); Zero-Base spatial lifecycle primitives in
-//! [`tape`] / [`topology`] / [`spatial`] / [`xpbd`] / [`bridge`] / [`sim_pages`] (x00a3);
+//! [`tape`] / [`topology`] / [`spatial`] / [`xpbd`] / [`bridge`] (x00a3);
 //! Sim Arena 3-face + Carry-Over + bridge publish in [`sim_arena`] / [`bridge`]
-//! (x00da / x00db / x00dc); Scene Store SparseSet + LWW / cycle reject +
+//! (x00da / x00db / x00dc / s-1122); Scene Store SparseSet + LWW / cycle reject +
 //! [`SimPatch`] queue → Arena Drain in [`scene_store`] / [`sim_arena`]
 //! (x00dd / x00de / x00df / x00e0); [`slot_undo`] ↔ Scene Store (x00e1);
 //! [`SoftLease`] edit lock (x00e2); logical delete via [`TRASH_ENTITY_ID`] +
@@ -25,8 +25,8 @@
 //! GPU wiring (client `epoch_view`); PROTOCOL_PIN quantized pose（[`delta_codec`]
 //! は x00ae；host dirty 30Hz は x00b1; not V_ack/XOR）; cross-arch determinism (Q2).
 //! Host `SimBackend` + contact-on wiring is x00ad (`host-server`);
-//! MVCC gate x00a6–x00a9 + Phase 2 app x00aa–x00ac are in [`sim_pages`] / client;
-//! SoA inertia SIMD (x00a5) is not on the tick path yet; SoftLease↔grab mediation
+//! SimArena Ring3 publish + GPU interp path is s-1122 (`sim_arena` / `bridge` / client);
+//! SoftLease↔grab mediation
 //! lives in host-server (this crate exposes SoftLease primitives); full StableUuid
 //! wire/Save cutover; `…/snapshot` / `…/sim_state` transport replacement.
 
@@ -47,7 +47,6 @@ pub mod rigid_solver;
 pub mod scene_store;
 pub mod shader_ast;
 pub mod sim_arena;
-pub mod sim_pages;
 pub mod slot_graph;
 pub mod slot_undo;
 pub mod spatial;
@@ -56,10 +55,13 @@ pub mod topology;
 pub mod xpbd;
 
 pub use bridge::{
-    epoch_sheet_from_sim_face, publish_arena_then_rotate, publish_arena_then_rotate_recycle,
-    seed_arena_from_sheet, stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work,
-    EpochFaces, EpochSnapshotPair, FrameBridge,
+    epoch_sheet_from_sim_face, publish_arena_faces_then_rotate,
+    publish_arena_faces_then_rotate_recycle, publish_arena_then_rotate,
+    publish_arena_then_rotate_recycle, seed_arena_from_sheet, stamp_teleport_flags_from_arena_work,
+    ArenaPublishedFaces, ArenaSnapshotPair, EpochFaces, EpochSnapshotPair, FrameBridge,
 };
+pub use sim_arena::{NO_HOLDER, STATE_IS_GRABBED};
+pub use spatial::{CellId, CELL_HYSTERESIS_M, CELL_SIZE_M};
 pub use tape::{
     vec_clone_from_tracked, ColliderShape, EpochHotGrowCounter, EpochSheet, NodeHandle,
     PendingPatch, ReadinessMask, WorldTransformf64, XpbdConstraintRow,

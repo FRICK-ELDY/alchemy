@@ -30,8 +30,6 @@ fn render_contains_required_names() {
     m.inc_jwks_hard_stale();
     m.observe_tick_duration_us(1_500);
     m.observe_tick_duration_us(40_000);
-    m.observe_sheet_arena_sync(80, 3);
-    m.observe_sheet_arena_sync(120, 5);
     m.observe_input_duration_us(80);
     let text = m.render_prometheus();
     assert!(text.contains(&format!(
@@ -68,17 +66,6 @@ fn render_contains_required_names() {
         "alchemy_host_tick_duration_window_p99_us {}\n",
         p.p99
     )));
-    assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_bucket{le=\"100\"} 1\n"));
-    assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_bucket{le=\"+Inf\"} 2\n"));
-    assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_sum 200\n"));
-    assert!(text.contains("alchemy_host_sheet_arena_sync_rows_total 8\n"));
-    assert_eq!(m.sheet_arena_sync_rows_total(), 8);
-    let sync_p = m
-        .sheet_arena_sync_window_percentiles()
-        .expect("sheet arena sync window");
-    assert_eq!(sync_p.count, 2);
-    assert_eq!(sync_p.p50, 80);
-    assert_eq!(sync_p.max, 120);
     assert!(text.contains("alchemy_host_input_duration_us_bucket{le=\"100\"} 1\n"));
     assert!(text.contains("alchemy_host_input_duration_us_sum 80\n"));
     assert!(text.contains("alchemy_host_input_duration_us_count 1\n"));

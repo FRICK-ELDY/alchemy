@@ -380,17 +380,47 @@ fn publish_arena_keeps_caller_sheet_over_stale_arena_work() {
 }
 
 #[test]
-fn sync_dirty_sheet_to_arena_work_marks_dirty_window() {
+fn publish_arena_faces_then_rotate_recycle_publishes_and_clears_teleport() {
     let mut arena = SimArena::with_slots(2);
-    let mut sheet = EpochSheet::with_capacity(2);
-    let a = sheet.alloc_row();
-    let _b = sheet.alloc_row();
-    sheet.clear_dirty();
-    sheet
-        .set_transform(a.row_id, WorldTransformf64::identity_at([7.0, 8.0, 9.0]))
-        .unwrap();
-    let rows = sync_dirty_sheet_to_arena_work(&mut arena, &sheet);
-    assert_eq!(rows, 1, "one dirty row must be reported");
-    assert_eq!(arena.work().pos(a.row_id), [7.0, 8.0, 9.0]);
-    assert_eq!(arena.this_tick_dirty(), &[a.row_id]);
+    arena.seed_slot_full(0, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]);
+    let snaps = ArenaSnapshotPair::new(SimFace::with_slots(2), SimFace::with_slots(2), 0);
+    let mut rec_prev = SimFace::with_slots(2);
+    let mut rec_pub = SimFace::with_slots(2);
+    let mut grows = EpochHotGrowCounter::default();
+
+    arena.carry_over();
+    arena.write_world_pos_f64(0, [7.0, 8.0, 9.0]);
+    arena.write_teleport(0, true);
+    let _misses = publish_arena_faces_then_rotate_recycle(
+        &mut arena,
+        &snaps,
+        100,
+        &mut rec_prev,
+        &mut rec_pub,
+        &mut grows,
+    );
+    let pair = snaps.load_pair();
+    assert_eq!(pair.epoch, 1);
+    assert_eq!(pair.published_at_ns, 100);
+    assert_eq!(pair.prev.pos(0), [1.0, 2.0, 3.0]);
+    assert_eq!(pair.published.pos(0), [7.0, 8.0, 9.0]);
+    assert!(pair.published.is_teleport(0));
+    drop(pair);
+
+    // Next idle publish: Carry-Over keeps pose (no ancestor regression) and clears TELEPORT.
+    arena.carry_over();
+    grows.begin_tick();
+    let misses2 = publish_arena_faces_then_rotate_recycle(
+        &mut arena,
+        &snaps,
+        200,
+        &mut rec_prev,
+        &mut rec_pub,
+        &mut grows,
+    );
+    assert_eq!(misses2, 0, "unique prior faces must recycle");
+    assert_eq!(grows.tick_grows(), 0, "steady recycle must not grow Vecs");
+    let pair2 = snaps.load_pair();
+    assert_eq!(pair2.published.pos(0), [7.0, 8.0, 9.0]);
+    assert!(!pair2.published.is_teleport(0));
 }

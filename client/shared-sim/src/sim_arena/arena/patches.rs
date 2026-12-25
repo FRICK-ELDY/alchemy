@@ -1,6 +1,6 @@
 //! Step 0 `SimPatch` drain onto `SimArena` Work face and durable columns (x00df).
 
-use super::super::LocalSlotId;
+use super::super::{LocalSlotId, NO_HOLDER};
 use super::state::{SimArena, PARENT_ABSENT};
 use crate::scene_store::SimPatch;
 
@@ -79,10 +79,7 @@ impl SimArena {
                 if !self.slot_in_range(slot) {
                     return;
                 }
-                let i = slot as usize;
-                self.scale_x[i] = scale[0];
-                self.scale_y[i] = scale[1];
-                self.scale_z[i] = scale[2];
+                self.write_scale(slot, scale[0], scale[1], scale[2]);
                 self.write_pos(slot, pos[0], pos[1], pos[2]);
                 self.write_rot(slot, rot[0], rot[1], rot[2], rot[3]);
                 // Sticky OR: false leaves an earlier Allocate/SetParent/true bit.
@@ -164,6 +161,9 @@ impl SimArena {
         self.bounds_offset_y[i] = 0.0;
         self.bounds_offset_z[i] = 0.0;
         self.bounds_corner_radius[i] = 0.0;
+        self.holder_slot[i] = NO_HOLDER;
+        self.work_mut().set_grabbed(slot, false);
+        self.write_scale(slot, 1.0, 1.0, 1.0);
         self.write_pos(slot, 0.0, 0.0, 0.0);
         self.write_rot(slot, 0.0, 0.0, 0.0, 1.0);
     }

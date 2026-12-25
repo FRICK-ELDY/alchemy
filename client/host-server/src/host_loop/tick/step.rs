@@ -166,7 +166,7 @@ impl HostLoop {
 
         // S15: run Dual-AST before step_dt on steady ticks (no uncommitted live barrier) so Ring 2
         // transform deltas go through apply_pending_inspector_pos -> step3_hierarchy_resolve ->
-        // Arena publish -> MVCC wire dirty in canonical tick order.
+        // Arena publish -> wire_dirty absorption in canonical tick order.
         if self.live_awaiting_barrier.is_empty() {
             self.step_dual_ast(&occupied, slot_count);
         }

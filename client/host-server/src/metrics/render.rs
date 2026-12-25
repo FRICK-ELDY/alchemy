@@ -67,25 +67,6 @@ impl HostMetrics {
             "physics tick duration",
             self.tick_window_percentiles(),
         );
-        self.sheet_arena_sync_duration.render(
-            "alchemy_host_sheet_arena_sync_duration_us",
-            "Sheet→Arena sync wall time (microseconds); separate from full tick (x0116)",
-            &mut out,
-        );
-        Self::render_window_gauges(
-            &mut out,
-            "alchemy_host_sheet_arena_sync_duration",
-            "Sheet→Arena sync duration",
-            self.sheet_arena_sync_window_percentiles(),
-        );
-        out.push_str(
-            "# HELP alchemy_host_sheet_arena_sync_rows_total Dirty rows copied Sheet→Arena (x0116)\n",
-        );
-        out.push_str("# TYPE alchemy_host_sheet_arena_sync_rows_total counter\n");
-        out.push_str(&format!(
-            "alchemy_host_sheet_arena_sync_rows_total {}\n",
-            self.sheet_arena_sync_rows_total.load(Ordering::Relaxed)
-        ));
         self.input_duration.render(
             "alchemy_host_input_duration_us",
             "zenoh-input per-sample wall time (microseconds), including early drops",

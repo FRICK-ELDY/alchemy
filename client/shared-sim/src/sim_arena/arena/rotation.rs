@@ -1,13 +1,14 @@
 //! 2-frame dirty Carry-Over (`Published → Work`) and end-of-tick face rotation (x00db).
 
-use super::super::{LocalSlotId, STATE_TELEPORT_THIS_TICK};
+use super::super::{LocalSlotId, NO_HOLDER, STATE_IS_GRABBED, STATE_TELEPORT_THIS_TICK};
 use super::state::SimArena;
 
 impl SimArena {
     /// Step 0: 2-frame dirty Carry-Over from Published → Work, then clear
-    /// `STATE_TELEPORT_THIS_TICK` on those Work rows.
+    /// `STATE_TELEPORT_THIS_TICK` on those Work rows and keep `STATE_IS_GRABBED`
+    /// synchronized with durable `holder_slot`.
     ///
-    /// Copies **pos + rot + state_bits** once per slot in
+    /// Copies **pos + rot + scale + state_bits** once per slot in
     /// `prev_dirty_slots ∪ prev2_dirty_slots` (deduped via [`Self::carry_seen`]).
     /// Stationary slots outside those lists are not touched (no full-face copy).
     pub fn carry_over(&mut self) {
@@ -68,7 +69,17 @@ impl SimArena {
         let rot_y = self.faces[pub_i].rot_y[i];
         let rot_z = self.faces[pub_i].rot_z[i];
         let rot_w = self.faces[pub_i].rot_w[i];
-        let bits = self.faces[pub_i].state_bits[i] & !STATE_TELEPORT_THIS_TICK;
+        let scale_x = self.faces[pub_i].scale_x[i];
+        let scale_y = self.faces[pub_i].scale_y[i];
+        let scale_z = self.faces[pub_i].scale_z[i];
+        let mut bits = self.faces[pub_i].state_bits[i] & !STATE_TELEPORT_THIS_TICK;
+        // Keep STATE_IS_GRABBED aligned with the durable holder_slot authority so
+        // pre-tick grab/release transitions are never clobbered by stale Published bits.
+        if self.holder_slot[i] != NO_HOLDER {
+            bits |= STATE_IS_GRABBED;
+        } else {
+            bits &= !STATE_IS_GRABBED;
+        }
 
         self.faces[work_i].pos_x[i] = pos_x;
         self.faces[work_i].pos_y[i] = pos_y;
@@ -77,6 +88,9 @@ impl SimArena {
         self.faces[work_i].rot_y[i] = rot_y;
         self.faces[work_i].rot_z[i] = rot_z;
         self.faces[work_i].rot_w[i] = rot_w;
+        self.faces[work_i].scale_x[i] = scale_x;
+        self.faces[work_i].scale_y[i] = scale_y;
+        self.faces[work_i].scale_z[i] = scale_z;
         self.faces[work_i].state_bits[i] = bits;
     }
 

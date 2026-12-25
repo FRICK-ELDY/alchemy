@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Instant;
 
 use alchemy_protocol::MOORE_NEIGHBORHOOD_LEN;
-use alchemy_shared_sim::sim_pages::CellId;
+use alchemy_shared_sim::spatial::CellId;
 use anyhow::{Context, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;

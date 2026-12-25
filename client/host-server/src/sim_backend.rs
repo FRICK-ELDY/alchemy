@@ -1,26 +1,23 @@
-//! Authoritative sim backend selection (x00ad / MVCC Phase 3 着手).
+//! Authoritative sim backend selection (x00ad / s-1122).
 //!
 //! Guarantees: `ALCHEMY_SIM_BACKEND` unset → [`SimBackendKind::EpochXpbd`];
-//! known values parse; unknown values are **Err** (no silent fallback).
-//! Non-guarantees: flipping production default to `mvcc_xpbd`; dirty codec / `sim_state`.
+//! `"epoch_xpbd"` parses; `"mvcc_xpbd"` (retired in s-1122) and unknown values
+//! are **Err** (fail-closed, no silent fallback).
 
 #![forbid(unsafe_code)]
 
-/// Host 60Hz authority backend (x00ad).
+/// Host 60Hz authority backend (s-1122: single `SimArena`-backed `EpochXpbd` path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SimBackendKind {
-    /// EpochSheet + XPBD（既定）。接触オン（`bounds: Some`）。
+    /// SimArena + XPBD（既定・唯一経路）。接触オン（`bounds: Some`）。
     #[default]
     EpochXpbd,
-    /// HotPhysicsPage + [`alchemy_shared_sim::PageXpbdAdapter`]（接触オン）。
-    /// Wire sample は本スライスでは Epoch Curr へ同期してから既存経路を使う。
-    MvccXpbd,
 }
 
 impl SimBackendKind {
     pub const ENV_KEY: &'static str = "ALCHEMY_SIM_BACKEND";
 
-    /// Parse env. Unset / empty → [`Self::EpochXpbd`]. Unknown → `Err`.
+    /// Parse env. Unset / empty → [`Self::EpochXpbd`]. Unknown / retired → `Err`.
     pub fn from_env() -> Result<Self, String> {
         match std::env::var(Self::ENV_KEY) {
             Err(std::env::VarError::NotPresent) => Ok(Self::EpochXpbd),
@@ -35,9 +32,12 @@ impl SimBackendKind {
         }
         match s {
             "epoch_xpbd" => Ok(Self::EpochXpbd),
-            "mvcc_xpbd" => Ok(Self::MvccXpbd),
+            "mvcc_xpbd" => Err(format!(
+                "{}=mvcc_xpbd was retired in s-1122; use epoch_xpbd (SimArena)",
+                Self::ENV_KEY
+            )),
             other => Err(format!(
-                "invalid {}={other:?}; expected epoch_xpbd|mvcc_xpbd",
+                "invalid {}={other:?}; expected epoch_xpbd",
                 Self::ENV_KEY
             )),
         }
@@ -46,7 +46,6 @@ impl SimBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::EpochXpbd => "epoch_xpbd",
-            Self::MvccXpbd => "mvcc_xpbd",
         }
     }
 }
@@ -57,23 +56,18 @@ mod tests {
 
     #[test]
     fn parse_known_and_default_empty() {
+        assert_eq!(SimBackendKind::parse(""), Ok(SimBackendKind::EpochXpbd));
         assert_eq!(
-            SimBackendKind::parse("").unwrap(),
-            SimBackendKind::EpochXpbd
-        );
-        assert_eq!(
-            SimBackendKind::parse("epoch_xpbd").unwrap(),
-            SimBackendKind::EpochXpbd
-        );
-        assert_eq!(
-            SimBackendKind::parse("mvcc_xpbd").unwrap(),
-            SimBackendKind::MvccXpbd
+            SimBackendKind::parse("epoch_xpbd"),
+            Ok(SimBackendKind::EpochXpbd)
         );
     }
 
     #[test]
-    fn parse_rejects_unknown() {
-        let err = SimBackendKind::parse("rapier").unwrap_err();
+    fn parse_rejects_retired_mvcc_and_unknown() {
+        let mvcc_err = SimBackendKind::parse("mvcc_xpbd").err().unwrap_or_default();
+        assert!(mvcc_err.contains("retired"), "{mvcc_err}");
+        let err = SimBackendKind::parse("rapier").err().unwrap_or_default();
         assert!(err.contains("invalid"), "{err}");
         assert!(err.contains("epoch_xpbd"), "{err}");
     }

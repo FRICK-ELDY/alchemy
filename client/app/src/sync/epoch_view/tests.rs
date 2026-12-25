@@ -36,7 +36,7 @@ fn sync_topology_flat_roots_matches_sheet_len() {
         let mut entities = HashMap::new();
         entities.insert(10, crate::sync::epoch_mirror::KinematicPose::default());
         entities.insert(11, crate::sync::epoch_mirror::KinematicPose::default());
-        mirror.ingest_world(&state.snapshots, &entities);
+        mirror.ingest_world(&state.snapshots, &state.arena_snapshots, &entities, 1);
     }
     sync_topology_flat_roots(&state);
     let topo = state.topology.lock().unwrap();

@@ -673,3 +673,35 @@ fn s26_scene_store_drain_patches_parent_non_uniform_scale_and_rot_updates_child(
     assert!((child_world.y - 1.0).abs() < 1e-4, "y={}", child_world.y);
     assert!((child_world.z - (-2.0)).abs() < 1e-4, "z={}", child_world.z);
 }
+
+#[test]
+fn carry_over_preserves_durable_holder_grabbed_bit_transitions() {
+    let mut arena = SimArena::with_slots(2);
+
+    // Tick 1: slot 0 moves while unheld.
+    arena.carry_over();
+    arena.write_pos(0, 1.0, 0.0, 0.0);
+    arena.rotate_faces();
+    assert!(!arena.published().is_grabbed(0));
+
+    // Pre-tick 2: grab slot 0 (moving -> grabbed). Carry-Over must NOT clear STATE_IS_GRABBED.
+    arena.set_holder(0, 1);
+    arena.carry_over();
+    arena.write_pos(0, 2.0, 0.0, 0.0);
+    arena.rotate_faces();
+    assert_eq!(arena.holder_at(0), 1);
+    assert!(arena.published().is_grabbed(0));
+
+    // Pre-tick 3: release slot 0 (grabbed -> released). Carry-Over must NOT restore STATE_IS_GRABBED.
+    arena.clear_holder(0);
+    arena.carry_over();
+    arena.rotate_faces();
+    assert_eq!(arena.holder_at(0), crate::sim_arena::NO_HOLDER);
+    assert!(!arena.published().is_grabbed(0));
+
+    // set_holder on a newly spawned out-of-range slot auto-resizes instead of silently dropping.
+    arena.set_holder(5, 2);
+    assert!(arena.slot_count() > 5);
+    assert_eq!(arena.holder_at(5), 2);
+    assert!(arena.work().is_grabbed(5));
+}

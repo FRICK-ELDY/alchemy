@@ -99,7 +99,7 @@ fn s1123_wire_dirty_30hz_uses_wire_to_local_for_dense_user_root_and_sparse_ids(
         &entries,
         LocoMode::Noclip,
         DEFAULT_MOVE_SPEED,
-        SimBackendKind::MvccXpbd,
+        SimBackendKind::EpochXpbd,
     )?;
     world.clear_all_wire_dirty_for_test();
 

@@ -5,12 +5,10 @@ use crate::sim_state::SimStateImportKind;
 
 #[test]
 fn physics_world_stays_stack_thin() {
-    // Size ceiling is compile-time (`PHYSICS_WORLD_STACK_BUDGET`); this only
-    // checks the niche and prints the live size if that regresses.
-    assert_eq!(
-        std::mem::size_of::<Option<Box<HostMvccState>>>(),
-        std::mem::size_of::<usize>(),
-        "mvcc must stay niche-optimized Option<Box<_>> (PhysicsWorld is {} bytes, budget {})",
+    // Size ceiling is compile-time (`PHYSICS_WORLD_STACK_BUDGET`); assert runtime too.
+    assert!(
+        std::mem::size_of::<PhysicsWorld>() < PHYSICS_WORLD_STACK_BUDGET,
+        "PhysicsWorld is {} bytes, budget {}",
         std::mem::size_of::<PhysicsWorld>(),
         PHYSICS_WORLD_STACK_BUDGET,
     );
@@ -72,35 +70,33 @@ fn publish_recycle_misses_when_ring3_holds_curr() {
 }
 
 #[test]
-fn sheet_arena_sync_observability_updates_on_publish() {
-    // x0116: publish path records sync ran; idle skip (moved==false) clears ran/us/rows.
+fn arena_publish_skips_idle_and_advances_on_dirty() {
+    // s-1122: publish path advances Arena epoch; idle skip (moved==false) does not rotate.
     let mut world = test_world();
+    let pub_before = world.publishes;
     world.publish_dirty = true;
     let _ = world.step_dt(DEFAULT_DT as f32);
-    assert!(
-        world.last_sheet_arena_sync_ran,
-        "forced publish must run Sheet→Arena sync"
-    );
+    assert_eq!(world.publishes, pub_before + 1);
+    let epoch_after_pub = world.arena.epoch();
     // Empty active set → poses cannot differ / no grab / no ground → idle skip.
     world.world.curr.clear_dirty();
     world.world.curr.readiness.fill(ReadinessMask(0));
     world.publish_dirty = false;
     let _ = world.step_dt(DEFAULT_DT as f32);
-    assert!(
-        !world.last_sheet_arena_sync_ran,
-        "idle tick must not mark Sheet→Arena sync as ran"
+    assert_eq!(
+        world.arena.epoch(),
+        epoch_after_pub,
+        "idle tick must not rotate Arena faces"
     );
-    assert_eq!(world.last_sheet_arena_sync_us, 0);
-    assert_eq!(world.last_sheet_arena_sync_rows, 0);
-    // Positive path again: force publish and expect ran.
+    // Positive path again: force publish and expect rotate.
     world.publish_dirty = true;
     let _ = world.step_dt(DEFAULT_DT as f32);
-    assert!(world.last_sheet_arena_sync_ran);
+    assert!(world.arena.epoch() > epoch_after_pub);
 }
 
 #[test]
-fn sim_patch_wins_over_same_tick_sheet_arena_sync() {
-    // P2-3: Carry-Over → Sheet sync → SimPatch. Same-column conflict → SimPatch wins.
+fn sim_patch_wins_over_same_tick_direct_arena_work_write() {
+    // S26 / s-1122: Carry-Over → direct Work writes → SimPatch. Same-column conflict → SimPatch wins.
     use alchemy_shared_sim::SimPatch;
 
     let mut world = PhysicsWorld::from_entries(&demo_entries_for_test(), LocoMode::Noclip, 10.0);
@@ -122,7 +118,6 @@ fn sim_patch_wins_over_same_tick_sheet_arena_sync() {
         let mask = world.world.curr.readiness[row as usize];
         world.world.curr.readiness[row as usize] = mask.with_bits(ReadinessMask::SLEEPING);
     }
-    // Align Verlet prev so XPBD does not invent velocity before Sheet sync.
     world.world.prev.world_transforms[row as usize] =
         world.world.curr.world_transforms[row as usize];
     world.world.curr.mark_dirty(row);
@@ -136,28 +131,25 @@ fn sim_patch_wins_over_same_tick_sheet_arena_sync() {
     }]);
     assert_eq!(queued, 1, "known entity must remap and queue");
 
+    let pub_before = world.publishes;
     let _ = world.step_dt(DEFAULT_DT as f32);
-    assert!(
-        world.last_sheet_arena_sync_ran,
-        "pending SimPatch must force publish/sync path"
-    );
-    assert!(
-        world.last_sheet_arena_sync_rows >= 1,
-        "Sheet sync must write at least the planted dirty row (rows={})",
-        world.last_sheet_arena_sync_rows
+    assert_eq!(
+        world.publishes,
+        pub_before + 1,
+        "pending SimPatch must force publish path"
     );
 
-    // After rotate, the face that received Sheet sync + SimPatch is Published.
+    // After rotate, the face that received direct Work write + SimPatch is Published.
     let published = world.arena.published().pos(row);
     assert!(
-            (published[0] - patch_pos[0]).abs() < 1e-5
-                && (published[1] - patch_pos[1]).abs() < 1e-5
-                && (published[2] - patch_pos[2]).abs() < 1e-5,
-            "SimPatch must beat Sheet sync on Arena Work/Published; got {published:?} want {patch_pos:?}"
-        );
+        (published[0] - patch_pos[0]).abs() < 1e-5
+            && (published[1] - patch_pos[1]).abs() < 1e-5
+            && (published[2] - patch_pos[2]).abs() < 1e-5,
+        "SimPatch must beat direct Work write on Arena Published; got {published:?} want {patch_pos:?}"
+    );
     assert!(
-            (published[0] - sheet_pos[0] as f32).abs() > 1.0
-                || (published[1] - sheet_pos[1] as f32).abs() > 1.0
+        (published[0] - sheet_pos[0] as f32).abs() > 1.0
+            || (published[1] - sheet_pos[1] as f32).abs() > 1.0
                 || (published[2] - sheet_pos[2] as f32).abs() > 1.0,
             "published pose must not remain at the Sheet-synced value near {sheet_pos:?}; got {published:?}"
         );
@@ -371,23 +363,29 @@ fn arena_host_barrier_no_ancestor_regression_after_idle_publishes() {
 }
 
 #[test]
-fn mvcc_ring3_curr_matches_live_sheet_not_stale_arena() {
-    // Integration smoke: MvccXpbd publish path keeps Ring3 curr == live sheet.
-    // Overlay-regression itself is pinned by shared-sim
-    // `publish_arena_keeps_caller_sheet_over_stale_arena_work` (this test's
-    // `write_pos(42,…)` is overwritten by `sync_dirty_sheet_to_arena_work`
-    // before publish, so it alone would not catch an overlay revival).
-    let mut world = test_world_mvcc();
+fn arena_ring3_published_tracks_live_step_not_stale_seed() {
+    // s-1122: ArenaSnapshotPair Published tracks live step directly without stale seed.
+    let mut world = test_world();
     world.world.gravity = [0.0, -9.8, 0.0];
-    let mesh_id = world.mesh_entity_id().expect("demo mesh");
-    let row = world.entity_row(mesh_id).unwrap().row_id as usize;
-    world.arena.write_pos(row as u32, 42.0, 42.0, 42.0);
+    let Some(mesh_id) = world.mesh_entity_id() else {
+        panic!("demo mesh");
+    };
+    let Some(handle) = world.entity_row(mesh_id) else {
+        panic!("mesh row");
+    };
+    let row = handle.row_id;
+    world.arena.write_pos(row, 42.0, 42.0, 42.0);
     for _ in 0..5 {
         world.step();
     }
-    let live = world.world.curr.world_transforms[row].position;
-    let published = world.snapshots().load_curr().world_transforms[row].position;
-    assert_eq!(live, published, "MvccXpbd Ring3 curr must track live sheet");
+    let live = world.world.curr.world_transforms[row as usize].position;
+    let published = world.arena_snapshots().load_published().world_pos_f64(row);
+    assert!(
+        (live[0] - published[0]).abs() < 1e-4
+            && (live[1] - published[1]).abs() < 1e-4
+            && (live[2] - published[2]).abs() < 1e-4,
+        "ArenaSnapshotPair Published must track live step: live={live:?} published={published:?}"
+    );
     assert!(
         (published[0] - 42.0).abs() > 1.0 || (published[1] - 42.0).abs() > 1.0,
         "published pose must have left the planted stale seed (got {published:?})"
@@ -1907,7 +1905,7 @@ fn grab_start_rejects_when_player_far() {
 #[test]
 fn grab_with_rot_applies_and_persists_across_both_backends() {
     let entries = demo_entries_for_test();
-    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+    for backend in [SimBackendKind::EpochXpbd] {
         let mut world = PhysicsWorld::from_entries_with_backend(
             &entries,
             LocoMode::Noclip,
@@ -2345,29 +2343,15 @@ fn host_body_body_contacts_separate_overlapping_boxes() {
     assert!(a.iter().chain(b.iter()).all(|v| v.is_finite()));
 }
 
-fn test_world_mvcc() -> PhysicsWorld {
-    let entries = demo_entries_for_test();
-    let mut world = PhysicsWorld::from_entries_with_backend(
-        &entries,
-        LocoMode::Noclip,
-        DEFAULT_MOVE_SPEED,
-        SimBackendKind::MvccXpbd,
-    )
-    .expect("demo scene fits one MVCC page");
-    project_demo_boxes(&mut world, &entries);
-    world
-}
-
 #[test]
 fn dirty_survives_skipped_net_tick() {
-    // x00b1: OR across skipped net ticks; pack detaches sent bits; fail restores.
-    let mut world = test_world_mvcc();
+    // s-1122: OR across skipped net ticks on SimArena; pack detaches sent bits; fail restores.
+    let mut world = test_world();
     for _ in 0..20 {
         world.step();
     }
     let mut poses = Vec::new();
     let occupied = [Some("alice".into())];
-    // Settle may leave unoccupied-root bits; force-clear for a clean baseline.
     let _ = world.fill_wire_dirty_poses(&occupied, 1, &mut poses);
     world.clear_all_wire_dirty_for_test();
     assert_eq!(world.wire_dirty_active_count_for_test(), 0);
@@ -2396,7 +2380,7 @@ fn dirty_survives_skipped_net_tick() {
             .any(|(id, _)| *id == PhysicsWorld::user_root_entity_id(0)),
         "user_root Intent dirty must be in extract: {poses:?}"
     );
-    let acc = world.wire_dirty_mask_for_test().expect("mask");
+    let acc = world.wire_dirty_words_for_test();
     for (a, i) in acc.iter().zip(inflight.iter()) {
         assert_eq!(
             *a & *i,
@@ -2404,138 +2388,23 @@ fn dirty_survives_skipped_net_tick() {
             "emitted inflight bits must be detached from acc"
         );
     }
-    // Filtered leftovers (e.g. unoccupied roots) may remain — that is intentional.
-    world.restore_wire_dirty_inflight_bits(std::iter::once(inflight));
-    let acc2 = world.wire_dirty_mask_for_test().expect("mask");
+    world.restore_wire_dirty_inflight_bits(std::iter::once(inflight.clone()));
+    let acc2 = world.wire_dirty_words_for_test();
     for (a, i) in acc2.iter().zip(inflight.iter()) {
         assert_eq!(*a & *i, *i, "empty/fail restore must OR inflight back");
     }
 }
 
 #[test]
-fn epoch_backend_has_no_wire_dirty() {
+fn unified_sim_arena_backend_uses_wire_dirty() {
     let world = test_world();
-    assert!(!world.uses_wire_dirty());
-    assert_eq!(world.wire_dirty_active_count_for_test(), 0);
-}
-
-#[test]
-fn mvcc_backend_steps_and_rejects_nan_ingest() {
-    let mut world = test_world_mvcc();
-    assert_eq!(world.backend(), SimBackendKind::MvccXpbd);
-    assert!(world.mvcc_page().is_some());
+    assert_eq!(world.backend(), SimBackendKind::EpochXpbd);
     assert!(world.uses_wire_dirty());
-
-    for _ in 0..30 {
-        world.step();
-    }
-    let (x, y, z) = world.moving_translation();
-    assert!(
-        x.is_finite() && y.is_finite() && z.is_finite(),
-        "mvcc_xpbd mesh must stay finite ({x},{y},{z})"
-    );
-
-    let page = world.mvcc_page().unwrap();
-    assert!(
-        page.active_mask.iter().any(|&w| w != 0),
-        "mvcc page should have active entities after step"
-    );
-
-    let nan = KinematicPoseF32::xyz_quat(f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
-    assert!(
-        !world.try_ingest_mvcc_kinematic_for_test(0, nan),
-        "NaN kinematic ingest must be rejected"
-    );
 }
 
 #[test]
-fn mvcc_backend_body_body_contacts_separate_boxes() {
-    // Uses legacy Manifest boxes (without AVBD RigidBody) so the MVCC XPBD LBVH contact path itself is exercised.
-    let mut world = PhysicsWorld::from_entries_with_backend(
-        &legacy_demo_entries_for_test(),
-        LocoMode::Noclip,
-        DEFAULT_MOVE_SPEED,
-        SimBackendKind::MvccXpbd,
-    )
-    .expect("legacy demo scene fits one MVCC page");
-    world.world.gravity = [0.0, 0.0, 0.0];
-    if let Some(mvcc) = world.mvcc.as_mut() {
-        mvcc.adapter.set_gravity([0.0, 0.0, 0.0]);
-    }
-
-    let id0 = world.boxes.entity_ids[0];
-    let id1 = world.boxes.entity_ids[1];
-    let r0 = world.entity_row(id0).unwrap().row_id as usize;
-    let r1 = world.entity_row(id1).unwrap().row_id as usize;
-    let half = world.boxes.half_extents[0];
-    for &row in &[r0, r1] {
-        let mask = world.world.curr.readiness[row];
-        world.world.curr.readiness[row] = mask
-            .with_bits(ReadinessMask::DYNAMIC)
-            .without_bits(ReadinessMask::SLEEPING | ReadinessMask::GRABBED);
-        world.world.curr.world_transforms[row].inv_mass = 1.0;
-        world.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
-    }
-    world.world.curr.world_transforms[r0].position = [-0.1, 1.0, 0.0];
-    world.world.curr.world_transforms[r1].position = [0.1, 1.0, 0.0];
-
-    for _ in 0..40 {
-        world.step();
-    }
-
-    let a = world.world.curr.world_transforms[r0].position;
-    let b = world.world.curr.world_transforms[r1].position;
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    let dz = a[2] - b[2];
-    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-    let radius = (3.0_f64 * (half as f64).powi(2)).sqrt();
-    let min_sep = 2.0 * radius;
-    assert!(
-        dist + 1e-3 >= min_sep,
-        "mvcc host boxes still overlapping: dist={dist} min_sep={min_sep}"
-    );
-}
-
-#[test]
-fn mvcc_ground_contact_tick_zeros_frame_delta() {
-    let mut world = PhysicsWorld::from_entries_with_backend(
-        &demo_entries_for_test(),
-        LocoMode::Walk,
-        DEFAULT_MOVE_SPEED,
-        SimBackendKind::MvccXpbd,
-    )
-    .unwrap();
-    let mesh_id = world.mesh_entity_id().unwrap();
-    let row = world.entity_row(mesh_id).unwrap().row_id as usize;
-    let min_y = GROUND_Y + PHYS_BALL_RADIUS as f64;
-    {
-        let xf = &mut world.world.curr.world_transforms[row];
-        xf.position = [0.0, min_y + 0.02, 0.0];
-        xf.frame_delta_xyz = [0.1 * DEFAULT_DT as f32, -1.0, 0.05 * DEFAULT_DT as f32];
-        let mask = world.world.curr.readiness[row];
-        world.world.curr.readiness[row] = mask.without_bits(ReadinessMask::SLEEPING);
-    }
-    world.step();
-    let y_after = world.world.curr.world_transforms[row].position[1];
-    let d = world.world.curr.world_transforms[row].frame_delta_xyz;
-    assert!(
-        (y_after - min_y).abs() < 1e-9,
-        "mvcc contact tick must clamp to ground, y_after={y_after}"
-    );
-    assert!(
-        world.ground_scratch.contains(&(row as u32)),
-        "mvcc contact tick must mark row grounded"
-    );
-    assert!(
-        d[0].abs() <= 1e-6 && d[1].abs() <= 1e-6 && d[2].abs() <= 1e-6,
-        "mvcc contact tick frame_delta must be 0, got {d:?}"
-    );
-}
-
-#[test]
-fn mvcc_grab_hold_follows_aim_then_drops() {
-    let mut world = test_world_mvcc();
+fn arena_grab_hold_follows_aim_and_tracks_single_holder_slot() {
+    let mut world = test_world();
     for _ in 0..120 {
         world.step();
     }
@@ -2544,12 +2413,15 @@ fn mvcc_grab_hold_follows_aim_then_drops() {
     let aim0 = (bx - 0.1, by, bz - 0.2);
     world.apply_grab(0, true, id, aim0);
     assert_eq!(world.grab_entity_id(0), Some(id));
-    let row = world.entity_row(id).unwrap().row_id as usize;
+    let Some(handle) = world.entity_row(id) else {
+        panic!("box row");
+    };
+    let row = handle.row_id;
     world.step();
     assert_eq!(
-        world.mvcc_page().unwrap().holder_at(row),
+        world.arena.holder_at(row),
         0,
-        "page holder must mirror Grab slot 0"
+        "SimArena holder_slot must mirror Grab slot 0"
     );
     let aim1 = (aim0.0 + 3.0, aim0.1 + 2.5, aim0.2);
     for _ in 0..10 {
@@ -2559,21 +2431,21 @@ fn mvcc_grab_hold_follows_aim_then_drops() {
     let (x, y, z) = world.box_pose(4).0;
     assert!(
         (x - (bx + 3.0)).abs() < 0.05 && (y - (by + 2.5)).abs() < 0.05 && (z - bz).abs() < 0.05,
-        "mvcc expected grab follow, got ({x},{y},{z})"
+        "expected grab follow, got ({x},{y},{z})"
     );
     world.apply_grab(0, false, 0, aim1);
     assert!(world.grab_entity_id(0).is_none());
     world.step();
     assert_eq!(
-        world.mvcc_page().unwrap().holder_at(row),
-        NO_HOLDER,
-        "release must clear page holder"
+        world.arena.holder_at(row),
+        alchemy_shared_sim::NO_HOLDER,
+        "release must clear SimArena holder_slot"
     );
 }
 
 #[test]
-fn mvcc_page_holder_tracks_pass_held_slot() {
-    let mut world = test_world_mvcc();
+fn arena_holder_slot_tracks_pass_held() {
+    let mut world = test_world();
     for _ in 0..60 {
         world.step();
     }
@@ -2582,15 +2454,53 @@ fn mvcc_page_holder_tracks_pass_held_slot() {
     let (x0, y0, z0) = world.user_root_translation(0);
     world.teleport_user_root(1, (x0 + 0.5, y0, z0));
     world.apply_grab(0, true, id, (bx, by, bz));
-    let row = world.entity_row(id).unwrap().row_id as usize;
+    let Some(handle) = world.entity_row(id) else {
+        panic!("box row");
+    };
+    let row = handle.row_id;
     world.step();
-    assert_eq!(world.mvcc_page().unwrap().holder_at(row), 0);
+    assert_eq!(world.arena.holder_at(row), 0);
     assert!(world.pass_held(0, 1));
     world.step();
     assert_eq!(
-        world.mvcc_page().unwrap().holder_at(row),
+        world.arena.holder_at(row),
         1,
-        "page holder must follow pass_held to slot 1"
+        "SimArena holder_slot must follow pass_held to slot 1"
+    );
+}
+
+#[test]
+fn despawn_grabbed_box_clears_arena_holder_and_wire_dirty() {
+    let mut world = test_world();
+    for _ in 0..10 {
+        world.step();
+    }
+    let id = 14u32;
+    let (bx, by, bz) = world.box_pose(4).0;
+    world.apply_grab(0, true, id, (bx, by, bz));
+    let Some(handle) = world.entity_row(id) else {
+        panic!("box row");
+    };
+    let row = handle.row_id;
+    world.step();
+    assert_eq!(world.arena.holder_at(row), 0);
+
+    assert!(world.despawn_mesh_entity(id));
+    assert_eq!(
+        world.arena.holder_at(row),
+        alchemy_shared_sim::NO_HOLDER,
+        "despawn of a grabbed box must clear durable holder_slot before freelist reuse"
+    );
+    let words = world.wire_dirty_words_for_test();
+    let word = (row as usize) >> 6;
+    let bit = (row as usize) & 63;
+    let dirty = words
+        .get(word)
+        .map(|w| (w & (1u64 << bit)) != 0)
+        .unwrap_or(false);
+    assert!(
+        !dirty,
+        "despawn must clear wire_dirty bit for tombstoned row"
     );
 }
 
@@ -2805,11 +2715,6 @@ fn planned_handover_continues_trajectory_epoch() {
 }
 
 #[test]
-fn planned_handover_continues_trajectory_mvcc() {
-    planned_handover_continues_for(SimBackendKind::MvccXpbd);
-}
-
-#[test]
 fn sim_state_flags_zero_keeps_cold_readiness() {
     let entries = demo_entries_for_test();
     let mut old = PhysicsWorld::from_entries_with_backend(
@@ -2926,8 +2831,8 @@ fn sim_state_restores_sleeping_readiness_flags() {
 }
 
 #[test]
-fn mvcc_rotation_only_grab_marks_wire_dirty_and_emits_rot() {
-    let mut world = test_world_mvcc();
+fn arena_rotation_only_grab_marks_wire_dirty_and_emits_rot() {
+    let mut world = test_world();
     for _ in 0..30 {
         world.step();
     }
@@ -4085,7 +3990,7 @@ fn s788_four_combinations_decouple_collider_grabbable_and_rigid_body() {
     use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
 
     let entries = demo_entries_for_test();
-    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+    for backend in [SimBackendKind::EpochXpbd] {
         let mut world = PhysicsWorld::from_entries_with_backend(
             &entries,
             LocoMode::Noclip,
@@ -4747,7 +4652,7 @@ fn s789_rigid_body_gravity_scale_and_linear_damping_both_backends() {
         ComponentKind, PropValue, RigidBodyMotionType, RigidBodyView, RoomSnapshot,
     };
 
-    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+    for backend in [SimBackendKind::EpochXpbd] {
         let entries = vec![
             SceneEntry {
                 entity_id: USER_ROOT_ENTITY_FIRST,
@@ -5112,7 +5017,7 @@ fn s790_rigid_solver_obb_stacking_rotation_grab_and_late_join() {
     use alchemy_protocol::{SceneEntry, USER_ROOT_ENTITY_FIRST};
     use alchemy_shared_sim::{ComponentKind, RoomSnapshot};
 
-    for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+    for backend in [SimBackendKind::EpochXpbd] {
         let entries = vec![SceneEntry {
             entity_id: USER_ROOT_ENTITY_FIRST,
             x: 0.0,

@@ -5,7 +5,6 @@
 //! Non-guarantees: wire encode, Zenoh put, cell / lod publish.
 
 use super::{FrameSample, ManifestJob, Pose, PresenceJob};
-use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
@@ -149,14 +148,14 @@ pub fn coalesce_frame(prev: FrameSample, next: FrameSample, pool: &PoseScratchPo
     }
 }
 
-pub(super) fn or_dirty_masks(
-    a: Option<[u64; BITMASK_WORDS]>,
-    b: Option<[u64; BITMASK_WORDS]>,
-) -> Option<[u64; BITMASK_WORDS]> {
+pub(super) fn or_dirty_masks(a: Option<Vec<u64>>, b: Option<Vec<u64>>) -> Option<Vec<u64>> {
     match (a, b) {
         (None, None) => None,
         (Some(x), None) | (None, Some(x)) => Some(x),
         (Some(mut x), Some(y)) => {
+            if x.len() < y.len() {
+                x.resize(y.len(), 0);
+            }
             for (dst, src) in x.iter_mut().zip(y.iter()) {
                 *dst |= *src;
             }

@@ -1,11 +1,8 @@
-//! MVCC page GPU interpolate path (x00ac).
+//! `SimArena` `SimFace` GPU interpolate compute shader path (s-1122).
 //!
-//! Guarantees: [`shaders::INTERP_WGSL`] matches [`alchemy_shared_sim::sim_pages::GpuTransferableSoA`]
-//! field order; naga parses the module with entry `cs_interpolate_entities`.
-//! Non-guarantees: replacing Epoch [`crate::sync::epoch_view::INTERPOLATE_WGSL`] draw path;
-//! host page publish; multi-page upload.
-//!
-//! Draw wiring lands in Phase 3; items are validated in unit tests until then.
+//! Guarantees: [`shaders::INTERP_WGSL`] matches [`crate::sync::epoch_view::GpuEpochRow`]
+//! packed from [`alchemy_shared_sim::sim_arena::SimFace`] (including `STATE_TELEPORT_THIS_TICK`
+//! snap and camera-relative `cell_rel_offset`); naga validates entry `cs_interpolate_entities`.
 
 #![allow(dead_code, unused_imports)]
 

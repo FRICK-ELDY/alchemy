@@ -340,6 +340,15 @@ impl EpochSheet {
         self.dirty_summary_words[wi] |= 1u64 << bi;
     }
 
+    /// Whether `row_id` currently has its dirty summary bit set.
+    #[inline]
+    pub fn is_row_dirty(&self, row_id: u32) -> bool {
+        let (wi, bi) = word_bit(row_id);
+        self.dirty_summary_words
+            .get(wi)
+            .is_some_and(|w| (w & (1u64 << bi)) != 0)
+    }
+
     /// Clear one row's dirty bit (barrier compensation after a rolled-back patch).
     #[inline]
     pub fn clear_dirty_row(&mut self, row_id: u32) {

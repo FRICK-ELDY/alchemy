@@ -14,7 +14,7 @@ use super::{
 use crate::network_worker::{to_entity, Pose, PublishStats, WorkerState};
 use alchemy_protocol::frame_lod_key;
 use alchemy_protocol::{cell_to_lod_cell, scene_entry_is_user_root, Entity};
-use alchemy_shared_sim::sim_pages::CellId;
+use alchemy_shared_sim::spatial::CellId;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

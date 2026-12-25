@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use alchemy_shared_sim::sim_arena::SimFace;
 use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
 use bytemuck::{Pod, Zeroable};
 
@@ -32,6 +33,18 @@ impl GpuEpochRow {
             teleport: if xf.is_teleport() { 1.0 } else { 0.0 },
             rot: xf.rotation,
             scale: xf.scale,
+            row_id,
+        }
+    }
+
+    /// Pack one row from a [`SimFace`] (2-tier `f64` cell origin + `f32` local + `STATE_TELEPORT_THIS_TICK` · s-1122).
+    pub fn from_sim_face(row_id: u32, face: &SimFace) -> Self {
+        let pos = face.world_pos_f64(row_id);
+        Self {
+            pos: [pos[0] as f32, pos[1] as f32, pos[2] as f32],
+            teleport: if face.is_teleport(row_id) { 1.0 } else { 0.0 },
+            rot: face.rot(row_id),
+            scale: face.scale(row_id),
             row_id,
         }
     }
@@ -155,6 +168,44 @@ pub fn pack_aligned_gpu_faces_into(
         };
         prev_rows.push(GpuEpochRow::from_world(row, &pxf));
         curr_rows.push(GpuEpochRow::from_world(row, &cxf));
+    }
+}
+
+/// Pack Prev/Curr GPU rows directly from [`SimArena`] `SimFace`s when available (s-1122).
+///
+/// Falls back to `EpochSheet` only for tests/callers that construct an `EpochSnapshotPair`
+/// directly without driving `ArenaSnapshotPair` (i.e. `curr_face.slot_count() == 0`).
+pub fn pack_aligned_gpu_faces_from_arena_into(
+    prev_sheet: &EpochSheet,
+    curr_sheet: &EpochSheet,
+    prev_face: &SimFace,
+    curr_face: &SimFace,
+    row_ids: &[u32],
+    prev_rows: &mut Vec<GpuEpochRow>,
+    curr_rows: &mut Vec<GpuEpochRow>,
+) {
+    if curr_face.slot_count() == 0 {
+        pack_aligned_gpu_faces_into(prev_sheet, curr_sheet, row_ids, prev_rows, curr_rows);
+        return;
+    }
+    prev_rows.clear();
+    curr_rows.clear();
+    for &row in row_ids {
+        if !row_is_live(curr_sheet, row) || (row as usize) >= curr_face.slot_count() {
+            continue;
+        }
+        let curr_row = GpuEpochRow::from_sim_face(row, curr_face);
+        let curr_gen = curr_sheet.generation(row);
+        let prev_usable = row_is_live(prev_sheet, row)
+            && prev_sheet.generation(row) == curr_gen
+            && (row as usize) < prev_face.slot_count();
+        let prev_row = if prev_usable {
+            GpuEpochRow::from_sim_face(row, prev_face)
+        } else {
+            curr_row
+        };
+        prev_rows.push(prev_row);
+        curr_rows.push(curr_row);
     }
 }
 

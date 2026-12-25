@@ -1,23 +1,27 @@
-//! Client-side Frame → EpochSnapshotPair kinematic mirror (x0090).
+//! Client-side Frame → `SimArena` / `EpochSnapshotPair` kinematic mirror (x0090 / s-1122).
 //!
-//! Guarantees: after a verified Applied Frame, published Prev = previous Curr and
-//! Curr reflects kinematic TRS (`inv_mass=0`, no `DYNAMIC`); membership follows the
-//! full entity map; freelist row reuse is safe for GPU pack via generation/ABA gate
-//! in [`crate::sync::epoch_view::pack_aligned_gpu_faces`].
+//! Guarantees: after a verified Applied Frame, published Prev = previous Published and
+//! Published reflects kinematic TRS (`inv_mass=0`, no `DYNAMIC`); membership follows the
+//! full entity map; freelist row reuse is safe for GPU pack via `STATE_TELEPORT_THIS_TICK`
+//! and generation/ABA gate in [`crate::sync::epoch_view::pack_aligned_gpu_faces_from_arena_into`].
 //! After ingest, [`crate::sync::epoch_view::sync_topology_flat_roots`] refreshes Hierarchy
-//! topology (x0094; flat parents only). Near Applied Frame also advances MVCC
-//! [`PublishedPair`] + sim-tick jitter (x00aa; net `tick` stands in for `sim_tick`
-//! until Phase 3). Mid-band lod / AOI prune use [`ingest_applied_world_poses`] so
-//! TRS lands in mirror/mvcc **without** advancing the near jitter clock (x00c7).
+//! topology (x0094; flat parents only). Near Applied Frame also advances `ArenaSnapshotPair`
+//! and sim-tick jitter. Mid-band lod / AOI prune use [`ingest_applied_world_poses`] so
+//! TRS lands in `SimArena` / Epoch mirror **without** advancing the near jitter clock (x00c7).
+//!
 //! Non-guarantees: held/Prefab parent sync; color on tape; host ArcSwap sharing;
-//! XPBD. Draw/Grab/eye display TRS is Epoch freeze (`begin_display_frame` / `out`; x0091/x0092);
+//! XPBD. Draw/Grab/eye display TRS is frozen from `ArenaSnapshotPair` (`begin_display_frame` / `out`; s-1122);
 //! color channels remain WorldView.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alchemy_shared_sim::{EpochSheet, NodeHandle, ReadinessMask, WorldTransformf64};
+use alchemy_shared_sim::sim_arena::{SimArena, SimFace};
+use alchemy_shared_sim::{
+    ArenaSnapshotPair, EpochHotGrowCounter, EpochSheet, NodeHandle, ReadinessMask,
+    WorldTransformf64,
+};
 
 use crate::sync::epoch_view::EpochViewState;
 
@@ -69,6 +73,10 @@ impl Default for KinematicPose {
 pub struct EpochFrameMirror {
     entity_rows: HashMap<u32, NodeHandle>,
     live: Arc<EpochSheet>,
+    arena: Box<SimArena>,
+    arena_recycle_prev: SimFace,
+    arena_recycle_published: SimFace,
+    arena_grows: EpochHotGrowCounter,
     pub publishes: u64,
 }
 
@@ -77,6 +85,10 @@ impl Default for EpochFrameMirror {
         Self {
             entity_rows: HashMap::new(),
             live: Arc::new(EpochSheet::default()),
+            arena: Box::new(SimArena::with_slots(0)),
+            arena_recycle_prev: SimFace::default(),
+            arena_recycle_published: SimFace::default(),
+            arena_grows: EpochHotGrowCounter::default(),
             publishes: 0,
         }
     }
@@ -91,17 +103,20 @@ impl EpochFrameMirror {
         self.entity_rows.get(&entity_id).copied()
     }
 
-    /// Reconcile `entities` into live Curr and publish.
+    /// Reconcile `entities` into live `SimArena` + `EpochSheet` and publish both (s-1122).
     ///
     /// Returns row ids that were tombstoned or freshly allocated this ingest
     /// (callers clear Hierarchy collapse bits for both — freelist reuse safe).
     pub fn ingest_world(
         &mut self,
         snapshots: &alchemy_shared_sim::EpochSnapshotPair,
+        arena_snapshots: &ArenaSnapshotPair,
         entities: &HashMap<u32, KinematicPose>,
+        sim_tick: u64,
     ) -> Vec<u32> {
         let mut collapse_clear = Vec::new();
         let prev = Arc::clone(&self.live);
+        self.arena.carry_over();
         {
             let sheet = Arc::make_mut(&mut self.live);
 
@@ -119,8 +134,8 @@ impl EpochFrameMirror {
             }
 
             for (&entity_id, pose) in entities {
-                let handle = match self.entity_rows.get(&entity_id).copied() {
-                    Some(h) => h,
+                let (handle, is_fresh) = match self.entity_rows.get(&entity_id).copied() {
+                    Some(h) => (h, false),
                     None => {
                         let h = sheet.alloc_row();
                         // Freelist reuse: never inherit a prior collapse bit.
@@ -130,18 +145,53 @@ impl EpochFrameMirror {
                             ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
                         sheet.owner_scope[idx] = entity_id;
                         self.entity_rows.insert(entity_id, h);
-                        h
+                        (h, true)
                     }
                 };
+                if self.arena.slot_count() < sheet.len() {
+                    self.arena.resize(sheet.len());
+                }
                 let xf = pose_to_kinematic(pose);
                 if let Err(err) = sheet.set_transform(handle.row_id, xf) {
                     log::warn!("epoch mirror set_transform entity_id={entity_id}: {err:?}");
                 }
+                self.arena.write_world_pos_f64(handle.row_id, xf.position);
+                self.arena.write_rot(
+                    handle.row_id,
+                    xf.rotation[0],
+                    xf.rotation[1],
+                    xf.rotation[2],
+                    xf.rotation[3],
+                );
+                self.arena
+                    .write_scale(handle.row_id, xf.scale[0], xf.scale[1], xf.scale[2]);
+                if is_fresh {
+                    // Fresh / freelist-reused slot: snap GPU interp to Curr (no ghost lerp).
+                    self.arena.write_teleport(handle.row_id, true);
+                }
             }
         }
 
-        // `0` means unset on EpochFaces; never publish a real clock as 0.
+        // `0` means unset on published faces; never publish a real clock as 0.
         let published_at_ns = monotonic_ns().max(1);
+        // Publish SimArena Prev (prior Published) + Published (this Work) before rotate,
+        // recycling the displaced SimFace buffers to avoid steady-state Vec allocations.
+        self.arena_grows.begin_tick();
+        self.arena_recycle_prev
+            .clone_columns_from(self.arena.published(), &mut self.arena_grows);
+        self.arena_recycle_published
+            .clone_columns_from(self.arena.work(), &mut self.arena_grows);
+        let prev_face = std::mem::take(&mut self.arena_recycle_prev);
+        let curr_face = std::mem::take(&mut self.arena_recycle_published);
+        let _misses = arena_snapshots.publish_recycling(
+            prev_face,
+            curr_face,
+            sim_tick,
+            published_at_ns,
+            &mut self.arena_recycle_prev,
+            &mut self.arena_recycle_published,
+        );
+        self.arena.rotate_faces();
         // Publish before clear_dirty so the Curr Arc keeps this tick's dirty bits.
         snapshots.publish_arcs(prev, Arc::clone(&self.live), published_at_ns);
         // CoW again if faces still share `live` — clear only the working copy.
@@ -224,7 +274,7 @@ pub fn ingest_applied_world(
     ingest_applied_world_inner(epoch, entities, sim_tick, Some(host_time_ms));
 }
 
-/// Mid-band / AOI prune: update Epoch + MVCC poses without touching sim jitter (x00c7).
+/// Mid-band / AOI prune: update Epoch + `SimArena` poses without touching sim jitter (x00c7).
 ///
 /// Near 30Hz display clock stays owned by cell/Room Applied Frames only.
 pub fn ingest_applied_world_poses(
@@ -245,14 +295,10 @@ fn ingest_applied_world_inner(
         log::warn!("epoch mirror lock poisoned; skip ingest");
         return;
     };
-    let collapse_clear = mirror.ingest_world(&epoch.snapshots, entities);
+    let collapse_clear =
+        mirror.ingest_world(&epoch.snapshots, &epoch.arena_snapshots, entities, sim_tick);
     drop(mirror);
 
-    if let Ok(mut mvcc) = epoch.mvcc.lock() {
-        mvcc.ingest_world(entities, sim_tick);
-    } else {
-        log::warn!("mvcc mirror lock poisoned; skip mvcc ingest");
-    }
     if let Some(host_time_ms) = host_time_ms {
         if let Ok(mut jitter) = epoch.jitter.lock() {
             jitter.on_publish(sim_tick, host_time_ms, Instant::now());
@@ -300,7 +346,10 @@ mod tests {
         assert_eq!(faces.curr.world_transforms[row].position[0], 5.0);
         assert_eq!(faces.curr.world_transforms[row].inv_mass, 0.0);
         assert!(!faces.curr.readiness[row].contains(ReadinessMask::DYNAMIC));
-        assert_eq!(epoch.mvcc.lock().unwrap().load_curr().sim_tick, 2);
+        let arena_faces = epoch.arena_snapshots.load_pair();
+        assert_eq!(arena_faces.epoch, 2);
+        assert_eq!(arena_faces.prev.pos(row as u32)[0], 0.0);
+        assert_eq!(arena_faces.published.pos(row as u32)[0], 5.0);
         assert!(epoch.jitter.lock().unwrap().has_pair());
     }
 

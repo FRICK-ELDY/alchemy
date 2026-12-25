@@ -1,27 +1,17 @@
-//! Frame-boundary patch merge + lock-free EpochSheet snapshot publish.
+//! Frame-boundary patch merge + lock-free SimArena / EpochSheet snapshot publish (s-1122).
 //!
 //! Guarantees: Ring1 patches merge without clobbering DYNAMIC physics coords when
 //! flagged; topology rebuild only on parent changes; `arc-swap` publishes immutable
-//! snapshots to Ring3 readers; Sim Arena path (x00dc)
-//! [`publish_arena_then_rotate`] stores **caller-owned** Prev/Curr sheets then
-//! [`crate::sim_arena::SimArena::rotate_faces`] (never live face across rotate;
-//! TELEPORT leave-clear stays on x00db).
+//! snapshots to Ring3 readers; [`ArenaSnapshotPair`] publishes immutable Prev/Published
+//! [`SimFace`] clones before [`crate::sim_arena::SimArena::rotate_faces`] (never live
+//! face across rotate; TELEPORT leave-clear stays on x00db).
 //!
-//! Prev/Curr contract for Ring3: publish **start-of-tick Prev** and **end-of-tick Curr**
-//! (distinct faces for α-lerp), then commit Prev←Curr for the next tick's velocity.
-//!
-//! **Ring3 SSoT** is the Epoch sheet pair the caller passes (host: tick-start
-//! `start` + `world.curr`). Arena is Carry-Over / TELEPORT lifetime auxiliary —
-//! [`publish_arena_then_rotate`] does **not** overlay Arena f32 poses onto those
-//! sheets (stale Work must not clobber f64 curr). Teleport for GPU snap is a
-//! **flags-only** stamp via [`stamp_teleport_flags_from_arena_work`] onto a
-//! **publish clone** (x00eb; live `world.curr` stays clean). Host `MvccXpbd`
-//! marks sheet dirty on page→sheet pose change so Arena sync stays aligned.
-//! Pure-Arena tests build sheets from faces via [`epoch_sheet_from_sim_face`]
-//! before calling publish.
+//! Prev/Curr contract for Ring3: publish **previous Published** (Prev) and **this tick's
+//! Work** (Published) as distinct faces for α-lerp, then rotate Arena faces.
 //!
 //! [`FrameBridge::tick`] / [`FrameBridge::tick_mirror_publish`] remain the legacy
-//! XPBD-only publish path (no Carry-Over). Host `sim.rs` is the Arena-wired barrier.
+//! XPBD-only publish path (no Carry-Over). Host `sim/epoch/step.rs` is the Arena-wired
+//! barrier.
 //! Non-guarantees: Loro CRDT / Hydration; Zenoh publish.
 //!
 //! Safety: `#![forbid(unsafe_code)]`.
@@ -35,9 +25,109 @@ use arc_swap::ArcSwap;
 use crate::ids::LocalSlotId;
 use crate::sim_arena::{SimArena, SimFace};
 use crate::spatial::SceneBounds;
-use crate::tape::{EpochSheet, PendingPatch, ReadinessMask, TapeError, WorldTransformf64};
+use crate::tape::{
+    EpochHotGrowCounter, EpochSheet, PendingPatch, ReadinessMask, TapeError, WorldTransformf64,
+};
 use crate::topology::{FlatTopology, TopologyError};
 use crate::xpbd::{self, XpbdWorld};
+
+/// Immutable Prev/Published [`SimFace`] pair published atomically to Ring3 (s-1122).
+///
+/// `published_at_ns` is an optional publisher clock (`0` = unset).
+#[derive(Clone, Debug)]
+pub struct ArenaPublishedFaces {
+    pub prev: Arc<SimFace>,
+    pub published: Arc<SimFace>,
+    pub epoch: u64,
+    pub published_at_ns: u64,
+}
+
+/// Lock-free Ring3 publication boundary for [`SimArena`] Prev/Published faces (s-1122).
+///
+/// Guarantees: [`Self::publish`] / [`Self::publish_recycling`] / [`Self::publish_arcs`]
+/// swap both faces atomically in one `ArcSwap` store so Ring3 readers never observe a
+/// torn generation or a live rotating face.
+#[derive(Debug)]
+pub struct ArenaSnapshotPair {
+    faces: ArcSwap<ArenaPublishedFaces>,
+}
+
+impl ArenaSnapshotPair {
+    pub fn new(prev: SimFace, published: SimFace, epoch: u64) -> Self {
+        Self {
+            faces: ArcSwap::from_pointee(ArenaPublishedFaces {
+                prev: Arc::new(prev),
+                published: Arc::new(published),
+                epoch,
+                published_at_ns: 0,
+            }),
+        }
+    }
+
+    pub fn publish(&self, prev: SimFace, published: SimFace, epoch: u64) {
+        self.publish_arcs(Arc::new(prev), Arc::new(published), epoch, 0);
+    }
+
+    /// Publish owned [`SimFace`]s and recycle unique prior faces into `recycle_*` (zero steady alloc).
+    ///
+    /// Returns how many faces failed to recycle (`0..=2`).
+    pub fn publish_recycling(
+        &self,
+        prev: SimFace,
+        published: SimFace,
+        epoch: u64,
+        published_at_ns: u64,
+        recycle_prev: &mut SimFace,
+        recycle_published: &mut SimFace,
+    ) -> u32 {
+        let new_faces = Arc::new(ArenaPublishedFaces {
+            prev: Arc::new(prev),
+            published: Arc::new(published),
+            epoch,
+            published_at_ns,
+        });
+        let old = self.faces.swap(new_faces);
+        let mut misses = 2u32;
+        if let Ok(faces) = Arc::try_unwrap(old) {
+            if let Ok(p) = Arc::try_unwrap(faces.prev) {
+                *recycle_prev = p;
+                misses = misses.saturating_sub(1);
+            }
+            if let Ok(c) = Arc::try_unwrap(faces.published) {
+                *recycle_published = c;
+                misses = misses.saturating_sub(1);
+            }
+        }
+        misses
+    }
+
+    pub fn publish_arcs(
+        &self,
+        prev: Arc<SimFace>,
+        published: Arc<SimFace>,
+        epoch: u64,
+        published_at_ns: u64,
+    ) {
+        self.faces.store(Arc::new(ArenaPublishedFaces {
+            prev,
+            published,
+            epoch,
+            published_at_ns,
+        }));
+    }
+
+    pub fn load_pair(&self) -> Arc<ArenaPublishedFaces> {
+        self.faces.load_full()
+    }
+
+    pub fn load_published(&self) -> Arc<SimFace> {
+        Arc::clone(&self.load_pair().published)
+    }
+
+    pub fn load_prev(&self) -> Arc<SimFace> {
+        Arc::clone(&self.load_pair().prev)
+    }
+}
 
 /// Immutable Prev/Curr pair published atomically (one ArcSwap store).
 ///
@@ -246,7 +336,7 @@ impl FrameBridge {
     }
 }
 
-/// Build a minimal allocated Epoch sheet whose poses match `face` (Phase 1a tests / seed).
+/// Build a minimal allocated Epoch sheet whose poses match `face` (2-tier `f64` origin + `f32` local).
 ///
 /// Copies Arena teleport → [`WorldTransformf64::FLAG_TELEPORT`] (x00eb GPU snap).
 pub fn epoch_sheet_from_sim_face(face: &SimFace, epoch_id: u64) -> EpochSheet {
@@ -255,14 +345,12 @@ pub fn epoch_sheet_from_sim_face(face: &SimFace, epoch_id: u64) -> EpochSheet {
     for slot in 0..n as LocalSlotId {
         let h = sheet.alloc_row();
         debug_assert_eq!(h.row_id, slot);
-        let pos = face.pos(slot);
+        let pos = face.world_pos_f64(slot);
         let rot = face.rot(slot);
-        let mut xf = WorldTransformf64::identity_at([
-            f64::from(pos[0]),
-            f64::from(pos[1]),
-            f64::from(pos[2]),
-        ]);
+        let scale = face.scale(slot);
+        let mut xf = WorldTransformf64::identity_at(pos);
         xf.rotation = rot;
+        xf.scale = scale;
         xf.set_teleport(face.is_teleport(slot));
         sheet.world_transforms[h.row_id as usize] = xf;
         sheet.readiness[h.row_id as usize] =
@@ -336,41 +424,46 @@ pub fn publish_arena_then_rotate_recycle(
     misses
 }
 
-/// Sync dirty Epoch rows into Arena Work via `write_*` (host / bridge writers).
+/// Publish Arena `Published` (as Prev) and `Work` (as Published) into [`ArenaSnapshotPair`],
+/// then rotate Arena faces (s-1122).
+pub fn publish_arena_faces_then_rotate(
+    arena: &mut SimArena,
+    snapshots: &ArenaSnapshotPair,
+    published_at_ns: u64,
+) {
+    let prev = arena.published().clone();
+    let published = arena.work().clone();
+    let epoch = arena.work_epoch();
+    snapshots.publish_arcs(Arc::new(prev), Arc::new(published), epoch, published_at_ns);
+    arena.rotate_faces();
+}
+
+/// Like [`publish_arena_faces_then_rotate`], reusing scratch faces via `Arc` recycle (zero steady alloc).
 ///
-/// Prefer this over raw [`SimArena::work_mut`] so Carry-Over and Published-leave
-/// TELEPORT clear stay on the dirty window. This keeps Arena aligned for Carry-Over;
-/// it does **not** feed Ring3 (see [`publish_arena_then_rotate`]). f64→f32 is
-/// intentional for Arena columns only.
-///
-/// Returns the number of dirty rows written (x0116 observability).
-pub fn sync_dirty_sheet_to_arena_work(arena: &mut SimArena, sheet: &EpochSheet) -> u32 {
-    if arena.slot_count() < sheet.len() {
-        arena.resize(sheet.len());
-    }
-    let mut written = 0u32;
-    for row in sheet.iter_dirty_rows() {
-        let i = row as usize;
-        if i >= sheet.world_transforms.len() || i >= arena.slot_count() {
-            continue;
-        }
-        let xf = &sheet.world_transforms[i];
-        arena.write_pos(
-            row,
-            xf.position[0] as f32,
-            xf.position[1] as f32,
-            xf.position[2] as f32,
-        );
-        arena.write_rot(
-            row,
-            xf.rotation[0],
-            xf.rotation[1],
-            xf.rotation[2],
-            xf.rotation[3],
-        );
-        written = written.saturating_add(1);
-    }
-    written
+/// Returns recycle-miss count (`0..=2`).
+pub fn publish_arena_faces_then_rotate_recycle(
+    arena: &mut SimArena,
+    snapshots: &ArenaSnapshotPair,
+    published_at_ns: u64,
+    recycle_prev: &mut SimFace,
+    recycle_published: &mut SimFace,
+    grows: &mut EpochHotGrowCounter,
+) -> u32 {
+    recycle_prev.clone_columns_from(arena.published(), grows);
+    recycle_published.clone_columns_from(arena.work(), grows);
+    let prev_pub = std::mem::take(recycle_prev);
+    let curr_pub = std::mem::take(recycle_published);
+    let epoch = arena.work_epoch();
+    let misses = snapshots.publish_recycling(
+        prev_pub,
+        curr_pub,
+        epoch,
+        published_at_ns,
+        recycle_prev,
+        recycle_published,
+    );
+    arena.rotate_faces();
+    misses
 }
 
 /// Seed every allocated sheet row onto all Arena faces (host bootstrap; not a tick writer).
@@ -384,13 +477,7 @@ pub fn seed_arena_from_sheet(arena: &mut SimArena, sheet: &EpochSheet) {
             continue;
         }
         let xf = &sheet.world_transforms[i];
-        arena.seed_slot(
-            row,
-            xf.position[0] as f32,
-            xf.position[1] as f32,
-            xf.position[2] as f32,
-            xf.rotation,
-        );
+        arena.seed_slot_full(row, xf.position, xf.rotation, xf.scale);
     }
 }
 

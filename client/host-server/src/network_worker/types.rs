@@ -5,7 +5,6 @@
 
 use alchemy_protocol::wire_crypto::SigningKey;
 use alchemy_protocol::{PresenceState, RenderFrame};
-use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -73,8 +72,8 @@ pub struct FrameSample {
     pub acked_intent_seq: Vec<u64>,
     /// When true, `poses` is the dirty set (x00b1): skip `last_sent` pose_changed filter.
     pub dirty_authored: bool,
-    /// Bits detached from acc at pack (x00b1): restore on empty/fail, discard on success.
-    pub dirty_inflight_mask: Option<[u64; BITMASK_WORDS]>,
+    /// Bits detached from acc at pack (s-1122): restore on empty/fail, discard on success.
+    pub dirty_inflight_mask: Option<Vec<u64>>,
     /// Host live_scene_rev tip (x00b3); stamped onto `RenderFrame.scene_rev`.
     pub scene_rev: u64,
     /// Dual-AST Ring 2 volatile visual overrides (S24): light intensity & material emissive.
@@ -101,8 +100,8 @@ pub struct PublishStats {
     pub lod_publish_failures: AtomicU64,
     /// LRU evictions when lod publisher cache is at [`LOD_PUBLISHER_CACHE_MAX`] (x00c7).
     pub lod_publish_skips: AtomicU64,
-    /// In-flight dirty masks to OR back on the physics thread after empty/fail put (x00b1).
-    pub wire_dirty_restores: Mutex<Vec<[u64; BITMASK_WORDS]>>,
+    /// In-flight dirty masks to OR back on the physics thread after empty/fail put (s-1122).
+    pub wire_dirty_restores: Mutex<Vec<Vec<u64>>>,
 }
 
 /// 1s window snapshot from [`PublishStats::snapshot_and_reset`] (x00c0 multi-cell · x00c7 lod).

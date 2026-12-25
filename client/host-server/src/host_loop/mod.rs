@@ -238,17 +238,6 @@ impl HostLoop {
             logic_ops_scratch: Vec::new(),
         }
     }
-
-    /// Last tick Sheet→Arena sync sample for HostMetrics (x0116).
-    ///
-    /// `(ran, duration_us, rows)` — observe only when `ran` is true (idle skip excluded).
-    pub(crate) fn last_sheet_arena_sync(&self) -> (bool, u64, u32) {
-        (
-            self.physics.last_sheet_arena_sync_ran,
-            self.physics.last_sheet_arena_sync_us,
-            self.physics.last_sheet_arena_sync_rows,
-        )
-    }
 }
 
 #[cfg(test)]

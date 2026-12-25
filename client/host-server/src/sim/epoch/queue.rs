@@ -182,11 +182,10 @@ impl PhysicsWorld {
 
     /// Remap Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] entity IDs to dense
     /// `SimArena` row indices via `self.wire_to_local` and enqueue them for application
-    /// **after** Carry-Over + Sheet sync inside [`Self::step_dt`] (S26 / s-1123).
+    /// **after** Carry-Over and direct Work writes inside [`Self::step_dt`] (S26 / s-1122 / s-1123).
     ///
-    /// Conflict: queued patches **win** over the same-tick
-    /// `sync_dirty_sheet_to_arena_work` write on overlapping columns (see module
-    /// table). Within the batch, Arena last-write-wins; TELEPORT is sticky OR.
+    /// Conflict: queued patches **win** over same-tick direct Work writes on overlapping
+    /// columns (see module table). Within the batch, Arena last-write-wins; TELEPORT is sticky OR.
     ///
     /// Reserved IDs (`SLOT_ABSENT`, `TRASH_ENTITY_ID`), unmapped/over-cap IDs,
     /// inconsistent wire↔local entries, and out-of-range rows are skipped fail-closed
