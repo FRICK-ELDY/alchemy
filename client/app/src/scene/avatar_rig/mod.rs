@@ -22,20 +22,25 @@
 mod anchors;
 mod pool;
 mod render_export;
+mod skinning_bridge;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use anchors::DEFAULT_AVATAR_RIG_BONE_COUNT;
 pub use anchors::{
     derive_local_desktop_avatar_anchors, derive_local_xr_avatar_anchors,
-    derive_remote_avatar_anchors, LocalXrAvatarAnchors,
+    derive_remote_avatar_anchors, AvatarAnchorInput, LocalXrAvatarAnchors,
 };
-#[cfg(test)]
-pub use anchors::{AvatarAnchorInput, DEFAULT_AVATAR_RIG_BONE_COUNT};
-pub use pool::AvatarRigPool;
-#[cfg(test)]
-pub use pool::AvatarRigStepOutcome;
+pub use pool::{AvatarRigPool, AvatarRigStepOutcome};
 pub use render_export::{
     bone_segment_model_matrix, collect_bone_segments, AvatarBoneSegment,
     LOCAL_AVATAR_NEAR_CLIP_DIST_M,
+};
+#[cfg(test)]
+pub use skinning_bridge::sanitize_skin_matrix;
+pub use skinning_bridge::{
+    build_secondary_bone_rig_and_bindings, evaluate_skinned_bone_palette,
+    SecondaryBoneJointBinding, SkinningPaletteScratch,
 };

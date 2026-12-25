@@ -24,5 +24,6 @@
 mod dual_ast_tests;
 mod gateway_scene_tests;
 mod harness;
+mod skinned_tests;
 mod spatial_lens_tests;
 mod toon_tests;

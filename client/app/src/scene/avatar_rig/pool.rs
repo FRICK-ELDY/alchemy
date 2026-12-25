@@ -49,6 +49,8 @@ struct AvatarRigEntry {
     last_head: [f32; 3],
     seen_gen: u64,
     is_local: bool,
+    /// `0` for default s-1111 proxy rigs; monotonically increasing non-zero ID for custom VRM rigs.
+    rig_gen: u64,
 }
 
 /// Client-local pool of per-avatar [`AvatarRigBuffer`] instances.
@@ -63,6 +65,7 @@ pub struct AvatarRigPool {
     max_total_bones: usize,
     teleport_threshold_sq: f32,
     frame_gen: u64,
+    next_rig_gen: u64,
 }
 
 impl Default for AvatarRigPool {
@@ -101,6 +104,7 @@ impl AvatarRigPool {
             max_total_bones,
             teleport_threshold_sq: safe_thresh * safe_thresh,
             frame_gen: 0,
+            next_rig_gen: 1,
         }
     }
 
@@ -208,6 +212,7 @@ impl AvatarRigPool {
                 last_head: input.head,
                 seen_gen: self.frame_gen,
                 is_local,
+                rig_gen: 0,
             },
         );
         AvatarRigStepOutcome::Created
@@ -261,12 +266,90 @@ impl AvatarRigPool {
         self.entries.is_empty()
     }
 
-    /// Read-only access to an avatar's driven [`AvatarRigBuffer`] (future skinned-mesh output port).
-    #[cfg(test)]
+    /// Read-only access to an avatar's driven [`AvatarRigBuffer`] (skinned-mesh output port; s-1150).
     #[inline]
     #[must_use]
     pub fn rig_for(&self, entity_id: u32) -> Option<&AvatarRigBuffer> {
         self.entries.get(&entity_id).map(|e| &e.rig)
+    }
+
+    /// Register or replace an avatar's secondary-bone rig with a decoded [`AvatarRigBuffer`]
+    /// (for example built from VRM `SpringBoneSpec` via `build_secondary_bone_rig_and_bindings`).
+    ///
+    /// Enforces `max_avatars` and `max_total_bones` caps fail-closed.
+    pub fn register_custom_rig(
+        &mut self,
+        entity_id: u32,
+        is_local: bool,
+        input: AvatarAnchorInput,
+        mut rig: AvatarRigBuffer,
+    ) -> AvatarRigStepOutcome {
+        if !(is_anchor_pos_safe(input.root)
+            && is_anchor_pos_safe(input.head)
+            && is_anchor_pos_safe(input.left_hand)
+            && is_anchor_pos_safe(input.right_hand))
+        {
+            return AvatarRigStepOutcome::SkippedInvalidInput;
+        }
+        let mut anchors = AvatarAnchorWorld::default();
+        if !(anchors.set(AvatarAnchorKind::Root, input.root)
+            && anchors.set(AvatarAnchorKind::Head, input.head)
+            && anchors.set(AvatarAnchorKind::LeftHand, input.left_hand)
+            && anchors.set(AvatarAnchorKind::RightHand, input.right_hand))
+        {
+            return AvatarRigStepOutcome::SkippedInvalidInput;
+        }
+
+        let new_bones = rig.bone_count();
+        let existing_bones = self
+            .entries
+            .get(&entity_id)
+            .map_or(0, |e| e.rig.bone_count());
+        if !self.entries.contains_key(&entity_id) && self.entries.len() >= self.max_avatars {
+            return AvatarRigStepOutcome::SkippedAvatarCap;
+        }
+        let projected_bones = self
+            .total_bones
+            .saturating_sub(existing_bones)
+            .saturating_add(new_bones);
+        if projected_bones > self.max_total_bones {
+            return AvatarRigStepOutcome::SkippedBoneCap;
+        }
+
+        snap_to_anchors(&mut rig, &anchors);
+        self.total_bones = projected_bones;
+        let rig_gen = self.next_rig_gen;
+        self.next_rig_gen = self.next_rig_gen.wrapping_add(1).max(1);
+        self.entries.insert(
+            entity_id,
+            AvatarRigEntry {
+                rig,
+                anchors,
+                last_root: input.root,
+                last_head: input.head,
+                seen_gen: self.frame_gen,
+                is_local,
+                rig_gen,
+            },
+        );
+        AvatarRigStepOutcome::Created
+    }
+
+    /// Return the custom rig generation ID (`0` for default proxy rigs, non-zero for custom VRM rigs).
+    #[inline]
+    #[must_use]
+    pub fn rig_gen_for(&self, entity_id: u32) -> Option<u64> {
+        self.entries.get(&entity_id).map(|e| e.rig_gen)
+    }
+
+    /// Immediately remove a single entity's rig from the pool and decrement `total_bones`.
+    pub fn remove_rig(&mut self, entity_id: u32) -> bool {
+        if let Some(entry) = self.entries.remove(&entity_id) {
+            self.total_bones = self.total_bones.saturating_sub(entry.rig.bone_count());
+            true
+        } else {
+            false
+        }
     }
 
     /// Iterate all active driven rigs `(entity_id, is_local, &AvatarRigBuffer)` without allocation.

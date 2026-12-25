@@ -382,9 +382,29 @@ impl SceneGpu {
                 pass.draw_indexed(0..index_count, 0, 0..1);
             }
         }
+        if !self.draw_cache.skinned_draws.is_empty() {
+            bound_primitive = None;
+            self.encode_opaque_skinned_draws(&mut pass);
+        }
 
         // --- Pass B: Transparent Toon (depth write OFF, back-to-front sorted, ALPHA_BLENDING · s-1046) ---
         for draw in &self.draw_cache.transparent_draws {
+            if let TransparentDrawGeometry::SkinnedAvatar {
+                entity_id,
+                submesh_idx,
+                params_offset,
+            } = draw.geometry
+            {
+                bound_primitive = None;
+                self.encode_transparent_skinned_draw(
+                    &mut pass,
+                    entity_id,
+                    submesh_idx,
+                    params_offset,
+                    draw,
+                );
+                continue;
+            }
             let index_range = match draw.geometry {
                 TransparentDrawGeometry::WorldMesh {
                     pose_idx,
@@ -450,6 +470,7 @@ impl SceneGpu {
                 TransparentDrawGeometry::Primitive(slot) => {
                     0..bind_primitive(&mut pass, &mut bound_primitive, slot)
                 }
+                TransparentDrawGeometry::SkinnedAvatar { .. } => unreachable!(),
             };
             let bg = draw
                 .toon_bg_key

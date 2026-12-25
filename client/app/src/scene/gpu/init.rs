@@ -22,6 +22,10 @@ use super::primitives::{
     create_box_buffers, create_cone_meshes, create_quad_buffers, create_sphere_meshes,
     GpuPrimitiveMesh,
 };
+use super::skinned::{
+    create_skinned_pipelines, GpuSkinnedMesh, SkinnedPalettePool, SkinnedPipelines,
+};
+use super::skinned_sync::SkinnedAvatarInstance;
 use super::toon_bind_group_cache::ToonBindGroupCache;
 use super::toon_pipeline::{create_toon_pipelines, TOON_PIPELINE_VARIANT_COUNT};
 use super::uniform_pool::{DrawFrameCache, DrawUniformPool};
@@ -106,6 +110,18 @@ pub struct SceneGpu {
     pub(super) last_avatar_rig_step: Option<Instant>,
     /// Last observed [`SharedState::avatar_rig_clear_epoch`] on this surface (s-1111).
     pub(super) last_avatar_rig_clear_epoch: u64,
+    /// Pre-built GPU skinned pipelines (PBS + 9 lilToon variants + Outline · s-1150).
+    pub(super) skinned_pipelines: SkinnedPipelines,
+    /// Bounded GPU bone palette + dynamic `SkinParamsUniform` staging pool (s-1150).
+    pub(super) skinned_palette_pool: SkinnedPalettePool,
+    /// Reusable CPU scratch buffers for zero-allocation bone palette evaluation (s-1150).
+    pub(super) skinned_palette_scratch: crate::scene::avatar_rig::SkinningPaletteScratch,
+    /// Resident GPU skinned meshes keyed by asset identifier (s-1150).
+    pub(super) skinned_meshes: HashMap<Arc<str>, GpuSkinnedMesh>,
+    /// Active skinned avatar instances keyed by entity ID (s-1150).
+    pub(super) skinned_avatars: HashMap<u32, SkinnedAvatarInstance>,
+    /// True when the local user's camera is in first-person mode (enables head mask · s-1150).
+    pub(super) local_avatar_first_person: bool,
 }
 
 impl SceneGpu {
@@ -287,6 +303,20 @@ impl SceneGpu {
             &material_table.toon_buffer,
             &texture_cache,
         );
+        let skinned_pipelines = create_skinned_pipelines(
+            &device,
+            surface_format,
+            &bind_group_layout,
+            &material_bgl,
+            &toon.toon_material_bgl,
+            &frame_lights_gpu.bgl,
+        );
+        let skinned_palette_pool = SkinnedPalettePool::new(&device);
+        let skinned_palette_scratch =
+            crate::scene::avatar_rig::SkinningPaletteScratch::with_capacity(
+                alchemy_client_core::avatar_import::MAX_AVATAR_JOINTS,
+                alchemy_client_core::avatar_import::MAX_AVATAR_JOINTS,
+            );
 
         // Boot / Leave empty shell: no world GLB until Manifest remount upserts (#354).
         let empty_shell = mesh.indices.is_empty();
@@ -378,6 +408,12 @@ impl SceneGpu {
             avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool::new(),
             last_avatar_rig_step: None,
             last_avatar_rig_clear_epoch: 0,
+            skinned_pipelines,
+            skinned_palette_pool,
+            skinned_palette_scratch,
+            skinned_meshes: HashMap::new(),
+            skinned_avatars: HashMap::new(),
+            local_avatar_first_person: true,
         })
     }
 }

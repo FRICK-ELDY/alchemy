@@ -354,10 +354,10 @@ impl DesktopGpu {
             &mut boards_tier2_begun,
         );
 
-        let enc_desc = wgpu::CommandEncoderDescriptor {
-            label: Some("desktop-encoder"),
-        };
-        let mut encoder = self.scene.device.create_command_encoder(&enc_desc);
+        let mut encoder = self
+            .scene
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let clear = wgpu::Color {
             r: 0.05,
             g: 0.06,
@@ -379,6 +379,8 @@ impl DesktopGpu {
         );
         if !drew_garden {
             // Once per frame (not inside draw_world — XR shares that path per-eye).
+            self.scene
+                .set_local_avatar_first_person(desktop_pov == DesktopPov::FirstPerson);
             self.scene.sync_epoch_gpu(&mut encoder);
             self.scene.apply_frame_material_light(frame_pair);
             self.scene.draw_world(
@@ -475,9 +477,7 @@ impl DesktopGpu {
         }
 
         let laser_view_proj = if drew_garden {
-            let (_garden_view, _garden_proj, garden_vp) =
-                crate::gateway_scene::garden_view_proj_for_camera(aspect, garden.camera);
-            garden_vp
+            crate::gateway_scene::garden_view_proj_for_camera(aspect, garden.camera).2
         } else {
             proj * view
         };

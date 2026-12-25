@@ -10,6 +10,8 @@ mod dual_ast_pipeline;
 mod frame_sync;
 mod init;
 mod primitives;
+pub(crate) mod skinned;
+mod skinned_sync;
 mod toon_bind_group_cache;
 mod toon_pipeline;
 mod uniform_pool;
