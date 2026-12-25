@@ -129,12 +129,13 @@ impl PresenceIntents {
         if sub.is_empty() {
             return None;
         }
-        for i in 0..self.slot_count {
-            if self.occupied_sub[i].as_deref() == Some(sub) {
-                return Some(PhysicsWorld::user_root_entity_id(i));
-            }
-        }
-        None
+        self.occupied_sub
+            .iter()
+            .take(self.slot_count)
+            .enumerate()
+            .find_map(|(i, occupied)| {
+                (occupied.as_deref() == Some(sub)).then(|| PhysicsWorld::user_root_entity_id(i))
+            })
     }
 
     pub(crate) fn take_manifest_join_assist(&mut self) -> bool {

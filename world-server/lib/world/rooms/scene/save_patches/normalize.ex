@@ -162,7 +162,8 @@ defmodule World.Rooms.Scene.SavePatches.Normalize do
 
   defp normalize_component_prop(_kind, _), do: {:error, :invalid_entry}
 
-  # s-814 / s-1102 / s-1148: fail-closed StaticMesh / Texture2D / AvatarRoot asset_uri validation & canonicalization on Save.
+  # s-814 / s-1102 / s-1148: fail-closed StaticMesh / Texture2D / AvatarRoot
+  # asset_uri validation & canonicalization on Save.
   defp normalize_typed_component_prop(kind, key, hex) do
     if World.AssetUri.asset_uri_prop?(kind, key) do
       case World.AssetUri.normalize_asset_uri_prop_hex(hex) do
