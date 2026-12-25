@@ -21,6 +21,7 @@
 
 pub mod assets_fetch;
 pub mod auth;
+pub mod equipped_avatar;
 pub mod federation;
 pub mod jwt_sub;
 pub mod operator;

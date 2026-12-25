@@ -328,6 +328,27 @@ if config_env() != :test do
             rate_limit_env_integer.("ASSETS_RATE_LIMIT_SPAWN_TICKET_USER_PERIOD_MS", 60_000)
         }
       },
+      # s-1155: account equipped_avatar GET/PUT/DELETE (IP × auth_sub)
+      profile_equipped_avatar: %{
+        ip: %{
+          limit:
+            rate_limit_env_integer.("ASSETS_RATE_LIMIT_PROFILE_EQUIPPED_AVATAR_IP_LIMIT", 60),
+          period_ms:
+            rate_limit_env_integer.(
+              "ASSETS_RATE_LIMIT_PROFILE_EQUIPPED_AVATAR_IP_PERIOD_MS",
+              60_000
+            )
+        },
+        user: %{
+          limit:
+            rate_limit_env_integer.("ASSETS_RATE_LIMIT_PROFILE_EQUIPPED_AVATAR_USER_LIMIT", 30),
+          period_ms:
+            rate_limit_env_integer.(
+              "ASSETS_RATE_LIMIT_PROFILE_EQUIPPED_AVATAR_USER_PERIOD_MS",
+              60_000
+            )
+        }
+      },
       # s-966: unauthenticated pre-connect operator metadata (IP only)
       operator_info: %{
         ip: %{

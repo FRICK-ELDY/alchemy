@@ -228,12 +228,24 @@ fn resolve_avatar_wear_commit_despawns_only_on_local_accept_and_preserves_on_rej
             11,
             PendingAvatarWearCleanup {
                 target_avatar_entity_id: 500,
+                persist_payload: None,
+                despawn_on_reject: false,
             },
         );
         pending.insert(
             12,
             PendingAvatarWearCleanup {
                 target_avatar_entity_id: 501,
+                persist_payload: None,
+                despawn_on_reject: false,
+            },
+        );
+        pending.insert(
+            13,
+            PendingAvatarWearCleanup {
+                target_avatar_entity_id: 500,
+                persist_payload: None,
+                despawn_on_reject: true,
             },
         );
     }
@@ -267,6 +279,20 @@ fn resolve_avatar_wear_commit_despawns_only_on_local_accept_and_preserves_on_rej
         Some("Wear rejected: not avatar owner")
     );
     assert!(shared.scene_store.load().is_live(500));
+
+    // Auto-restore temporary spawn (despawn_on_reject=true) must STILL despawn on local reject
+    // to prevent leaving an orphan AvatarRoot at the origin (s-1155).
+    let restore_reject_commit = EditCommit {
+        op_id: 13,
+        accepted: false,
+        reject_reason: edit_reject::AUTH,
+        author_session_pub: local_pub.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_avatar_wear_commit_action(&shared, &restore_reject_commit),
+        Some(500)
+    );
 
     // Local accept for op_id=12 returns target preview entity 501 for no-undo Despawn.
     let accept_commit = EditCommit {

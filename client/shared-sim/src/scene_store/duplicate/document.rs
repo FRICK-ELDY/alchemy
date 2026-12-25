@@ -143,6 +143,102 @@ impl SubtreePrefabDocument {
         out
     }
 
+    /// Collect `(local_id, blake3_hex, trs)` for every node BLAKE3 and every component asset URI
+    /// (`StaticMesh` / `Texture2D` / `AvatarRoot`, s-1155) for `schema_version: 2` Drive saves.
+    pub fn referenced_blob_children(&self) -> Vec<(String, String, PrefabNodeTrs)> {
+        let pose_map: HashMap<EntityId, PrefabNodeTrs> = self.poses.iter().copied().collect();
+        let mut out: Vec<(String, String, PrefabNodeTrs)> = self
+            .mesh_children()
+            .into_iter()
+            .map(|(eid, b3, trs)| (eid.to_string(), b3, trs))
+            .collect();
+        let mut used_ids: HashSet<String> = out.iter().map(|(id, _, _)| id.clone()).collect();
+        for comp in &self.prefab.components {
+            for (k, v) in &comp.props {
+                if !matches!(
+                    *k,
+                    alchemy_protocol::edit_field_id::STATIC_MESH_ASSET_URI
+                        | alchemy_protocol::edit_field_id::TEXTURE_2D_ASSET_URI
+                        | alchemy_protocol::edit_field_id::AVATAR_ASSET_URI
+                ) {
+                    continue;
+                }
+                let PropValue::Bytes(raw) = v else {
+                    continue;
+                };
+                let Some(canonical) = alchemy_protocol::decode_asset_uri(raw) else {
+                    continue;
+                };
+                if let Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) =
+                    alchemy_protocol::parse_asset_uri(&canonical)
+                {
+                    let local_id = format!("comp_{}_{}", comp.component_id, k);
+                    if used_ids.insert(local_id.clone()) {
+                        let trs = pose_map.get(&comp.owner).copied().unwrap_or_default();
+                        out.push((local_id, blake3_hex.to_ascii_lowercase(), trs));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Return the first enabled `AvatarRoot`'s lowercase 64-hex `blake3`, if present (s-1155).
+    pub fn avatar_root_blake3(&self) -> Option<String> {
+        for comp in &self.prefab.components {
+            if !comp.enabled || comp.kind != super::super::ComponentKind::AvatarRoot {
+                continue;
+            }
+            for (k, v) in &comp.props {
+                if *k != alchemy_protocol::edit_field_id::AVATAR_ASSET_URI {
+                    continue;
+                }
+                if let PropValue::Bytes(raw) = v {
+                    if let Some(canonical) = alchemy_protocol::decode_asset_uri(raw) {
+                        if let Ok(alchemy_protocol::AssetUriRef::Blob { blake3_hex, .. }) =
+                            alchemy_protocol::parse_asset_uri(&canonical)
+                        {
+                            return Some(blake3_hex.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Stamp `AVATAR_OWNER_SUB = owner_sub` onto every `AvatarRoot` component in this document
+    /// (used when taking out or auto-restoring an avatar Prefab from Drive; s-1155).
+    ///
+    /// Returns `true` if at least one `AvatarRoot` component was updated; returns `false`
+    /// without mutation if `owner_sub` is invalid or no `AvatarRoot` is present.
+    pub fn stamp_avatar_root_owner_sub(&mut self, owner_sub: &str) -> bool {
+        if !alchemy_protocol::is_valid_non_empty_avatar_owner_sub(owner_sub) {
+            return false;
+        }
+        let mut updated = false;
+        let encoded = PropValue::Bytes(owner_sub.as_bytes().to_vec());
+        for comp in &mut self.prefab.components {
+            if comp.kind != super::super::ComponentKind::AvatarRoot {
+                continue;
+            }
+            if let Some((_, val)) = comp
+                .props
+                .iter_mut()
+                .find(|(k, _)| *k == alchemy_protocol::edit_field_id::AVATAR_OWNER_SUB)
+            {
+                *val = encoded.clone();
+            } else {
+                comp.props.push((
+                    alchemy_protocol::edit_field_id::AVATAR_OWNER_SUB,
+                    encoded.clone(),
+                ));
+            }
+            updated = true;
+        }
+        updated
+    }
+
     /// Encode this document into a wire [`alchemy_protocol::EditSpawnPrefab`] proposal payload (S13).
     pub fn to_edit_spawn_prefab(
         &self,

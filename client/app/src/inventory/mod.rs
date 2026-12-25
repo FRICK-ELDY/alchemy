@@ -20,12 +20,10 @@ mod tests;
 pub use blobs::{issue_spawn_ticket, upload_blob, BlobUploadError, SpawnTicketError};
 pub use drive::{
     list_drive_nodes, publish_edit_proposal, put_back_auto_name, put_back_children_for_entities,
-    put_back_prefab_children, put_back_subtree_prefab, room_token_role_unverified, take_out_node,
-    TakeOutResult,
+    put_back_prefab_children, put_back_subtree_prefab, put_back_subtree_prefab_checked,
+    room_token_role_unverified, take_out_node, TakeOutResult,
 };
-pub use subtree_v2::subtree_prefab_to_v2_payload_json;
+pub use subtree_v2::{subtree_prefab_from_v2_json, subtree_prefab_to_v2_payload_json};
 
 #[cfg(test)]
 pub use drive::{DriveNodeDto, TakeOutBlob};
-#[cfg(test)]
-pub use subtree_v2::subtree_prefab_from_v2_json;

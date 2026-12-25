@@ -11,7 +11,9 @@ defmodule Assets.RateLimit do
     vcs_push_ip: {:vcs_push, :ip},
     vcs_push_user: {:vcs_push, :user},
     spawn_ticket_ip: {:spawn_ticket, :ip},
-    spawn_ticket_user: {:spawn_ticket, :user}
+    spawn_ticket_user: {:spawn_ticket, :user},
+    profile_equipped_avatar_ip: {:profile_equipped_avatar, :ip},
+    profile_equipped_avatar_user: {:profile_equipped_avatar, :user}
   ]
 
   @type limit_config :: AlchemyRateLimit.limit_config()

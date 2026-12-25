@@ -288,7 +288,8 @@ pub fn put_back_prefab(
     )
 }
 
-/// Save a full subtree Prefab (`schema_version: 2`) to `assets-server` Drive (S13).
+/// Save a full subtree Prefab (`schema_version: 2`) to `assets-server` Drive (S13) with
+/// fail-closed `redirects(0)` and bounded HTTP timeouts (s-1155).
 pub fn put_back_subtree_prefab(
     assets_url: &str,
     access_token: &str,
@@ -303,13 +304,24 @@ pub fn put_back_subtree_prefab(
         "name": name,
         "payload": payload,
     });
-    match ureq::agent()
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .redirects(0)
+        .build();
+    match agent
         .post(&url)
         .set("authorization", &authz)
         .set("content-type", "application/json")
         .send_json(&body)
     {
         Ok(resp) => {
+            if (300..400).contains(&resp.status()) {
+                return Err(anyhow!(
+                    "put_back rejected redirect status={}",
+                    resp.status()
+                ));
+            }
             #[derive(Deserialize)]
             struct PutBackResponse {
                 node: DriveNodeDto,
@@ -329,6 +341,20 @@ pub fn put_back_subtree_prefab(
         }
         Err(err) => Err(anyhow!("put_back failed: {err:#}")),
     }
+}
+
+/// Gate-checked variant of [`put_back_subtree_prefab`] enforcing [`crate::api::operator::AssetsOperatorGate`]
+/// before sending any Bearer token (s-1101 / s-1155).
+pub fn put_back_subtree_prefab_checked(
+    gate: &crate::api::operator::AssetsOperatorGate,
+    assets_url: &str,
+    access_token: &str,
+    name: &str,
+    doc: &alchemy_shared_sim::SubtreePrefabDocument,
+) -> Result<DriveNodeDto> {
+    gate.check_bearer_send(assets_url)
+        .map_err(|e| anyhow!("assets bearer blocked before put_back: {e}"))?;
+    put_back_subtree_prefab(assets_url, access_token, name, doc)
 }
 
 /// Best-effort role peek from an unverified JWT payload (UI gate only).

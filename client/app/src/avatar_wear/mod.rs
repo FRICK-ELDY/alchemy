@@ -14,14 +14,16 @@
 //!
 //! # Non-guarantees
 //! - Server-side ownership enforcement (enforced independently by `host-server` s-1148 ACL).
-//! - Drive persistence or cross-session equipped avatar restoration (deferred to `s-1155`).
+//! - Cross-operator federation license checks or multi-preset sync (`s-1155`).
 
 #![forbid(unsafe_code)]
 
 mod access;
+mod persistence;
 mod publish;
 #[cfg(test)]
 mod tests;
 
 pub use access::{evaluate_avatar_wear_access, resolve_avatar_root_entity, AvatarWearAccess};
+pub use persistence::maybe_start_equipped_avatar_restore;
 pub use publish::{note_avatar_wear_commit, publish_avatar_wear_proposal, AvatarWearSharedState};

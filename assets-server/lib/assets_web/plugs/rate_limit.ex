@@ -85,6 +85,13 @@ defmodule AssetsWeb.Plugs.RateLimit do
   defp action_for(%{method: "POST", path_info: ["api", "v1", "spawn_tickets"]}),
     do: :spawn_ticket
 
+  defp action_for(%{
+         method: method,
+         path_info: ["api", "v1", "profile", "equipped_avatar"]
+       })
+       when method in ["GET", "PUT", "DELETE"],
+       do: :profile_equipped_avatar
+
   defp action_for(_conn), do: nil
 
   defp rate_limit_keys(conn, action) when action in [:operator_info, :blob_get_unauth] do
@@ -113,6 +120,8 @@ defmodule AssetsWeb.Plugs.RateLimit do
   defp bucket(:vcs_push, :user), do: :vcs_push_user
   defp bucket(:spawn_ticket, :ip), do: :spawn_ticket_ip
   defp bucket(:spawn_ticket, :user), do: :spawn_ticket_user
+  defp bucket(:profile_equipped_avatar, :ip), do: :profile_equipped_avatar_ip
+  defp bucket(:profile_equipped_avatar, :user), do: :profile_equipped_avatar_user
 
   defp limits_for(action) do
     Application.get_env(:assets, RateLimit, [])

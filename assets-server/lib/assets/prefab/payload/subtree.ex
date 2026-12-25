@@ -27,6 +27,11 @@ defmodule Assets.Prefab.Payload.Subtree do
   @max_subtree_components 256
   @max_subtree_props 32
   @blake3_prop_key 3
+  @asset_uri_prop_keys [1900, 3800, 4600]
+  @max_persistent_component_kind 46
+  # Ephemeral UI/session components excluded from persistent Drive Prefabs:
+  # SceneInspector (29), ContextRadialRoot (30), NodeBrowser (41), AvatarWearer (47).
+  @ephemeral_component_kinds [29, 30, 41, 47]
   @max_entity_id 4_294_967_294
   @max_u32 4_294_967_295
   @max_u64 18_446_744_073_709_551_615
@@ -303,7 +308,9 @@ defmodule Assets.Prefab.Payload.Subtree do
   defp validate_subtree_component(_, _), do: {:error, :invalid_subtree_component}
 
   defp check_component_header(cid, owner, kind, enabled, props) do
-    if valid_u64_pos?(cid) and valid_entity_id?(owner) and kind in [1, 2] and
+    if valid_u64_pos?(cid) and valid_entity_id?(owner) and
+         is_integer(kind) and kind >= 1 and kind <= @max_persistent_component_kind and
+         kind not in @ephemeral_component_kinds and
          is_boolean(enabled) and is_list(props) do
       :ok
     else
@@ -451,5 +458,25 @@ defmodule Assets.Prefab.Payload.Subtree do
     end
   end
 
+  defp validate_decoded_bytes_prop(k, v, raw) when k in @asset_uri_prop_keys do
+    case extract_alch_uri_blake3(raw) do
+      {:ok, b3} -> {:ok, v, false, b3}
+      :error -> {:error, :invalid_subtree_blake3}
+    end
+  end
+
   defp validate_decoded_bytes_prop(_k, v, _raw), do: {:ok, v, false, nil}
+
+  defp extract_alch_uri_blake3(""), do: {:ok, nil}
+
+  defp extract_alch_uri_blake3(raw) when is_binary(raw) do
+    if String.valid?(raw) do
+      case Regex.run(~r/^alch:\/\/[^\/\s]*\/blob\/([0-9a-fA-F]{64})$/, String.trim(raw)) do
+        [_, hex] -> {:ok, String.downcase(hex)}
+        _ -> :error
+      end
+    else
+      :error
+    end
+  end
 end

@@ -114,6 +114,11 @@ config :assets, Assets.RateLimit,
       ip: %{limit: 60, period_ms: 60_000},
       user: %{limit: 30, period_ms: 60_000}
     },
+    # s-1155: account equipped_avatar GET/PUT/DELETE (IP × auth_sub).
+    profile_equipped_avatar: %{
+      ip: %{limit: 60, period_ms: 60_000},
+      user: %{limit: 30, period_ms: 60_000}
+    },
     # s-966: unauthenticated pre-connect operator metadata (IP only).
     operator_info: %{
       ip: %{limit: 60, period_ms: 60_000}
