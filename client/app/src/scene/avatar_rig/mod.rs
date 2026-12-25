@@ -43,7 +43,7 @@ pub use ik_input::{
 #[cfg(test)]
 pub use ik_pool::write_humanoid_pose_overrides;
 pub use ik_pool::AvatarIkPool;
-pub use pool::{AvatarRigPool, AvatarRigStepOutcome};
+pub use pool::{AvatarRigPool, AvatarRigStepOutcome, MAX_ACTIVE_AVATAR_RIGS};
 pub use render_export::{
     bone_segment_model_matrix, collect_bone_segments, AvatarBoneSegment,
     LOCAL_AVATAR_NEAR_CLIP_DIST_M,

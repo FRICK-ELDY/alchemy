@@ -41,6 +41,7 @@ mod state;
 mod tests;
 
 pub use alchemy_audio_core::shield::AgeTier;
+pub use alchemy_audio_core::speaking::AudioLevelSnapshot;
 pub use state::{
     leave_room, sign_out, DeviceRow, DeviceSelectRequest, DeviceSnapshot, PeerAudibility,
     PeerExplicit, SelfMicState, SilenceReason, TalkMode, TransmitHaltNotice, VoiceControl,

@@ -23,6 +23,7 @@
 //! Abolished: Curr-only `EntityPose` as authority for on-screen draw/Grab/eye TRS.
 //! Leave / liveliness token ownership lives here; put/undeclare is `room::leave_room` (re-exported as `crate::leave_room`).
 
+pub mod avatar_expression;
 pub mod avatar_rig;
 mod gpu;
 mod mesh_gpu;

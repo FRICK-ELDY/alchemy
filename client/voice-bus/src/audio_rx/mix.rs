@@ -83,8 +83,13 @@ impl RxPipeline {
                     1.0
                 };
                 let user_volume = control.peer_user_volume(&st.sub);
-                if st.audible && alchemy_audio_core::speaking::pcm_indicates_speech(&st.pcm) {
-                    control.note_peer_speaking(&st.sub, now);
+                if st.audible {
+                    let level = alchemy_audio_core::speaking::analyze_pcm_level(&st.pcm);
+                    if level.speaking {
+                        control.note_peer_level(&st.sub, level, now);
+                    } else {
+                        control.clear_peer_level(&st.sub);
+                    }
                 }
                 view.push(PeerFrame {
                     slot,

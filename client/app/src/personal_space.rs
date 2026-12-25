@@ -23,7 +23,7 @@
 use std::time::Instant;
 
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
-use crate::voice::control::VoiceControl;
+use crate::voice::control::{AudioLevelSnapshot, VoiceControl};
 
 /// Avatar opacity (`0.0..=1.0`) for a peer already resolved to `sub` (if any).
 ///
@@ -125,6 +125,36 @@ impl SharedState {
             }
             // Poisoned: identity unknown → treated as a non-friend (shield applies).
             Err(_) => avatar_opacity_for(control, None, distance, now),
+        }
+    }
+
+    /// Allocation-free normalized voice energy snapshot for `entity_id` (s-1152).
+    ///
+    /// - Local avatar: lock-free read of [`VoiceRuntime::local_audio_level`] (zero when muted,
+    ///   not speaking, or unavailable).
+    /// - Remote avatar: resolves `sub` from `presence_peer_entities` (borrow only) and reads
+    ///   [`VoiceRuntime::peer_audio_level`], failing closed to zero when unmapped, silenced
+    ///   (muted / blocked / Safe Mode non-friend), or fully attenuated by personal space.
+    #[must_use]
+    pub(crate) fn avatar_audio_level(
+        &self,
+        entity_id: u32,
+        is_local: bool,
+        distance_m: Option<f32>,
+    ) -> AudioLevelSnapshot {
+        let local_root = self.local_user_root();
+        if is_local || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root) {
+            return self.voice.local_audio_level();
+        }
+        let now = Instant::now();
+        match self.presence_peer_entities.lock() {
+            Ok(peers) => {
+                let Some((sub, _)) = peers.iter().find(|(_, id)| **id == entity_id) else {
+                    return AudioLevelSnapshot::default();
+                };
+                self.voice.peer_audio_level(sub.as_str(), distance_m, now)
+            }
+            Err(_) => AudioLevelSnapshot::default(),
         }
     }
 }

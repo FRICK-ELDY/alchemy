@@ -31,10 +31,15 @@ impl SceneGpu {
 
         for idx in 0..self.draw_cache.skinned_avatar_ids.len() {
             let entity_id = self.draw_cache.skinned_avatar_ids[idx];
-            let Some((mesh_key, slot, is_local)) = self
-                .skinned_avatars
-                .get(&entity_id)
-                .map(|a| (Arc::clone(&a.mesh_key), a.slot, a.is_local))
+            let Some((mesh_key, slot, is_local, submesh_hidden_mask)) =
+                self.skinned_avatars.get(&entity_id).map(|a| {
+                    (
+                        Arc::clone(&a.mesh_key),
+                        a.slot,
+                        a.is_local,
+                        a.submesh_hidden_mask,
+                    )
+                })
             else {
                 continue;
             };
@@ -80,6 +85,10 @@ impl SceneGpu {
                 .map_or(0, |m| m.submeshes.len());
 
             for sub_i in 0..submesh_count {
+                // s-1152: Modular Avatar submesh visibility toggle.
+                if sub_i < 64 && (submesh_hidden_mask & (1u64 << sub_i)) != 0 {
+                    continue;
+                }
                 let Some((fp_mode, slot_idx, has_glb_base_color, glb_tex_id)) = self
                     .skinned_meshes
                     .get(mesh_key.as_ref())

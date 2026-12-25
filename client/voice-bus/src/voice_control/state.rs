@@ -5,9 +5,17 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use alchemy_audio_core::speaking::AudioLevelSnapshot;
 use alchemy_voice_clip::VoiceClipRingBuffer;
 
 use crate::friend_cache::FriendCache;
+
+/// Last observed speech timestamp and normalized energy snapshot for one remote peer.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PeerSpeechState {
+    pub(super) last_spoke: Instant,
+    pub(super) level: AudioLevelSnapshot,
+}
 
 /// How long a peer stays "speaking" after the last speech-level frame (receiver hangover).
 pub const SPEAKING_HOLD: Duration = Duration::from_millis(150);
@@ -248,8 +256,8 @@ pub struct VoiceControl {
     /// Last Settings choice was OS default input (vs a concrete device id).
     pub(super) prefer_default_input: AtomicBool,
     pub(super) prefer_default_output: AtomicBool,
-    /// Last peer speech times (`sub` → when speech was last observed).
-    speaking: Mutex<HashMap<String, Instant>>,
+    /// Last peer speech times and normalized level snapshots (`sub` → speech state).
+    speaking: Mutex<HashMap<String, PeerSpeechState>>,
     pub(super) pending_input: Mutex<Option<DeviceSelectRequest>>,
     pub(super) pending_output: Mutex<Option<DeviceSelectRequest>>,
     devices: Mutex<DeviceSnapshot>,
@@ -304,7 +312,7 @@ impl VoiceControl {
         self.peers.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(super) fn speaking_map(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+    pub(super) fn speaking_map(&self) -> MutexGuard<'_, HashMap<String, PeerSpeechState>> {
         self.speaking.lock().unwrap_or_else(|p| p.into_inner())
     }
 

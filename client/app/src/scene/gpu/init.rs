@@ -108,8 +108,12 @@ pub struct SceneGpu {
     pub(super) avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool,
     /// Client-local 55-bone Humanoid IK pool for local and remote Presence avatars (s-1151).
     pub(super) avatar_ik_pool: crate::scene::avatar_rig::AvatarIkPool,
+    /// Client-local lip-sync, auto-blink, and Expression / MA toggle pool (s-1152).
+    pub(super) avatar_expression_pool: crate::scene::avatar_expression::AvatarExpressionPool,
     /// Monotonic timestamp of the previous local avatar rig XPBD step (s-1111).
     pub(super) last_avatar_rig_step: Option<Instant>,
+    /// Elapsed seconds of the latest `step_avatar_rigs` tick, reused by `sync_skinned_avatars` (s-1152).
+    pub(super) last_avatar_rig_dt: f32,
     /// Last observed [`SharedState::avatar_rig_clear_epoch`] on this surface (s-1111).
     pub(super) last_avatar_rig_clear_epoch: u64,
     /// Pre-built GPU skinned pipelines (PBS + 9 lilToon variants + Outline · s-1150).
@@ -409,7 +413,9 @@ impl SceneGpu {
             coedit_presence_buf: HashMap::new(),
             avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool::new(),
             avatar_ik_pool: crate::scene::avatar_rig::AvatarIkPool::new(),
+            avatar_expression_pool: crate::scene::avatar_expression::AvatarExpressionPool::new(),
             last_avatar_rig_step: None,
+            last_avatar_rig_dt: 1.0 / 60.0,
             last_avatar_rig_clear_epoch: 0,
             skinned_pipelines,
             skinned_palette_pool,
