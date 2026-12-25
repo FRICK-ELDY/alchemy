@@ -1,7 +1,7 @@
 ---
 id: s-1152
 slug: avatar-lip-sync-and-expression-runtime
-status: planned
+status: done
 area: [app, docs]
 surface: [desktop, vr]
 depends_on: [s-1149, s-1150]
@@ -39,11 +39,11 @@ depends_on: [s-1149, s-1150]
 
 ## 完了条件
 
-- [ ] `client/app/src/scene/`（アバター表情・リップシンクモジュール、二層分割・各 500 行以下）に音声 RMS→Viseme 変換、自動瞬き、VRM Expression / MA トグル合成・排他クランプが実装されている
-- [ ] 単体テストで ① 無音／ミュート／ブロック／Safe Mode 時の Viseme `0.0` 固定 ② `overrideBlink` / `overrideMouth` による二重加算防止 ③ 非有限値・負数・`>1.0` の fail-closed クランプ ④ アバター切替・退室時の状態リセットを検証している
-- [ ] [s-1150](s-1150-gpu-skinned-mesh-and-blendshape-render.md) の GPU BlendShape 描画パスへ定常 0 アロケーションで結線され、既存音声テスト（`voice-bus` / `audio-core`）が一切回帰しない
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
+- [x] `client/app/src/scene/`（アバター表情・リップシンクモジュール、二層分割・各 500 行以下）に音声 RMS→Viseme 変換、自動瞬き、VRM Expression / MA トグル合成・排他クランプが実装されている
+- [x] 単体テストで ① 無音／ミュート／ブロック／Safe Mode 時の Viseme `0.0` 固定 ② `overrideBlink` / `overrideMouth` による二重加算防止 ③ 非有限値・負数・`>1.0` の fail-closed クランプ ④ アバター切替・退室時の状態リセットを検証している
+- [x] [s-1150](s-1150-gpu-skinned-mesh-and-blendshape-render.md) の GPU BlendShape 描画パスへ定常 0 アロケーションで結線され、既存音声テスト（`voice-bus` / `audio-core`）が一切回帰しない
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md) をコードと同一 PR で更新する
 
 ---
 

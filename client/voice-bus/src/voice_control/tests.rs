@@ -463,3 +463,95 @@ fn leave_keeps_safe_mode_sign_out_clears_it() {
     assert!(!rt.control.safe_mode());
     assert!(!rt.control.peer_audibility("anyone").silenced);
 }
+
+#[test]
+fn audio_level_snapshots_honor_mute_block_safe_mode_and_shield_fail_closed() {
+    let c = VoiceControl::default();
+    let now = Instant::now();
+
+    // Local mic: muted by default -> zero even when input meter is high.
+    c.publish_input_meter(90, 17, 20);
+    c.set_local_speaking(true);
+    assert_eq!(c.local_audio_level(), AudioLevelSnapshot::default());
+
+    c.set_mic_muted(false);
+    // Gate still closed (`SelfMicState::Muted`) -> fail-closed zero even if `local_speaking` was set.
+    c.set_local_speaking(true);
+    assert_eq!(c.local_audio_level(), AudioLevelSnapshot::default());
+
+    c.publish_self_mic(true, false, true);
+    let local = c.local_audio_level();
+    assert!(local.speaking);
+    assert!((local.rms_norm - 0.9).abs() < 1e-4);
+    assert!((local.low_band_ratio - 0.8).abs() < 1e-4);
+
+    // Remote peer: audible at distance, silenced by mute / block / Safe Mode / shield 0 m.
+    c.note_peer_level(
+        "bob",
+        AudioLevelSnapshot {
+            rms_norm: 0.75,
+            low_band_ratio: 0.4,
+            speaking: true,
+        },
+        now,
+    );
+    let audible = c.peer_audio_level("bob", Some(2.0), now);
+    assert!(audible.speaking && (audible.rms_norm - 0.75).abs() < 1e-4);
+
+    // Clearing level on a non-speech frame immediately zeroes lip-sync while keeping indicator hangover.
+    c.clear_peer_level("bob");
+    assert_eq!(
+        c.peer_audio_level("bob", Some(2.0), now),
+        AudioLevelSnapshot::default()
+    );
+    assert!(c.peer_speaking("bob", now));
+
+    c.note_peer_level(
+        "bob",
+        AudioLevelSnapshot {
+            rms_norm: 0.75,
+            low_band_ratio: 0.4,
+            speaking: true,
+        },
+        now,
+    );
+    assert_eq!(
+        c.peer_audio_level("bob", Some(0.0), now),
+        AudioLevelSnapshot::default()
+    );
+    assert_eq!(
+        c.peer_audio_level("bob", None, now),
+        AudioLevelSnapshot::default()
+    );
+
+    c.silence("bob", SilenceReason::Muted);
+    assert_eq!(
+        c.peer_audio_level("bob", Some(2.0), now),
+        AudioLevelSnapshot::default()
+    );
+    c.restore("bob", SilenceReason::Muted);
+
+    c.enter_safe_mode();
+    assert_eq!(
+        c.peer_audio_level("bob", Some(2.0), now),
+        AudioLevelSnapshot::default()
+    );
+    befriend(&c, "bob", now);
+    assert!(c.peer_audio_level("bob", Some(2.0), now).speaking);
+
+    // Expired friend cache under Safe Mode at `later` must fail closed consistently.
+    let later = now + crate::friend_cache::MAX_AGE + Duration::from_secs(1);
+    c.note_peer_level(
+        "bob",
+        AudioLevelSnapshot {
+            rms_norm: 0.75,
+            low_band_ratio: 0.4,
+            speaking: true,
+        },
+        later,
+    );
+    assert_eq!(
+        c.peer_audio_level("bob", Some(2.0), later),
+        AudioLevelSnapshot::default()
+    );
+}

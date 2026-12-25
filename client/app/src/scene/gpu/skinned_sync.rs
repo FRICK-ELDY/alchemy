@@ -33,6 +33,7 @@ pub(super) struct SkinnedAvatarInstance {
     pub(super) mesh_key: Arc<str>,
     pub(super) slot: SkinnedPaletteSlot,
     pub(super) morph_weights: [f32; MAX_AVATAR_MORPH_TARGETS],
+    pub(super) submesh_hidden_mask: u64,
     pub(super) local_pose_overrides: Vec<(usize, Mat4)>,
     pub(super) secondary_bindings: Vec<SecondaryBoneJointBinding>,
     /// Generation of the custom rig registered in `AvatarRigPool` (`0` if none).
@@ -106,6 +107,14 @@ impl SceneGpu {
 
         self.avatar_ik_pool
             .register_skeleton_profile(entity_id, &mesh.skeleton);
+        if !self
+            .avatar_expression_pool
+            .register_avatar(entity_id, &mesh.blend_shapes)
+        {
+            log::warn!(
+                "avatar expression pool at capacity; entity {entity_id} will evaluate zeroed morphs"
+            );
+        }
 
         self.skinned_avatars.insert(
             entity_id,
@@ -113,6 +122,7 @@ impl SceneGpu {
                 mesh_key: key,
                 slot,
                 morph_weights: [0.0; MAX_AVATAR_MORPH_TARGETS],
+                submesh_hidden_mask: 0,
                 local_pose_overrides: Vec::with_capacity(HUMANOID_BONE_COUNT),
                 secondary_bindings,
                 rig_gen,
@@ -131,6 +141,7 @@ impl SceneGpu {
         self.skinned_palette_pool.release_avatar(entity_id);
         self.avatar_rig_pool.remove_rig(entity_id);
         self.avatar_ik_pool.remove_avatar(entity_id);
+        self.avatar_expression_pool.remove_avatar(entity_id);
         self.prune_unused_skinned_meshes();
     }
 
@@ -142,6 +153,7 @@ impl SceneGpu {
         self.skinned_meshes.clear();
         self.skinned_palette_pool.clear();
         self.avatar_ik_pool.clear();
+        self.avatar_expression_pool.clear();
         self.draw_cache.skinned_avatar_ids.clear();
         self.draw_cache.skinned_draws.clear();
         if had_meshes {
@@ -149,16 +161,13 @@ impl SceneGpu {
         }
     }
 
-    /// Update an avatar's BlendShape morph weights (clamped / sanitized during palette sync).
-    // 未結線 (s-1150): s-1152 リップシンク・表情ランタイムから呼び出されるポート
+    /// Access the client-local avatar expression runtime pool (lip-sync, auto-blink, presets, MA toggles · s-1152).
+    // 未結線 (s-1152): s-1154 / s-1156 アバター Expression UI・MA トグル操作から呼び出されるポート
     #[allow(dead_code)]
-    pub fn set_skinned_avatar_morph_weights(&mut self, entity_id: u32, weights: &[f32]) {
-        let Some(avatar) = self.skinned_avatars.get_mut(&entity_id) else {
-            return;
-        };
-        avatar.morph_weights.fill(0.0);
-        let n = weights.len().min(MAX_AVATAR_MORPH_TARGETS);
-        avatar.morph_weights[..n].copy_from_slice(&weights[..n]);
+    pub fn avatar_expression_pool_mut(
+        &mut self,
+    ) -> &mut crate::scene::avatar_expression::AvatarExpressionPool {
+        &mut self.avatar_expression_pool
     }
 
     /// Toggle whether the local user's camera is in first-person mode (head mask active) or
@@ -167,13 +176,16 @@ impl SceneGpu {
         self.local_avatar_first_person = first_person;
     }
 
-    /// Evaluate bone palettes (with `avatar_rig` secondary-bone merge) and upload dirty staging
-    /// buffers to GPU once per frame with zero steady-state allocations.
+    /// Evaluate bone palettes (with `avatar_rig` secondary-bone merge), lip-sync / auto-blink /
+    /// Expression weights (s-1152), and upload dirty staging buffers to GPU once per frame with
+    /// zero steady-state allocations.
     pub(super) fn sync_skinned_avatars(&mut self) {
         if self.skinned_avatars.is_empty() {
             return;
         }
         let local_root = self.shared.local_user_root();
+        let eye = self.shared.user_root_pose().position();
+        let expr_dt = self.last_avatar_rig_dt;
 
         self.draw_cache.skinned_avatar_ids.clear();
         self.draw_cache
@@ -182,6 +194,22 @@ impl SceneGpu {
 
         for idx in 0..self.draw_cache.skinned_avatar_ids.len() {
             let entity_id = self.draw_cache.skinned_avatar_ids[idx];
+            let Some((is_local, rig_gen, slot)) = self
+                .skinned_avatars
+                .get(&entity_id)
+                .map(|a| (a.is_local, a.rig_gen, a.slot))
+            else {
+                continue;
+            };
+
+            let resolved_pose = self
+                .resolve_skinned_avatar_pose(entity_id, is_local)
+                .filter(|pose| pose.is_draw_safe());
+            let distance_m = resolved_pose.map(|pose| (pose.position() - eye).length());
+            let audio_level = self
+                .shared
+                .avatar_audio_level(entity_id, is_local, distance_m);
+
             let Some(avatar) = self.skinned_avatars.get_mut(&entity_id) else {
                 continue;
             };
@@ -195,21 +223,23 @@ impl SceneGpu {
                 &gpu_mesh.skeleton,
                 &mut avatar.local_pose_overrides,
             );
-            let is_local = avatar.is_local;
-            let rig_gen = avatar.rig_gen;
-            let slot = avatar.slot;
+            // s-1152: Evaluate voice lip-sync, deterministic auto-blink, VRM presets, and MA
+            // toggles in place into `avatar.morph_weights` with zero steady-state allocations.
+            avatar.submesh_hidden_mask = self.avatar_expression_pool.step_and_write(
+                entity_id,
+                audio_level,
+                expr_dt,
+                &mut avatar.morph_weights,
+            );
             let morph_weights = avatar.morph_weights;
 
-            let avatar_world = self
-                .resolve_skinned_avatar_pose(entity_id, is_local)
-                .filter(|pose| pose.is_draw_safe())
-                .map_or(Mat4::IDENTITY, |pose| {
-                    Mat4::from_scale_rotation_translation(
-                        pose.scale(),
-                        pose.rotation(),
-                        pose.position(),
-                    )
-                });
+            let avatar_world = resolved_pose.map_or(Mat4::IDENTITY, |pose| {
+                Mat4::from_scale_rotation_translation(
+                    pose.scale(),
+                    pose.rotation(),
+                    pose.position(),
+                )
+            });
 
             // Only merge secondary bones when the pool still holds the exact custom rig generation
             // registered for this avatar (fail-closed if pruned and recreated as a default proxy rig).

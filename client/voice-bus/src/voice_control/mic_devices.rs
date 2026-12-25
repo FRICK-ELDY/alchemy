@@ -4,9 +4,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use alchemy_audio_core::speaking::AudioLevelSnapshot;
+
 use super::state::{
-    DeviceSelectRequest, DeviceSnapshot, SelfMicState, TalkMode, TransmitHaltNotice, VoiceControl,
-    MAX_TRACKED_PEERS, SPEAKING_HOLD,
+    DeviceSelectRequest, DeviceSnapshot, PeerSpeechState, SelfMicState, TalkMode,
+    TransmitHaltNotice, VoiceControl, MAX_TRACKED_PEERS, SPEAKING_HOLD,
 };
 
 impl VoiceControl {
@@ -147,21 +149,123 @@ impl VoiceControl {
     pub fn peer_speaking(&self, sub: &str, now: Instant) -> bool {
         self.speaking_map()
             .get(sub)
-            .is_some_and(|t| now.saturating_duration_since(*t) <= SPEAKING_HOLD)
+            .is_some_and(|st| now.saturating_duration_since(st.last_spoke) <= SPEAKING_HOLD)
     }
 
     /// Voice thread / mix: mark `sub` as speaking at `now` (bounded map; oldest pruned).
     pub fn note_peer_speaking(&self, sub: &str, now: Instant) {
+        self.note_peer_level(
+            sub,
+            AudioLevelSnapshot {
+                rms_norm: 0.5,
+                low_band_ratio: 0.5,
+                speaking: true,
+            },
+            now,
+        );
+    }
+
+    /// Voice thread / mix: record `sub`'s normalized speech level snapshot at `now`
+    /// (bounded map; stale entries pruned when capacity is reached).
+    pub fn note_peer_level(&self, sub: &str, level: AudioLevelSnapshot, now: Instant) {
         let mut map = self.speaking_map();
+        let entry = PeerSpeechState {
+            last_spoke: now,
+            level,
+        };
         if let Some(slot) = map.get_mut(sub) {
-            *slot = now;
+            *slot = entry;
             return;
         }
         if map.len() >= MAX_TRACKED_PEERS {
-            map.retain(|_, t| now.saturating_duration_since(*t) <= SPEAKING_HOLD);
+            map.retain(|_, st| now.saturating_duration_since(st.last_spoke) <= SPEAKING_HOLD);
         }
         if map.len() < MAX_TRACKED_PEERS {
-            map.insert(sub.to_owned(), now);
+            map.insert(sub.to_owned(), entry);
+        }
+    }
+
+    /// Voice thread / mix: zero `sub`'s cached lip-sync energy on a non-speech frame while
+    /// preserving `last_spoke` so the speaker indicator's [`SPEAKING_HOLD`] hangover is unchanged.
+    pub fn clear_peer_level(&self, sub: &str) {
+        let mut map = self.speaking_map();
+        if let Some(slot) = map.get_mut(sub) {
+            slot.level = AudioLevelSnapshot::default();
+        }
+    }
+
+    /// Lock-free normalized audio level for the local microphone (s-1152).
+    ///
+    /// Fail-closed: returns zero when muted, transmit gate is closed, not speaking, or when the
+    /// device is unavailable.
+    #[must_use]
+    pub fn local_audio_level(&self) -> AudioLevelSnapshot {
+        if self.mic_muted() || !self.local_speaking() || !self.self_mic_state().is_live() {
+            return AudioLevelSnapshot::default();
+        }
+        let rms_norm = (f32::from(self.input_level_pct()) / 100.0).clamp(0.0, 1.0);
+        if rms_norm <= 0.0 {
+            return AudioLevelSnapshot::default();
+        }
+        let low_band_ratio = (1.0 - f32::from(self.input_pitch_pct()) / 100.0).clamp(0.0, 1.0);
+        AudioLevelSnapshot {
+            rms_norm,
+            low_band_ratio,
+            speaking: true,
+        }
+    }
+
+    /// Effective normalized audio level for a remote peer `sub`, honoring local mute, block,
+    /// Safe Mode non-friend overlay, per-peer volume, and personal-space shield attenuation
+    /// (s-1152).
+    ///
+    /// Allocation-free and fail-closed: returns zero whenever the peer is silenced, hidden by
+    /// Safe Mode at `now`, completely attenuated (`voice_gain <= 0.0`), unknown distance for a
+    /// shielded non-friend, or outside [`SPEAKING_HOLD`]. Lock order matches `personal_space`
+    /// (`peers` -> `friends` -> `speaking`; never held simultaneously).
+    #[must_use]
+    pub fn peer_audio_level(
+        &self,
+        sub: &str,
+        distance_m: Option<f32>,
+        now: Instant,
+    ) -> AudioLevelSnapshot {
+        let aud = self.peer_audibility(sub);
+        if aud.silenced || aud.volume_pct == 0 || self.safe_mode_hides(sub, now) {
+            return AudioLevelSnapshot::default();
+        }
+        let shield_gain = self.peer_shield(sub, distance_m, now).voice_gain;
+        if !shield_gain.is_finite() || shield_gain <= 0.0 {
+            return AudioLevelSnapshot::default();
+        }
+        let user_vol = f32::from(aud.volume_pct) / 100.0;
+        let speech = {
+            let map = self.speaking_map();
+            map.get(sub).copied()
+        };
+        let Some(st) = speech else {
+            return AudioLevelSnapshot::default();
+        };
+        if !st.level.speaking || now.saturating_duration_since(st.last_spoke) > SPEAKING_HOLD {
+            return AudioLevelSnapshot::default();
+        }
+        let scaled_rms = if st.level.rms_norm.is_finite() {
+            (st.level.rms_norm * shield_gain * user_vol).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if scaled_rms <= 0.0 {
+            return AudioLevelSnapshot::default();
+        }
+        let low_band_ratio = if st.level.low_band_ratio.is_finite() {
+            st.level.low_band_ratio.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        AudioLevelSnapshot {
+            rms_norm: scaled_rms,
+            low_band_ratio,
+            speaking: true,
         }
     }
 

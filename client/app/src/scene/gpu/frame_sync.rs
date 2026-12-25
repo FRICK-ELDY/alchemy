@@ -275,6 +275,7 @@ impl SceneGpu {
             .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
             .unwrap_or(1.0 / 60.0);
         self.last_avatar_rig_step = Some(now);
+        self.last_avatar_rig_dt = dt;
 
         self.avatar_rig_pool.begin_frame();
         self.avatar_ik_pool.begin_frame();

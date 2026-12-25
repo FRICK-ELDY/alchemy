@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use alchemy_voice_bus::voice_control::{leave_room, sign_out};
 pub use alchemy_voice_bus::voice_control::{
-    DeviceRow, DeviceSelectRequest, DeviceSnapshot, SelfMicState, SilenceReason, TalkMode,
-    TransmitHaltNotice, VoiceControl, OUTPUT_VOLUME_MAX_PCT,
+    AudioLevelSnapshot, DeviceRow, DeviceSelectRequest, DeviceSnapshot, SelfMicState,
+    SilenceReason, TalkMode, TransmitHaltNotice, VoiceControl, OUTPUT_VOLUME_MAX_PCT,
 };
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
@@ -69,6 +69,24 @@ impl VoiceRuntime {
     /// Legacy `by_account` entries without `operator_id` are never auto-migrated.
     pub fn apply_persisted_blocks_for_member(&self, operator_id: &str, account_sub: &str) {
         block_prefs::apply_to_member(&self.control, operator_id, account_sub);
+    }
+
+    /// Lock-free normalized audio level for the local microphone (s-1152).
+    #[must_use]
+    pub fn local_audio_level(&self) -> AudioLevelSnapshot {
+        self.control.local_audio_level()
+    }
+
+    /// Non-blocking normalized audio level for a remote peer `sub`, honoring mute, block,
+    /// Safe Mode, volume, and personal-space attenuation (s-1152).
+    #[must_use]
+    pub fn peer_audio_level(
+        &self,
+        sub: &str,
+        distance_m: Option<f32>,
+        now: std::time::Instant,
+    ) -> AudioLevelSnapshot {
+        self.control.peer_audio_level(sub, distance_m, now)
     }
 }
 
