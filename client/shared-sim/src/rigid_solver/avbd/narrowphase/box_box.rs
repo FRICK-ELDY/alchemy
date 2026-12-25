@@ -1,21 +1,23 @@
-//! OBB 同士の SAT 判定・面クリップ（Sutherland–Hodgman）・辺軸頂点接触生成。
+//! OBB 同士の SAT 判定・面クリップ（Sutherland–Hodgman）・エッジ-エッジ接触生成（s-1121）。
 
 use glam::Vec3;
 
 use super::super::solver::{CONTACT_MARGIN, EDGE_AXIS_PENALTY};
 use super::super::state::Columns;
 use super::contacts::Candidate;
-use super::shapes::{box_pose, corner, BoxPose};
+use super::shapes::{box_pose, BoxPose};
 
 /// 面クリップで使う入射面の頂点数の上限（凸多角形を 4 側面で切ると最大 8 頂点）。
 const CLIP_CAP: usize = 8;
 /// 面クリップの側面交点に割り当てる feature の基準番号（隅 id `0..16` と衝突しない）。
 const CLIP_ID_BASE: u32 = 16;
+/// エッジ-エッジ接触に割り当てる feature の基準番号（隅 `0..16`・面クリップ `16..64` と衝突しない）。
+const EDGE_ID_BASE: u32 = 64;
 
 /// 2 つの OBB。分離軸（SAT 15 軸）で法線と軸の種類を決める。
 ///
 /// - 面軸（`0..3` は `a` の面、`3..6` は `b` の面）: 参照面へ入射面を側面クリップした接触点を作る（[`clip_face`]）。
-/// - 辺軸（`6..15`）: 従来どおり両側の貫通頂点から接触点を作る（辺-辺の厳密解ではない）。
+/// - 辺軸（`6..15`）: 支持辺同士の最短距離点ペアからエッジ-エッジ接触点を作る（[`edge_edge_contact`]）。
 pub(super) fn box_box(cols: &Columns, a: usize, b: usize, out: &mut Vec<Candidate>) {
     let (Some(pa), Some(pb)) = (box_pose(cols, a), box_pose(cols, b)) else {
         return;
@@ -27,13 +29,8 @@ pub(super) fn box_box(cols: &Columns, a: usize, b: usize, out: &mut Vec<Candidat
     match axis_kind {
         0..=2 => clip_face(&pa, &pb, n_ab, a_row, b_row, out),
         3..=5 => clip_face(&pb, &pa, -n_ab, b_row, a_row, out),
-        _ => {
-            // 頂点の feature は「どちらの箱の頂点か」で 8 ずらし、両側の特徴を分ける。
-            let base_b = if b_row < a_row { 0 } else { 8 };
-            let base_a = if a_row < b_row { 0 } else { 8 };
-            box_vertices(&pa, &pb, n_ab, a_row, b_row, base_b, out);
-            box_vertices(&pb, &pa, -n_ab, b_row, a_row, base_a, out);
-        }
+        6..=14 => edge_edge_contact(&pa, &pb, n_ab, axis_kind - 6, a_row, b_row, out),
+        _ => {}
     }
 }
 
@@ -41,7 +38,7 @@ pub(super) fn box_box(cols: &Columns, a: usize, b: usize, out: &mut Vec<Candidat
 /// 参照面の側面 4 枚でクリップする。残った点のうち参照面より内側（分離 ≤ 余白）のものを接触点にする。
 ///
 /// feature（ウォームスタートの同一性キー）:
-/// - 入射側の隅は `pen` の物理隅。下位行の箱は `0..8`、上位行の箱は `8..16`（[`box_vertices`] と同じ規約）。
+/// - 入射側の隅は `pen` の物理隅。下位行の箱は `0..8`、上位行の箱は `8..16`。
 /// - 側面クリップの交点は [`CLIP_ID_BASE`] 以降。参照側・参照面軸・側面・入退出（出口 / 入口）で一意に決める。
 ///
 /// 側面は `CONTACT_MARGIN` だけ外側へ取る（面の縁の浮動小数点ノイズで点が割れるのを防ぐため）。
@@ -237,7 +234,7 @@ fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<(Vec3, usize)> {
             + pb.h.z * pb.axes[2].dot(axis).abs();
         let dist = d.dot(axis);
         let overlap = ra + rb - dist.abs();
-        if overlap < -CONTACT_MARGIN {
+        if !overlap.is_finite() || overlap < -CONTACT_MARGIN {
             return None;
         }
         let score = if k >= 6 {
@@ -253,40 +250,112 @@ fn sat_normal(pa: &BoxPose, pb: &BoxPose) -> Option<(Vec3, usize)> {
     best_n
 }
 
-/// `pen` の頂点のうち `recv` の内部にあるものを、`recv` の面（法線 `n`）上の点と組にする。
-fn box_vertices(
-    recv: &BoxPose,
-    pen: &BoxPose,
-    n: Vec3,
-    recv_row: u32,
-    pen_row: u32,
-    base: u32,
+/// SAT 辺-辺分離軸（`edge_k = 3 * edge_a + edge_b`）に基づくエッジ-エッジ接触生成。
+///
+/// 法線 `n_ab` は `a` → `b` 向きに統一し、両 OBB の支持辺同士の最短距離点ペア `(ca, cb)` から
+/// 1 点の接触候補を生成する。非有限値や縮退法線は fail-closed で棄却する。
+fn edge_edge_contact(
+    pa: &BoxPose,
+    pb: &BoxPose,
+    n_ab: Vec3,
+    edge_k: usize,
+    a_row: u32,
+    b_row: u32,
     out: &mut Vec<Candidate>,
 ) {
-    let top = recv.c.dot(n)
-        + recv.h.x * recv.axes[0].dot(n).abs()
-        + recv.h.y * recv.axes[1].dot(n).abs()
-        + recv.h.z * recv.axes[2].dot(n).abs();
-    let hr = recv.h.to_array();
-    for idx in 0..8u32 {
-        let v = corner(pen, idx);
-        let depth = top - v.dot(n);
-        if depth < -CONTACT_MARGIN {
-            continue;
-        }
-        let rel = v - recv.c;
-        let inside = (0..3).all(|i| rel.dot(recv.axes[i]).abs() <= hr[i] + CONTACT_MARGIN);
-        if !inside {
-            continue;
-        }
-        out.push(Candidate {
-            p: recv_row,
-            q: pen_row,
-            n,
-            pp: v + n * depth,
-            pq: v,
-            feature: base + idx,
-            sep: -depth,
-        });
+    if !n_ab.is_finite() || n_ab.length_squared() < 1e-12 {
+        return;
     }
+    let edge_a = edge_k / 3;
+    let edge_b = edge_k % 3;
+    let (a0, a1, id_a) = support_edge(pa, edge_a, n_ab);
+    let (b0, b1, id_b) = support_edge(pb, edge_b, -n_ab);
+    let Some((ca, cb)) = closest_points_on_segments(a0, a1, b0, b1) else {
+        return;
+    };
+    let sep = n_ab.dot(cb - ca);
+    if !sep.is_finite() || sep > CONTACT_MARGIN {
+        return;
+    }
+    let (low_id, high_id) = if a_row < b_row {
+        (id_a, id_b)
+    } else {
+        (id_b, id_a)
+    };
+    let feature = EDGE_ID_BASE + low_id * 12 + high_id;
+    out.push(Candidate {
+        p: a_row,
+        q: b_row,
+        n: n_ab,
+        pp: ca,
+        pq: cb,
+        feature,
+        sep,
+    });
+}
+
+/// 箱 `pose` の軸 `edge_axis` に沿う 4 本の辺のうち、方向 `dir` に最も突き出した支持辺の
+/// 両端点と一意 ID（`0..12`）を返す。
+#[inline]
+fn support_edge(pose: &BoxPose, edge_axis: usize, dir: Vec3) -> (Vec3, Vec3, u32) {
+    let (o1, o2) = other_axes(edge_axis);
+    let s1 = if pose.axes[o1].dot(dir) >= 0.0 {
+        1.0f32
+    } else {
+        -1.0f32
+    };
+    let s2 = if pose.axes[o2].dot(dir) >= 0.0 {
+        1.0f32
+    } else {
+        -1.0f32
+    };
+    let mid = pose.c + pose.axes[o1] * (s1 * pose.h[o1]) + pose.axes[o2] * (s2 * pose.h[o2]);
+    let half = pose.axes[edge_axis] * pose.h[edge_axis];
+    let edge_id = (edge_axis as u32) * 4 + u32::from(s1 > 0.0) + (u32::from(s2 > 0.0) << 1);
+    (mid - half, mid + half, edge_id)
+}
+
+/// 2 線分 `(p1, q1)` と `(p2, q2)` の最短距離点ペア `(ca, cb)`（Ericson §5.1.9）。
+///
+/// 平行・縮退線分でもゼロ除算せずクランプ解を返し、非有限値が生じた場合は `None`（fail-closed）。
+#[inline]
+fn closest_points_on_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> Option<(Vec3, Vec3)> {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+
+    let (s, t) = if a <= 1e-12 && e <= 1e-12 {
+        (0.0, 0.0)
+    } else if a <= 1e-12 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-12 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom > 1e-12 * a * e {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+
+    let ca = p1 + d1 * s;
+    let cb = p2 + d2 * t;
+    (ca.is_finite() && cb.is_finite()).then_some((ca, cb))
 }
