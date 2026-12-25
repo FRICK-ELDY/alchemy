@@ -52,6 +52,32 @@ fn materialize_dev_tool(store: &mut SceneStore, eid: u32, cid_base: u64) {
     assert!(apply_duplicate_plan_sparse(store, &plan));
 }
 
+fn step_tip_select(
+    core: &mut XrFrameCore,
+    triggers: [f32; 2],
+    hand: Option<HandSide>,
+    hits: &[Option<(BoxHit, HeldGrabState)>; 2],
+    shared: &SharedState,
+) {
+    core.step_xr_tool_tip_select(
+        triggers,
+        false,
+        hand,
+        Quat::IDENTITY,
+        None,
+        None,
+        hits,
+        false,
+        false,
+        false,
+        false,
+        None,
+        false,
+        Mat4::IDENTITY,
+        shared,
+    );
+}
+
 fn make_hit_pair(hand: HandSide, entity_id: u32) -> (BoxHit, HeldGrabState) {
     let hit = BoxHit { entity_id, t: 1.5 };
     let ray = Ray {
@@ -160,42 +186,12 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
         Some(make_hit_pair(HandSide::Right, 20)),
     ];
     // Left trigger rising edge selects 10 on Left only.
-    core.step_xr_tool_tip_select(
-        [0.9, 0.0],
-        false,
-        Some(HandSide::Left),
-        None,
-        None,
-        &hits,
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        Mat4::IDENTITY,
-        &shared,
-    );
+    step_tip_select(&mut core, [0.9, 0.0], Some(HandSide::Left), &hits, &shared);
     assert_eq!(core.hand_tools(HandSide::Left).inspector_target(), Some(10));
     assert_eq!(core.hand_tools(HandSide::Right).inspector_target(), None);
 
     // Right trigger rising edge selects 20 on Right without disturbing Left's selection.
-    core.step_xr_tool_tip_select(
-        [0.9, 0.9],
-        false,
-        Some(HandSide::Right),
-        None,
-        None,
-        &hits,
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        Mat4::IDENTITY,
-        &shared,
-    );
+    step_tip_select(&mut core, [0.9, 0.9], Some(HandSide::Right), &hits, &shared);
     assert_eq!(core.hand_tools(HandSide::Left).inspector_target(), Some(10));
     assert_eq!(
         core.hand_tools(HandSide::Right).inspector_target(),
@@ -203,37 +199,13 @@ fn xr_per_hand_equip_unequip_and_tip_select_are_independent() {
     );
 
     // Self-hit on Right's own DevTool entity 80 is ignored (keeps selection 20).
-    core.step_xr_tool_tip_select(
-        [0.0, 0.0],
-        false,
-        Some(HandSide::Right),
-        None,
-        None,
-        &hits,
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        Mat4::IDENTITY,
-        &shared,
-    );
+    step_tip_select(&mut core, [0.0, 0.0], Some(HandSide::Right), &hits, &shared);
     let self_hits = [None, Some(make_hit_pair(HandSide::Right, 80))];
-    core.step_xr_tool_tip_select(
+    step_tip_select(
+        &mut core,
         [0.0, 0.9],
-        false,
         Some(HandSide::Right),
-        None,
-        None,
         &self_hits,
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        Mat4::IDENTITY,
         &shared,
     );
     assert_eq!(
@@ -335,6 +307,7 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         [0.0, 0.9],
         false,
         Some(HandSide::Right),
+        Quat::IDENTITY,
         None,
         None,
         &hits,
@@ -371,6 +344,7 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         [0.0, 0.0],
         false,
         Some(HandSide::Right),
+        Quat::IDENTITY,
         None,
         None,
         &[None, None],
@@ -387,6 +361,7 @@ fn xr_context_radial_dev_tool_actions_gizmo_new_entity_and_open_inspector() {
         [0.0, 0.9],
         false,
         Some(HandSide::Right),
+        Quat::IDENTITY,
         None,
         None,
         &[None, None],

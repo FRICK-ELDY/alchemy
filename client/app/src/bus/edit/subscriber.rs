@@ -276,6 +276,7 @@ pub fn spawn_edit_commit_subscriber(
                     note_pending_procedural_box_macro(&shared, &session, &commit);
                     note_pending_parent_create(&shared, &session, &commit);
                     note_pending_parent_reparent_accept(&shared, &commit);
+                    crate::avatar_wear::note_avatar_wear_commit(&shared, &session, &commit);
                     if is_new_rev && applied {
                         mirror_commit_render_defs(&shared, &commit);
                     }
@@ -312,6 +313,7 @@ pub fn spawn_edit_commit_subscriber(
                         }
                     }
                     note_pending_parent_reparent_reject(&shared, &session, &commit);
+                    crate::avatar_wear::note_avatar_wear_commit(&shared, &session, &commit);
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,

@@ -128,6 +128,8 @@ pub struct SceneGpu {
     pub(super) skinned_avatars: HashMap<u32, SkinnedAvatarInstance>,
     /// True when the local user's camera is in first-person mode (enables head mask · s-1150).
     pub(super) local_avatar_first_person: bool,
+    /// Last synced `(scene.mutation_rev(), skinned_meshes_epoch, local_user_root)` key (s-1154).
+    pub(super) last_avatar_sync_key: (u64, u64, u32),
 }
 
 impl SceneGpu {
@@ -423,6 +425,7 @@ impl SceneGpu {
             skinned_meshes: HashMap::new(),
             skinned_avatars: HashMap::new(),
             local_avatar_first_person: true,
+            last_avatar_sync_key: (u64::MAX, u64::MAX, crate::scene::LOCAL_USER_ROOT_UNSET),
         })
     }
 }

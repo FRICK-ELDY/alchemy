@@ -402,6 +402,7 @@ impl XrFrameCore {
             input.trigger,
             select_bool,
             laser_hand,
+            head_orient,
             smooth_left,
             smooth_right,
             &world_hit_pairs,

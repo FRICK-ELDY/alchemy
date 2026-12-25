@@ -49,6 +49,9 @@ impl SceneGpu {
             if !pose.is_draw_safe() {
                 continue;
             }
+            let is_remote_presence = !is_local
+                && (local_root == LOCAL_USER_ROOT_UNSET || entity_id != local_root)
+                && crate::scene::is_user_root_entity(entity_id);
             let view_mode =
                 if is_local || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root) {
                     if self.local_avatar_first_person {
@@ -56,11 +59,15 @@ impl SceneGpu {
                     } else {
                         AvatarViewMode::LocalThirdPersonOrMirror
                     }
-                } else {
+                } else if is_remote_presence {
                     AvatarViewMode::Remote
+                } else {
+                    // Summoned preview `AvatarRoot` (s-1154): render full body without head mask
+                    // or remote personal-space fade.
+                    AvatarViewMode::LocalThirdPersonOrMirror
                 };
 
-            let opacity = if view_mode == AvatarViewMode::Remote {
+            let opacity = if is_remote_presence {
                 self.shared
                     .avatar_opacity(entity_id, (pose.position() - eye).length())
             } else {

@@ -411,6 +411,7 @@ impl App {
                     }
                 } else if self.world_ui_volatile.text_field().is_focused() {
                     self.blur_world_ui_text_field_and_commit();
+                    world_ui_consumed = true;
                 }
                 if !world_ui_consumed {
                     if self
@@ -424,6 +425,12 @@ impl App {
                         && !self.try_spawn_flux_node_at_ray(ray, world_hit_t)
                     {
                         self.select_flux_tool_target(world_hit_entity);
+                    } else if self.tools.equipped_kind().is_none() {
+                        if let Some(avatar_eid) = world_hit_entity.and_then(|eid| {
+                            crate::avatar_wear::resolve_avatar_root_entity(&scene, eid)
+                        }) {
+                            self.open_avatar_wear_radial(avatar_eid);
+                        }
                     }
                 }
             }

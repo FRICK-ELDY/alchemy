@@ -4,6 +4,7 @@
 //! Guarantees: one deterministic frame step from `XrInputSample` to `XrFrameDraw`.
 //! Non-guarantees: GPU rendering or OpenXR session lifecycle.
 
+mod avatar_wear_step;
 mod context_input;
 mod context_radial_pack;
 mod context_step;
@@ -22,6 +23,8 @@ mod thumbnails_sync;
 mod tools_step;
 mod ui_pack;
 
+#[cfg(test)]
+mod avatar_wear_tests;
 #[cfg(test)]
 mod flux_tool_tests;
 #[cfg(test)]

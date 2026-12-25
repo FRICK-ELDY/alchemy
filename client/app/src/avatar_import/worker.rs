@@ -364,6 +364,9 @@ fn run_worker(
     ) {
         Ok(()) => {
             if fence.is_current(&shared) {
+                shared
+                    .avatar_wear
+                    .insert_skinned_mesh(prepared.blake3.clone(), Arc::new(prepared.mesh));
                 let _ = tx.send(AvatarImportEvent::Summoned {
                     blake3: prepared.blake3,
                     op_id,

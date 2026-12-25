@@ -9,7 +9,7 @@ use alchemy_client_core::gizmo::GizmoMode;
 
 use crate::context_radial::{
     self, cycle_gizmo_mode, gizmo_mode_radial_label, ContextEvent, ContextItemId,
-    ContextRadialItemsInput, ContextRadialState,
+    ContextRadialItemsInput, ContextRadialMode, ContextRadialState,
 };
 use crate::scene::SceneGpu;
 use crate::spatial_lens::SpatialLensState;
@@ -41,6 +41,10 @@ pub(in crate::surface::desktop) fn apply_context_gizmo_mode_cycle(
 
 impl App {
     pub(in crate::surface::desktop) fn sync_context_radial_items(&mut self) {
+        if let ContextRadialMode::AvatarWear { target_entity_id } = self.context_radial.mode {
+            self.sync_avatar_wear_radial_items(target_entity_id);
+            return;
+        }
         // `None` = not grabbing (Save / Duplicate hidden, #408 / S11);
         // `Some(ok)` = grabbing, `ok` = item enabled.
         let scene = self.shared.scene_store.load();
@@ -210,6 +214,9 @@ impl App {
         }
         self.sync_context_canvas_size();
         self.sync_context_radial_items();
+        if !self.context_radial.open {
+            return None;
+        }
         self.context_radial.primary_down = self.primary_down;
 
         // Leave suppress: entity held for Save (not LMB/RMB press). XR uses save-pending.
@@ -239,6 +246,7 @@ impl App {
             }
         }
 
+        let avatar_wear_target = self.context_radial.avatar_wear_target();
         let ev = self.context_radial.tick_interaction();
         let action = match ev {
             ContextEvent::Fired(ContextItemId::Save) => self
@@ -324,7 +332,13 @@ impl App {
                 self.sync_context_radial_items();
                 None
             }
-            ContextEvent::None => None,
+            ContextEvent::Fired(ContextItemId::AvatarWear) => {
+                if let Some(eid) = avatar_wear_target {
+                    self.handle_context_avatar_wear(eid);
+                }
+                None
+            }
+            ContextEvent::Fired(ContextItemId::AvatarCancel) | ContextEvent::None => None,
         };
         if !self.context_radial.open {
             self.context_board = None;

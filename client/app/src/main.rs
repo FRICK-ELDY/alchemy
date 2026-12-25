@@ -22,6 +22,7 @@ mod ai_consent;
 mod api;
 mod asset_decode_budget;
 mod avatar_import;
+mod avatar_wear;
 mod boot_timing;
 mod bus;
 mod clipboard;
@@ -320,6 +321,7 @@ fn main() -> Result<()> {
         eye_pose_cache: Mutex::new(None),
         avatar_rig_clear_epoch: AtomicU64::new(0),
         local_xr_avatar_anchors: Mutex::new(None),
+        avatar_wear: avatar_wear::AvatarWearSharedState::new(),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
     // Same world_url as the initial JWKS target above → apply_endpoints is a no-op for JWKS.

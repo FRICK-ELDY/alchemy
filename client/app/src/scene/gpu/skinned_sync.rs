@@ -46,8 +46,6 @@ impl SceneGpu {
     ///
     /// Returns `Ok(true)` when active, `Ok(false)` when skipped fail-closed due to active avatar
     /// pool cap, or `Err` when the mesh exceeds joint / morph / geometry budgets.
-    // 未結線 (s-1150): s-1153 / s-1154 アバター召喚・着用フローから呼び出されるポート
-    #[allow(dead_code)]
     pub fn upsert_skinned_avatar(
         &mut self,
         entity_id: u32,
@@ -134,8 +132,6 @@ impl SceneGpu {
     }
 
     /// Release one avatar's palette slot and drop its GPU mesh buffers if no longer referenced.
-    // 未結線 (s-1150): s-1154 アバター解除・退室個別解放から呼び出されるポート
-    #[allow(dead_code)]
     pub fn remove_skinned_avatar(&mut self, entity_id: u32) {
         self.skinned_avatars.remove(&entity_id);
         self.skinned_palette_pool.release_avatar(entity_id);
@@ -156,6 +152,7 @@ impl SceneGpu {
         self.avatar_expression_pool.clear();
         self.draw_cache.skinned_avatar_ids.clear();
         self.draw_cache.skinned_draws.clear();
+        self.last_avatar_sync_key = (u64::MAX, u64::MAX, LOCAL_USER_ROOT_UNSET);
         if had_meshes {
             self.toon_bg_cache.invalidate_glb_meshes();
         }
@@ -176,10 +173,65 @@ impl SceneGpu {
         self.local_avatar_first_person = first_person;
     }
 
+    /// Reconcile live `AvatarWearer` (local + remote peers) and summoned `AvatarRoot` previews
+    /// from `SharedState::scene_store` into `self.skinned_avatars` whenever scene state, mesh
+    /// cache, or `local_user_root` changes (O(1) steady-state no-op · s-1154).
+    fn sync_avatar_wearers_from_scene(&mut self) {
+        let scene = self.shared.scene_store.load();
+        let mesh_epoch = self.shared.avatar_wear.skinned_meshes_epoch();
+        let local_root = self.shared.local_user_root();
+        let key = (scene.mutation_rev(), mesh_epoch, local_root);
+        if self.last_avatar_sync_key == key {
+            return;
+        }
+        self.last_avatar_sync_key = key;
+
+        let mut desired: Vec<(u32, String, bool)> = Vec::new();
+        for &eid in scene.entity_ids() {
+            if !scene.is_live(eid) {
+                continue;
+            }
+            if let Some(wearer) = alchemy_shared_sim::entity_avatar_wearer_view(&scene, eid) {
+                let b3 = alchemy_protocol::encode_blake3_hex_32(&wearer.blake3);
+                let is_local = local_root != LOCAL_USER_ROOT_UNSET && eid == local_root;
+                desired.push((eid, b3, is_local));
+            } else if let Some(root) = alchemy_shared_sim::entity_avatar_root_view(&scene, eid) {
+                let b3 = alchemy_protocol::encode_blake3_hex_32(&root.blake3);
+                desired.push((eid, b3, false));
+            }
+        }
+
+        let stale: Vec<u32> = self
+            .skinned_avatars
+            .keys()
+            .copied()
+            .filter(|eid| !desired.iter().any(|(d_eid, _, _)| d_eid == eid))
+            .collect();
+        for eid in stale {
+            self.remove_skinned_avatar(eid);
+        }
+
+        for (eid, b3, is_local) in desired {
+            let already_current = self.skinned_avatars.get(&eid).is_some_and(|cur| {
+                cur.mesh_key.as_ref() == b3.as_str() && cur.is_local == is_local
+            });
+            if already_current {
+                continue;
+            }
+            let Some(cpu_mesh) = self.shared.avatar_wear.get_skinned_mesh(&b3) else {
+                continue;
+            };
+            if let Err(err) = self.upsert_skinned_avatar(eid, b3, &cpu_mesh, is_local) {
+                log::warn!("sync_avatar_wearers_from_scene upsert failed entity={eid}: {err:#}");
+            }
+        }
+    }
+
     /// Evaluate bone palettes (with `avatar_rig` secondary-bone merge), lip-sync / auto-blink /
     /// Expression weights (s-1152), and upload dirty staging buffers to GPU once per frame with
     /// zero steady-state allocations.
     pub(super) fn sync_skinned_avatars(&mut self) {
+        self.sync_avatar_wearers_from_scene();
         if self.skinned_avatars.is_empty() {
             return;
         }
@@ -318,15 +370,24 @@ impl SceneGpu {
         if is_local || (local_root != LOCAL_USER_ROOT_UNSET && entity_id == local_root) {
             return Some(self.shared.user_root_pose());
         }
+        if crate::scene::is_user_root_entity(entity_id) {
+            return self
+                .draw_cache
+                .remote_poses
+                .iter()
+                .find(|&&(id, _)| id == entity_id)
+                .map(|&(_, wire)| self.shared.display_pose_for_draw(entity_id, wire).0);
+        }
+        // Summoned preview `AvatarRoot` entity (non-user_root, s-1154): resolve from the
+        // current frame's `box_poses` cache (zero lock/alloc), falling back to live world pose.
         self.draw_cache
-            .remote_poses
+            .box_poses
             .iter()
-            .find(|&&(id, _)| id == entity_id)
-            .map(|&(_, wire)| self.shared.display_pose_for_draw(entity_id, wire).0)
+            .find(|&&(id, _, _)| id == entity_id)
+            .map(|&(_, wire, _)| self.shared.display_pose_for_draw(entity_id, wire).0)
+            .or_else(|| self.shared.grab_move_display_pose(entity_id))
     }
 
-    // 未結線 (s-1150): アバター登録・解除時の未使用 GPU メッシュ自動回収ヘルパ
-    #[allow(dead_code)]
     fn prune_unused_skinned_meshes(&mut self) {
         let before = self.skinned_meshes.len();
         self.skinned_meshes.retain(|key, _| {
