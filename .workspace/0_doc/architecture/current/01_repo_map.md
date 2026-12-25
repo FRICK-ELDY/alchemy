@@ -19,6 +19,7 @@
 | `client/` | Cargo workspace（親 client・子 host-server・共有クレート） | MPL-2.0 |
 | `ai-server/` | Optional Profile・任意起動の AI 共同制作サービス（Mock / Rust Port バックエンド・外部 Hex 依存なし・標準構成から未参照） | MPL-2.0 |
 | `ai-inference/` | Optional Profile・Pure Rust CPU ローカル推論ワーカー単体バイナリ（Linux x86_64・`candle` CPU・Landlock/seccomp/setrlimit・標準構成から未参照） | MPL-2.0 |
+| `tools/` | エディタ連携ツール群（`unity-alchemy-exporter/`: Modular Avatar / NDMF 対応 Unity アバター `.glb`＋`ALCHEMY_avatar` v1 エクスポーター・スキーマ・共有テストベクタ・s-1156） | MPL-2.0 |
 | `edge/` | cloudflared 設定例（HTTPS Tunnel）。Web Guest 静的入口ヘッダは `client/web-guest/static/`（x015e） | — |
 
 ## ビルド時依存（提供側 → 利用側）

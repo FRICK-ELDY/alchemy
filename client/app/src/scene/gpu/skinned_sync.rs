@@ -105,10 +105,12 @@ impl SceneGpu {
 
         self.avatar_ik_pool
             .register_skeleton_profile(entity_id, &mesh.skeleton);
-        if !self
-            .avatar_expression_pool
-            .register_avatar(entity_id, &mesh.blend_shapes)
-        {
+        if !self.avatar_expression_pool.register_avatar_with_ma_toggles(
+            entity_id,
+            &mesh.blend_shapes,
+            &mesh.alchemy_expressions,
+            mesh.submeshes.len(),
+        ) {
             log::warn!(
                 "avatar expression pool at capacity; entity {entity_id} will evaluate zeroed morphs"
             );

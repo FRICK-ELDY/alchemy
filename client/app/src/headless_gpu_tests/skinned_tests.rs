@@ -355,6 +355,7 @@ fn make_skinned_cube(bind_to_head_joint: bool) -> CpuSkinnedMesh {
         skeleton,
         materials: Vec::new(),
         spring_bones: Vec::new(),
+        alchemy_expressions: Vec::new(),
         classification: AvatarStructureClassification::NonAvatarMesh {
             has_skinned_mesh: true,
             missing_required_bones: Vec::new(),

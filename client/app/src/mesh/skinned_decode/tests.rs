@@ -476,3 +476,137 @@ fn mesh_referenced_by_two_skins_fails_closed() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn alchemy_avatar_v1_glb_integrates_liltoon_physbone_rig_and_ma_toggles() -> Result<()> {
+    let ext = r#"{
+        "ALCHEMY_avatar": {
+            "schema_version": 1,
+            "title": "MA Integration Avatar",
+            "humanoid": {
+                "eye_height_m": 1.48,
+                "humanBones": {
+                    "hips": 0, "spine": 1, "chest": 2, "neck": 3, "head": 4,
+                    "leftUpperArm": 5, "leftLowerArm": 6, "leftHand": 7,
+                    "rightUpperArm": 8, "rightLowerArm": 9, "rightHand": 10,
+                    "leftUpperLeg": 11, "leftLowerLeg": 12, "leftFoot": 13,
+                    "rightUpperLeg": 14, "rightLowerLeg": 15, "rightFoot": 16
+                }
+            },
+            "liltoon_materials": {
+                "0": {
+                    "name": "Body_lilToon",
+                    "properties": {
+                        "_Color": [1.0, 0.95, 0.9, 1.0],
+                        "_UseShadow": 1,
+                        "_ShadowBorder": 0.45,
+                        "_UseOutline": 1,
+                        "_OutlineWidth": 0.04
+                    }
+                }
+            },
+            "secondary_chains": [
+                {
+                    "name": "Hair_PhysBone",
+                    "root_node": 4,
+                    "anchor_kind": "head",
+                    "nodes": [4],
+                    "stiffness": 0.9,
+                    "damping": 0.35,
+                    "gravity": 0.3,
+                    "gravity_dir": [0.0, -1.0, 0.0],
+                    "limit_angle": 45.0
+                }
+            ],
+            "expressions": [
+                {
+                    "id": 10,
+                    "name": "Smile_MA",
+                    "exclusive_group": 1,
+                    "default_active": true,
+                    "override_blink": "block",
+                    "override_mouth": "none",
+                    "morph_bindings": [{ "target_name": "Blend_0", "weight": 0.85 }],
+                    "submesh_toggles": [{ "submesh_index": 0, "visible": false }]
+                }
+            ]
+        }
+    }"#;
+    let nodes_17 = r#"[
+        {"name":"Hips","children":[1,11,14]},
+        {"name":"Spine","children":[2]},
+        {"name":"Chest","children":[3,5,8]},
+        {"name":"Neck","children":[4]},
+        {"name":"Head","translation":[0,0.12,0]},
+        {"name":"LeftUpperArm","children":[6]},
+        {"name":"LeftLowerArm","children":[7]},
+        {"name":"LeftHand"},
+        {"name":"RightUpperArm","children":[9]},
+        {"name":"RightLowerArm","children":[10]},
+        {"name":"RightHand"},
+        {"name":"LeftUpperLeg","children":[12]},
+        {"name":"LeftLowerLeg","children":[13]},
+        {"name":"LeftFoot"},
+        {"name":"RightUpperLeg","children":[15]},
+        {"name":"RightLowerLeg","children":[16]},
+        {"name":"RightFoot"}
+    ]"#;
+    let (json, bin) = build_skinned_glb_and_bin(&SkinnedFixtureSpec {
+        joints_per_vert: [[0, 0, 0, 0]; 3],
+        weights_per_vert: [[1.0, 0.0, 0.0, 0.0]; 3],
+        include_skin: true,
+        skin_joint_count: 17,
+        morph_count: 1,
+        nodes_json: nodes_17,
+        extensions_json: Some(ext),
+        materials_json: Some(r#"[{"name":"Body_lilToon"}]"#),
+    });
+    let glb = pack_glb(&json, &bin);
+    let mesh = load_skinned_mesh_from_glb(&glb)?;
+
+    assert_eq!(mesh.classification, AvatarStructureClassification::Avatar);
+    assert_eq!(
+        mesh.skeleton.source_kind,
+        AvatarImportSourceKind::AlchemyAvatar
+    );
+    assert_eq!(mesh.materials.len(), 1);
+    assert_eq!(
+        mesh.materials[0].source_kind,
+        ImportSourceKind::UnityLilToon
+    );
+    assert!(mesh.materials[0].material.outline_width > 0.0);
+
+    // PhysBone -> avatar_rig secondary rig
+    assert_eq!(mesh.spring_bones.len(), 1);
+    let (rig, bindings) = crate::scene::avatar_rig::build_secondary_bone_rig_and_bindings(
+        &mesh.skeleton,
+        &mesh.spring_bones,
+    );
+    assert!(rig.bone_count() >= 2);
+    assert_eq!(bindings.len(), 1);
+
+    // MA Expression -> AvatarExpressionPool
+    assert_eq!(mesh.alchemy_expressions.len(), 1);
+    let resolved = crate::scene::avatar_expression::resolve_alchemy_ma_toggles(
+        &mesh.alchemy_expressions,
+        &mesh.blend_shapes,
+        mesh.submeshes.len(),
+    );
+    assert_eq!(resolved.len(), 1);
+    let mut pool = crate::scene::avatar_expression::AvatarExpressionPool::new();
+    assert!(pool.register_avatar(42, &mesh.blend_shapes));
+    let defs: Vec<_> = resolved.iter().map(|(d, _)| d.clone()).collect();
+    pool.register_ma_toggles(42, &defs);
+    assert!(pool.set_ma_toggle_state(42, 10, crate::scene::avatar_expression::ToggleState::Active));
+
+    let mut weights = [0.0f32; MAX_AVATAR_MORPH_TARGETS];
+    let hidden_mask = pool.step_and_write(
+        42,
+        crate::voice::control::AudioLevelSnapshot::default(),
+        0.016,
+        &mut weights,
+    );
+    assert!((weights[0] - 0.85).abs() < 1e-4);
+    assert_eq!(hidden_mask & 1, 1, "submesh 0 must be hidden by MA toggle");
+    Ok(())
+}
