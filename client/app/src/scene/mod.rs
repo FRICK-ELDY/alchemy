@@ -31,9 +31,11 @@ mod shared_state;
 
 pub use gpu::{create_depth_view, create_wgpu_for_window, SceneGpu};
 use mesh_gpu::{create_srgb_texture_bind_group, upload_gpu_world_mesh, GpuWorldMesh};
+use pose_uniforms::scale_mul_draw_safe;
 #[cfg(test)]
 pub use pose_uniforms::GrabHitObb;
 pub(crate) use pose_uniforms::MeshRemountJob;
+pub(crate) use pose_uniforms::MeshVertex;
 pub use pose_uniforms::{
     desktop_camera_position, desktop_display_eye, is_user_root_entity, AssetStatusUpdate, BoxDefs,
     CameraLook, DesktopPov, EntityPose, InventorySpawnBatch, MoveIntent, PendingWorldMeshState,
@@ -41,7 +43,6 @@ pub use pose_uniforms::{
     ACKED_INTENT_SEQ_UNSET, DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET,
     MAX_DRAW_UNIFORM_CAPACITY, MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
-use pose_uniforms::{scale_mul_draw_safe, MeshVertex};
 pub use shared_state::{PendingTextureState, PreConnectProbeOutcome, SharedState, TextureFetchJob};
 
 #[cfg(test)]
@@ -49,6 +50,8 @@ use gpu::{
     align_uniform_stride, presence_outline_mode, unit_cube_mesh, unit_sphere_mesh,
     DrawUniformStaging,
 };
+#[cfg(all(test, feature = "headless-gpu-tests"))]
+pub(crate) use gpu::{create_toon_pipelines, toon_pipeline_variant_index, ToonPipelines};
 #[cfg(test)]
 use pose_uniforms::inherit_grab_prediction_under_parent;
 #[cfg(test)]

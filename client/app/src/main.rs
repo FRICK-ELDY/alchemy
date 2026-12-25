@@ -29,6 +29,8 @@ mod context_radial;
 mod dual_editor;
 mod friend_refresh;
 mod gateway_scene;
+#[cfg(all(test, feature = "headless-gpu-tests"))]
+mod headless_gpu_tests;
 mod host_supervisor;
 mod ime_candidates;
 mod inventory;

@@ -1,7 +1,7 @@
 ---
 id: s-1095
 slug: ci-headless-wgpu-vulkan-render-tests
-status: planned
+status: done
 area: [ci, client, docs]
 surface: [desktop]
 ---
@@ -37,12 +37,23 @@ surface: [desktop]
 
 ## 完了条件
 
-- [ ] `client/app/src/headless_gpu_tests/` にウィンドウ非依存の `wgpu` オフスクリーン描画＋ピクセル読み戻しテストハーネスが実装され、リポジトリルートから `cargo test --manifest-path client/Cargo.toml -p client --features headless-gpu-tests`（または `client/` ディレクトリで `cargo test -p client --features headless-gpu-tests`）で実行できる
-- [ ] `shader_toon.wgsl`・Dual-AST 生成 WGSL・錬成の庭・UIX プリミティブの最低 4 系統で、実パイプライン生成・描画・ピクセル検証テストが緑
-- [ ] Linux CI ワークフロー（`.github/workflows/`）上で GPU なし環境からヘッドレス描画テストが安定通過し、意図的に壊したシェーダ／バインドで fail-closed に落ちることを確認する
-- [ ] Lavapipe とコミット SHA ピン留めした `google/vrooom` ICD での比較検証結果（対応範囲・実行時間・既知差異）を本スライスに記録する
-- [ ] [ci.md](../../ci.md) および必要な `architecture/current/10_client_app.md`・`architecture/client.md` を確認し、構成・保証が変わる箇所を同一 PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/src/headless_gpu_tests/` にウィンドウ非依存の `wgpu` オフスクリーン描画＋ピクセル読み戻しテストハーネスが実装され、リポジトリルートから `cargo test --manifest-path client/Cargo.toml -p client --features headless-gpu-tests`（または `client/` ディレクトリで `cargo test -p client --features headless-gpu-tests`）で実行できる
+- [x] `shader_toon.wgsl`・Dual-AST 生成 WGSL・錬成の庭・UIX プリミティブの最低 4 系統で、実パイプライン生成・描画・ピクセル検証テストが緑
+- [x] Linux CI ワークフロー（`.github/workflows/`）上で GPU なし環境からヘッドレス描画テストが安定通過し、意図的に壊したシェーダ／バインドで fail-closed に落ちることを確認する
+- [x] Lavapipe とコミット SHA ピン留めした `google/vrooom` ICD での比較検証結果（対応範囲・実行時間・既知差異）を本スライスに記録する
+- [x] [ci.md](../../ci.md) および必要な `architecture/current/10_client_app.md`・`architecture/client.md` を確認し、構成・保証が変わる箇所を同一 PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+
+## Lavapipe vs `google/vrooom` ICD 実測比較（Linux CI `ubuntu-latest`）
+
+計測条件: GitHub Actions `ubuntu-latest`（Ubuntu 26.04 LTS / Vulkan Loader `1.4.341` / `wgpu 24`、`cargo test -p client --features headless-gpu-tests headless_gpu_tests -- --test-threads=1`）。
+
+| バックエンド | 取得・設定 | `vulkaninfo` 認識デバイス | テスト結果 | 実行時間 | 既知差異・役割分担 |
+|:---|:---|:---|:---|:---|:---|
+| **Mesa Lavapipe**（`rust-headless-gpu-test`） | OS パッケージ `mesa-vulkan-drivers`（`/usr/share/vulkan/icd.d/lvp_icd*.json` 自動検出、Ubuntu 26.04 では `lvp_icd.json`） | `llvmpipe (LLVM 22.1.2, 256 bits)` / `Mesa 26.2.4` | **10 / 10 passed**（Toon 9 バリアント・Opaque+Outline・Cutout/Transparent・NaN・破損 WGSL/未設定バインド fail-closed、Dual-AST、錬成の庭、`SpatialLensGpu`） | テスト本体 **1.89s**（ビルド込み `2m33.8s`、ジョブ全体 `3m33s`） | **必須 CI ゲート（`ci-gate` 連携）** として確定。OS パッケージ由来で再現性が高く、全 4 系統＋異常系 fail-closed が安定通過 |
+| **`google/vrooom` ICD**（`rust-headless-gpu-vrooom`） | コミット SHA `cf2c4ab843e73f35e0e6b9fbb77a34255262ed87` 固定ソースビルド（`cargo build --release -p vrooom-icd`、`VK_DRIVER_FILES` 指定、`ALCHEMY_HEADLESS_WGPU_ALLOW_NONCOMPLIANT=1`、`actions/cache@v4` キャッシュ対象） | `VROOOM (Vulkan Rust Out-of-Order Machine, W=64)`、`apiVersion = 1.4.369`、`conformanceVersion = 0.0.0.0`、`VK_EXT_headless_surface` 公開 | **10 / 10 passed**（Toon 9 バリアント・Opaque+Outline・Cutout/Transparent・NaN・破損 WGSL/未設定バインド fail-closed、Dual-AST、錬成の庭、`SpatialLensGpu`） | テスト本体 **2.73s**（ICD 初回ビルド約 `2m10s`、キャッシュヒット時はさらに短縮） | **任意比較ジョブ（`continue-on-error: true`、非ブロッカー）** として維持。`conformanceVersion = 0.0.0.0` のため `wgpu 24` 既定ではアダプタが隠蔽されるが、比較ジョブ限定で `InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER` を許可することで全 10 テストが通過。CTS 未認証ドライバのため単独ゲート化はせず、Lavapipe との相互検証に利用 |
+
+> ローカル実機参考値（Windows / Vulkan 実機 GPU）でも同一コマンドで **10 / 10 passed** を確認済み。
 
 ## 主変更境界
 

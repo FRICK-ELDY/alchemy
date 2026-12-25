@@ -49,6 +49,8 @@ jobs:
       # x0121: xr-emulator feature path (default OFF) must also stay clean.
       - run: cargo clippy -p client --all-targets --features xr-emulator -- -D warnings
       - run: cargo check -p client --features xr-emulator
+      # s-1095: headless-gpu-tests feature path (default OFF) must stay clippy-clean.
+      - run: cargo clippy -p client --all-targets --features headless-gpu-tests -- -D warnings
 
   rust-deny:
     name: "Rust — cargo deny"
@@ -118,6 +120,113 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo test --workspace
+
+  # s-1095: headless wgpu offscreen render regression tests on Mesa Lavapipe (required Linux CI gate).
+  rust-headless-gpu-test:
+    name: "Rust — headless wgpu render tests (Lavapipe)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+      - name: Install system packages and Mesa Lavapipe Vulkan ICD
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+            | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config cmake build-essential \
+            libasound2-dev \
+            libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            mesa-vulkan-drivers vulkan-tools
+      - name: Run headless wgpu render tests on Mesa Lavapipe
+        env:
+          ALCHEMY_HEADLESS_WGPU_BACKEND: vulkan
+        run: |
+          set -euo pipefail
+          LVP_ICD=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' | sort | head -n 1)
+          if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
+            echo "::error::Mesa Lavapipe ICD manifest (lvp_icd*.json) not found under /usr/share/vulkan/icd.d"
+            ls -la /usr/share/vulkan/icd.d || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export VK_ICD_FILENAMES="$LVP_ICD"
+          vulkaninfo --summary || true
+          time cargo test -p client --features headless-gpu-tests headless_gpu_tests -- --test-threads=1 --nocapture
+
+  # s-1095: optional non-blocking comparison against pinned google/vrooom software Vulkan ICD.
+  # Isolated with continue-on-error so external failures or uncertified ICD differences never block merges.
+  rust-headless-gpu-vrooom:
+    name: "Rust — headless wgpu comparison (google/vrooom ICD, optional)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    env:
+      VROOOM_COMMIT: cf2c4ab843e73f35e0e6b9fbb77a34255262ed87
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+      - name: Cache built google/vrooom ICD binary
+        id: vrooom-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/vrooom/target/release/libvulkan_vrooom.so
+            /tmp/vrooom/vrooom_icd_release.json
+          key: vrooom-icd-${{ runner.os }}-${{ env.VROOOM_COMMIT }}
+      - name: Install system packages for client and google/vrooom ICD
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+            | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config cmake build-essential clang \
+            libasound2-dev \
+            libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb1-dev libxcb-shm0-dev libvulkan-dev vulkan-tools
+      - name: Build pinned google/vrooom Vulkan ICD from source
+        if: steps.vrooom-cache.outputs.cache-hit != 'true'
+        working-directory: /tmp
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/vrooom
+          git init /tmp/vrooom
+          git -C /tmp/vrooom remote add origin https://github.com/google/vrooom.git
+          git -C /tmp/vrooom fetch --depth 1 origin "$VROOOM_COMMIT"
+          git -C /tmp/vrooom checkout --detach "$VROOOM_COMMIT"
+          test "$(git -C /tmp/vrooom rev-parse HEAD)" = "$VROOOM_COMMIT"
+          cargo build --manifest-path /tmp/vrooom/Cargo.toml --release -p vrooom-icd
+          sed -e "s|@LIBRARY_PATH@|/tmp/vrooom/target/release/libvulkan_vrooom.so|g" \
+              -e "s|@API_VERSION@|1.4.369|g" \
+              /tmp/vrooom/vrooom_icd.json.in > /tmp/vrooom/vrooom_icd_release.json
+          sha256sum /tmp/vrooom/target/release/libvulkan_vrooom.so
+      - name: Run headless wgpu render tests on google/vrooom ICD
+        env:
+          ALCHEMY_HEADLESS_WGPU_BACKEND: vulkan
+          ALCHEMY_HEADLESS_WGPU_ALLOW_NONCOMPLIANT: "1"
+          RUST_LOG: wgpu_hal=info
+          VK_DRIVER_FILES: /tmp/vrooom/vrooom_icd_release.json
+          VK_ICD_FILENAMES: /tmp/vrooom/vrooom_icd_release.json
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary || true
+          time cargo test -p client --features headless-gpu-tests headless_gpu_tests -- --test-threads=1 --nocapture
 
   # P2-1 / W5: list-only LOC report for the Rust CI path filter (client / protocol /
   # relay-agent / wt-gateway). Elixir trees (auth/world/assets) are out of scope for this job.

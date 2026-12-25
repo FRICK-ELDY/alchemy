@@ -18,6 +18,8 @@ default = []
 xr-emulator = []
 # Optional Profile (s-998): local Mock AI consent & selection preview (default off; excluded from standard builds).
 ai-experimental = []
+# Headless offscreen wgpu rendering regression tests (s-1095; default off).
+headless-gpu-tests = []
 
 [dependencies]
 alchemy-protocol = { workspace = true }

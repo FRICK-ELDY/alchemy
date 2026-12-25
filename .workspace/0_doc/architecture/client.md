@@ -137,6 +137,7 @@
 | s-1001 | Optional Profile 選択した箱の読み取り専用説明（Client 物理投影と同一判定・実モデル `mock: false` 応答受理と候補 ID 照合・不明 ID／矛盾候補／自由文・操作命令拒否・ローカル事実とモデル説明の分離・推論不可と判断保留の区別・`EditProposal`/シーン変更/Undo/保存ゼロ・実モデル停止時の手動編集継続） |
 | s-1002 | Optional Profile 赤い箱 3 個の配置プレビューと明示承認反映（`propose_box_row` 別操作種別・`box`/`red`/`3`/有限間隔 `0.60..=2.50 m` のみ受理・単一 `ValidatedBoxRowPlan` によるローカル専用 3D プレビューと承認後単一 `EditSpawnPrefab` の共用・再生成／基準点／世代／権限変更での無効化と二重クリック原子的消費・`host-server` `apply_spawn_prefab` 通常検証通過と拒否時無残存・応答不明時の非自動再送＋同期後案内） |
 | s-1091 | `shared-sim/spatial/` の 64B アライン兄弟対 BVH2（`Bvh2NodePair` 32B×2・固定スタック反復トラバーサル）と Watertight AABB（Ize 2013）／三角形（Woop–Benthin–Wald）レイ交差（fail-closed・Wasm 互換） |
+| s-1095 | `client/app/src/headless_gpu_tests/`（`headless-gpu-tests` feature 専用）のウィンドウ非依存 `wgpu` オフスクリーン描画＋ピクセル読み戻し回帰テスト（`shader_toon.wgsl`・Dual-AST 生成 WGSL・`gateway_scene`・`SpatialLensGpu` / `OutlinedArc` の 4 系統）と Linux CI（Mesa Lavapipe 必須ゲート／`google/vrooom` ICD 任意比較ジョブ） |
 | s-1105 | `client/vcs-store` の `client/app` 結線（`HttpRemote` `redirects(0)`・timeout・`repo_id` 検証、`client/app/src/vcs/` の `(operator_id, account_sub)` 隔離・`subtree_v2` → `TreeChildSpec` 決定論的変換・`AssetsOperatorGate`＋世代フェンス非同期昇格／Commit／Push・Inventory 詳細 UI + XR peer 委譲） |
 
 ## 関連

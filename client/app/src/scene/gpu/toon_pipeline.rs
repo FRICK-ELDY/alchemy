@@ -78,12 +78,12 @@ pub(crate) const fn toon_pipeline_variant_desc(
     }
 }
 
-pub(super) struct ToonPipelines {
-    pub(super) toon_pipelines: [wgpu::RenderPipeline; TOON_PIPELINE_VARIANT_COUNT],
-    pub(super) toon_outline_pipeline: wgpu::RenderPipeline,
-    pub(super) toon_outline_transparent_pipeline: wgpu::RenderPipeline,
-    pub(super) toon_material_bgl: wgpu::BindGroupLayout,
-    pub(super) toon_default_bg: wgpu::BindGroup,
+pub(crate) struct ToonPipelines {
+    pub(crate) toon_pipelines: [wgpu::RenderPipeline; TOON_PIPELINE_VARIANT_COUNT],
+    pub(crate) toon_outline_pipeline: wgpu::RenderPipeline,
+    pub(crate) toon_outline_transparent_pipeline: wgpu::RenderPipeline,
+    pub(crate) toon_material_bgl: wgpu::BindGroupLayout,
+    pub(crate) toon_default_bg: wgpu::BindGroup,
 }
 
 /// Borrowed texture views for all 7 Toon `@group(1)` texture slots (s-1044 / s-1046).
@@ -224,7 +224,7 @@ fn build_outline_pipeline(
     })
 }
 
-pub(super) fn create_toon_pipelines(
+pub(crate) fn create_toon_pipelines(
     device: &wgpu::Device,
     surface_format: wgpu::TextureFormat,
     draw_bgl: &wgpu::BindGroupLayout,
