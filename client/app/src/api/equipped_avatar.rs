@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::operator::AssetsOperatorGate;
-use crate::asset_decode_budget::{AssetDecodeBudget, MAX_INPUT_BYTES};
+use crate::asset_decode_budget::AssetDecodeBudget;
 use crate::inventory::subtree_prefab_from_v2_json;
 use crate::mesh::{load_skinned_mesh_from_glb_with_budget, verify_blake3, CpuSkinnedMesh};
 
@@ -265,14 +265,15 @@ pub fn fetch_avatar_blob_and_decode_checked(
         .set("authorization", &authz)
         .call()
         .map_err(|err| anyhow!("avatar blob GET failed: {err:#}"))?;
+    // Same operator-tunable budget as the D&D import path (`ALCHEMY_ASSET_MAX_INPUT_BYTES`).
+    let mut budget = AssetDecodeBudget::from_env();
     let mut limited = resp
         .into_reader()
-        .take((MAX_INPUT_BYTES as u64).saturating_add(1));
+        .take((budget.max_input_bytes as u64).saturating_add(1));
     let mut bytes = Vec::new();
     limited
         .read_to_end(&mut bytes)
         .context("read avatar blob body")?;
-    let mut budget = AssetDecodeBudget::standard();
     budget
         .check_input_bytes(bytes.len())
         .context("avatar blob exceeds decode input budget")?;

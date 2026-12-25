@@ -266,7 +266,7 @@ fn run_worker(
     tx: mpsc::Sender<AvatarImportEvent>,
 ) {
     let _ = tx.send(AvatarImportEvent::Progress("Decoding dropped 3D file..."));
-    let mut budget = AssetDecodeBudget::standard();
+    let mut budget = AssetDecodeBudget::from_env();
     let prepared = match prepare_and_classify_avatar_drop(&path, &mut budget) {
         Ok(p) => p,
         Err(AvatarImportPrepareError::NonAvatar(message)) => {

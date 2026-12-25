@@ -81,7 +81,7 @@ pub enum AvatarImportPrepareError {
     GltfPack(GltfPackError),
     Fbx(FbxImportError),
     BlendBridge(BlendBridgeError),
-    DecodeFailed,
+    DecodeFailed(String),
     NonAvatar(String),
 }
 
@@ -92,7 +92,7 @@ impl fmt::Display for AvatarImportPrepareError {
             Self::GltfPack(err) => write!(f, "{err}"),
             Self::Fbx(err) => write!(f, "{err}"),
             Self::BlendBridge(err) => write!(f, "{err}"),
-            Self::DecodeFailed => write!(f, "failed to decode 3D model under safety budget"),
+            Self::DecodeFailed(detail) => write!(f, "failed to decode 3D model ({detail})"),
             Self::NonAvatar(msg) => write!(f, "{msg}"),
         }
     }
@@ -155,9 +155,12 @@ pub fn prepare_and_classify_avatar_drop(
     decode_budget.max_vertices = budget.max_vertices;
     decode_budget.max_indices = budget.max_indices;
     decode_budget.max_image_pixels = budget.max_image_pixels;
+    decode_budget.max_avatar_joints = budget.max_avatar_joints;
+    decode_budget.max_avatar_morph_targets = budget.max_avatar_morph_targets;
+    decode_budget.max_avatar_skeleton_depth = budget.max_avatar_skeleton_depth;
 
     let mesh = load_skinned_mesh_from_glb_with_budget(&normalized_glb, &mut decode_budget)
-        .map_err(|_| AvatarImportPrepareError::DecodeFailed)?;
+        .map_err(|err| AvatarImportPrepareError::DecodeFailed(sanitize_decode_error(&err)))?;
 
     if !matches!(mesh.classification, AvatarStructureClassification::Avatar) {
         return Err(AvatarImportPrepareError::NonAvatar(
@@ -234,4 +237,20 @@ pub fn upload_and_build_avatar_prefab(
     .ok_or(AvatarImportUploadError::InvalidPrefab)?;
 
     Ok(prefab)
+}
+
+fn sanitize_decode_error(err: &anyhow::Error) -> String {
+    const MAX_LEN: usize = 200;
+    let raw = err.to_string();
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_LEN)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "decode error under safety budget".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }

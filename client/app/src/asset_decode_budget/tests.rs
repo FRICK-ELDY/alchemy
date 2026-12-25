@@ -130,3 +130,25 @@ fn s16_mesh_lod_hysteresis_and_non_finite_safety() {
         MeshLodLevel::ProxyBox
     );
 }
+
+#[test]
+fn from_env_with_overrides_clamps_and_ignores_invalid() {
+    let budget = AssetDecodeBudget::from_env_with(|key| match key {
+        "ALCHEMY_ASSET_MAX_INPUT_BYTES" => Some("67108864".into()),
+        "ALCHEMY_ASSET_MAX_VERTICES" => Some("999999999".into()), // exceeds hard ceiling
+        "ALCHEMY_ASSET_MAX_INDICES" => Some("0".into()),          // invalid -> default
+        "ALCHEMY_ASSET_MAX_IMAGE_PIXELS" => Some("not_a_num".into()), // invalid -> default
+        "ALCHEMY_AVATAR_MAX_JOINTS" => Some("128".into()),        // lower than GPU cap -> applied
+        "ALCHEMY_AVATAR_MAX_MORPH_TARGETS" => Some("256".into()), // above GPU cap -> clamped
+        "ALCHEMY_AVATAR_MAX_SKELETON_DEPTH" => Some("32".into()),
+        _ => None,
+    });
+    assert_eq!(budget.max_input_bytes, 67_108_864);
+    assert_eq!(budget.max_expanded_bytes, MAX_EXPANDED_BYTES);
+    assert_eq!(budget.max_vertices, HARD_MAX_VERTICES);
+    assert_eq!(budget.max_indices, MAX_INDICES);
+    assert_eq!(budget.max_image_pixels, MAX_IMAGE_PIXELS);
+    assert_eq!(budget.max_avatar_joints, 128);
+    assert_eq!(budget.max_avatar_morph_targets, MAX_AVATAR_MORPH_TARGETS);
+    assert_eq!(budget.max_avatar_skeleton_depth, 32);
+}

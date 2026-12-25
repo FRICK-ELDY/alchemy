@@ -238,7 +238,7 @@ impl SkinnedHarness {
         slot: crate::scene::skinned::SkinnedPaletteSlot,
         mesh: &GpuSkinnedMesh,
         flags: u32,
-        morph_weights: [[f32; 4]; 16],
+        morph_weights: [[f32; 4]; 32],
     ) {
         let params = SkinParamsUniform {
             skin_info: [slot.joint_base, mesh.joint_count, mesh.vertex_count, flags],
@@ -406,7 +406,7 @@ fn skinned_toon_all_nine_variants_and_outline_render() -> Result<(), String> {
     let cpu = make_skinned_cube(false);
     let gpu_mesh = harness.upload_mesh(&cpu)?;
     let slot = harness.palette_pool.cpu.acquire_slot(2).ok_or("slot")?;
-    harness.write_slot_params(slot, &gpu_mesh, 0, [[0.0; 4]; 16]);
+    harness.write_slot_params(slot, &gpu_mesh, 0, [[0.0; 4]; 32]);
 
     for render_mode in [
         LilToonRenderMode::Opaque,
@@ -452,7 +452,7 @@ fn skinned_first_person_head_mask_clips_head_in_1p_and_renders_in_3p() -> Result
     let slot = harness.palette_pool.cpu.acquire_slot(3).ok_or("slot")?;
 
     // Local First-Person: head mask flag ON -> all head vertices clipped out.
-    harness.write_slot_params(slot, &gpu_mesh, SKIN_FLAG_APPLY_HEAD_MASK, [[0.0; 4]; 16]);
+    harness.write_slot_params(slot, &gpu_mesh, SKIN_FLAG_APPLY_HEAD_MASK, [[0.0; 4]; 32]);
     let fp_img = harness.render_pbs(&gpu_mesh, slot.params_offset)?;
     assert_eq!(
         fp_img.non_black_count(),
@@ -461,7 +461,7 @@ fn skinned_first_person_head_mask_clips_head_in_1p_and_renders_in_3p() -> Result
     );
 
     // Third-Person / Mirror / Remote: head mask flag OFF -> full head visible.
-    harness.write_slot_params(slot, &gpu_mesh, 0, [[0.0; 4]; 16]);
+    harness.write_slot_params(slot, &gpu_mesh, 0, [[0.0; 4]; 32]);
     let tp_img = harness.render_pbs(&gpu_mesh, slot.params_offset)?;
     assert!(
         tp_img.non_black_count() > 400,
@@ -477,7 +477,7 @@ fn skinned_first_person_head_mask_clips_head_in_1p_and_renders_in_3p() -> Result
         }
     }
     let seam_mesh = harness.upload_mesh(&seam_cpu)?;
-    harness.write_slot_params(slot, &seam_mesh, SKIN_FLAG_APPLY_HEAD_MASK, [[0.0; 4]; 16]);
+    harness.write_slot_params(slot, &seam_mesh, SKIN_FLAG_APPLY_HEAD_MASK, [[0.0; 4]; 32]);
     let seam_1p = harness.render_pbs(&seam_mesh, slot.params_offset)?;
     assert!(seam_1p.non_black_count() < tp_img.non_black_count());
 

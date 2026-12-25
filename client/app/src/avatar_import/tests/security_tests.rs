@@ -294,3 +294,35 @@ fn s1153_errors_and_events_never_expose_jwt_or_local_full_paths() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn decode_budget_error_reports_specific_exceeded_budget() -> Result<()> {
+    let dir = TempTestDir::new("decode_budget_detail")?;
+    let (json, bin) = build_humanoid_avatar_json_and_bin(true, false, None, None);
+    let glb = pack_glb_bytes(&json, &bin);
+    let path = dir.path().join("budget_test.vrm");
+    std::fs::write(&path, &glb)?;
+
+    let mut vert_budget = AssetDecodeBudget::standard();
+    vert_budget.max_vertices = 1;
+    let err = match prepare_and_classify_avatar_drop(&path, &mut vert_budget) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err(anyhow!("vertex cap should fail")),
+    };
+    assert!(
+        err.contains("vertices"),
+        "expected vertex budget detail in error, got: {err}"
+    );
+
+    let mut joint_budget = AssetDecodeBudget::standard();
+    joint_budget.max_avatar_joints = 1;
+    let err = match prepare_and_classify_avatar_drop(&path, &mut joint_budget) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err(anyhow!("joint cap should fail")),
+    };
+    assert!(
+        err.contains("skin joints"),
+        "expected skin joints budget detail in error, got: {err}"
+    );
+    Ok(())
+}

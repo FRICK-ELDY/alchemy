@@ -139,7 +139,7 @@ pub(super) fn read_and_validate_skin_weights<'a, 's, F>(
     prim: &gltf::Primitive<'a>,
     reader: &gltf::mesh::Reader<'a, 's, F>,
     n_vert: usize,
-    skin_joint_count: usize,
+    joint_remap: Option<&[u16]>,
 ) -> Result<SkinWeightsDecoded>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -156,9 +156,10 @@ where
     if has_joints_attr != has_weights_attr {
         bail!("skinned primitive must specify both JOINTS_0 and WEIGHTS_0");
     }
-    if skin_joint_count == 0 {
+    let Some(remap) = joint_remap.filter(|r| !r.is_empty()) else {
         bail!("primitive has JOINTS_0/WEIGHTS_0 without a valid skin");
-    }
+    };
+    let skin_joint_count = remap.len();
     if prim
         .get(&Semantic::Joints(0))
         .is_none_or(|a| a.count() != n_vert)
@@ -185,15 +186,17 @@ where
     let mut out_weights = Vec::with_capacity(n_vert);
 
     for (v_idx, (j, w)) in joints_iter.zip(weights_iter).take(n_vert).enumerate() {
-        for &joint_idx in &j {
-            if (joint_idx as usize) >= skin_joint_count {
+        let mut remapped = [0u16; 4];
+        for (slot, &joint_idx) in j.iter().enumerate() {
+            let Some(&unified_idx) = remap.get(joint_idx as usize) else {
                 bail!(
                     "JOINTS_0 index {joint_idx} at vertex {v_idx} out of range for skin joint count {skin_joint_count}"
                 );
-            }
+            };
+            remapped[slot] = unified_idx;
         }
         let normalized = validate_and_normalize_weight4(w, v_idx)?;
-        out_joints.push(j);
+        out_joints.push(remapped);
         out_weights.push(normalized);
     }
 

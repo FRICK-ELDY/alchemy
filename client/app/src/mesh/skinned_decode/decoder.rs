@@ -77,7 +77,6 @@ fn decode_skinned_document(
     budget: &mut AssetDecodeBudget,
 ) -> Result<CpuSkinnedMesh> {
     let extracted_skel = extract_skeleton_and_skin(doc, buffers, budget)?;
-    let skin_joint_count = extracted_skel.joints.len();
 
     // Validate glTF JSON byte-size & nesting depth against ImportBudget BEFORE any
     // serde_json parsing (e.g. targetNames extraction).
@@ -107,6 +106,18 @@ fn decode_skinned_document(
             .get(mesh.index())
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let mesh_joint_remap: Option<&[u16]> = extracted_skel
+            .mesh_skin_map
+            .get(&mesh.index())
+            .and_then(|&skin_idx| extracted_skel.skin_joint_remaps.get(skin_idx))
+            .or_else(|| {
+                if extracted_skel.skin_joint_remaps.len() == 1 {
+                    extracted_skel.skin_joint_remaps.first()
+                } else {
+                    None
+                }
+            })
+            .map(Vec::as_slice);
 
         for prim in mesh.primitives() {
             found_any_primitive = true;
@@ -157,7 +168,7 @@ fn decode_skinned_document(
                 joints: prim_joints,
                 weights: prim_weights,
                 is_skinned: prim_is_skinned,
-            } = read_and_validate_skin_weights(&prim, &reader, n_vert, skin_joint_count)?;
+            } = read_and_validate_skin_weights(&prim, &reader, n_vert, mesh_joint_remap)?;
             if prim_is_skinned {
                 has_valid_skinned_mesh = true;
             }
