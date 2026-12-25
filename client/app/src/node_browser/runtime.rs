@@ -227,7 +227,7 @@ impl NodeBrowserController {
         }
         let prim_start = upload_prims.len() as u32;
         let panel_index = upload_headers.len() as u16;
-        dash_pack.pack_board(
+        let header = crate::system_ui::paint::pack_board_layout(
             &self.view,
             PANEL_W,
             PANEL_H,
@@ -236,10 +236,10 @@ impl NodeBrowserController {
             pose.world_matrix,
             panel_index,
             prim_start,
+            &mut dash_pack.tier2_boards,
+            &mut dash_pack.prims,
+            &mut dash_pack.spans,
         );
-        let Some(header) = dash_pack.header.take() else {
-            return false;
-        };
         upload_headers.push(header);
         upload_prims.extend_from_slice(&dash_pack.prims);
         true

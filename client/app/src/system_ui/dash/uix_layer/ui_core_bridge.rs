@@ -1,7 +1,8 @@
-//! Bridge: [`alchemy_ui_core::UiFrame`] PaintList → [`AdaptedLayout`] for GPU pack.
+//! Bridge: [`alchemy_ui_core::UiFrame`] PaintList → [`DashLayer`] for Dash UIX layers (s-1120).
 //!
 //! Guarantees: geometry / color / label / icon / brand extras survive; hits map via
-//! [`NodeWidgetMap`]. Non-guarantees: clip scopes (none from UiBuilder yet).
+//! [`NodeWidgetMap`].
+//! Non-guarantees: clip scopes (handled by `DashLayerBuilder::with_clip` / `UixEngine` `Mask`).
 
 use std::collections::HashMap;
 
@@ -12,31 +13,31 @@ use crate::spatial_lens::glass::{
 };
 use crate::spatial_lens::prim::rounded_box_payload;
 
-use super::layout::WidgetId;
-use super::paint::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText};
+use super::super::super::layout::WidgetId;
+use super::super::super::paint::{DrawMeta, LabelRun, LabelText};
+use super::model::{DashHit, DashLayer};
 
-/// Maps [`NodeKey`] written by UiBuilder to Dash [`WidgetId`] for hits / input.
+/// Maps [`NodeKey`] written by `UiBuilder` to Dash [`WidgetId`] for hits / input.
 #[derive(Clone, Debug, Default)]
-pub struct NodeWidgetMap {
+pub(crate) struct NodeWidgetMap {
     by_key: HashMap<NodeKey, WidgetId>,
 }
 
 impl NodeWidgetMap {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Stable key: WidgetId discriminant via Debug hash is avoided — bind with an
-    /// explicit [`NodeKey`] the view chooses (usually `NodeKey::new(n)`).
-    pub fn bind(&mut self, key: NodeKey, widget: WidgetId) {
+    /// Bind an explicit [`NodeKey`] to a Dash [`WidgetId`].
+    pub(crate) fn bind(&mut self, key: NodeKey, widget: WidgetId) {
         self.by_key.insert(key, widget);
     }
 
-    pub fn widget(&self, key: NodeKey) -> Option<WidgetId> {
+    pub(crate) fn widget(&self, key: NodeKey) -> Option<WidgetId> {
         self.by_key.get(&key).copied()
     }
 
-    pub fn key_for(&self, widget: WidgetId) -> Option<NodeKey> {
+    pub(crate) fn key_for(&self, widget: WidgetId) -> Option<NodeKey> {
         self.by_key
             .iter()
             .find(|(_, id)| **id == widget)
@@ -44,17 +45,21 @@ impl NodeWidgetMap {
     }
 }
 
-/// Convert a finished [`UiFrame`] paint/hit into host [`AdaptedLayout`].
-pub fn adapted_from_ui_frame(frame: &UiFrame, key_map: &NodeWidgetMap, out: &mut AdaptedLayout) {
-    adapted_from_paint(&frame.paint, &frame.hits, &frame.theme, key_map, out);
+/// Convert a finished [`UiFrame`] paint/hit into a Dash [`DashLayer`].
+pub(crate) fn dash_layer_from_ui_frame(
+    frame: &UiFrame,
+    key_map: &NodeWidgetMap,
+    out: &mut DashLayer,
+) {
+    dash_layer_from_paint(&frame.paint, &frame.hits, &frame.theme, key_map, out);
 }
 
-pub fn adapted_from_paint(
+pub(crate) fn dash_layer_from_paint(
     paint: &PaintList,
     hits: &HitList,
     theme: &Theme,
     key_map: &NodeWidgetMap,
-    out: &mut AdaptedLayout,
+    out: &mut DashLayer,
 ) {
     out.clear();
     debug_assert_eq!(
@@ -84,7 +89,6 @@ pub fn adapted_from_paint(
                         color = theme.colors.text;
                     }
                     _ => {
-                        // Heuristic: shell / card / control from radius tokens.
                         if (radius - theme.shell.radius).abs() < 0.1 {
                             rounded_payload = Some(shell_payload(false));
                             border_rgba = Some(explicit_border.unwrap_or(default_outline));
@@ -123,8 +127,6 @@ pub fn adapted_from_paint(
                     interactive_control: prim.interactive_control,
                     base_color: prim.base_color,
                 });
-                // AdaptedLayout still uses core PaintList without host extras vector —
-                // extras live in meta only. Ensure paint.extras stays aligned if present.
                 if out.paint.extras.len() < out.paint.prims.len() {
                     out.paint.extras.push(PaintExtra::None);
                 }
@@ -133,7 +135,6 @@ pub fn adapted_from_paint(
             PaintKind::GlyphRun => {
                 match extra {
                     PaintExtra::Label(label) => {
-                        // pack_paint_to_gpu: size_px = 12.0 * scale
                         let scale = (label.size_dp / 12.0).max(0.5);
                         meta.label = Some(LabelRun {
                             text: LabelText::Owned(label.text.clone()),
@@ -161,7 +162,6 @@ pub fn adapted_from_paint(
                 out.meta.push(meta);
             }
             PaintKind::DirectNumber => {
-                // Not emitted by chrome/Step1 UiBuilder path yet.
                 out.paint.prims.push(prim.clone());
                 if out.paint.extras.len() < out.paint.prims.len() {
                     out.paint.extras.push(PaintExtra::None);
@@ -180,7 +180,7 @@ pub fn adapted_from_paint(
         let Some(widget) = key_map.widget(h.key) else {
             continue;
         };
-        out.hits.push(AdaptedHit {
+        out.hits.push(DashHit {
             widget,
             rect: h.rect,
         });
@@ -188,25 +188,25 @@ pub fn adapted_from_paint(
 }
 
 /// Translate all paint / hit / clip rects by `(dx, dy)` (canvas space).
-pub fn offset_adapted_layout(layout: &mut AdaptedLayout, dx: f32, dy: f32) {
-    for p in &mut layout.paint.prims {
+pub(crate) fn offset_dash_layer(layer: &mut DashLayer, dx: f32, dy: f32) {
+    for p in &mut layer.paint.prims {
         p.rect[0] += dx;
         p.rect[1] += dy;
     }
-    for m in &mut layout.meta {
+    for m in &mut layer.meta {
         if let Some(clip) = m.clip.as_mut() {
             clip[0] += dx;
             clip[1] += dy;
         }
     }
-    for h in &mut layout.hits {
+    for h in &mut layer.hits {
         h.rect[0] += dx;
         h.rect[1] += dy;
     }
 }
 
 /// Apply host hover/press WidgetIds onto a [`UiFrame`] then retint.
-pub fn apply_host_interaction(
+pub(crate) fn apply_host_interaction(
     frame: &mut UiFrame,
     key_map: &NodeWidgetMap,
     hover: Option<WidgetId>,
@@ -216,7 +216,7 @@ pub fn apply_host_interaction(
 }
 
 /// Apply host hover/press/focus WidgetIds onto a [`UiFrame`] then retint (s-986).
-pub fn apply_host_interaction_with_focus(
+pub(crate) fn apply_host_interaction_with_focus(
     frame: &mut UiFrame,
     key_map: &NodeWidgetMap,
     hover: Option<WidgetId>,
@@ -247,11 +247,11 @@ mod tests {
             let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(400.0, 200.0), 0, &mut shaper);
             ui.button_ex(key, "Go", alchemy_ui_core::ButtonVariant::Primary);
         }
-        let mut adapted = AdaptedLayout::default();
-        adapted_from_ui_frame(&frame, &map, &mut adapted);
-        assert!(!adapted.paint.prims.is_empty());
-        assert!(adapted.meta.iter().any(|m| m.label.is_some()));
-        assert_eq!(adapted.hits[0].widget, WidgetId::HomeSubmit);
+        let mut layer = DashLayer::default();
+        dash_layer_from_ui_frame(&frame, &map, &mut layer);
+        assert!(!layer.paint.prims.is_empty());
+        assert!(layer.meta.iter().any(|m| m.label.is_some()));
+        assert_eq!(layer.hits[0].widget, WidgetId::HomeSubmit);
     }
 
     #[test]
@@ -283,10 +283,10 @@ mod tests {
                 ],
             );
         }
-        let mut adapted = AdaptedLayout::default();
-        adapted_from_ui_frame(&frame, &map, &mut adapted);
-        assert!(!adapted.hits.iter().any(|h| h.widget == WidgetId::TabHome));
-        assert!(adapted.hits.iter().any(|h| h.widget == WidgetId::TabExit));
+        let mut layer = DashLayer::default();
+        dash_layer_from_ui_frame(&frame, &map, &mut layer);
+        assert!(!layer.hits.iter().any(|h| h.widget == WidgetId::TabHome));
+        assert!(layer.hits.iter().any(|h| h.widget == WidgetId::TabExit));
         let _ = TextColor::Content;
         let _ = TextSize::Base;
     }
@@ -310,10 +310,10 @@ mod tests {
             None,
             Some(WidgetId::WelcomeStart),
         );
-        let mut adapted = AdaptedLayout::default();
-        adapted_from_ui_frame(&frame, &map, &mut adapted);
+        let mut layer = DashLayer::default();
+        dash_layer_from_ui_frame(&frame, &map, &mut layer);
 
-        let rect_idx = match adapted
+        let rect_idx = match layer
             .paint
             .prims
             .iter()
@@ -322,7 +322,7 @@ mod tests {
             Some(i) => i,
             None => panic!("missing button rect prim"),
         };
-        let label = match adapted
+        let label = match layer
             .paint
             .prims
             .iter()
@@ -333,10 +333,10 @@ mod tests {
         };
         assert_eq!(label.color, theme.colors.on_accent);
         assert_eq!(
-            adapted.meta[rect_idx].border_rgba,
+            layer.meta[rect_idx].border_rgba,
             Some(theme.colors.focus_ring.packed())
         );
-        let payload = match adapted.meta[rect_idx].rounded_payload {
+        let payload = match layer.meta[rect_idx].rounded_payload {
             Some(p) => p,
             None => panic!("missing rounded payload on focused button"),
         };

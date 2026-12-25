@@ -1,7 +1,7 @@
 ---
 id: s-1120
 slug: retire-system-ui-adapted-layout
-status: planned
+status: done
 area: [app]
 surface: [desktop, vr]
 depends_on: [s-1119]

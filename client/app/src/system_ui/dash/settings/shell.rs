@@ -14,7 +14,7 @@ use super::interface::paint_settings_interface;
 use super::voice::paint_settings_voice;
 
 fn paint_settings_left_rail(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     left: Rect,
     scroll: f32,
@@ -54,7 +54,7 @@ fn paint_settings_left_rail(
 }
 
 fn paint_settings_category_body(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,
@@ -74,10 +74,10 @@ fn paint_settings_category_body(
     }
 }
 
-pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_settings_view(out: &mut DashLayer, state: &DashState) {
     let panel = state.settings_panel_rect();
     let content_h = settings_content_height(state);
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
 
     if settings_is_narrow(panel) {
         view.push_center_board(state, panel);

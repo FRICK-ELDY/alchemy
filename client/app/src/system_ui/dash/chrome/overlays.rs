@@ -1,6 +1,5 @@
 //! Chrome popup overlays: mic-mode dropdown menu and full-canvas session-enter modal.
 
-use super::super::super::paint::AdaptedViewBuilder;
 use super::super::super::voice_ui::MicVoiceMode;
 use super::super::*;
 use super::bars::mode_tint;
@@ -9,7 +8,7 @@ const MENU_ROW_H: f32 = 30.0;
 const MENU_W: f32 = 168.0;
 
 pub(super) fn paint_mic_mode_menu(
-    view: &mut AdaptedViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     mic_x: f32,
     edge_dp: f32,
@@ -61,7 +60,7 @@ pub(super) fn paint_mic_mode_menu(
 
 /// Modal covering Create/Join/Host until first host frame (or Cancel).
 pub(super) fn push_session_enter_overlay(
-    view: &mut AdaptedViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     w: f32,
     h: f32,

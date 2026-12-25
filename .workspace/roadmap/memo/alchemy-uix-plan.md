@@ -203,19 +203,19 @@ Context Radial（Wave 5 / [s-870](../slices/world-editing/s-870-context-radial-l
 | 段階 | 内容 | 主変更境界 |
 |:---|:---|:---|
 | **Step 1: Phase B コンポーネント整備**（**s-1119 完了**） | `TextField`（OS IME・仮想キーボード・パスワードマスク・制御文字サニタイズ連携）、`ModalOverlay`（最前面描画＋背後貫通遮断）、`GridLayout` / `ContentSizeFitter` をローカル UIX へ追加 | `protocol` · `shared-sim/scene_store` · `world_ui` · `surface/{desktop,xr}` |
-| **Step 2: Dash ページ群の段階移植**（先行 3 タブ **s-1119 完了**、残り `s-1120`） | 軽量タブ（`settings` / `exit` / `room`・**s-1119 で `DashUixPages` 経由 `UixEngine` 化済み**）→ 一覧・認証タブ（`worlds` / `inventory` / `home`）→ `chrome`・オンボーディング・通報／入室モーダルの順でローカル `SceneStore` + `UixEngine` へ置換（`UiAction` 契約維持） | `system_ui/dash/` · `world_ui` |
-| **Step 3: `AdaptedLayout` 廃止** | `system_ui` の `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` / `paint/` 手書き描画経路を削除し、描画を UIX + `spatial_lens` へ一本化（スライス frontmatter に `retires: [system_ui/AdaptedLayout]` を明記） | `system_ui/` · `surface/{desktop,xr}` · `architecture/current/10_client_app.md` |
+| **Step 2: Dash ページ群の段階移植**（先行 3 タブ **s-1119 完了**、残り全画面 **s-1120 完了**） | 軽量タブ（`settings` / `exit` / `room`・**s-1119 完了**）に加え、一覧・認証タブ（`worlds` / `inventory` / `home`）・`chrome`・`popup`・オンボーディング・確認／通報／入室モーダルをすべて `DashLayer` + `DashUixPages`（ローカル `SceneStore` + `UixEngine`）へ置換完了（`UiAction` 契約維持） | `system_ui/dash/` · `world_ui` |
+| **Step 3: `AdaptedLayout` 廃止**（Dash 側 **s-1120 完了**） | `system_ui/dash/`・`system_ui/dash_panel/` から `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` および旧 `ui_bridge.rs` を完全削除し、Dash 描画・ヒットテスト・IME 矩形解決を UIX へ一本化（`retires: [system_ui/AdaptedLayout]`）。Dash 外ツール・非 Dash オーバーレイが依存する最小プリミティブのみ `system_ui/paint/`（`board_pack.rs` 等）へ隔離残置 | `system_ui/` · `surface/{desktop,xr}` · `architecture/current/10_client_app.md` |
 
-### 8.2 `AdaptedLayout` 引退条件（すべて満たすまで削除しない）
+### 8.2 `AdaptedLayout` 引退条件（s-1120 達成済み）
 
-1. Dash 全タブ・Chrome・オンボーディング・入室／通報モーダルがローカル UIX（`SceneStore` + `UixEngine`）で動作している
-2. Desktop / OpenXR 両サーフェスで OS IME・仮想キーボード・秘密欄保護・音声／通報 UI を含む既存ユニットテストが UIX 実装上で全緑
-3. `client/app/src/system_ui/` 配下および `surface/` からの `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` 参照がゼロ
-4. `UiAction` の責務分離（`system_ui` は HTTP / Zenoh / host spawn を持たない）が維持されている
+1. Dash 全タブ・Chrome・オンボーディング・入室／通報モーダルがローカル UIX（`SceneStore` + `UixEngine`）で動作している（**達成**）
+2. Desktop / OpenXR 両サーフェスで OS IME・仮想キーボード・秘密欄保護・音声／通報 UI・接続切替／ログアウト時リセットを含む全ユニットテストが UIX 実装上で全緑（**達成**）
+3. `client/app/src/system_ui/{dash/,dash_panel/}` からの `AdaptedLayout` / `AdaptedViewBuilder` / `PageViewBuilder` 参照がゼロ、Dash 専用旧ビルダー・`ui_bridge.rs` 削除済み（**達成**；非 Dash ツール向け `paint/` プリミティブは隔離残置）
+4. `UiAction` の責務分離（`system_ui` は HTTP / Zenoh / host spawn を持たない）が維持されている（**達成**）
 
 ### 8.3 目標レビュー期日
 
-- **2027-06-30**: Phase B の進捗レビュー（Step 1 着手可否、または `AdaptedLayout` 廃止スライスの着手／明示延期を本節へ記録する）
+- **2027-06-30**: Phase B 完了済み（`s-1119`・`s-1120`）。残置した非 Dash ツール向け `system_ui/paint/` プリミティブの段階的 UIX 移行可否をレビューする
 
 ---
 

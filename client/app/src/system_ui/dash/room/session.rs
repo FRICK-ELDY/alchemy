@@ -101,7 +101,7 @@ fn room_sub_content_height_for_width(state: &DashState, cw: f32) -> f32 {
 
 /// In-room session shell only (x007c). Catalog lives on MainHub - no Worlds tab body.
 fn build_session_shell_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
@@ -363,9 +363,9 @@ pub(in super::super) fn room_save_status_is_progress(status: &str) -> bool {
 }
 
 /// Room tab body: Settings / Users / Permissions / Voice sub-menus with scrollable body (s-979).
-pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_room_view(out: &mut DashLayer, state: &DashState) {
     let body = page_body_rect(state);
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, body);
 
     let cx = body.x + ROOM_PAD;

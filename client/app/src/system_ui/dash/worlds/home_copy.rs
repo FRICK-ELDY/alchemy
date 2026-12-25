@@ -256,7 +256,7 @@ pub(crate) fn active_resume_room(state: &DashState) -> Option<&str> {
 
 /// Paint the verified "Continue where you left off" resume banner with explicit Join CTA (s-990).
 pub(in super::super) fn paint_resume_room_card(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     card: Rect,
     room_id: &str,
@@ -315,7 +315,7 @@ pub(super) struct CardAction {
 
 /// Paint a catalog state card (title, hint, and responsive row(s) of next-step action buttons).
 pub(super) fn paint_catalog_state_card(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     card: Rect,
     title: &str,

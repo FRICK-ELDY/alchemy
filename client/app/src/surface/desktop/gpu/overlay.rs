@@ -2,7 +2,7 @@
 
 use crate::spatial_lens::{GpuPanelHeader, GpuUiPrim};
 use crate::system_ui::dash_panel::DashPanelPack;
-use crate::system_ui::paint::AdaptedLayout;
+use crate::system_ui::paint::{pack_screen_overlay_layout, AdaptedLayout};
 
 /// Build a screen-space [`GpuPanelHeader`] with identity world matrix and `cw x ch` dimensions.
 pub(super) fn screen_panel_header(
@@ -32,7 +32,14 @@ pub(super) fn push_screen_overlay_panel(
 ) -> Option<u32> {
     let panel_index = upload_headers.len() as u16;
     let prim_start = upload_prims.len() as u32;
-    let prims = dash_pack.pack_screen_overlay(layout, cw, ch, panel_index);
+    let prims = pack_screen_overlay_layout(
+        layout,
+        cw,
+        ch,
+        panel_index,
+        &mut dash_pack.prims,
+        &mut dash_pack.spans,
+    );
     if prims.is_empty() {
         return None;
     }

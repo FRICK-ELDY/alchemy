@@ -49,14 +49,14 @@ fn state_of(v: ReportView) -> DashState {
     }
 }
 
-fn layout_of(v: ReportView) -> (DashState, AdaptedLayout) {
+fn layout_of(v: ReportView) -> (DashState, DashLayer) {
     let state = state_of(v);
-    let mut out = AdaptedLayout::default();
+    let mut out = DashLayer::default();
     build_report_view(&mut out, &state);
     (state, out)
 }
 
-fn has_hit(out: &AdaptedLayout, id: WidgetId) -> bool {
+fn has_hit(out: &DashLayer, id: WidgetId) -> bool {
     out.hits.iter().any(|h| h.widget == id)
 }
 
@@ -269,7 +269,7 @@ fn nothing_is_painted_outside_the_page_body_on_the_fixed_canvas() {
     let mut state = state_of(v);
     state.canvas_w = 960.0;
     state.canvas_h = 540.0;
-    let mut out = AdaptedLayout::default();
+    let mut out = DashLayer::default();
     build_report_view(&mut out, &state);
     // Hits are clipped to the body: a button that does not fully fit would be truncated, so
     // every action must keep its full height.
@@ -299,7 +299,7 @@ fn a_full_picker_page_and_the_failed_step_keep_their_buttons_whole_on_the_canvas
         let mut state = state_of(v);
         state.canvas_w = 960.0;
         state.canvas_h = 540.0;
-        let mut out = AdaptedLayout::default();
+        let mut out = DashLayer::default();
         build_report_view(&mut out, &state);
         for id in ids {
             let hit = out

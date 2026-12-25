@@ -18,7 +18,7 @@ const MAIN_PUBLIC_ROW_IDS: [WidgetId; 8] = [
     WidgetId::MainPublicRow7,
 ];
 
-pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_main_hub_view(out: &mut DashLayer, state: &DashState) {
     let body = page_body_rect(state);
     let (split, left, main) = home_split_rects(body);
     let main_x = main.x;
@@ -26,7 +26,7 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
     let main_w = main.w;
     let ch = main.h;
 
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     if split {
         view.push_center_board(state, left);
         view.with_clip(left, |view| {
@@ -81,7 +81,7 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
 }
 
 fn build_main_hub_view_inner(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
@@ -213,7 +213,7 @@ fn build_main_hub_view_inner(
 }
 
 fn build_main_hub_participation_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

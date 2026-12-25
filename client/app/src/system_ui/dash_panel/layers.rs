@@ -5,7 +5,8 @@ use glam::{Mat4, Quat, Vec3};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::spatial_lens::Tier2GpuSlot;
 
-use super::super::paint::{pack_paint_to_gpu, snap_adapted_layout_pixels, AdaptedLayout};
+use super::super::dash::{snap_dash_layer_pixels, DashLayer};
+use super::super::paint::pack_slices_to_gpu;
 use super::pack::{restamp_panel_index, DashHudCache, DashHudKey, DashPackKey, DashPanelPack};
 use super::screen_fit::{dash_board_world_matrix_at, QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH};
 use super::xr_viewport::XrDashViewport;
@@ -17,11 +18,11 @@ impl DashPanelPack {
     /// Intended for baking into `SpatialLensGpu::ensure_surface_cache` when dirty.
     pub fn ensure_dash_static_screen(
         &mut self,
-        chrome: &mut AdaptedLayout,
+        chrome: &mut DashLayer,
         canvas_w: f32,
         canvas_h: f32,
-        page: Option<&mut AdaptedLayout>,
-        popup: Option<&mut AdaptedLayout>,
+        page: Option<&mut DashLayer>,
+        popup: Option<&mut DashLayer>,
         key: DashPackKey,
     ) -> (GpuPanelHeader, &[GpuUiPrim]) {
         if !self.can_reuse_dash(key) {
@@ -62,7 +63,7 @@ impl DashPanelPack {
     /// and return a direct slice into `hud_cache` (zero extra copy · #574).
     pub fn ensure_dash_hud_screen(
         &mut self,
-        hud: &mut AdaptedLayout,
+        hud: &mut DashLayer,
         canvas_w: f32,
         canvas_h: f32,
         panel_index: u16,
@@ -77,7 +78,7 @@ impl DashPanelPack {
                 }
             }
         } else {
-            snap_adapted_layout_pixels(hud);
+            snap_dash_layer_pixels(hud);
             let cache = self.hud_cache.get_or_insert_with(|| DashHudCache {
                 key,
                 prims: Vec::new(),
@@ -90,8 +91,9 @@ impl DashPanelPack {
                 cache.prims.clear();
                 cache.spans.clear();
             } else {
-                pack_paint_to_gpu(
-                    hud,
+                pack_slices_to_gpu(
+                    &hud.paint.prims,
+                    &hud.meta,
                     canvas_w,
                     canvas_h,
                     panel_index,
@@ -106,32 +108,6 @@ impl DashPanelPack {
             .map_or(&[][..], |c| c.prims.as_slice())
     }
 
-    /// Pack a transient Desktop screen-space overlay (e.g. ASCII HUD toast while Dash is closed)
-    /// into `self.prims` using Tier-1 MSDF glyphs only (does not touch Tier-2 atlases or
-    /// invalidate remote nameplate caches).
-    pub fn pack_screen_overlay(
-        &mut self,
-        layout: &AdaptedLayout,
-        canvas_w: f32,
-        canvas_h: f32,
-        panel_index: u16,
-    ) -> &[GpuUiPrim] {
-        self.prims.clear();
-        self.spans.clear();
-        if !layout.paint.prims.is_empty() {
-            pack_paint_to_gpu(
-                layout,
-                canvas_w,
-                canvas_h,
-                panel_index,
-                &mut self.prims,
-                &mut self.spans,
-                None,
-            );
-        }
-        self.prims.as_slice()
-    }
-
     /// Pack XR Dash static layer (`chrome + page + popup`) + dynamic HUD (`clock / FPS / meter`)
     /// into a single head-locked panel header and append prims directly into `upload_prims` (#574).
     ///
@@ -142,13 +118,13 @@ impl DashPanelPack {
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_with_hud_into(
         &mut self,
-        chrome: &AdaptedLayout,
+        chrome: &DashLayer,
         viewport: XrDashViewport,
         head_pos: Vec3,
         head_orient: Quat,
-        page: Option<&AdaptedLayout>,
-        popup: Option<&AdaptedLayout>,
-        hud: Option<&AdaptedLayout>,
+        page: Option<&DashLayer>,
+        popup: Option<&DashLayer>,
+        hud: Option<&DashLayer>,
         panel_index: u16,
         prim_start: u32,
         static_key: DashPackKey,
@@ -161,7 +137,7 @@ impl DashPanelPack {
         let mut header = viewport.header(head_pos, head_orient);
         let world = Mat4::from_cols_array_2d(&header.world_matrix);
         if !self.can_reuse_dash(static_key) {
-            self.pack_adapted_with_pose(
+            self.pack_dash_layers_with_pose(
                 chrome,
                 canvas_w,
                 canvas_h,
@@ -205,8 +181,9 @@ impl DashPanelPack {
             cache.panel_index = panel_index;
             match hud {
                 Some(h) if !h.paint.prims.is_empty() => {
-                    pack_paint_to_gpu(
-                        h,
+                    pack_slices_to_gpu(
+                        &h.paint.prims,
+                        &h.meta,
                         canvas_w,
                         canvas_h,
                         panel_index,
@@ -240,20 +217,20 @@ impl DashPanelPack {
 
     /// Pack Dash chrome (+ optional page + popup) for a head-locked board (XR meters).
     /// Draw order is chrome → page → popup (mic-mode menu must sit above the center board).
-    /// Official KB packs via [`Self::pack_board`] (separate panel · x0101).
+    /// Official KB packs separately via `paint::pack_board_layout` (x0101).
     ///
     /// Returns `true` when the previous pack was reused (issue #316).
     #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
-        chrome: &AdaptedLayout,
+        chrome: &DashLayer,
         canvas_w: f32,
         canvas_h: f32,
         head_pos: Vec3,
         head_orient: Quat,
-        page: Option<&AdaptedLayout>,
-        popup: Option<&AdaptedLayout>,
+        page: Option<&DashLayer>,
+        popup: Option<&DashLayer>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -283,7 +260,7 @@ impl DashPanelPack {
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_meters(
         &mut self,
-        chrome: &AdaptedLayout,
+        chrome: &DashLayer,
         canvas_w: f32,
         canvas_h: f32,
         head_pos: Vec3,
@@ -291,8 +268,8 @@ impl DashPanelPack {
         width_m: f32,
         height_m: f32,
         distance_m: f32,
-        page: Option<&AdaptedLayout>,
-        popup: Option<&AdaptedLayout>,
+        page: Option<&DashLayer>,
+        popup: Option<&DashLayer>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -301,7 +278,7 @@ impl DashPanelPack {
         if self.try_reuse_dash(key, panel_index, prim_start, world) {
             return true;
         }
-        self.pack_adapted_with_pose(
+        self.pack_dash_layers_with_pose(
             chrome,
             canvas_w,
             canvas_h,
@@ -322,18 +299,18 @@ impl DashPanelPack {
     /// Snaps **hit + draw** rects on chrome / page / popup **in place** so pointer and
     /// pixels share the grid (x00fa). Layer order: chrome → page → popup. Board flip of
     /// integer canvas rects stays integer — no second GPU-side snap. Dirty frames still
-    /// copy paint/meta via [`append_adapted_layout`]; clean frames skip that path
+    /// copy paint/meta via `append_dash_layer`; clean frames skip that path
     /// (issue #316).
     ///
     /// Returns `true` when the previous pack was reused.
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_screen(
         &mut self,
-        chrome: &mut AdaptedLayout,
+        chrome: &mut DashLayer,
         canvas_w: f32,
         canvas_h: f32,
-        mut page: Option<&mut AdaptedLayout>,
-        mut popup: Option<&mut AdaptedLayout>,
+        mut page: Option<&mut DashLayer>,
+        mut popup: Option<&mut DashLayer>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -341,14 +318,14 @@ impl DashPanelPack {
         if self.try_reuse_dash(key, panel_index, prim_start, Mat4::IDENTITY) {
             return true;
         }
-        snap_adapted_layout_pixels(chrome);
+        snap_dash_layer_pixels(chrome);
         if let Some(ref mut o) = page {
-            snap_adapted_layout_pixels(o);
+            snap_dash_layer_pixels(o);
         }
         if let Some(ref mut o) = popup {
-            snap_adapted_layout_pixels(o);
+            snap_dash_layer_pixels(o);
         }
-        self.pack_adapted_with_pose(
+        self.pack_dash_layers_with_pose(
             chrome,
             canvas_w,
             canvas_h,
@@ -364,13 +341,14 @@ impl DashPanelPack {
         false
     }
 
-    /// Pack an [`AdaptedLayout`] for an arbitrary world board (Context radial · x0100).
+    /// Pack a [`DashLayer`] for a world-space board using the boards Tier2 atlas.
     ///
-    /// Does **not** touch the Dash pack cache (KB / candidates / Context share this scratch).
+    /// Does **not** touch the Dash pack cache.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub fn pack_board(
+    pub(crate) fn pack_board_layer(
         &mut self,
-        layout: &AdaptedLayout,
+        layout: &DashLayer,
         canvas_w: f32,
         canvas_h: f32,
         width_m: f32,
@@ -380,7 +358,7 @@ impl DashPanelPack {
         prim_start: u32,
     ) {
         self.clear();
-        self.adapted.clone_from(layout);
+        self.dash_scratch.clone_from(layout);
         self.finish_pack(
             canvas_w,
             canvas_h,

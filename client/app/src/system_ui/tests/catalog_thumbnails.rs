@@ -15,7 +15,6 @@ use crate::spatial_lens::prim::{unpack_kind, UiPrimKind};
 use crate::system_ui::catalog_thumbnails::{
     CatalogThumbnailCache, ThumbnailFetchOutcome, ThumbnailKey,
 };
-use crate::system_ui::paint::pack_paint_to_gpu;
 
 const HASH_1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const HASH_2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -173,7 +172,16 @@ fn s992_ready_thumbnail_packs_image_quad_and_does_not_bleed_on_scroll_or_clear()
 
     let mut gpu = Vec::new();
     let mut spans = Vec::new();
-    pack_paint_to_gpu(overlay, 1280.0, 720.0, 0, &mut gpu, &mut spans, None);
+    crate::system_ui::paint::pack_slices_to_gpu(
+        &overlay.paint.prims,
+        &overlay.meta,
+        1280.0,
+        720.0,
+        0,
+        &mut gpu,
+        &mut spans,
+        None,
+    );
     let thumb_quads: Vec<_> = gpu
         .iter()
         .filter(|p| {

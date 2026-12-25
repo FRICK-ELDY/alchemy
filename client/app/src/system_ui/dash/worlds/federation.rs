@@ -4,10 +4,10 @@ use super::super::*;
 use super::step1::step1_widget_key;
 use crate::prefs::operator::GatewayLocale;
 
-pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
-    use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
-    use crate::system_ui::ui_bridge::{
-        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+pub(crate) fn build_federation_stub_view(out: &mut DashLayer, state: &DashState) {
+    use super::super::{
+        append_dash_layer, apply_host_interaction, dash_layer_from_ui_frame, offset_dash_layer,
+        DashLayer, DashLayerBuilder, NodeWidgetMap,
     };
     use alchemy_ui_core::{
         ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
@@ -17,9 +17,9 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
     let shell = step1_float_shell_rect(state);
     let body = step1_content_rect(shell);
     {
-        let mut shell_layout = AdaptedLayout::default();
+        let mut shell_layout = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut shell_layout);
+            let mut view = DashLayerBuilder::new(&mut shell_layout);
             view.push_shell(shell, BG);
         }
         *out = shell_layout;
@@ -116,10 +116,10 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
             });
     }
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-    let mut body_layout = AdaptedLayout::default();
-    adapted_from_ui_frame(&frame, &map, &mut body_layout);
-    offset_adapted_layout(&mut body_layout, body.x, body.y);
-    append_adapted_layout(out, &body_layout);
+    let mut body_layout = DashLayer::default();
+    dash_layer_from_ui_frame(&frame, &map, &mut body_layout);
+    offset_dash_layer(&mut body_layout, body.x, body.y);
+    append_dash_layer(out, &body_layout);
 }
 
 /// MainHub Participation: federated exhibit rows (up to 4 visible, s-1115).
@@ -153,7 +153,7 @@ const FED_ROW_GAP: f32 = 3.0;
 /// - Clicking a row opens the confirmation modal (`federation_visit_confirm`), never switching
 ///   connections immediately.
 pub(crate) fn paint_main_hub_federation_section(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
 ) {
@@ -207,7 +207,7 @@ pub(crate) fn paint_main_hub_federation_section(
 
 /// Paint the "ここから先は相手の運営です" confirmation modal over MainHub (s-1115).
 pub(crate) fn paint_federation_visit_modal(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     bounds: Rect,
     exhibit: &crate::api::federation::FederatedExhibit,

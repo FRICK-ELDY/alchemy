@@ -69,7 +69,7 @@ pub(super) fn banner_is_visible(state: &DashState) -> bool {
 /// Paint the Step1 connection-status banner when an active check or result exists (s-993).
 pub(super) fn paint_connection_status_banner(
     ui: &mut alchemy_ui_core::UiBuilder<'_>,
-    map: &mut crate::system_ui::ui_bridge::NodeWidgetMap,
+    map: &mut crate::system_ui::dash::NodeWidgetMap,
     state: &DashState,
     list_w: f32,
 ) {

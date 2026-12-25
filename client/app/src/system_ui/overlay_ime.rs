@@ -159,7 +159,7 @@ impl SystemUi {
         });
     }
 
-    pub fn page_overlay(&self) -> Option<&AdaptedLayout> {
+    pub fn page_overlay(&self) -> Option<&DashLayer> {
         (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view)
     }
 
@@ -213,27 +213,27 @@ impl SystemUi {
         self.candidates.press(px, py)
     }
 
-    /// Chrome (± enter) for pack / tests (x00ff).
+    /// Chrome (± enter) for pack / tests (s-1120).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn chrome_overlay(&self) -> Option<&AdaptedLayout> {
+    pub fn chrome_overlay(&self) -> Option<&DashLayer> {
         (!self.chrome_view.paint.prims.is_empty()).then_some(&self.chrome_view)
     }
 
     /// Dynamic top-bar HUD overlay (clock, FPS, voice input meter — #574).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn hud_overlay(&self) -> Option<&AdaptedLayout> {
+    pub fn hud_overlay(&self) -> Option<&DashLayer> {
         (!self.hud_view.paint.prims.is_empty()).then_some(&self.hud_view)
     }
 
     /// Chrome popup layer (mic-mode menu, …) packed after page.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn popup_overlay(&self) -> Option<&AdaptedLayout> {
+    pub fn popup_overlay(&self) -> Option<&DashLayer> {
         (!self.popup_view.paint.prims.is_empty()).then_some(&self.popup_view)
     }
 
     /// Settings body only (not other page overlays). Prefer [`Self::page_overlay`] for pack/hit.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
+    pub fn settings_overlay(&self) -> Option<&DashLayer> {
         matches!(self.page_view_kind, Some(PageOverlayKind::Settings))
             .then(|| self.page_overlay())
             .flatten()

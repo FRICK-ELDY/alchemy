@@ -35,7 +35,7 @@ pub(crate) fn settings_output_device_index(id: WidgetId) -> Option<usize> {
 }
 
 pub(super) fn paint_settings_voice(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

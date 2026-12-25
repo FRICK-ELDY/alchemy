@@ -6,7 +6,7 @@ use super::super::*;
 pub(crate) const SETTINGS_INTERFACE_H: f32 = 248.0;
 
 fn paint_toggle_row(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
     id: WidgetId,
@@ -25,7 +25,7 @@ fn paint_toggle_row(
 }
 
 pub(super) fn paint_settings_interface(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

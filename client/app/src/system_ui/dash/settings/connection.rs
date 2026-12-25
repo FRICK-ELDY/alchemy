@@ -21,7 +21,7 @@ fn settings_conn_recent_id(index: usize) -> Option<WidgetId> {
 }
 
 pub(super) fn paint_settings_connection(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     conn_y0: f32,

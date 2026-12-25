@@ -3,7 +3,7 @@
 use super::super::*;
 
 pub(super) fn build_room_users_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x0: f32,
     y0: f32,
@@ -104,7 +104,7 @@ pub(super) fn build_room_users_view(
 }
 
 pub(super) fn build_room_permissions_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     x0: f32,
     y0: f32,
     content_w: f32,
