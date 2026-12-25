@@ -32,16 +32,15 @@ mod pool;
 #[cfg(test)]
 mod tests;
 
-pub use binding::resolve_alchemy_ma_toggles;
-pub use composer::ToggleState;
 pub use pool::AvatarExpressionPool;
 #[cfg(test)]
 pub use {
     binding::{
-        sanitize_weight, AvatarExpressionBinding, ExpressionOverrideMode, ExpressionPresetDef,
-        ModularAvatarToggleDef, SubmeshVisibility, VrmExpressionPreset, VISEME_COUNT,
+        resolve_alchemy_ma_toggles, sanitize_weight, AvatarExpressionBinding,
+        ExpressionOverrideMode, ExpressionPresetDef, ModularAvatarToggleDef, SubmeshVisibility,
+        VrmExpressionPreset, VISEME_COUNT,
     },
     blink::AutoBlinkState,
-    composer::ExpressionComposer,
+    composer::{ExpressionComposer, ToggleState},
     lip_sync::LipSyncState,
 };
