@@ -10,7 +10,7 @@ host-server/src/
 ├── room_token/          # JWT / JWKS / PoP / seal
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod
-├── sim/                 # epoch/ · wire_dirty · grab · resume/ · lifecycle/ · projection · query
+├── sim/                 # epoch/ · wire_dirty · wire_map · triggers · grab · resume/ · lifecycle/ · projection · query
 ├── live_edit/ · edit/   # 12種 EditOp（acl/ · ops/ · batch · prefab · save）· RBAC · SoftLease · edit_log（commit_log · leases · snapshot · ops/ · mirrors/ · transport）
 ├── inventory_* · kick_evict …
 ├── sim_backend.rs · sim_state/  # PlannedHandoverBundle · CrashPromote
@@ -40,7 +40,7 @@ flowchart TB
 
     subgraph simLayer["シミュレーション"]
         backend["sim_backend.rs"]
-        simMod["sim/ epoch · wire_dirty · grab · lifecycle · projection · query"]
+        simMod["sim/ epoch · wire_dirty · wire_map · triggers · grab · lifecycle · projection · query"]
         shared["alchemy-shared-sim<br/>dual_ast · scene_store"]
         tick["wire_tick · pose_delta · control_rate"]
         handover["sim_state/<br/>PlannedHandover · CrashPromote"]

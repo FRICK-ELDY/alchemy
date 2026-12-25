@@ -24,6 +24,7 @@ flowchart TB
     subgraph web["world_web/"]
         router["router.ex"]:::web
         roomCtrl["controllers/room_*controller.ex<br/>（room · room_host · room_scene · room_place）"]:::web
+        fedCtrl["controllers/federation*_controller.ex<br/>（exhibits · asset_authorities · export）"]:::web
         relCtrl["controllers/relation_controller.ex"]:::web
         vrCtrl["controllers/voice_report_controller.ex<br/>（本文は voice_report_body で認証後に読む）"]:::web
         opCtrl["controllers/operator_controller.ex"]:::web
@@ -33,7 +34,8 @@ flowchart TB
     subgraph dom["world/"]
         rooms["rooms/"]:::dom
         token["token/ · allocation_token · mtls_issuer"]:::dom
-        net["network/zenoh/ · relay/"]:::dom
+        net["network/zenoh/ · relay/（selector · health_monitor）"]:::dom
+        fed["federation/（ledger · exhibit_export · fetcher · cache）"]:::dom
         ver["verifier/"]:::guard
         seal["manifest_seal* · host_attestation"]:::dom
         auth["auth/ · assets/ · auth_access"]:::dom
@@ -48,7 +50,7 @@ flowchart TB
     intakeBin["protocol/voice-report-intake"]
     clipBackend["私有クリップストア<br/>Local / R2"]
 
-    router --> roomCtrl & relCtrl & vrCtrl & opCtrl --> plugs --> dom
+    router --> roomCtrl & fedCtrl & relCtrl & vrCtrl & opCtrl --> plugs --> dom
     auth -->|"JWKS / access S2S"| authSrv
     auth -->|"SpawnTicket JWKS"| assetsSrv
     net --> zenohd
@@ -79,8 +81,13 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph userJwt["Bearer User JWT"]
-        roomsCRUD["GET/POST /rooms<br/>tokens · visibility · eligible_hosts · content_rating<br/>denied · kick · handover · takeover<br/>room_key/rotate"]
+        roomsCRUD["GET/POST /rooms<br/>tokens · visibility · federated_exhibit · eligible_hosts · content_rating<br/>denied · kick · handover · takeover<br/>room_key/rotate"]
+        fedRead["GET /federation/exhibits（s-1115）<br/>GET /federation/asset-authorities（s-1116）"]
         voiceReport["POST /moderation/voice_reports<br/>（音声通報。本文は認証とレート制限の後に読む）"]
+    end
+
+    subgraph fedS2s["Federation S2S（FederationS2S Plug）"]
+        fedExp["GET /api/v1/federation/export/exhibits（s-1115）"]
     end
 
     subgraph roomTok["Bearer Room Token（+ PoP あり）"]
@@ -212,7 +219,7 @@ flowchart TB
 | `moderation/voice_reports` + `verifier` | 検証してから保存し、受理 = 永続。`(reporter, request_id)` で冪等。Clip PUT 前に `put_pending` 墓標（書けなければ PUT しない）。開いている所有行があるキーは sweep スキップ | 在室・聴取の証明、検証者に対する秘匿（E2EE ではない） |
 | `moderation/clip_store` | 検疫専用の私有ストア（公開 CAS と別系統・HTTP の読出口なし） | バックエンド側の保存時暗号化と権限の最小化（運用項目） |
 
-運用タスク: `mix world.audit.issuances`（帰属項目のみ。IP・port・証明書指紋・レーティングは出さない）・`mix world.voice_report.fetch`・`mix world.voice_report.close`。
+運用タスク: `mix world.audit.issuances`（帰属項目のみ。IP・port・証明書指紋・レーティングは出さない）・`mix world.voice_report.fetch`・`mix world.voice_report.close`・`mix world.federation.peer`（s-1115 連合台帳管理）。
 
 ---
 
