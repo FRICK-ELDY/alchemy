@@ -9,6 +9,7 @@ mod draw_prepare;
 mod dual_ast_pipeline;
 mod frame_sync;
 mod init;
+mod mirror;
 mod primitives;
 pub(crate) mod skinned;
 mod skinned_sync;

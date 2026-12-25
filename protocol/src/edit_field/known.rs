@@ -344,11 +344,22 @@ pub fn is_avatar_field_id(field_id: u32) -> bool {
     )
 }
 
+/// True when `field_id` is a `PlanarMirror` component property (band `4800..=4899`).
+#[inline]
+pub fn is_planar_mirror_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::PLANAR_MIRROR_MAX_DISTANCE
+            | edit_field_id::PLANAR_MIRROR_RESOLUTION_SCALE
+            | edit_field_id::PLANAR_MIRROR_LAYER_MODE
+    )
+}
+
 /// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light
 /// + S13 Node Name/Active + S15 Logic + s-714 procedural box + s-772 procedural sphere
 /// + World UI + s-787 RigidBody + s-812 QuadMesh + s-814 StaticMesh + s-909 Formula
 /// + s-926 procedural cone + s-1041 ShaderRoot + s-1042 Texture2D + s-1043 LilToonMaterial
-/// + s-1148 AvatarRoot/AvatarWearer).
+/// + s-1148 AvatarRoot/AvatarWearer + PlanarMirror).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -379,4 +390,5 @@ pub fn known_field_id(field_id: u32) -> bool {
         || is_texture_2d_field_id(field_id)
         || is_lil_toon_field_id(field_id)
         || is_avatar_field_id(field_id)
+        || is_planar_mirror_field_id(field_id)
 }

@@ -33,6 +33,7 @@ defmodule World.DemoScene do
   @kind_box_collider 8
   @kind_rigid_body 17
   @kind_quad_mesh 18
+  @kind_planar_mirror 48
 
   # FieldIds (mirror of `alchemy_protocol::edit_field_id`).
   @field_light_kind 20
@@ -45,6 +46,13 @@ defmodule World.DemoScene do
   @field_rigid_body_mass 1701
   @field_quad_mesh_width 1800
   @field_quad_mesh_depth 1801
+  @field_planar_mirror_max_distance 4800
+  @field_planar_mirror_resolution_scale 4801
+  @field_planar_mirror_layer_mode 4802
+
+  # +90° around +X (xyzw): rotates QuadMesh local +Y normal onto world +Z (facing user spawn).
+  @mirror_qx 0.7071067811865476
+  @mirror_qw 0.7071067811865476
 
   # 45° yaw (xyzw) for center grabbable box — exercises Manifest→AVBD rotation.
   # Rust mirror: `alchemy_shared_sim::demo` uses post-normalize `f64::from_bits`
@@ -90,8 +98,10 @@ defmodule World.DemoScene do
       "entries" =>
         coin_entry() ++
           user_root_entries() ++
-          box_entries() ++ static_box_entry() ++ light_entry() ++ floor_entry(),
-      "components" => box_components() ++ light_components() ++ floor_components()
+          box_entries() ++
+          static_box_entry() ++ light_entry() ++ floor_entry() ++ mirror_entry(),
+      "components" =>
+        box_components() ++ light_components() ++ floor_components() ++ mirror_components()
     }
   end
 
@@ -265,6 +275,32 @@ defmodule World.DemoScene do
     ]
   end
 
+  # Standing avatar preview mirror entity (Phase 1 PlanarMirror): local +Y rotated onto +Z.
+  defp mirror_entry do
+    [
+      %{
+        "entity_id" => 22,
+        "blake3" => "",
+        "x" => -2.4,
+        "y" => 1.25,
+        "z" => 3.0,
+        "half_extent" => 0.0,
+        "flags" => 0,
+        "r" => 0.78,
+        "g" => 0.82,
+        "b" => 0.88,
+        "a" => 1.0,
+        "qx" => @mirror_qx,
+        "qy" => 0.0,
+        "qz" => 0.0,
+        "qw" => @mirror_qw,
+        "sx" => 1.0,
+        "sy" => 1.0,
+        "sz" => 1.0
+      }
+    ]
+  end
+
   # Procedural box components for entities 10..19 (s-808):
   # - All 10 boxes: ObjectRoot, BoxMesh, Material (PBS Metallic), MeshRenderer (explicit refs), BoxCollider.
   # - 3x3 grid (10..18): additionally Grabbable + RigidBody (Dynamic, mass 1.0) for AVBD physics.
@@ -339,6 +375,26 @@ defmodule World.DemoScene do
       component_record(2103, 21, @kind_mesh_renderer, [
         prop_record(@field_mesh_renderer_mesh, encode_u64_hex(2101)),
         prop_record(@field_mesh_renderer_material, encode_u64_hex(2102))
+      ])
+    ]
+  end
+
+  # Standing avatar preview PlanarMirror on entity 22 (2.2m wide x 2.5m tall, AvatarsOnly, 0.5x RTT).
+  defp mirror_components do
+    [
+      component_record(2201, 22, @kind_quad_mesh, [
+        prop_record(@field_quad_mesh_width, encode_f32_hex(2.2)),
+        prop_record(@field_quad_mesh_depth, encode_f32_hex(2.5))
+      ]),
+      component_record(2202, 22, @kind_material, []),
+      component_record(2203, 22, @kind_mesh_renderer, [
+        prop_record(@field_mesh_renderer_mesh, encode_u64_hex(2201)),
+        prop_record(@field_mesh_renderer_material, encode_u64_hex(2202))
+      ]),
+      component_record(2204, 22, @kind_planar_mirror, [
+        prop_record(@field_planar_mirror_max_distance, encode_f32_hex(10.0)),
+        prop_record(@field_planar_mirror_resolution_scale, encode_f32_hex(0.5)),
+        prop_record(@field_planar_mirror_layer_mode, encode_u32_hex(0))
       ])
     ]
   end

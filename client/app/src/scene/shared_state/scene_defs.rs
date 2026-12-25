@@ -73,6 +73,7 @@ impl SharedState {
                 grab_half_extents: HashMap::new(),
                 grab_hit_obbs: HashMap::new(),
                 static_meshes: HashMap::new(),
+                planar_mirrors: HashMap::new(),
             });
         }
         self.mesh_entity_id.store(mesh_id, Ordering::Relaxed);
@@ -164,6 +165,7 @@ impl SharedState {
             grab_half_extents: HashMap::new(),
             grab_hit_obbs: HashMap::new(),
             static_meshes: HashMap::new(),
+            planar_mirrors: HashMap::new(),
         };
         let mut next_meshes = scene_meshes;
         let store = self.scene_store.load();

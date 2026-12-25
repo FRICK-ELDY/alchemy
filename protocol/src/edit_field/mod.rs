@@ -299,10 +299,10 @@ pub use avatar::{
 };
 pub use known::{
     is_avatar_field_id, is_formula_field_id, is_lil_toon_field_id, is_logic_field_id,
-    is_material_or_light_field_id, is_procedural_box_field_id, is_procedural_cone_field_id,
-    is_procedural_quad_field_id, is_procedural_sphere_field_id, is_rigid_body_field_id,
-    is_shader_node_field_id, is_shader_root_field_id, is_static_mesh_field_id,
-    is_texture_2d_field_id, is_ui_field_id, known_field_id,
+    is_material_or_light_field_id, is_planar_mirror_field_id, is_procedural_box_field_id,
+    is_procedural_cone_field_id, is_procedural_quad_field_id, is_procedural_sphere_field_id,
+    is_rigid_body_field_id, is_shader_node_field_id, is_shader_root_field_id,
+    is_static_mesh_field_id, is_texture_2d_field_id, is_ui_field_id, known_field_id,
 };
 pub use material_dynamic_params::{
     is_valid_material_dynamic_param_name, is_valid_material_dynamic_params_bytes,

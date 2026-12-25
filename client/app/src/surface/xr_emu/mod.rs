@@ -352,6 +352,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
                 );
                 drew_garden_any |= drew_garden;
                 if !drew_garden {
+                    scene.set_render_target_size(eye_w, eye_h);
                     scene.draw_world(
                         &mut encoder,
                         color,

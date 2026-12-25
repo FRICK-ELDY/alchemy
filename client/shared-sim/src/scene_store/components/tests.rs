@@ -57,6 +57,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::ContentSizeFitter,
         ComponentKind::AvatarRoot,
         ComponentKind::AvatarWearer,
+        ComponentKind::PlanarMirror,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -137,7 +138,11 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::from_u16(47),
         Some(ComponentKind::AvatarWearer)
     );
-    assert_eq!(ComponentKind::from_u16(48), None);
+    assert_eq!(
+        ComponentKind::from_u16(48),
+        Some(ComponentKind::PlanarMirror)
+    );
+    assert_eq!(ComponentKind::from_u16(49), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -632,6 +637,7 @@ fn component_roles_cover_all_registered_kinds_and_ref_filters() {
         (ComponentKind::ContentSizeFitter, ComponentRole::Ui),
         (ComponentKind::AvatarRoot, ComponentRole::Avatar),
         (ComponentKind::AvatarWearer, ComponentRole::Avatar),
+        (ComponentKind::PlanarMirror, ComponentRole::Marker),
     ];
     assert_eq!(expected.len(), ComponentKind::COUNT);
     for (kind, role) in expected {
@@ -2420,4 +2426,71 @@ fn s1119_uix_phase_b_components_validation_and_sanitize() {
         }
         assert!(spec.decode_and_validate(&encode_flags(3)).is_none());
     }
+}
+
+#[test]
+fn planar_mirror_fields_validate_bounds_and_project_defaults() {
+    use crate::scene_store::{
+        entity_planar_mirror_view, CrdtOp, OpTimestamp, PlanarMirrorLayerMode, PlanarMirrorView,
+        SceneStore, PLANAR_MIRROR_DEFAULT_MAX_DISTANCE, PLANAR_MIRROR_DEFAULT_RESOLUTION_SCALE,
+    };
+
+    let Some(max_dist) = lookup_field_spec(edit_field_id::PLANAR_MIRROR_MAX_DISTANCE) else {
+        panic!("missing PLANAR_MIRROR_MAX_DISTANCE");
+    };
+    assert_eq!(
+        max_dist.decode_and_validate(&encode_f32(10.0)),
+        Some(PropValue::F32(10.0))
+    );
+    assert!(max_dist.decode_and_validate(&encode_f32(0.0)).is_none());
+    assert!(max_dist.decode_and_validate(&encode_f32(101.0)).is_none());
+    assert!(max_dist
+        .decode_and_validate(&encode_f32(f32::NAN))
+        .is_none());
+
+    let Some(res_scale) = lookup_field_spec(edit_field_id::PLANAR_MIRROR_RESOLUTION_SCALE) else {
+        panic!("missing PLANAR_MIRROR_RESOLUTION_SCALE");
+    };
+    assert_eq!(
+        res_scale.decode_and_validate(&encode_f32(0.5)),
+        Some(PropValue::F32(0.5))
+    );
+    assert!(res_scale.decode_and_validate(&encode_f32(0.05)).is_none());
+    assert!(res_scale.decode_and_validate(&encode_f32(1.5)).is_none());
+
+    let Some(layer_mode) = lookup_field_spec(edit_field_id::PLANAR_MIRROR_LAYER_MODE) else {
+        panic!("missing PLANAR_MIRROR_LAYER_MODE");
+    };
+    assert_eq!(
+        layer_mode.decode_and_validate(&encode_flags(0)),
+        Some(PropValue::U32(0))
+    );
+    assert!(layer_mode.decode_and_validate(&encode_flags(1)).is_none());
+
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(22, None));
+    assert!(entity_planar_mirror_view(&store, 22).is_none());
+
+    let _ = store.apply(CrdtOp::AttachComponent {
+        ts: OpTimestamp::new(1, 1),
+        component_id: 2204,
+        owner: 22,
+        kind: ComponentKind::PlanarMirror,
+    });
+    assert_eq!(
+        entity_planar_mirror_view(&store, 22),
+        Some(PlanarMirrorView {
+            max_distance: PLANAR_MIRROR_DEFAULT_MAX_DISTANCE,
+            resolution_scale: PLANAR_MIRROR_DEFAULT_RESOLUTION_SCALE,
+            layer_mode: PlanarMirrorLayerMode::AvatarsOnly,
+        })
+    );
+
+    // Disabled mirror fails closed.
+    let _ = store.apply(CrdtOp::SetComponentEnabled {
+        ts: OpTimestamp::new(2, 1),
+        component_id: 2204,
+        enabled: false,
+    });
+    assert!(entity_planar_mirror_view(&store, 22).is_none());
 }

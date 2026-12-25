@@ -11,7 +11,7 @@ use super::super::uniform_pool::{
     should_draw_toon_outline, PreparedDualAstBoxDraw, PreparedToonBoxDraw, PreparedTransparentDraw,
     TransparentDrawGeometry,
 };
-use super::presence_outline_mode;
+use super::{presence_outline_mode, DrawPassKind};
 
 impl SceneGpu {
     pub(super) fn prepare_procedural_draws(
@@ -19,6 +19,7 @@ impl SceneGpu {
         view_proj: Mat4,
         camera_pos: Vec3,
         highlight_entity: Option<u32>,
+        active_mirror_entity: Option<u32>,
     ) {
         let identity_rot = glam::Quat::IDENTITY;
         for &(id, wire, shape) in &self.draw_cache.box_poses {
@@ -92,6 +93,10 @@ impl SceneGpu {
             let Some(uniform_offset) = self.draw_uniforms.push(&box_uniforms) else {
                 break;
             };
+            if active_mirror_entity == Some(id) && mesh_slot == PrimitiveMeshSlot::Quad {
+                self.draw_cache.active_mirror_draw = Some(uniform_offset);
+                continue;
+            }
             let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
             if entity_is_toon {
                 let slots = self.material_table.cpu.resolve_entity_toon_textures(id);
@@ -155,7 +160,13 @@ impl SceneGpu {
         }
     }
 
-    pub(super) fn prepare_remote_draws(&mut self, view_proj: Mat4, camera_pos: Vec3) {
+    pub(in crate::scene::gpu) fn prepare_remote_draws(
+        &mut self,
+        view_proj: Mat4,
+        camera_pos: Vec3,
+        pass_kind: DrawPassKind,
+    ) {
+        let mirrored = pass_kind == DrawPassKind::Mirror;
         let identity_rot = glam::Quat::IDENTITY;
         // Personal-space fade (x0152): the viewer is the display-frame eye of local user_root.
         let eye = self.shared.user_root_pose().position();
@@ -182,18 +193,29 @@ impl SceneGpu {
                     identity_rot,
                     display.color(),
                 )
-                .with_opacity(opacity);
-            let Some(uniform_offset) = self.draw_uniforms.push(&box_uniforms) else {
+                .with_opacity(opacity)
+                .with_mirror_winding(mirrored);
+            let pool = match pass_kind {
+                DrawPassKind::Main => &mut self.draw_uniforms,
+                DrawPassKind::Mirror => &mut self.mirror.draw_uniforms,
+            };
+            let Some(uniform_offset) = pool.push(&box_uniforms) else {
                 break;
             };
             self.draw_cache.remote_draws.push(uniform_offset);
         }
     }
 
-    pub(super) fn prepare_avatar_rig_draws(&mut self, view_proj: Mat4, camera_pos: Vec3) {
+    pub(in crate::scene::gpu) fn prepare_avatar_rig_draws(
+        &mut self,
+        view_proj: Mat4,
+        camera_pos: Vec3,
+        pass_kind: DrawPassKind,
+    ) {
         if self.draw_cache.avatar_bone_segments.is_empty() {
             return;
         }
+        let mirrored = pass_kind == DrawPassKind::Mirror;
         let encode_srgb = !self.surface_format.is_srgb();
         let eye = self.shared.user_root_pose().position();
         let near_clip_sq = crate::scene::avatar_rig::LOCAL_AVATAR_NEAR_CLIP_DIST_M
@@ -207,7 +229,7 @@ impl SceneGpu {
             let start = Vec3::from_array(seg.start);
             let end = Vec3::from_array(seg.end);
             let mid = (start + end) * 0.5;
-            if seg.is_local && mid.distance_squared(camera_pos) < near_clip_sq {
+            if !mirrored && seg.is_local && mid.distance_squared(camera_pos) < near_clip_sq {
                 continue;
             }
             let opacity = if seg.is_local {
@@ -227,8 +249,13 @@ impl SceneGpu {
             let bone_uniforms = crate::scene::Uniforms::with_model(view_proj, model, seg.color)
                 .with_encode_srgb(encode_srgb)
                 .with_camera_pos(camera_pos)
-                .with_opacity(opacity);
-            let Some(uniform_offset) = self.draw_uniforms.push(&bone_uniforms) else {
+                .with_opacity(opacity)
+                .with_mirror_winding(mirrored);
+            let pool = match pass_kind {
+                DrawPassKind::Main => &mut self.draw_uniforms,
+                DrawPassKind::Mirror => &mut self.mirror.draw_uniforms,
+            };
+            let Some(uniform_offset) = pool.push(&bone_uniforms) else {
                 break;
             };
             self.draw_cache.avatar_rig_draws.push(uniform_offset);

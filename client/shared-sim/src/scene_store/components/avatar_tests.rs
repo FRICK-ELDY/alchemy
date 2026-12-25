@@ -36,7 +36,8 @@ fn avatar_component_kinds_roundtrip_and_unknown_discriminant_fails_closed() {
         ComponentKind::from_u16(47),
         Some(ComponentKind::AvatarWearer)
     );
-    assert_eq!(ComponentKind::from_u16(48), None);
+    assert_eq!(ComponentKind::from_u16(49), None);
+    assert_eq!(ComponentKind::from_u16(u16::MAX), None);
     assert_eq!(ComponentKind::from_u16(0), None);
 
     assert_eq!(ComponentKind::AvatarRoot.arena_summary_bit(), None);

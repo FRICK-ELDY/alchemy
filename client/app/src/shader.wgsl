@@ -394,7 +394,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
     }
 
     let n_raw = safe_normalize(in.world_normal);
-    let n = select(-n_raw, n_raw, is_front);
+    let effective_front = select(is_front, !is_front, uniforms.opacity.w > 0.5);
+    let n = select(-n_raw, n_raw, effective_front);
     let v = safe_normalize(uniforms.camera_pos.xyz - in.world_pos);
 
     var surface: SurfacePbr;

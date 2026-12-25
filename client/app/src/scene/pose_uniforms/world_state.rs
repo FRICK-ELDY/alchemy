@@ -63,6 +63,10 @@ pub struct BoxDefs {
     /// Drawn with the entity's exact Transform and `Material` (without legacy coin tilt / auto-scale),
     /// kept separate from legacy `SceneEntry.blake3` (`scene_meshes`) and procedural `draw_shapes`.
     pub static_meshes: HashMap<u32, Arc<str>>,
+    /// Resolved `PlanarMirror` component draw definitions (`entity_id` → [`alchemy_shared_sim::PlanarMirrorView`]).
+    ///
+    /// Only entities whose resolved procedural mesh is `QuadMesh` enter this map (fail-closed).
+    pub planar_mirrors: HashMap<u32, alchemy_shared_sim::PlanarMirrorView>,
 }
 
 impl BoxDefs {

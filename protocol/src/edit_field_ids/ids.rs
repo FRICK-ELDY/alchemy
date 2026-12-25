@@ -487,4 +487,12 @@ pub mod edit_field_id {
         AVATAR_ASSET_URI, AVATAR_EYE_HEIGHT_M, AVATAR_OWNER_SUB, AVATAR_SCHEMA_VERSION,
         AVATAR_WEARER_ASSET_URI, AVATAR_WEARER_SOURCE_NODE,
     };
+
+    // --- PlanarMirror (ComponentKind = 48 → band 4800..=4899) ---
+    /// PlanarMirror maximum activation distance from the camera (`f32` LE meters, finite `0.5..=100.0`; default `10.0`).
+    pub const PLANAR_MIRROR_MAX_DISTANCE: u32 = 4800;
+    /// PlanarMirror offscreen RTT resolution scale (`f32` LE, finite `0.125..=1.0`; default `0.5`).
+    pub const PLANAR_MIRROR_RESOLUTION_SCALE: u32 = 4801;
+    /// PlanarMirror reflection layer mode (`u32` LE enum: `0 = AvatarsOnly`; default `0`).
+    pub const PLANAR_MIRROR_LAYER_MODE: u32 = 4802;
 }

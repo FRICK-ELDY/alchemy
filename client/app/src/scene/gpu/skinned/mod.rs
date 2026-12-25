@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod draw;
 mod mesh;
 mod palette_pool;
 mod params;

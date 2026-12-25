@@ -373,6 +373,7 @@ pub fn legacy_demo_entries_for_test() -> Vec<SceneEntry> {
     entries.retain(|e| {
         e.entity_id != alchemy_shared_sim::demo::DEMO_LIGHT_ENTITY_ID
             && e.entity_id != alchemy_shared_sim::demo::DEMO_FLOOR_ENTITY_ID
+            && e.entity_id != alchemy_shared_sim::demo::DEMO_MIRROR_ENTITY_ID
     });
     for e in &mut entries {
         if (10..=19).contains(&e.entity_id) {
