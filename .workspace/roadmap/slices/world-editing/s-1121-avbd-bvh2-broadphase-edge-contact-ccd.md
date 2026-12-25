@@ -1,7 +1,7 @@
 ---
 id: s-1121
 slug: avbd-bvh2-broadphase-edge-contact-ccd
-status: planned
+status: done
 area: [shared-sim, host-server]
 depends_on: [s-1091]
 ---

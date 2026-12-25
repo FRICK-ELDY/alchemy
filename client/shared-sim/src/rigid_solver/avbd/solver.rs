@@ -1,13 +1,14 @@
-//! [`AvbdRigidSolver`] 本体と 1 tick の手順（s-790 Phase B）。
+//! [`AvbdRigidSolver`] 本体と 1 tick の手順（s-790 Phase B / s-1121）。
 //!
 //! `step` の流れ:
+//! 0. `compute_ccd_substeps`: 覚醒動的体の予測変位が安全閾値を超えるときのみ `1..=CCD_MAX_SUBSTEPS` 分割
 //! 1. `predict`: 動的・非スリープ行の慣性目標 `x̃ / q̃` を求め、反復の初期値にする
-//! 2. `build_contacts`: 予測姿勢で AABB → SAP → 形状別ナローフェーズ（ウォームスタート付き）
+//! 2. `build_contacts`: 前姿勢＋予測姿勢の拡張 AABB → 64B 兄弟対 BVH2 → 形状別ナローフェーズ（ウォームスタート付き）
 //! 3. `ITERATIONS` 回: 覚醒ボディごとに 6×6 ブロック降下の後、双対 λ とペナルティ `k` を更新（AVBD 原論文 Algorithm 1）
 //! 4. `finish_step`: 速度導出 → 反発（事後インパルス）→ スリープ判定 → ウォームスタート更新
 //!
 //! Guarantees: 状態はすべて `Self` 内に保持し（x00e9 安定契約）、`step(dt)` 以外の入口を増やさない。
-//! Non-guarantees: 反復回数に依存した収束の厳密性（[`ITERATIONS`] は固定値）。
+//! Non-guarantees: 反復回数に依存した収束の厳密性（[`ITERATIONS`] は固定値）、無限速度への厳密 CCD。
 
 #![forbid(unsafe_code)]
 
@@ -19,8 +20,9 @@ use super::narrowphase::{build_contacts, Candidate, Contact, ContactKey, WarmSta
 use super::solve::{
     apply_restitution, dual_update, rotvec, solve_body, tangent_to_world, update_sleep,
 };
-use super::state::Columns;
+use super::state::{Columns, Shape};
 use crate::rigid_solver::RigidSolver;
+use crate::spatial::FlatLbvh;
 
 /// 地面（上面 `y = 0`）の既定重力（`m/s²`、-Y）。
 pub(super) const GRAVITY_Y: f32 = -9.81;
@@ -71,8 +73,16 @@ pub(super) const EDGE_AXIS_PENALTY: f32 = 0.002;
 pub(super) const MAX_STEP_DISP: f32 = 0.05;
 /// 1 反復の回転更新上限（rad）。線形化（`r + dr × r`）の破綻による角速度爆発を防ぐ。
 pub(super) const MAX_STEP_ROT: f32 = 0.2;
+/// CCD サブステップ分割の最小特徴長下限（m）。極小形状での過剰分割を防ぐ。
+pub(super) const CCD_MIN_FEATURE_SIZE: f32 = 0.02;
+/// CCD 1 サブステップあたりの安全移動量（ボディ最小半幅に対する比率）。
+pub(super) const CCD_HALF_EXTENT_RATIO: f32 = 0.5;
+/// CCD 1 サブステップあたりの安全移動量上限（m）。通常速度帯ではサブステップ 1 を維持する。
+pub(super) const CCD_MAX_SUBSTEP_DISP: f32 = 0.15;
+/// CCD サブステップ分割回数の安全上限（無限速度での計算量爆発を防ぐ）。
+pub(super) const CCD_MAX_SUBSTEPS: usize = 32;
 
-/// AVBD 剛体ソルバー（s-790 Phase B）。
+/// AVBD 剛体ソルバー（s-790 Phase B / s-1121）。
 ///
 /// 状態は [`EpochSheet`] の行（`row_id`）をインデックスとする SoA に保持する。
 /// Rapier 版と同じ同期順序（`set_gravity` → `sync_from_sheet` → `step` → `write_back_to_sheet`
@@ -89,10 +99,15 @@ pub struct AvbdRigidSolver {
     pub(super) adj_start: Vec<u32>,
     pub(super) adj_cursor: Vec<u32>,
     pub(super) adj_list: Vec<u32>,
-    pub(super) order: Vec<u32>,
+    pub(super) bvh: Box<FlatLbvh>,
+    pub(super) overlap_buf: Vec<(u32, u32)>,
     pub(super) pair_buf: Vec<Candidate>,
+    /// 1 tick（全 CCD サブステップ横断）で発生した body-body 接触ペア（昇順・重複排除済み、定常ゼロアロケーション）。
+    pub(super) step_contact_pairs: Vec<(u32, u32)>,
     pub(super) warm_prev: HashMap<ContactKey, WarmStart>,
     pub(super) warm_next: HashMap<ContactKey, WarmStart>,
+    #[cfg(test)]
+    pub(super) last_substeps: usize,
 }
 
 impl Default for AvbdRigidSolver {
@@ -115,10 +130,14 @@ impl AvbdRigidSolver {
             adj_start: Vec::new(),
             adj_cursor: Vec::new(),
             adj_list: Vec::new(),
-            order: Vec::new(),
+            bvh: Box::default(),
+            overlap_buf: Vec::new(),
             pair_buf: Vec::new(),
+            step_contact_pairs: Vec::new(),
             warm_prev: HashMap::new(),
             warm_next: HashMap::new(),
+            #[cfg(test)]
+            last_substeps: 0,
         }
     }
 
@@ -129,7 +148,8 @@ impl AvbdRigidSolver {
     }
 
     /// Collect body-body contact row pairs `(row_a, row_b)` matching `keep` from the last `step`
-    /// into `out` (excluding static ground contacts, capped at `max_pairs`, zero-alloc steady path · s-1112).
+    /// (aggregated across all CCD substeps, excluding static ground contacts, capped at `max_pairs`,
+    /// zero-alloc steady path · s-1112 / s-1121).
     pub fn collect_contact_row_pairs_matching_into(
         &self,
         mut keep: impl FnMut(u32, u32) -> bool,
@@ -137,18 +157,11 @@ impl AvbdRigidSolver {
         max_pairs: usize,
     ) {
         out.clear();
-        for c in &self.contacts {
+        for &pair in &self.step_contact_pairs {
             if out.len() >= max_pairs {
                 break;
             }
-            if c.a == GROUND || c.b == GROUND || c.a == c.b {
-                continue;
-            }
-            let pair = if c.a < c.b { (c.a, c.b) } else { (c.b, c.a) };
-            if !keep(pair.0, pair.1) {
-                continue;
-            }
-            if !out.contains(&pair) {
+            if keep(pair.0, pair.1) {
                 out.push(pair);
             }
         }
@@ -244,22 +257,51 @@ impl AvbdRigidSolver {
         }
         std::mem::swap(&mut self.warm_prev, &mut self.warm_next);
     }
-}
-
-impl RigidSolver for AvbdRigidSolver {
-    fn step(&mut self, dt: f64) {
-        if !self.has_active_dynamic {
-            // 動的体が無い tick では前回のウォームスタートを捨てる（停止→再開で古い双対を引き継がない）。
-            self.warm_prev.clear();
-            self.contacts.clear();
-            return;
+    /// 覚醒動的ボディの予測移動量から CCD サブステップ数（`1..=CCD_MAX_SUBSTEPS`）を決定する。
+    ///
+    /// 通常速度帯（全ボディが安全移動量以下）では `1` を返し、定常コストを増やさない。
+    fn compute_ccd_substeps(&self, h: f32) -> usize {
+        let g = self.gravity;
+        let cols = &self.cols;
+        let mut substeps = 1usize;
+        for &row in &self.tracked {
+            let i = row as usize;
+            if !cols.is_awake(i) {
+                continue;
+            }
+            let vd = cols.v[i] / (1.0 + h * cols.linear_damping[i]);
+            let lin_disp = (vd * h + g * (cols.gravity_scale[i] * h * h)).length();
+            let (min_r, max_r) = shape_extents(cols.shape[i]);
+            let ang_disp = cols.w[i].length() * h * max_r;
+            let disp = lin_disp + ang_disp;
+            if disp.is_nan() {
+                continue;
+            }
+            if disp.is_infinite() {
+                substeps = CCD_MAX_SUBSTEPS;
+                break;
+            }
+            let safe_disp =
+                (min_r.max(CCD_MIN_FEATURE_SIZE) * CCD_HALF_EXTENT_RATIO).min(CCD_MAX_SUBSTEP_DISP);
+            if disp > safe_disp {
+                let needed = (disp / safe_disp).ceil() as usize;
+                substeps = substeps.max(needed.min(CCD_MAX_SUBSTEPS));
+                if substeps == CCD_MAX_SUBSTEPS {
+                    break;
+                }
+            }
         }
-        let h = sanitize_dt(dt);
+        substeps
+    }
+
+    /// 1 サブステップ（時間幅 `h`）を実行する。
+    fn step_substep(&mut self, h: f32) {
         self.predict(h);
         build_contacts(
             &mut self.cols,
             &self.tracked,
-            &mut self.order,
+            &mut self.bvh,
+            &mut self.overlap_buf,
             &mut self.pair_buf,
             &mut self.contacts,
             &self.warm_prev,
@@ -279,6 +321,51 @@ impl RigidSolver for AvbdRigidSolver {
         }
 
         self.finish_step(h);
+        for c in &self.contacts {
+            if c.a != GROUND && c.b != GROUND && c.a != c.b {
+                let pair = if c.a < c.b { (c.a, c.b) } else { (c.b, c.a) };
+                if self.step_contact_pairs.last() != Some(&pair) {
+                    self.step_contact_pairs.push(pair);
+                }
+            }
+        }
+    }
+}
+
+impl RigidSolver for AvbdRigidSolver {
+    fn step(&mut self, dt: f64) {
+        self.step_contact_pairs.clear();
+        if !self.has_active_dynamic {
+            // 動的体が無い tick では前回のウォームスタートを捨てる（停止→再開で古い双対を引き継がない）。
+            self.warm_prev.clear();
+            self.contacts.clear();
+            #[cfg(test)]
+            {
+                self.last_substeps = 0;
+            }
+            return;
+        }
+        let h = sanitize_dt(dt);
+        let substeps = self.compute_ccd_substeps(h);
+        #[cfg(test)]
+        {
+            self.last_substeps = substeps;
+        }
+        let sub_h = h / substeps as f32;
+        for _ in 0..substeps {
+            self.step_substep(sub_h);
+        }
+        self.step_contact_pairs.sort_unstable();
+        self.step_contact_pairs.dedup();
+    }
+}
+
+/// 形状の `(最小半幅, 最大半径)`（CCD の移動量判定用）。
+#[inline]
+fn shape_extents(shape: Shape) -> (f32, f32) {
+    match shape {
+        Shape::Sphere { r } => (r, r),
+        Shape::Box { h, offset } => (h.min_element(), h.length() + offset.length()),
     }
 }
 
