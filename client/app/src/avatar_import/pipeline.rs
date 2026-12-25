@@ -1,5 +1,6 @@
-//! Generation fence, local prepare/classify pipeline, and `assets-server` upload +
-//! `AvatarRoot` prefab construction for Desktop D&D avatar import (s-1153).
+//! Generation fence, local prepare/classify pipeline (`.vrm`/`.glb`/`.gltf`/`.fbx`/`.blend`),
+//! and `assets-server` upload + `AvatarRoot` prefab construction for Desktop D&D avatar import
+//! (s-1153 / s-1157).
 //!
 //! # Guarantees
 //! - Enforces [`AssetDecodeBudget`] and `s-1149` avatar structure classification before any
@@ -25,6 +26,8 @@ use crate::inventory::{issue_spawn_ticket, upload_blob, BlobUploadError, SpawnTi
 use crate::mesh::{load_skinned_mesh_from_glb_with_budget, CpuSkinnedMesh};
 use crate::scene::SharedState;
 
+use super::blend_bridge::{blend_to_normalized_glb, BlendBridgeConfig, BlendBridgeError};
+use super::fbx::{fbx_to_normalized_glb, FbxImportError};
 use super::gltf_pack::{pack_gltf_file_to_glb, GltfPackError};
 use super::pose::{
     build_avatar_summon_prefab, format_non_avatar_rejection, AvatarSummonPrefabArgs,
@@ -76,6 +79,8 @@ pub struct PreparedAvatarDrop {
 pub enum AvatarImportPrepareError {
     Quarantine(QuarantineError),
     GltfPack(GltfPackError),
+    Fbx(FbxImportError),
+    BlendBridge(BlendBridgeError),
     DecodeFailed,
     NonAvatar(String),
 }
@@ -85,6 +90,8 @@ impl fmt::Display for AvatarImportPrepareError {
         match self {
             Self::Quarantine(err) => write!(f, "{err}"),
             Self::GltfPack(err) => write!(f, "{err}"),
+            Self::Fbx(err) => write!(f, "{err}"),
+            Self::BlendBridge(err) => write!(f, "{err}"),
             Self::DecodeFailed => write!(f, "failed to decode 3D model under safety budget"),
             Self::NonAvatar(msg) => write!(f, "{msg}"),
         }
@@ -132,6 +139,14 @@ pub fn prepare_and_classify_avatar_drop(
         SupportedAvatarExt::Vrm | SupportedAvatarExt::Glb => quarantined.raw_bytes,
         SupportedAvatarExt::Gltf => pack_gltf_file_to_glb(path, &quarantined.raw_bytes, budget)
             .map_err(AvatarImportPrepareError::GltfPack)?,
+        SupportedAvatarExt::Fbx => fbx_to_normalized_glb(path, &quarantined.raw_bytes, budget)
+            .map_err(AvatarImportPrepareError::Fbx)?,
+        SupportedAvatarExt::Blend => blend_to_normalized_glb(
+            &quarantined.raw_bytes,
+            budget,
+            &BlendBridgeConfig::default(),
+        )
+        .map_err(AvatarImportPrepareError::BlendBridge)?,
     };
 
     let mut decode_budget = AssetDecodeBudget::standard();

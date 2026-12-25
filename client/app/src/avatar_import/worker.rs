@@ -1,8 +1,9 @@
-//! Single-flight Desktop UI controller and background worker thread for D&D avatar import (s-1153).
+//! Single-flight Desktop UI controller and background worker thread for D&D avatar import
+//! (`.vrm`/`.glb`/`.gltf`/`.fbx`/`.blend`, s-1153 / s-1157).
 //!
 //! # Guarantees
-//! - Runs file I/O, `.gltf` packing, `s-1149` decoding, `assets-server` HTTP upload,
-//!   `SpawnTicket` issuance, and `EditSpawnPrefab` publishing off the UI/render thread.
+//! - Runs file I/O, `.gltf`/`.fbx`/`.blend` GLB normalization, `s-1149` decoding, `assets-server`
+//!   HTTP upload, `SpawnTicket` issuance, and `EditSpawnPrefab` publishing off the UI/render thread.
 //! - Enforces single-flight concurrency (`MAX_IN_FLIGHT = 1`); concurrent drops while busy are
 //!   rejected immediately with a clear status message.
 //! - Enforces live room membership, authentication, `EDIT_SCENE` permission, and
@@ -81,7 +82,11 @@ impl AvatarImportController {
                 Some(SupportedAvatarExt::Gltf) => {
                     "Drop .gltf file to summon avatar in front of you"
                 }
-                None => "Unsupported file type (drop .vrm, .glb, or .gltf)",
+                Some(SupportedAvatarExt::Fbx) => "Drop .fbx file to summon avatar in front of you",
+                Some(SupportedAvatarExt::Blend) => {
+                    "Drop .blend file to convert via local Blender CLI and summon avatar"
+                }
+                None => "Unsupported file type (drop .vrm, .glb, .gltf, .fbx, or .blend)",
             }
         };
         self.active_hover_msg = Some(msg);
@@ -115,7 +120,9 @@ impl AvatarImportController {
             );
         }
         if SupportedAvatarExt::from_path(&args.path).is_none() {
-            return DropStartOutcome::Rejected("Unsupported file type (drop .vrm, .glb, or .gltf)");
+            return DropStartOutcome::Rejected(
+                "Unsupported file type (drop .vrm, .glb, .gltf, .fbx, or .blend)",
+            );
         }
         if !args.inventory_live_allowed {
             return DropStartOutcome::Rejected("Enter a live room before dropping an avatar");
