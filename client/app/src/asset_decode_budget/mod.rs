@@ -9,7 +9,7 @@
 //!   decode must report the same width/height (mismatch -> `Err`)
 //! - textured mesh paths convert each image to RGBA **once** and share (`Arc`); no
 //!   per-primitive RGBA `Vec` multiplication within budget
-//! - avatar skinning caps (`MAX_AVATAR_JOINTS = 256`, `MAX_AVATAR_MORPH_TARGETS = 64`,
+//! - avatar skinning caps (`MAX_AVATAR_JOINTS = 256`, `MAX_AVATAR_MORPH_TARGETS = 128`,
 //!   `MAX_AVATAR_SKELETON_DEPTH = 64`) enforced fail-closed (s-1149)
 //!
 //! Non-guarantees:
@@ -34,14 +34,31 @@ pub use room_budget::{
 
 /// Default max GLB / blob bytes accepted for decode (below assets upload 100 MiB).
 pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+/// Hard ceiling for `ALCHEMY_ASSET_MAX_INPUT_BYTES` (matches assets upload 100 MiB cap).
+pub const HARD_MAX_INPUT_BYTES: usize = 100 * 1024 * 1024;
 /// Buffers + decoded image pixel bytes.
 pub const MAX_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
+/// Hard ceiling for `ALCHEMY_ASSET_MAX_EXPANDED_BYTES`.
+pub const HARD_MAX_EXPANDED_BYTES: usize = 512 * 1024 * 1024;
 /// Total POSITION counts across collected primitives.
 pub const MAX_VERTICES: usize = 500_000;
+/// Hard ceiling for `ALCHEMY_ASSET_MAX_VERTICES`.
+pub const HARD_MAX_VERTICES: usize = 2_000_000;
 /// Total index counts (or sequential fill) across collected primitives.
 pub const MAX_INDICES: usize = 1_500_000;
+/// Hard ceiling for `ALCHEMY_ASSET_MAX_INDICES`.
+pub const HARD_MAX_INDICES: usize = 6_000_000;
 /// Sum of `width * height` across **all** decoded images in the asset.
 pub const MAX_IMAGE_PIXELS: usize = 16_777_216; // 4096^2
+/// Hard ceiling for `ALCHEMY_ASSET_MAX_IMAGE_PIXELS`.
+pub const HARD_MAX_IMAGE_PIXELS: usize = 67_108_864; // 8192^2
+/// Hard ceiling for `ALCHEMY_AVATAR_MAX_JOINTS`: the GPU palette size (`MAX_AVATAR_JOINTS`).
+/// Raising it requires GPU-side changes first, so the env override can only lower this cap.
+pub const HARD_MAX_AVATAR_JOINTS: usize = MAX_AVATAR_JOINTS;
+/// Hard ceiling for `ALCHEMY_AVATAR_MAX_MORPH_TARGETS`: the GPU uniform size (`MAX_AVATAR_MORPH_TARGETS`).
+pub const HARD_MAX_AVATAR_MORPH_TARGETS: usize = MAX_AVATAR_MORPH_TARGETS;
+/// Hard ceiling for `ALCHEMY_AVATAR_MAX_SKELETON_DEPTH`: the GPU ancestor walk cap (`MAX_AVATAR_SKELETON_DEPTH`).
+pub const HARD_MAX_AVATAR_SKELETON_DEPTH: usize = MAX_AVATAR_SKELETON_DEPTH;
 
 /// Running counters + hard caps for one GLB / glTF load.
 #[derive(Clone, Debug)]
@@ -77,6 +94,69 @@ impl AssetDecodeBudget {
             indices: 0,
             image_pixels: 0,
         }
+    }
+
+    /// Production / Desktop+XR shared defaults with operator-tunable environment overrides
+    /// clamped to hard safety ceilings (`ALCHEMY_ASSET_MAX_*`, `ALCHEMY_AVATAR_MAX_*`).
+    pub fn from_env() -> Self {
+        Self::from_env_with(|key| std::env::var(key).ok())
+    }
+
+    /// Testable helper for [`Self::from_env`].
+    pub fn from_env_with<F>(get_var: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut budget = Self::standard();
+        budget.max_input_bytes = parse_budget_override(
+            "ALCHEMY_ASSET_MAX_INPUT_BYTES",
+            budget.max_input_bytes,
+            HARD_MAX_INPUT_BYTES,
+            &get_var,
+        );
+        budget.max_expanded_bytes = parse_budget_override(
+            "ALCHEMY_ASSET_MAX_EXPANDED_BYTES",
+            budget.max_expanded_bytes,
+            HARD_MAX_EXPANDED_BYTES,
+            &get_var,
+        );
+        budget.max_vertices = parse_budget_override(
+            "ALCHEMY_ASSET_MAX_VERTICES",
+            budget.max_vertices,
+            HARD_MAX_VERTICES,
+            &get_var,
+        );
+        budget.max_indices = parse_budget_override(
+            "ALCHEMY_ASSET_MAX_INDICES",
+            budget.max_indices,
+            HARD_MAX_INDICES,
+            &get_var,
+        );
+        budget.max_image_pixels = parse_budget_override(
+            "ALCHEMY_ASSET_MAX_IMAGE_PIXELS",
+            budget.max_image_pixels,
+            HARD_MAX_IMAGE_PIXELS,
+            &get_var,
+        );
+        budget.max_avatar_joints = parse_budget_override(
+            "ALCHEMY_AVATAR_MAX_JOINTS",
+            budget.max_avatar_joints,
+            HARD_MAX_AVATAR_JOINTS,
+            &get_var,
+        );
+        budget.max_avatar_morph_targets = parse_budget_override(
+            "ALCHEMY_AVATAR_MAX_MORPH_TARGETS",
+            budget.max_avatar_morph_targets,
+            HARD_MAX_AVATAR_MORPH_TARGETS,
+            &get_var,
+        );
+        budget.max_avatar_skeleton_depth = parse_budget_override(
+            "ALCHEMY_AVATAR_MAX_SKELETON_DEPTH",
+            budget.max_avatar_skeleton_depth,
+            HARD_MAX_AVATAR_SKELETON_DEPTH,
+            &get_var,
+        );
+        budget
     }
 
     /// Test helper: custom caps, zeroed counters.
@@ -201,5 +281,35 @@ impl AssetDecodeBudget {
             );
         }
         Ok(())
+    }
+}
+
+fn parse_budget_override<F>(key: &str, default_val: usize, hard_max: usize, get_var: &F) -> usize
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(raw) = get_var(key) else {
+        return default_val;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default_val;
+    }
+    match trimmed.parse::<usize>() {
+        Ok(0) => {
+            log::warn!("{key}=0 is invalid; keeping default {default_val}");
+            default_val
+        }
+        Ok(v) if v > hard_max => {
+            log::warn!("{key}={v} exceeds hard safety ceiling {hard_max}; clamping to {hard_max}");
+            hard_max
+        }
+        Ok(v) => v,
+        Err(_) => {
+            log::warn!(
+                "{key}={trimmed:?} is not a valid positive integer; keeping default {default_val}"
+            );
+            default_val
+        }
     }
 }

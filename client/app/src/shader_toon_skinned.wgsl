@@ -63,8 +63,8 @@ struct SkinParamsUniform {
     skin_info: vec4<u32>,
     // 256-bit mask of head + descendant joints hidden in local first-person Auto mode.
     head_joint_mask: array<vec4<u32>, 2>,
-    // Up to 64 BlendShape weights packed into 16 x vec4<f32>.
-    morph_weights: array<vec4<f32>, 16>,
+    // Up to 128 BlendShape weights packed into 32 x vec4<f32>.
+    morph_weights: array<vec4<f32>, 32>,
 }
 
 struct GpuMorphDelta {
@@ -244,7 +244,7 @@ fn vertex_is_head_masked(joints: vec4<u32>, weights: vec4<f32>) -> bool {
 }
 
 fn read_morph_weight(target_idx: u32) -> f32 {
-    if (target_idx >= 64u) {
+    if (target_idx >= 128u) {
         return 0.0;
     }
     return skin_params.morph_weights[target_idx >> 2u][target_idx & 3u];

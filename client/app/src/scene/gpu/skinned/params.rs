@@ -3,9 +3,9 @@
 //!
 //! Guarantees:
 //! - All GPU-uploaded structs are `#[repr(C)]` + `bytemuck::Pod` + `bytemuck::Zeroable` with
-//!   explicit 16-byte uniform alignment (`SkinParamsUniform` = 304 bytes).
+//!   explicit 16-byte uniform alignment (`SkinParamsUniform` = 560 bytes).
 //! - Hard caps (`MAX_SKINNED_AVATARS = 32`, `MAX_AVATAR_JOINTS = 256`,
-//!   `MAX_AVATAR_MORPH_TARGETS = 64`, `MAX_ACTIVE_MORPH_TARGETS = 16`,
+//!   `MAX_AVATAR_MORPH_TARGETS = 128`, `MAX_ACTIVE_MORPH_TARGETS = 16`,
 //!   `MAX_GPU_MORPH_DELTAS = 524_288`) prevent unbounded GPU allocations fail-closed.
 //! - Deterministic `FirstPersonMode` visibility gating and 256-bit head-descendant joint mask.
 
@@ -54,7 +54,7 @@ pub struct GpuMorphDelta {
     pub _pad: u32,
 }
 
-/// Dynamic-offset uniform block for `@group(3) @binding(0)` (`304 bytes`, 16B aligned).
+/// Dynamic-offset uniform block for `@group(3) @binding(0)` (`560 bytes`, 16B aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct SkinParamsUniform {
@@ -62,8 +62,8 @@ pub struct SkinParamsUniform {
     pub skin_info: [u32; 4],
     /// 256-bit mask (`8 x u32`) of head + descendant joints hidden in local first-person `Auto`.
     pub head_joint_mask: [[u32; 4]; 2],
-    /// 64 BlendShape weights packed as `16 x vec4<f32>`.
-    pub morph_weights: [[f32; 4]; 16],
+    /// 128 BlendShape weights packed as `32 x vec4<f32>`.
+    pub morph_weights: [[f32; 4]; 32],
 }
 
 impl Default for SkinParamsUniform {
@@ -181,7 +181,7 @@ fn is_node_equal_or_descendant(skeleton: &Skeleton, start_node: usize, ancestor:
 ///
 /// Returns `(packed_weights, active_count)`.
 #[must_use]
-pub fn pack_active_morph_weights(weights: &[f32]) -> ([[f32; 4]; 16], usize) {
+pub fn pack_active_morph_weights(weights: &[f32]) -> ([[f32; 4]; 32], usize) {
     let mut candidates: [(usize, f32); MAX_AVATAR_MORPH_TARGETS] =
         [(0, 0.0); MAX_AVATAR_MORPH_TARGETS];
     let mut cand_len = 0usize;
@@ -203,7 +203,7 @@ pub fn pack_active_morph_weights(weights: &[f32]) -> ([[f32; 4]; 16], usize) {
     }
 
     let active_len = slice.len().min(MAX_ACTIVE_MORPH_TARGETS);
-    let mut packed = [[0.0f32; 4]; 16];
+    let mut packed = [[0.0f32; 4]; 32];
     for &(idx, w) in &slice[..active_len] {
         packed[idx >> 2][idx & 3] = w;
     }

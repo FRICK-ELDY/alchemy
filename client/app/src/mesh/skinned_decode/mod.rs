@@ -4,7 +4,7 @@
 //! # Guarantees
 //! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
 //! - Enforces [`crate::asset_decode_budget::AssetDecodeBudget`] (`MAX_AVATAR_JOINTS = 256`,
-//!   `MAX_AVATAR_MORPH_TARGETS = 64`, `MAX_AVATAR_SKELETON_DEPTH = 64`), finite/normalized
+//!   `MAX_AVATAR_MORPH_TARGETS = 128`, `MAX_AVATAR_SKELETON_DEPTH = 64`), finite/normalized
 //!   `WEIGHTS_0`, bounded `JOINTS_0`, acyclic skeletons, and safe relative `.gltf` external URIs
 //!   fail-closed.
 //! - Integrates with `alchemy-client-core::avatar_import` and `alchemy-client-core::liltoon_import`.

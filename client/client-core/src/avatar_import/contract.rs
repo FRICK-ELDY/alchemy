@@ -21,7 +21,7 @@ use super::humanoid::HumanoidBone;
 pub const MAX_AVATAR_JOINTS: usize = 256;
 
 /// Maximum morph targets (BlendShapes) supported per avatar (s-1149).
-pub const MAX_AVATAR_MORPH_TARGETS: usize = 64;
+pub const MAX_AVATAR_MORPH_TARGETS: usize = 128;
 
 /// Maximum skeleton node tree nesting depth (cycle & stack-exhaustion DoS cap · s-1149).
 pub const MAX_AVATAR_SKELETON_DEPTH: usize = 64;
