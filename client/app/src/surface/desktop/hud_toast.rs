@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
@@ -48,6 +49,8 @@ pub(super) const FLUX_TOOL_SELECTED_MSG: &str =
     "Flux Tool target selected — open Context radial for Pack/Unpack or Delete";
 pub(super) const FLUX_TOOL_CLEARED_MSG: &str = "Flux Tool selection cleared";
 pub(super) const DEV_TOOL_TOAST_DURATION: Duration = Duration::from_millis(2500);
+pub(super) const AVATAR_IMPORT_TOAST_DURATION: Duration = Duration::from_millis(4500);
+pub(super) const AVATAR_HOVER_TOAST_DURATION: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HudToastKind {
@@ -55,10 +58,10 @@ pub(super) enum HudToastKind {
     Hint,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ActiveToast {
     kind: HudToastKind,
-    message: &'static str,
+    message: Cow<'static, str>,
     expires_at: Instant,
     generation: u64,
 }
@@ -81,7 +84,7 @@ impl HudToastState {
     fn set_toast(
         &mut self,
         kind: HudToastKind,
-        message: &'static str,
+        message: Cow<'static, str>,
         duration: Duration,
         now: Instant,
     ) {
@@ -101,18 +104,28 @@ impl HudToastState {
     }
 
     /// Show a high-priority warning toast (replaces any active toast).
-    pub(super) fn show_warning(&mut self, message: &'static str, duration: Duration, now: Instant) {
-        self.set_toast(HudToastKind::Warning, message, duration, now);
+    pub(super) fn show_warning(
+        &mut self,
+        message: impl Into<Cow<'static, str>>,
+        duration: Duration,
+        now: Instant,
+    ) {
+        self.set_toast(HudToastKind::Warning, message.into(), duration, now);
     }
 
     /// Show a lower-priority hint toast unless an unexpired `Warning` is currently active.
-    pub(super) fn show_hint(&mut self, message: &'static str, duration: Duration, now: Instant) {
-        if let Some(cur) = self.active {
+    pub(super) fn show_hint(
+        &mut self,
+        message: impl Into<Cow<'static, str>>,
+        duration: Duration,
+        now: Instant,
+    ) {
+        if let Some(cur) = self.active.as_ref() {
             if cur.kind == HudToastKind::Warning && now < cur.expires_at {
                 return;
             }
         }
-        self.set_toast(HudToastKind::Hint, message, duration, now);
+        self.set_toast(HudToastKind::Hint, message.into(), duration, now);
     }
 
     /// Clear any active toast immediately.
@@ -120,15 +133,24 @@ impl HudToastState {
         self.active = None;
     }
 
+    /// Clear the active toast only when it is a `Hint` whose message matches `expected`
+    /// (preserves active `Warning` toasts and unrelated hints).
+    pub(super) fn clear_matching_hint(&mut self, expected: &str) {
+        if let Some(cur) = self.active.as_ref() {
+            if cur.kind == HudToastKind::Hint && cur.message.as_ref() == expected {
+                self.active = None;
+            }
+        }
+    }
+
     /// Return the active toast at `now`, clearing it if expired.
     #[cfg(test)]
-    pub(super) fn active_at(&mut self, now: Instant) -> Option<(HudToastKind, &'static str)> {
-        let cur = self.active?;
-        if now >= cur.expires_at {
+    pub(super) fn active_at(&mut self, now: Instant) -> Option<(HudToastKind, &str)> {
+        if self.active.as_ref().is_some_and(|c| now >= c.expires_at) {
             self.active = None;
             return None;
         }
-        Some((cur.kind, cur.message))
+        self.active.as_ref().map(|c| (c.kind, c.message.as_ref()))
     }
 
     /// Return a cached, centered bottom-bar [`AdaptedLayout`] when a toast is active at `now`.
@@ -138,18 +160,18 @@ impl HudToastState {
         canvas_w: f32,
         canvas_h: f32,
     ) -> Option<&AdaptedLayout> {
-        let cur = self.active?;
-        if now >= cur.expires_at {
+        if self.active.as_ref().is_some_and(|c| now >= c.expires_at) {
             self.active = None;
             return None;
         }
+        let cur = self.active.as_ref()?;
         let key = (cur.generation, canvas_w.to_bits(), canvas_h.to_bits());
         if self.cached_key != Some(key) {
             self.cached_layout.clear();
             build_toast_layout_into(
                 &mut self.cached_layout,
                 cur.kind,
-                cur.message,
+                cur.message.as_ref(),
                 canvas_w,
                 canvas_h,
             );

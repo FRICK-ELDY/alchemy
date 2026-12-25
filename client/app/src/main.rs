@@ -21,6 +21,7 @@
 mod ai_consent;
 mod api;
 mod asset_decode_budget;
+mod avatar_import;
 mod boot_timing;
 mod bus;
 mod clipboard;

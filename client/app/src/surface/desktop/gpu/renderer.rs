@@ -25,7 +25,8 @@ use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::SystemUi;
 
 use super::overlay::{
-    append_fallback_static_dash_prims, push_screen_overlay_panel, screen_panel_header,
+    append_fallback_static_dash_prims, push_dash_hud_overlay, push_screen_overlay_panel,
+    screen_panel_header, ScreenOverlaySlots,
 };
 
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
@@ -216,9 +217,7 @@ impl DesktopGpu {
         // Single Desktop viewport snapshot shared across draw, hit, clip, IME, and surface cache (s-975).
         let cw = viewport.canvas_w;
         let ch = viewport.canvas_h;
-        let mut dash_static_storage: Option<u32> = None;
-        let mut dash_hud_storage: Option<u32> = None;
-        let mut hud_help_storage: Option<u32> = None;
+        let mut overlays = ScreenOverlaySlots::default();
         let mut pending_surface_bake: Option<(
             crate::spatial_lens::GpuPanelHeader,
             crate::spatial_lens::SurfaceCacheKey,
@@ -243,25 +242,12 @@ impl DesktopGpu {
             }
             // Static layer composites from the 1:1 sRGB offscreen surface cache (1 quad;
             // clean frames skip static prim copy/upload/SDF shading — #574).
-            dash_static_storage = Some(upload_headers.len() as u32);
+            overlays.dash_static = Some(upload_headers.len() as u32);
             upload_headers.push(screen_panel_header(cw, ch, 0, 0));
             // Dynamic top-bar HUD overlay (clock / FPS / voice meter): tiny direct overlay
             // composited on top without invalidating the static surface cache (#574).
-            if ui.dash_hud_ref().is_some() {
-                let hud_panel_index = upload_headers.len() as u16;
-                let hud_prim_start = upload_prims.len() as u32;
-                let hud_prims = ui.ensure_dash_hud_screen(dash_pack, cw, ch, hud_panel_index);
-                if !hud_prims.is_empty() {
-                    dash_hud_storage = Some(upload_headers.len() as u32);
-                    upload_headers.push(screen_panel_header(
-                        cw,
-                        ch,
-                        hud_prim_start,
-                        hud_prims.len() as u32,
-                    ));
-                    upload_prims.extend_from_slice(hud_prims);
-                }
-            }
+            overlays.dash_hud =
+                push_dash_hud_overlay(ui, dash_pack, cw, ch, upload_headers, upload_prims);
         } else if let (Some((ctx_uix, ctx_state)), Some((center, orient))) =
             (context_uix, context_board)
         {
@@ -282,20 +268,16 @@ impl DesktopGpu {
             );
         }
 
-        // Transient in-world HUD overlays (Desktop 3D view only, mutually exclusive with Dash: #407 / #361).
+        // Transient HUD toast overlay (renders in both 3D view and Dash so D&D feedback is visible: #407 / s-1153).
+        if let Some(toast) = hud_toast {
+            overlays.hud_toast =
+                push_screen_overlay_panel(dash_pack, toast, cw, ch, upload_headers, upload_prims);
+        }
+
+        // Transient idle controls hint HUD (Desktop 3D view only, mutually exclusive with Dash: #361).
         if !ui.state.open {
-            if let Some(toast) = hud_toast {
-                dash_hud_storage = push_screen_overlay_panel(
-                    dash_pack,
-                    toast,
-                    cw,
-                    ch,
-                    upload_headers,
-                    upload_prims,
-                );
-            }
             if let Some(help) = hud_help {
-                hud_help_storage = push_screen_overlay_panel(
+                overlays.hud_help = push_screen_overlay_panel(
                     dash_pack,
                     help,
                     cw,
@@ -435,18 +417,18 @@ impl DesktopGpu {
                     surface_key,
                 );
                 if baked {
-                    dash_static_storage
+                    overlays.dash_static
                 } else {
                     append_fallback_static_dash_prims(
                         dash_pack,
-                        dash_static_storage,
+                        overlays.dash_static,
                         upload_headers,
                         upload_prims,
                     );
                     None
                 }
             } else {
-                dash_static_storage
+                overlays.dash_static
             };
             self.spatial_lens.upload(
                 &self.scene.device,
@@ -454,16 +436,7 @@ impl DesktopGpu {
                 upload_headers,
                 upload_prims,
             );
-            let dash_vp = viewport.view_proj();
-            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 3];
-            let mut override_len = 0usize;
-            for idx in [dash_static_storage, dash_hud_storage, hud_help_storage]
-                .into_iter()
-                .flatten()
-            {
-                screen_overrides[override_len] = (idx, dash_vp);
-                override_len += 1;
-            }
+            let (screen_overrides, override_len) = overlays.screen_overrides(viewport.view_proj());
             self.spatial_lens.draw_with_overrides(
                 &mut encoder,
                 &self.scene.queue,

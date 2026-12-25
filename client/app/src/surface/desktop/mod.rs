@@ -220,4 +220,6 @@ struct App {
     /// Optional Profile local Mock AI consent & process controller (s-998; omitted from standard builds).
     #[cfg(feature = "ai-experimental")]
     ai_consent: crate::ai_consent::AiConsentController,
+    /// Single-flight Desktop drag-and-drop avatar import controller (s-1153).
+    avatar_import: crate::avatar_import::AvatarImportController,
 }

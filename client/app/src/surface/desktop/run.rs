@@ -311,6 +311,7 @@ pub fn run(
         gizmo_mesh_visible: false,
         frame_interval,
         next_redraw_at: None,
+        avatar_import: crate::avatar_import::AvatarImportController::new(),
     };
     if app.ui.state.reduced_motion || env_reduced_motion_enabled() {
         app.garden

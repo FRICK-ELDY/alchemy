@@ -152,6 +152,7 @@ impl ApplicationHandler for App {
                 // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
                 log::info!("window close: handover stub + stop supervised host if any");
                 self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
+                self.avatar_import.cancel();
                 #[cfg(feature = "ai-experimental")]
                 self.shutdown_ai_consent();
                 self.shared.cancel_boot_restore();
@@ -247,6 +248,15 @@ impl ApplicationHandler for App {
             } => {
                 self.handle_keyboard_input(event, is_synthetic, event_loop);
             }
+            WindowEvent::HoveredFile(path) => {
+                self.handle_hovered_file(path);
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.handle_hovered_file_cancelled();
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.handle_dropped_file(path);
+            }
             WindowEvent::RedrawRequested => {
                 self.handle_redraw_requested(event_loop);
             }
@@ -256,6 +266,7 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
+        self.avatar_import.cancel();
         #[cfg(feature = "ai-experimental")]
         self.shutdown_ai_consent();
         self.shared.cancel_boot_restore();
@@ -286,6 +297,7 @@ impl ApplicationHandler for App {
         }
         self.on_input_ownership_edge();
         self.poll_auth_job();
+        self.poll_avatar_import();
         #[cfg(feature = "ai-experimental")]
         self.sync_ai_consent();
         self.sync_ime_allowed();

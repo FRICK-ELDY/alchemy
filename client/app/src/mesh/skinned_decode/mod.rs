@@ -23,17 +23,17 @@ mod tests;
 mod types;
 mod uri_safety;
 
-// 未結線 (s-1149): s-1150 / s-1153 から利用するスキンドメッシュデコーダの再エクスポート
+// 未結線 (s-1149): s-1150 向け残余再エクスポート（`load_skinned_mesh_from_glb_with_budget` は s-1153 で結線済み）
 #[allow(unused_imports)]
 pub use decoder::{
     load_skinned_mesh_from_glb, load_skinned_mesh_from_glb_with_budget,
     load_skinned_mesh_from_gltf_path, load_skinned_mesh_from_gltf_path_with_budget,
 };
-// 未結線 (s-1149): s-1150 / s-1151 / s-1152 / s-1153 から利用するスキンドメッシュデータ型の再エクスポート
+// 未結線 (s-1149): s-1150 / s-1151 / s-1152 向け残余再エクスポート（`CpuSkinnedMesh` は s-1153 で結線済み）
 #[allow(unused_imports)]
 pub use types::{
     BlendShapeDelta, BlendShapeTarget, CpuSkinnedMesh, Skeleton, SkeletonNode, SkinJoint,
 };
-// 未結線 (s-1149): s-1153 `.gltf` D&D パイプラインから利用する URI 検証ヘルパの再エクスポート
+// `resolve_safe_gltf_external_path` は s-1153 `.gltf` D&D パイプラインへ結線済み
 #[allow(unused_imports)]
 pub use uri_safety::{resolve_safe_gltf_external_path, validate_safe_relative_gltf_uri};
