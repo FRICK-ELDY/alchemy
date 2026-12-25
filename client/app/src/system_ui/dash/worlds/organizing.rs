@@ -29,7 +29,7 @@ pub(in super::super) fn organizing_shows_rows(state: &DashState) -> bool {
 }
 
 pub(super) fn build_main_hub_organizing_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

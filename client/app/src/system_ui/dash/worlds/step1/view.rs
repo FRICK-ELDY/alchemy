@@ -37,13 +37,13 @@ fn recent_delete_id(slot: usize) -> Option<WidgetId> {
 }
 
 /// Build the Step1 onboarding view (Welcome on first run, responsive scrollable picker otherwise).
-pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_step1_operator_view(out: &mut DashLayer, state: &DashState) {
     if state.step1_shows_welcome() {
         super::super::welcome::build_step1_welcome_view(out, state);
         return;
     }
 
-    use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
+    use crate::system_ui::dash::{append_dash_layer, DashLayer, DashLayerBuilder};
 
     let shell = step1_float_shell_rect(state);
     let body = step1_content_rect(shell);
@@ -55,9 +55,9 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
     // Outer floating glass board (x0135).
     {
-        let mut shell_layout = AdaptedLayout::default();
+        let mut shell_layout = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut shell_layout);
+            let mut view = DashLayerBuilder::new(&mut shell_layout);
             view.push_shell(shell, BG);
         }
         *out = shell_layout;
@@ -65,17 +65,17 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
     // 1. Fixed header (brand, wide stepper, locale, title/Back, subtitle or cleartext warning).
     let header_layout = build_header_layout(state, body, header_h);
-    append_adapted_layout(out, &header_layout);
+    append_dash_layer(out, &header_layout);
 
     // 2. Scrollable picker body (mismatch banner, preset, recent profiles, progressive Direct).
     let scroll_layout = build_scroll_body_layout(state, viewport, list_w, content_h, scroll);
-    append_adapted_layout(out, &scroll_layout);
+    append_dash_layer(out, &scroll_layout);
 
     // 3. Resonite-style scrollbar when content overflows the viewport.
     if let Some(bar) = settings_scrollbar_geom(viewport, content_h, scroll) {
-        let mut bar_layout = AdaptedLayout::default();
+        let mut bar_layout = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut bar_layout);
+            let mut view = DashLayerBuilder::new(&mut bar_layout);
             let track_base = Color::rgba(0.22, 0.24, 0.28, 1.0);
             let thumb_base = Color::rgba(0.88, 0.90, 0.92, 1.0);
             let pill = |r: Rect| {
@@ -97,13 +97,13 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
             );
             view.register_hit(WidgetId::Step1ScrollThumb, bar.thumb);
         }
-        append_adapted_layout(out, &bar_layout);
+        append_dash_layer(out, &bar_layout);
     }
 }
 
-fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedLayout {
-    use crate::system_ui::ui_bridge::{
-        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> DashLayer {
+    use crate::system_ui::dash::{
+        apply_host_interaction, dash_layer_from_ui_frame, offset_dash_layer, NodeWidgetMap,
     };
     use alchemy_ui_core::{
         ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
@@ -237,11 +237,11 @@ fn build_header_layout(state: &DashState, body: Rect, header_h: f32) -> AdaptedL
     }
 
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-    let mut layout = AdaptedLayout::default();
-    adapted_from_ui_frame(&frame, &map, &mut layout);
+    let mut layout = DashLayer::default();
+    dash_layer_from_ui_frame(&frame, &map, &mut layout);
     let clip_r = Rect::new(body.x, body.y, body.w, header_h);
-    offset_adapted_layout(&mut layout, body.x, body.y);
-    clip_adapted_layout(&mut layout, clip_r);
+    offset_dash_layer(&mut layout, body.x, body.y);
+    clip_dash_layer(&mut layout, clip_r);
     layout
 }
 
@@ -251,9 +251,9 @@ fn build_scroll_body_layout(
     list_w: f32,
     content_h: f32,
     scroll: f32,
-) -> AdaptedLayout {
-    use crate::system_ui::ui_bridge::{
-        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+) -> DashLayer {
+    use crate::system_ui::dash::{
+        apply_host_interaction, dash_layer_from_ui_frame, offset_dash_layer, NodeWidgetMap,
     };
     use alchemy_ui_core::{
         ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
@@ -371,10 +371,10 @@ fn build_scroll_body_layout(
     }
 
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-    let mut layout = AdaptedLayout::default();
-    adapted_from_ui_frame(&frame, &map, &mut layout);
-    offset_adapted_layout(&mut layout, viewport.x, viewport.y - scroll);
-    clip_adapted_layout(&mut layout, viewport);
+    let mut layout = DashLayer::default();
+    dash_layer_from_ui_frame(&frame, &map, &mut layout);
+    offset_dash_layer(&mut layout, viewport.x, viewport.y - scroll);
+    clip_dash_layer(&mut layout, viewport);
     layout
 }
 
@@ -382,7 +382,7 @@ fn build_scroll_body_layout(
 ///
 /// For partially clipped hits that survive inside `clip_r`, emits an invisible zero-alpha rect
 /// matching the clipped hit so `hit == paint` remains valid at every scroll offset.
-fn clip_adapted_layout(layout: &mut AdaptedLayout, clip_r: Rect) {
+fn clip_dash_layer(layout: &mut DashLayer, clip_r: Rect) {
     let clip_arr = [clip_r.x, clip_r.y, clip_r.w, clip_r.h];
     for m in &mut layout.meta {
         let clipped = match m.clip {

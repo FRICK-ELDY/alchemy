@@ -2,7 +2,6 @@
 
 use alchemy_ui_text::measure_line;
 
-use super::super::super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use super::super::super::voice_ui::MicVoiceMode;
 use super::super::*;
 use super::bars::{mode_tint, with_alpha, TopBarHudLayout, ICON_SIDE};
@@ -32,7 +31,7 @@ fn meter_track_color(tint: Color) -> Color {
 /// Separated from [`build_chrome_view`] so 1 Hz clock/FPS ticks and 10 Hz voice meter
 /// updates never rebuild or re-upload the static chrome + page layer (#574).
 /// Empty when Dash is closed or while the full-canvas Session Enter modal is active.
-pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_chrome_hud_view(out: &mut DashLayer, state: &DashState) {
     out.clear();
     if !state.open || state.room.session_enter_active || state.step1_shows_welcome() {
         return;
@@ -43,7 +42,7 @@ pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) 
     let base_dp = theme.text.base.max(theme.density.min_text_dp());
     let scale = (base_dp / 12.0).max(0.5);
 
-    let mut view = AdaptedViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     paint_level_meter(
         &mut view,
         hud.meter_rect,
@@ -79,7 +78,7 @@ pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) 
 
 /// Wide light-gray rounded track + mode border; L→R RMS fill; pitch sparkline (newest left).
 fn paint_level_meter(
-    view: &mut AdaptedViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     meter: Rect,
     mode: MicVoiceMode,
     level_pct: u8,
@@ -140,7 +139,7 @@ fn paint_level_meter(
 /// X is inset by the residual control radius so stamps stay inside the capsule flat; fill/gate
 /// keep the wider border-inset span (level % vs F0 contour — different jobs).
 /// No line prim: near-flat chords are one thin rect; steeper chords are endpoint dots only.
-fn paint_meter_sparkline(view: &mut AdaptedViewBuilder<'_>, span: Rect, tint: Color, wave: &[u8]) {
+fn paint_meter_sparkline(view: &mut DashLayerBuilder<'_>, span: Rect, tint: Color, wave: &[u8]) {
     let n = wave.len();
     if n == 0 {
         return;
@@ -179,7 +178,7 @@ fn paint_meter_sparkline(view: &mut AdaptedViewBuilder<'_>, span: Rect, tint: Co
     }
 }
 
-fn push_line_dot(view: &mut AdaptedViewBuilder<'_>, x: f32, y: f32, thickness: f32, color: Color) {
+fn push_line_dot(view: &mut DashLayerBuilder<'_>, x: f32, y: f32, thickness: f32, color: Color) {
     view.push_rect(
         Rect::new(
             x - thickness * 0.5,
@@ -193,7 +192,7 @@ fn push_line_dot(view: &mut AdaptedViewBuilder<'_>, x: f32, y: f32, thickness: f
 
 /// Chrome-cheap chord: flat → one thin rect; steep → endpoint dots (not a filled stroke).
 fn push_line_segment(
-    view: &mut AdaptedViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     x0: f32,
     y0: f32,
     x1: f32,

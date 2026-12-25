@@ -6,7 +6,8 @@ use glam::Mat4;
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 use crate::spatial_lens::Tier2GpuSlot;
 
-use super::super::paint::{append_adapted_layout, pack_paint_to_gpu, AdaptedLayout, GpuPrimSpan};
+use super::super::dash::{append_dash_layer, DashLayer};
+use super::super::paint::{pack_slices_to_gpu, GpuPrimSpan};
 
 /// Identity of a Dash chrome+page GPU pack (issue #316 / #574 static layer).
 ///
@@ -53,7 +54,7 @@ pub(super) struct DashHudCache {
 /// Two [`Tier2Atlas`] instances isolate Dash pin epochs from KB/Context (issue #316).
 /// Each `new()` duplicates FontSystem + 2048² CPU pixels; sharing those is future work.
 pub struct DashPanelPack {
-    pub adapted: AdaptedLayout,
+    pub dash_scratch: DashLayer,
     pub prims: Vec<GpuUiPrim>,
     pub spans: Vec<GpuPrimSpan>,
     pub header: Option<GpuPanelHeader>,
@@ -61,7 +62,7 @@ pub struct DashPanelPack {
     pub tier2_dash: Tier2Atlas,
     /// KB / candidates / Context Tier2 atlas (shared pin epoch among boards).
     pub tier2_boards: Tier2Atlas,
-    /// Retained Dash static GPU pack; survives [`Self::clear`] / [`Self::pack_board`] (issue #316).
+    /// Retained Dash static GPU pack; survives [`Self::clear`] / non-Dash board packs (issue #316).
     pub(super) dash_cache: Option<DashPackCache>,
     /// Retained dynamic HUD GPU pack (clock / FPS / voice meter · #574).
     pub(super) hud_cache: Option<DashHudCache>,
@@ -73,7 +74,7 @@ pub struct DashPanelPack {
 impl Default for DashPanelPack {
     fn default() -> Self {
         Self {
-            adapted: AdaptedLayout::default(),
+            dash_scratch: DashLayer::default(),
             prims: Vec::new(),
             spans: Vec::new(),
             header: None,
@@ -89,11 +90,11 @@ impl Default for DashPanelPack {
 
 impl DashPanelPack {
     pub fn clear(&mut self) {
-        self.adapted.clear();
+        self.dash_scratch.clear();
         self.prims.clear();
         self.spans.clear();
         self.header = None;
-        // Keep Tier2 LRU and dash_cache warm across frames / pack_board.
+        // Keep Tier2 LRU and dash_cache warm across frames / non-Dash board packs.
     }
 
     /// Open the Dash Tier2 pin epoch (call only when Dash will CPU-pack this frame).
@@ -185,28 +186,28 @@ impl DashPanelPack {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pack_adapted_with_pose(
+    pub(super) fn pack_dash_layers_with_pose(
         &mut self,
-        chrome: &AdaptedLayout,
+        chrome: &DashLayer,
         canvas_w: f32,
         canvas_h: f32,
         width_m: f32,
         height_m: f32,
         world_matrix: Mat4,
-        page: Option<&AdaptedLayout>,
-        popup: Option<&AdaptedLayout>,
+        page: Option<&DashLayer>,
+        popup: Option<&DashLayer>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
     ) {
         self.clear();
-        append_adapted_layout(&mut self.adapted, chrome);
+        append_dash_layer(&mut self.dash_scratch, chrome);
         if let Some(page) = page {
-            append_adapted_layout(&mut self.adapted, page);
+            append_dash_layer(&mut self.dash_scratch, page);
         }
         // Popup last: mic-mode menu must sit above the page center board.
         if let Some(popup) = popup {
-            append_adapted_layout(&mut self.adapted, popup);
+            append_dash_layer(&mut self.dash_scratch, popup);
         }
         self.finish_pack(
             canvas_w,
@@ -238,8 +239,9 @@ impl DashPanelPack {
             Tier2GpuSlot::Dash => &mut self.tier2_dash,
             Tier2GpuSlot::Boards => &mut self.tier2_boards,
         };
-        pack_paint_to_gpu(
-            &self.adapted,
+        pack_slices_to_gpu(
+            &self.dash_scratch.paint.prims,
+            &self.dash_scratch.meta,
             canvas_w,
             canvas_h,
             panel_index,

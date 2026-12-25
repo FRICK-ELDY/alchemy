@@ -66,7 +66,7 @@ pub(super) fn report_panel_and_height(state: &DashState, v: &ReportView) -> (Rec
 }
 
 pub(super) fn confirm_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     v: &ReportView,
     cx: f32,
@@ -140,7 +140,7 @@ pub(super) fn confirm_step(
 }
 
 pub(super) fn sending_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     v: &ReportView,
     cx: f32,
@@ -169,7 +169,7 @@ pub(super) fn sending_step(
 
 #[allow(clippy::too_many_arguments)] // paint helper: view + state + step data + rect
 pub(super) fn failed_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     v: &ReportView,
     retryable: bool,
@@ -269,7 +269,7 @@ pub(super) fn failed_step(
 }
 
 pub(super) fn done_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     has_clip: bool,
     integrity: Option<&str>,

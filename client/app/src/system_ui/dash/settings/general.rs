@@ -24,7 +24,7 @@ fn laser_float_widgets(param: LaserFloatParam) -> (WidgetId, WidgetId) {
 }
 
 pub(super) fn paint_settings_locomotion(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,
@@ -85,7 +85,7 @@ pub(super) fn paint_settings_locomotion(
 }
 
 pub(super) fn paint_settings_laser(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     laser_y: f32,
@@ -177,7 +177,7 @@ pub(super) fn paint_settings_laser(
 }
 
 pub(super) fn paint_settings_server_operator(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     so_y: f32,
@@ -220,7 +220,7 @@ pub(super) fn paint_settings_server_operator(
 }
 
 pub(super) fn paint_settings_safety(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     safety_y: f32,
@@ -278,7 +278,7 @@ pub(super) fn paint_settings_safety(
 }
 
 pub(super) fn paint_settings_debug(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,

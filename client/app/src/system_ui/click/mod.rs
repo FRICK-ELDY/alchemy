@@ -28,39 +28,32 @@ const CLICK_HANDLERS: [ClickHandler; 6] = [
 ];
 
 impl SystemUi {
-    /// Hit-test Dash chrome / page / popup and return `(WidgetId, [x, y, w, h])` in canvas px (#556).
+    /// Hit-test Dash chrome / page / popup via local `world_ui::UixEngine` (`DashUixPages`)
+    /// and return `(WidgetId, [x, y, w, h])` in canvas px (#556 / s-1120).
     pub fn hit_test_with_rect(&self, px: f32, py: f32) -> Option<(WidgetId, [f32; 4])> {
-        // Page body wins over chrome when both hit; enter modal clears page_view
-        // and registers last on chrome so Cancel/blocker win in reverse order.
-        let hit_in = |hits: &[paint::AdaptedHit]| {
-            hits.iter()
-                .rev()
-                .find(|hit| {
-                    let [x, y, w, h] = hit.rect;
-                    px >= x && py >= y && px < x + w && py < y + h
-                })
-                .map(|hit| (hit.widget, hit.rect))
-        };
         // Mic-mode popup (packed after page). Full-canvas dismiss covers MicModeOpen / Volume.
         if self.state.mic_mode_menu_open {
-            if let Some(pair) = hit_in(&self.popup_view.hits).filter(|(id, _)| {
-                matches!(
-                    id,
-                    WidgetId::MicModeMute
-                        | WidgetId::MicModeNormal
-                        | WidgetId::MicModeStub
-                        | WidgetId::MicModeMenuDismiss
-                )
-            }) {
+            if let Some(pair) = self
+                .uix_pages
+                .popup_hit_test_with_rect(px, py)
+                .filter(|(id, _)| {
+                    matches!(
+                        id,
+                        WidgetId::MicModeMute
+                            | WidgetId::MicModeNormal
+                            | WidgetId::MicModeStub
+                            | WidgetId::MicModeMenuDismiss
+                    )
+                })
+            {
                 return Some(pair);
             }
         }
-        let page_hit = if self.uix_pages.is_active() {
-            self.uix_pages.hit_test_with_rect(px, py)
-        } else {
-            hit_in(&self.page_view.hits)
-        };
-        page_hit.or_else(|| hit_in(&self.chrome_view.hits))
+        // Page body wins over chrome when both hit; enter modal clears page_view
+        // and registers ModalOverlay on chrome so Cancel/blocker win.
+        self.uix_pages
+            .hit_test_with_rect(px, py)
+            .or_else(|| self.uix_pages.chrome_hit_test_with_rect(px, py))
     }
 
     pub(super) fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {

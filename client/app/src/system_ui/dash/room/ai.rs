@@ -41,7 +41,7 @@ pub(super) fn ai_content_height(state: &DashState, _cw: f32) -> f32 {
 }
 
 pub(super) fn build_room_ai_view(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,

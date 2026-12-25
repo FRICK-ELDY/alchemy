@@ -18,10 +18,10 @@ use super::super::*;
 use super::step1::step1_widget_key;
 
 /// Build the primary Welcome card for first-run Step1 (s-976).
-pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashState) {
-    use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
-    use crate::system_ui::ui_bridge::{
-        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+pub(crate) fn build_step1_welcome_view(out: &mut DashLayer, state: &DashState) {
+    use super::super::{
+        append_dash_layer, apply_host_interaction, dash_layer_from_ui_frame, offset_dash_layer,
+        DashLayer, DashLayerBuilder, NodeWidgetMap,
     };
     use alchemy_ui_core::{
         ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, UiBuilder, UiFrame,
@@ -35,9 +35,9 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
     let surface_bg = glass_color(theme.colors.surface);
 
     {
-        let mut shell_layout = AdaptedLayout::default();
+        let mut shell_layout = DashLayer::default();
         {
-            let mut view = AdaptedViewBuilder::new(&mut shell_layout);
+            let mut view = DashLayerBuilder::new(&mut shell_layout);
             view.push_rect_styled(
                 shell,
                 surface_bg,
@@ -174,8 +174,8 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
     }
 
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
-    let mut body_layout = AdaptedLayout::default();
-    adapted_from_ui_frame(&frame, &map, &mut body_layout);
+    let mut body_layout = DashLayer::default();
+    dash_layer_from_ui_frame(&frame, &map, &mut body_layout);
     let content_clip_r = Rect::new(0.0, 0.0, body.w, body.h);
     for m in &mut body_layout.meta {
         let clipped = match m.clip {
@@ -194,8 +194,8 @@ pub(crate) fn build_step1_welcome_view(out: &mut AdaptedLayout, state: &DashStat
     body_layout
         .hits
         .retain(|h| h.rect[1] < body.h - 0.5 && h.rect[3] > 1.0);
-    offset_adapted_layout(&mut body_layout, body.x, body.y);
-    append_adapted_layout(out, &body_layout);
+    offset_dash_layer(&mut body_layout, body.x, body.y);
+    append_dash_layer(out, &body_layout);
 }
 
 /// Surface non-default status notices (e.g. async restore `Checking sign-in...` or pre-connect

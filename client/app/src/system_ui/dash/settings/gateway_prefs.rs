@@ -22,7 +22,7 @@ const ROW_H: f32 = 44.0;
 const ROW_GAP: f32 = 12.0;
 
 fn push_prefs_button(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
     id: WidgetId,
@@ -55,10 +55,10 @@ fn push_prefs_button(
 }
 
 /// Build the pre-auth display preferences modal overlay (`PageOverlayKind::GatewayPrefs`).
-pub(crate) fn build_gateway_prefs_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_gateway_prefs_view(out: &mut DashLayer, state: &DashState) {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
 
     let full = Rect::new(0.0, 0.0, w, h);
     view.push_rect(full, Color::rgba(0.02, 0.03, 0.05, 0.72));

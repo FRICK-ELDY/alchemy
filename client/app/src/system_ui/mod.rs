@@ -11,7 +11,8 @@
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
 //! x00f8 S3: paint via [`paint`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
 //! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
-//! x00ff / x0100: Dash chrome / enter / page and Context radial are [`AdaptedLayout`].
+//! s-1120: Dash chrome / enter / page / popup run through `dash/uix_layer` (`DashLayer`) +
+//! `dash/uix_pages` (`DashUixPages` / local `SceneStore` + `world_ui::UixEngine`).
 //! x0101: official virtual keyboard docks on Dash and feeds Active Focus text sink.
 //! x0102: XR KB → SharedState ImeBridge (OS IME); preedit + candidate strip paint.
 //! P0-1: secret fields ([`HomeField::is_secret`]) bypass IME / SendInput and write via
@@ -42,7 +43,6 @@ mod rebuild;
 mod report_ui;
 mod scroll_input;
 mod text_input;
-mod ui_bridge;
 pub mod voice_ui;
 mod worlds_peer;
 
@@ -84,28 +84,29 @@ use crate::virtual_keyboard::{
     VirtualKeyboardState,
 };
 use dash::{
-    build_chrome_hud_view, build_chrome_view, build_page_view, page_overlay_kind, PageOverlayKind,
+    build_chrome_hud_view, build_chrome_view, build_page_view, page_overlay_kind, DashLayer,
+    PageOverlayKind,
 };
 use paint::AdaptedLayout;
 
-/// Owns dash state + retained chrome/page paint (GPU paint lives in SpatialLensGpu).
+/// Owns dash state + retained UIX chrome/page paint (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
-    /// Static chrome (± enter modal) paint/hit (x00ff).
-    chrome_view: AdaptedLayout,
+    /// Static chrome (± enter modal) UIX layer (s-1120).
+    chrome_view: DashLayer,
     /// Dynamic top-bar HUD overlay (clock, FPS, voice input meter — #574).
     /// Rebuilt independently from static chrome / page so 1–10 Hz ticks never invalidate
     /// the retained surface cache or re-upload page prims.
-    hud_view: AdaptedLayout,
+    hud_view: DashLayer,
     /// Chrome popups (mic-mode menu, …) packed **after** page so the center board cannot occlude them.
-    popup_view: AdaptedLayout,
-    /// Single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
-    page_view: AdaptedLayout,
+    popup_view: DashLayer,
+    /// Single page-body overlay (Settings / Home / Exit / Worlds / Inventory / Room / Onboarding / Modals).
+    page_view: DashLayer,
     /// Kind currently baked into `page_view` (None when cleared).
     page_view_kind: Option<PageOverlayKind>,
-    /// Local `world_ui` UIX host for Phase B migrated Dash tabs (`Settings` / `Exit` / `Room` · s-1119).
+    /// Local `world_ui` UIX host for all Dash pages, chrome, and popups (s-1119 / s-1120).
     uix_pages: dash::DashUixPages,
-    /// Official virtual keyboard board paint (x0101). Empty when hidden.
+    /// Official virtual keyboard board paint (non-Dash overlay · x0101). Empty when hidden.
     keyboard_view: AdaptedLayout,
     pub(crate) keyboard: VirtualKeyboardState,
     /// XR OS IME candidate strip paint (x0102). Empty when no candidates.
@@ -162,10 +163,10 @@ impl SystemUi {
     pub fn new() -> Self {
         Self {
             state: DashState::default(),
-            chrome_view: AdaptedLayout::default(),
-            hud_view: AdaptedLayout::default(),
-            popup_view: AdaptedLayout::default(),
-            page_view: AdaptedLayout::default(),
+            chrome_view: DashLayer::default(),
+            hud_view: DashLayer::default(),
+            popup_view: DashLayer::default(),
+            page_view: DashLayer::default(),
             page_view_kind: None,
             uix_pages: dash::DashUixPages::new(),
             keyboard_view: AdaptedLayout::default(),

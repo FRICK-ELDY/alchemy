@@ -1,6 +1,6 @@
 //! Pack [`AdaptedLayout`] into board-space `GpuUiPrim`s and per-node GPU spans.
 
-use alchemy_ui_core::PaintKind;
+use alchemy_ui_core::{PaintKind, PaintPrim};
 use alchemy_ui_text::Tier2Atlas;
 
 use crate::spatial_lens::glass::MUTED;
@@ -13,7 +13,7 @@ use crate::spatial_lens::prim::{
 };
 use crate::spatial_lens::Tier2GpuSlot;
 
-use super::model::{flip_y, AdaptedLayout, GpuPrimSpan};
+use super::model::{flip_y, AdaptedLayout, DrawMeta, GpuPrimSpan};
 
 /// Pack adapted paint into `GpuUiPrim`s (board y-up). Fills `spans` with GPU ranges per paint node.
 ///
@@ -33,20 +33,42 @@ pub fn pack_paint_to_gpu(
     panel_index: u16,
     out: &mut Vec<GpuUiPrim>,
     spans: &mut Vec<GpuPrimSpan>,
+    tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
+) {
+    pack_slices_to_gpu(
+        &adapted.paint.prims,
+        &adapted.meta,
+        panel_width_px,
+        panel_height_px,
+        panel_index,
+        out,
+        spans,
+        tier2,
+    );
+}
+
+/// Shared low-level slice packer (`PaintPrim` + `DrawMeta` → board-space `GpuUiPrim`s).
+///
+/// Used by both Dash UIX layers (`dash_panel`) and non-Dash tool overlays (`paint`).
+#[allow(clippy::too_many_arguments)]
+pub fn pack_slices_to_gpu(
+    prims: &[PaintPrim],
+    meta_slice: &[DrawMeta],
+    panel_width_px: f32,
+    panel_height_px: f32,
+    panel_index: u16,
+    out: &mut Vec<GpuUiPrim>,
+    spans: &mut Vec<GpuPrimSpan>,
     mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
 ) {
     out.clear();
     spans.clear();
-    assert_eq!(
-        adapted.paint.prims.len(),
-        adapted.meta.len(),
-        "AdaptedLayout paint/meta length mismatch"
-    );
+    debug_assert_eq!(prims.len(), meta_slice.len(), "paint/meta length mismatch");
     let panel_w = panel_width_px.max(1.0);
     let panel_h = panel_height_px.max(1.0);
     let panel_clip_xywh = [0.0, 0.0, panel_w, panel_h];
 
-    for (prim, meta) in adapted.paint.prims.iter().zip(&adapted.meta) {
+    for (prim, meta) in prims.iter().zip(meta_slice) {
         let board_rect = flip_y(prim.rect, panel_h);
         let clip_xywh = meta.clip.unwrap_or(panel_clip_xywh);
         let clip = flip_y_clip(clip_xywh, panel_h);

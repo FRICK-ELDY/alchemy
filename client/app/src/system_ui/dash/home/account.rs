@@ -33,7 +33,7 @@ pub(in super::super) fn home_split_rects(body: Rect) -> (bool, Rect, Rect) {
     (true, left, main)
 }
 
-pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2: bool) {
+pub(crate) fn build_home_view(out: &mut DashLayer, state: &DashState, step2: bool) {
     if state.connection.home_logged_in_as.is_none() {
         build_auth_view(out, state, step2);
         return;
@@ -66,7 +66,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
         main
     };
 
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     if split {
         view.push_center_board(state, left);
         view.with_clip(left, |view| {
@@ -157,7 +157,7 @@ fn home_signed_in_content_height(
 /// Profile + affiliation + auth entry (s-989: unimplemented friends stub removed).
 /// Shared by Dash Home and MainHub so logout stays reachable after sign-in.
 pub(in super::super) fn build_home_left_pane(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     pane: Rect,
 ) {
@@ -234,7 +234,7 @@ pub(in super::super) fn build_home_left_pane(
 
 /// `show_auth_entry_inline`: left rail collapsed — keep logout on the main board.
 fn build_home_main_pane(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     panel: Rect,
     show_auth_entry_inline: bool,

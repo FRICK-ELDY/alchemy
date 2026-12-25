@@ -93,9 +93,9 @@ pub(crate) fn inventory_scroll_content_height(state: &DashState) -> f32 {
     16.0 + drive_n * INV_ROW_STEP + vcs_h + 8.0 + 16.0 + scene_n * INV_ROW_STEP + 12.0
 }
 
-pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_inventory_view(out: &mut DashLayer, state: &DashState) {
     let body = page_body_rect(state);
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, body);
 
     let cx = body.x + INV_PAD;
@@ -253,7 +253,7 @@ pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
 }
 
 fn push_vcs_detail_section(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x: f32,
     mut y: f32,

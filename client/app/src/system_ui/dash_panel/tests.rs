@@ -1,15 +1,15 @@
 use super::*;
-use crate::system_ui::layout::{Color, LayoutTree, Rect, WidgetId};
-use crate::system_ui::paint::{adapt_layout_tree, AdaptedHit, AdaptedLayout, DrawMeta};
+use crate::system_ui::dash::{DashHit, DashLayer, DashLayerBuilder};
+use crate::system_ui::layout::{Color, Rect, WidgetId};
+use crate::system_ui::paint::DrawMeta;
 use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
 use alchemy_ui_text::{FLAG_TIER2, FLAG_TIER2_DASH};
 use glam::{Mat4, Quat, Vec3};
 
-fn chrome_rect(rect: Rect, color: Color) -> AdaptedLayout {
-    let mut tree = LayoutTree::default();
-    tree.push_rect(rect, color);
-    let mut chrome = AdaptedLayout::default();
-    adapt_layout_tree(&tree, &mut chrome);
+fn chrome_rect(rect: Rect, color: Color) -> DashLayer {
+    let mut chrome = DashLayer::default();
+    let mut view = DashLayerBuilder::new(&mut chrome);
+    view.push_rect(rect, color);
     chrome
 }
 
@@ -86,21 +86,22 @@ fn pack_dash_meters_uses_desktop_size() {
 
 #[test]
 fn pack_dash_screen_is_identity_pose() {
-    let mut tree = LayoutTree::default();
-    tree.push_rect(
-        Rect::new(10.4, 20.6, 30.2, 40.8),
-        Color::rgba(1.0, 1.0, 1.0, 1.0),
-    );
-    tree.register_hit(WidgetId::TabHome, Rect::new(10.4, 20.6, 30.2, 40.8));
-    let mut chrome = AdaptedLayout::default();
-    adapt_layout_tree(&tree, &mut chrome);
+    let mut chrome = DashLayer::default();
+    {
+        let mut view = DashLayerBuilder::new(&mut chrome);
+        view.push_rect(
+            Rect::new(10.4, 20.6, 30.2, 40.8),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        );
+        view.register_hit(WidgetId::TabHome, Rect::new(10.4, 20.6, 30.2, 40.8));
+    }
     let mut pack = DashPanelPack::default();
     pack.pack_dash_screen(
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         test_key(1, 960.0, 540.0, 960.0, 540.0),
@@ -130,7 +131,7 @@ fn pack_dash_screen_appends_overlay_prims() {
         Rect::new(0.0, 0.0, 100.0, 50.0),
         Color::rgba(0.1, 0.1, 0.1, 0.9),
     );
-    let mut overlay = AdaptedLayout::default();
+    let mut overlay = DashLayer::default();
     // Fractional canvas rects — pack_dash_screen must snap paint+hit in place (x00fa).
     overlay.paint.prims.push(PaintPrim {
         key: NodeKey::new(0),
@@ -155,7 +156,7 @@ fn pack_dash_screen_appends_overlay_prims() {
         }),
         ..Default::default()
     });
-    overlay.hits.push(AdaptedHit {
+    overlay.hits.push(DashHit {
         widget: WidgetId::TabSettings,
         rect: [10.4, 20.6, 30.2, 16.3],
     });
@@ -166,17 +167,17 @@ fn pack_dash_screen_appends_overlay_prims() {
         960.0,
         540.0,
         Some(&mut overlay),
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
         0,
         0,
         test_key(1, 960.0, 540.0, 960.0, 540.0),
     );
     assert!(pack.prims.len() >= 3, "base rect + two glyphs for OK");
-    assert_eq!(pack.adapted.hits.len(), 1);
+    assert_eq!(pack.dash_scratch.hits.len(), 1);
     // x0=10, y0=21, x1=round(40.6)=41 → w=31; y1=round(36.9)=37 → h=16
     assert_eq!(overlay.paint.prims[0].rect, [10.0, 21.0, 31.0, 16.0]);
     assert_eq!(overlay.hits[0].rect, [10.0, 21.0, 31.0, 16.0]);
-    assert_eq!(pack.adapted.hits[0].rect, overlay.hits[0].rect);
+    assert_eq!(pack.dash_scratch.hits[0].rect, overlay.hits[0].rect);
 }
 
 #[test]
@@ -205,10 +206,19 @@ fn pack_dash_screen_appends_popup_after_page() {
         0,
         test_key(9, 960.0, 540.0, 960.0, 540.0),
     );
-    assert_eq!(pack.adapted.paint.prims.len(), 3);
-    assert_eq!(pack.adapted.paint.prims[0].rect, [0.0, 0.0, 40.0, 20.0]);
-    assert_eq!(pack.adapted.paint.prims[1].rect, [10.0, 30.0, 40.0, 20.0]);
-    assert_eq!(pack.adapted.paint.prims[2].rect, [20.0, 40.0, 40.0, 20.0]);
+    assert_eq!(pack.dash_scratch.paint.prims.len(), 3);
+    assert_eq!(
+        pack.dash_scratch.paint.prims[0].rect,
+        [0.0, 0.0, 40.0, 20.0]
+    );
+    assert_eq!(
+        pack.dash_scratch.paint.prims[1].rect,
+        [10.0, 30.0, 40.0, 20.0]
+    );
+    assert_eq!(
+        pack.dash_scratch.paint.prims[2].rect,
+        [20.0, 40.0, 40.0, 20.0]
+    );
 }
 
 #[test]
@@ -223,8 +233,8 @@ fn pack_dash_screen_skips_when_key_unchanged() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         key,
@@ -240,8 +250,8 @@ fn pack_dash_screen_skips_when_key_unchanged() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         key,
@@ -261,8 +271,8 @@ fn pack_dash_screen_reppacks_when_chrome_epoch_advances() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         test_key(1, 960.0, 540.0, 960.0, 540.0),
@@ -271,8 +281,8 @@ fn pack_dash_screen_reppacks_when_chrome_epoch_advances() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         test_key(2, 960.0, 540.0, 960.0, 540.0),
@@ -292,8 +302,8 @@ fn pack_dash_screen_restamps_panel_index_on_reuse() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         key,
@@ -304,8 +314,8 @@ fn pack_dash_screen_restamps_panel_index_on_reuse() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         2,
         10,
         key,
@@ -355,7 +365,7 @@ fn pack_dash_reuse_updates_world_matrix() {
     assert!((second_z - first_z - 1.0).abs() < 1e-4);
 }
 
-fn chrome_with_cjk_label() -> AdaptedLayout {
+fn chrome_with_cjk_label() -> DashLayer {
     use crate::spatial_lens::glass::TEXT;
     use crate::system_ui::paint::{DrawMeta, LabelRun, LabelText};
 
@@ -399,8 +409,8 @@ fn cjk_dash_reuse_survives_boards_begin_frame() {
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         key,
@@ -417,15 +427,15 @@ fn cjk_dash_reuse_survives_boards_begin_frame() {
         Rect::new(0.0, 0.0, 20.0, 20.0),
         Color::rgba(0.2, 0.2, 0.2, 1.0),
     );
-    pack.pack_board(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 1, 0);
+    pack.pack_board_layer(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 1, 0);
 
     assert!(pack.can_reuse_dash(key));
     assert!(pack.pack_dash_screen(
         &mut chrome,
         960.0,
         540.0,
-        None::<&mut AdaptedLayout>,
-        None::<&mut AdaptedLayout>,
+        None::<&mut DashLayer>,
+        None::<&mut DashLayer>,
         0,
         0,
         key,
@@ -439,7 +449,7 @@ fn pack_board_glyphs_use_boards_atlas_flag() {
     use crate::spatial_lens::glass::TEXT;
     use crate::system_ui::paint::{DrawMeta, LabelRun, LabelText};
 
-    let mut board = AdaptedLayout::default();
+    let mut board = DashLayer::default();
     board.paint.prims.push(PaintPrim {
         key: NodeKey::new(0),
         kind: PaintKind::GlyphRun,
@@ -466,7 +476,7 @@ fn pack_board_glyphs_use_boards_atlas_flag() {
 
     let mut pack = DashPanelPack::default();
     pack.begin_boards_tier2_frame();
-    pack.pack_board(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 0, 0);
+    pack.pack_board_layer(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 0, 0);
     assert!(!pack.prims.is_empty());
     assert!(pack.prims.iter().all(|p| {
         let flags = ((p.panel_and_kind >> 24) & 0xff) as u8;

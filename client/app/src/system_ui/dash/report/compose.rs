@@ -85,7 +85,7 @@ pub(super) fn summary_lines(v: &ReportView, f: Option<&FrozenView>) -> Vec<Strin
 }
 
 pub(super) fn button(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     id: WidgetId,
     rect: Rect,
@@ -110,7 +110,7 @@ pub(super) fn button(
     }
 }
 
-pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_report_view(out: &mut DashLayer, state: &DashState) {
     let Some(v) = state.report.modal.as_ref() else {
         return;
     };
@@ -129,7 +129,7 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
         panel.y + 12.0 - scroll,
         (panel.w - pad * 2.0 - gutter).max(120.0),
     );
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, panel);
     view.with_clip(panel, |view| match &v.step {
         StepView::Pick => pick_step(view, state, v, cx, cy0, cw),
@@ -155,12 +155,12 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
     }
 }
 
-pub(super) fn title(view: &mut PageViewBuilder<'_>, cx: f32, y: f32, cw: f32, text: &str) {
+pub(super) fn title(view: &mut DashLayerBuilder<'_>, cx: f32, y: f32, cw: f32, text: &str) {
     view.push_label(Rect::new(cx, y, cw, 24.0), text, TEXT, 2.0);
 }
 
 pub(super) fn close_button(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
     label: &str,
@@ -169,7 +169,7 @@ pub(super) fn close_button(
 }
 
 fn pick_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     v: &ReportView,
     cx: f32,
@@ -250,7 +250,7 @@ fn pick_step(
 }
 
 fn details_step(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     v: &ReportView,
     cx: f32,

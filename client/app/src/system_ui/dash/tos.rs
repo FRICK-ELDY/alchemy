@@ -21,7 +21,7 @@ fn close_rect(agree: Rect, inner_w: f32) -> Rect {
 }
 
 fn push_tos_button(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     rect: Rect,
     id: WidgetId,
@@ -67,7 +67,7 @@ pub(crate) fn tos_scroll_metrics(state: &DashState) -> Option<(Rect, f32)> {
     Some((panel, h))
 }
 
-pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
+pub(crate) fn build_tos_reconsent_view(out: &mut DashLayer, state: &DashState) {
     let Some(prompt) = state.room.tos_reconsent.as_ref() else {
         return;
     };
@@ -84,7 +84,7 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
     };
 
     let locale = state.locale;
-    let mut view = PageViewBuilder::new(out);
+    let mut view = DashLayerBuilder::new(out);
     view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
         let pad = 20.0_f32.min(panel.w * 0.08);
@@ -197,13 +197,13 @@ mod tests {
         s
     }
 
-    fn view_of(state: &DashState) -> AdaptedLayout {
-        let mut view = AdaptedLayout::default();
+    fn view_of(state: &DashState) -> DashLayer {
+        let mut view = DashLayer::default();
         build_tos_reconsent_view(&mut view, state);
         view
     }
 
-    fn has_hit(view: &AdaptedLayout, id: WidgetId) -> bool {
+    fn has_hit(view: &DashLayer, id: WidgetId) -> bool {
         view.hits.iter().any(|h| h.widget == id)
     }
 

@@ -13,7 +13,7 @@ use crate::system_ui::dash::state::is_replaceable_home_status;
 
 /// Paint the Step2 auth header status line with optional separated connection status + Retry CTA.
 pub(super) fn paint_auth_header_status_row(
-    view: &mut PageViewBuilder<'_>,
+    view: &mut DashLayerBuilder<'_>,
     state: &DashState,
     x: f32,
     y: f32,

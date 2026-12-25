@@ -3,7 +3,7 @@
 //! Guarantees: [`super::paint`] → GpuUiPrim; XR head-locked / world board headers with
 //! unscaled pose + meter dimensions; Desktop **screen-space** pack (`world_matrix = I`);
 //! Desktop snaps **layout hit/draw edges** to the pixel grid (foundation F3).
-//! Dash chrome / page and Context radial are [`super::paint::AdaptedLayout`] (x0100).
+//! Dash chrome / page / popup / HUD are [`super::dash::DashLayer`] driven by local UIX (s-1120).
 //! Clean Dash frames reuse the previous GPU pack when [`DashPackKey`] matches (issue #316).
 //! Non-guarantees: PNG icons;
 //! **MSDF glyph sub-pixel positions** (character-edge integerization is out of scope).
