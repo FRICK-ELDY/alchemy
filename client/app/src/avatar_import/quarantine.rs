@@ -1,11 +1,12 @@
-//! File quarantine for Desktop drag-and-drop avatar imports (s-1153).
+//! File quarantine for Desktop drag-and-drop avatar imports (s-1153 / s-1157).
 //!
 //! # Guarantees
-//! - Accepts only `.vrm`, `.glb`, and `.gltf` extensions (ASCII case-insensitive).
+//! - Accepts only `.vrm`, `.glb`, `.gltf`, `.fbx`, and `.blend` extensions (ASCII case-insensitive).
 //! - Rejects symlinks, non-regular files, empty files, and files exceeding
 //!   [`AssetDecodeBudget::max_input_bytes`] fail-closed before reading into memory.
 //! - Verifies GLB 2.0 magic bytes (`"glTF"`, version `2`, exact total byte length) for
-//!   `.vrm`/`.glb`, and UTF-8 JSON object prefix for `.gltf`.
+//!   `.vrm`/`.glb`, UTF-8 JSON object prefix for `.gltf`, FBX binary header for `.fbx`, and
+//!   `"BLENDER"` / gzip / zstd magic bytes for `.blend`.
 //! - Never includes local filesystem full paths or secrets in returned error messages.
 //!
 //! # Non-guarantees
@@ -20,16 +21,23 @@ use std::path::Path;
 
 use crate::asset_decode_budget::AssetDecodeBudget;
 
+use super::fbx::validate_fbx_header;
+
 const GLB_HEADER_BYTES: usize = 12;
 const GLB_MAGIC: [u8; 4] = *b"glTF";
 const GLB_VERSION_2: u32 = 2;
+const BLEND_MAGIC: &[u8; 7] = b"BLENDER";
+const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
-/// Supported Desktop D&D file extensions for `s-1153`.
+/// Supported Desktop D&D file extensions for `s-1153` / `s-1157`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupportedAvatarExt {
     Vrm,
     Glb,
     Gltf,
+    Fbx,
+    Blend,
 }
 
 impl SupportedAvatarExt {
@@ -42,6 +50,10 @@ impl SupportedAvatarExt {
             Some(Self::Glb)
         } else if ext.eq_ignore_ascii_case("gltf") {
             Some(Self::Gltf)
+        } else if ext.eq_ignore_ascii_case("fbx") {
+            Some(Self::Fbx)
+        } else if ext.eq_ignore_ascii_case("blend") {
+            Some(Self::Blend)
         } else {
             None
         }
@@ -59,13 +71,18 @@ pub enum QuarantineError {
     FileTooLarge { bytes: usize, max_bytes: usize },
     InvalidGlbHeader,
     InvalidGltfJson,
+    InvalidFbxHeader,
+    InvalidBlendHeader,
 }
 
 impl fmt::Display for QuarantineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedExtension => {
-                write!(f, "unsupported file type (use .vrm, .glb, or .gltf)")
+                write!(
+                    f,
+                    "unsupported file type (use .vrm, .glb, .gltf, .fbx, or .blend)"
+                )
             }
             Self::SymlinkRejected => write!(f, "symbolic links are not allowed for avatar drop"),
             Self::NotRegularFile => write!(f, "dropped item is not a regular file"),
@@ -79,6 +96,8 @@ impl fmt::Display for QuarantineError {
             ),
             Self::InvalidGlbHeader => write!(f, "corrupted or invalid GLB/VRM header"),
             Self::InvalidGltfJson => write!(f, "corrupted or invalid glTF JSON file"),
+            Self::InvalidFbxHeader => write!(f, "corrupted or invalid FBX binary header"),
+            Self::InvalidBlendHeader => write!(f, "corrupted or invalid Blender (.blend) header"),
         }
     }
 }
@@ -153,6 +172,12 @@ pub fn quarantine_dropped_file(
         SupportedAvatarExt::Gltf => {
             validate_gltf_json_prefix(&raw_bytes)?;
         }
+        SupportedAvatarExt::Fbx => {
+            validate_fbx_header(&raw_bytes).map_err(|_| QuarantineError::InvalidFbxHeader)?;
+        }
+        SupportedAvatarExt::Blend => {
+            validate_blend_header(&raw_bytes)?;
+        }
     }
 
     Ok(QuarantinedDropFile {
@@ -204,4 +229,18 @@ fn validate_gltf_json_prefix(bytes: &[u8]) -> Result<(), QuarantineError> {
         return Err(QuarantineError::InvalidGltfJson);
     }
     Ok(())
+}
+
+/// Verify Blender `.blend` magic bytes (`"BLENDER"`, gzip `[0x1F, 0x8B]`, or zstd `[0x28, 0xB5, 0x2F, 0xFD]`).
+pub fn validate_blend_header(bytes: &[u8]) -> Result<(), QuarantineError> {
+    if bytes.len() >= BLEND_MAGIC.len() && &bytes[..BLEND_MAGIC.len()] == BLEND_MAGIC {
+        return Ok(());
+    }
+    if bytes.len() >= GZIP_MAGIC.len() && bytes[0..2] == GZIP_MAGIC {
+        return Ok(());
+    }
+    if bytes.len() >= ZSTD_MAGIC.len() && bytes[0..4] == ZSTD_MAGIC {
+        return Ok(());
+    }
+    Err(QuarantineError::InvalidBlendHeader)
 }
