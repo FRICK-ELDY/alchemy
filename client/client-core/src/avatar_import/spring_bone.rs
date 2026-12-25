@@ -29,6 +29,10 @@ pub(crate) const DEFAULT_DAMPING: f32 = 0.4;
 pub(crate) const DEFAULT_GRAVITY_POWER: f32 = 0.0;
 const DEFAULT_GRAVITY_DIR: [f32; 3] = [0.0, -1.0, 0.0];
 
+/// VRM spring bones keep their length rigid. `stiffness` is applied as a rest-pose restoring
+/// force via `SecondaryBoneDynamics`, not as length compliance.
+pub(crate) const RIGID_LENGTH_COMPLIANCE: f32 = 0.0;
+
 /// Extract secondary SpringBone chains from glTF extensions (`VRMC_springBone`, `VRM`,
 /// `ALCHEMY_avatar`), bounded by [`AvatarImportBudget::max_spring_bones`].
 pub(crate) fn extract_spring_bones(
@@ -126,11 +130,12 @@ pub fn populate_avatar_rig_buffer(
                     anchor_pos[1] - joint.rest_length_m * (i as f32 + 1.0),
                     anchor_pos[2],
                 ]);
-            if let Some(rig_idx) = out.push_secondary(
+            if let Some(rig_idx) = out.push_secondary_with_dynamics(
                 parent_rig_idx,
                 joint.rest_length_m,
                 joint.xpbd_compliance,
                 pos,
+                joint.secondary_dynamics(),
             ) {
                 chain_rig_indices[i] = Some(rig_idx);
                 pushed += 1;
@@ -230,7 +235,7 @@ fn extract_vrm1_spring_bones(
                 damping,
                 gravity_power,
                 gravity_dir,
-                xpbd_compliance: stiffness_to_compliance(stiffness),
+                xpbd_compliance: RIGID_LENGTH_COMPLIANCE,
             });
             total_joints += 1;
         }
@@ -342,7 +347,7 @@ fn extract_vrm0_spring_bones(
                     damping,
                     gravity_power,
                     gravity_dir,
-                    xpbd_compliance: stiffness_to_compliance(stiffness),
+                    xpbd_compliance: RIGID_LENGTH_COMPLIANCE,
                 });
                 total_joints += 1;
 
@@ -402,15 +407,6 @@ pub(crate) fn estimate_rest_length(nodes: &[ParsedGltfNode], node_index: usize) 
     } else {
         DEFAULT_REST_LENGTH_M
     }
-}
-
-pub(crate) fn stiffness_to_compliance(stiffness: f32) -> f32 {
-    let s = if stiffness.is_finite() {
-        stiffness.clamp(0.0, 4.0)
-    } else {
-        DEFAULT_STIFFNESS
-    };
-    (1.0 / (s.max(0.05) * 20.0)).clamp(0.0, 1.0)
 }
 
 pub(crate) fn sanitize_clamped(

@@ -32,6 +32,12 @@ pub struct SecondaryBoneJointBinding {
     pub rest_dir_local: Vec3,
     /// Rest-pose world rotation of this joint in avatar-local space.
     pub rest_rotation: Quat,
+    /// Pinned anchor bone index in [`AvatarRigBuffer`] for this chain.
+    pub pin_rig_index: usize,
+    /// Optional skeleton node index of the Humanoid anchor bone (used to align pin offset).
+    pub anchor_node_index: Option<usize>,
+    /// Fallback rest-pose local position of the anchor when `anchor_node_index` is absent.
+    pub anchor_rest_local: Vec3,
 }
 
 /// Safely extract `(scale, rotation)` from `m`, falling back fail-closed to `(Vec3::ONE, Quat::IDENTITY)`
@@ -152,21 +158,16 @@ pub fn build_secondary_bone_rig_and_bindings(
         let mut chain_rest_positions: Vec<Vec3> = Vec::with_capacity(chain.joints.len());
 
         for (i, joint) in chain.joints.iter().enumerate() {
-            let parent_rig_idx = match joint.parent_in_chain {
-                Some(pi) => chain_rig_indices
-                    .get(pi)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(pin_idx),
-                None => pin_idx,
-            };
-            let parent_rest_pos = match joint.parent_in_chain {
-                Some(pi) => chain_rest_positions
-                    .get(pi)
-                    .copied()
-                    .unwrap_or_else(|| Vec3::from_array(anchor_pos)),
-                None => Vec3::from_array(anchor_pos),
-            };
+            // Parent rig index and parent rest position must come from the same source:
+            // if the parent failed to push, both fall back to the pin (anchor) together.
+            let (parent_rig_idx, parent_rest_pos) = joint
+                .parent_in_chain
+                .and_then(|pi| {
+                    let idx = chain_rig_indices.get(pi).copied().flatten()?;
+                    let pos = chain_rest_positions.get(pi).copied()?;
+                    Some((idx, pos))
+                })
+                .unwrap_or((pin_idx, Vec3::from_array(anchor_pos)));
             let pos = skeleton
                 .nodes
                 .get(joint.node_index)
@@ -181,11 +182,20 @@ pub fn build_secondary_bone_rig_and_bindings(
                 });
             chain_rest_positions.push(pos);
 
-            if let Some(rig_idx) = rig.push_secondary(
+            let diff = pos - parent_rest_pos;
+            let diff_len = diff.length();
+            let actual_rest_len = if diff_len.is_finite() && diff_len >= 1e-4 {
+                diff_len.clamp(0.005, 2.0)
+            } else {
+                joint.rest_length_m
+            };
+
+            if let Some(rig_idx) = rig.push_secondary_with_dynamics(
                 parent_rig_idx,
-                joint.rest_length_m,
+                actual_rest_len,
                 joint.xpbd_compliance,
                 pos.to_array(),
+                joint.secondary_dynamics(),
             ) {
                 chain_rig_indices[i] = Some(rig_idx);
                 if let Some(joint_index) = skeleton
@@ -193,7 +203,6 @@ pub fn build_secondary_bone_rig_and_bindings(
                     .iter()
                     .position(|sj| sj.node_index == joint.node_index)
                 {
-                    let diff = pos - parent_rest_pos;
                     let rest_dir_local = if diff.length_squared() >= MIN_DIR_LEN_SQ {
                         diff.normalize()
                     } else {
@@ -209,6 +218,9 @@ pub fn build_secondary_bone_rig_and_bindings(
                         joint_index,
                         rest_dir_local,
                         rest_rotation,
+                        pin_rig_index: pin_idx as usize,
+                        anchor_node_index: chain.anchor_node_index,
+                        anchor_rest_local: Vec3::from_array(anchor_pos),
                     });
                 }
             }
@@ -323,7 +335,26 @@ pub fn evaluate_skinned_bone_palette(
                     } else {
                         delta_rot
                     };
-                    let merged = Mat4::from_scale_rotation_translation(safe_scale, safe_rot, end_l);
+                    let anchor_offset_l = rig_buf
+                        .pos(binding.pin_rig_index)
+                        .map(|pin_w| {
+                            let pin_l = inv_avatar.transform_point3(Vec3::from_array(pin_w));
+                            let actual_anchor_l = binding
+                                .anchor_node_index
+                                .and_then(|ni| scratch.node_worlds.get(ni))
+                                .map(|m| m.w_axis.truncate())
+                                .filter(|v| v.is_finite())
+                                .unwrap_or(binding.anchor_rest_local);
+                            actual_anchor_l - pin_l
+                        })
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(Vec3::ZERO);
+                    let corrected_end_l = end_l + anchor_offset_l;
+                    let merged = Mat4::from_scale_rotation_translation(
+                        safe_scale,
+                        safe_rot,
+                        corrected_end_l,
+                    );
                     if merged.is_finite() {
                         scratch.joint_worlds[binding.joint_index] = merged;
                     }

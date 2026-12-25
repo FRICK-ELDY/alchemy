@@ -19,7 +19,8 @@ pub const MAX_TOTAL_AVATAR_RIG_BONES: usize = 2_048;
 /// Anchor jump distance (meters) above which secondary bones snap cleanly instead of stretching.
 pub const DEFAULT_AVATAR_TELEPORT_THRESHOLD_M: f32 = 3.0;
 
-/// Default world gravity (m/s²) applied to secondary sway bones.
+/// World gravity magnitude (m/s²) for secondary sway bones. Each bone scales it by its own
+/// `gravity_power` and pulls along its own `gravity_dir` (VRM `gravityPower` / `gravityDir`).
 pub const DEFAULT_RIG_GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 
 /// Default XPBD substep count per frame.

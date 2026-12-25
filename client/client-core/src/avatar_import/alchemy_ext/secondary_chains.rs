@@ -13,8 +13,8 @@ use super::super::contract::{
 use super::super::hierarchy::ParsedGltfNode;
 use super::super::spring_bone::{
     estimate_rest_length, parse_gravity_dir_array, record_spring_truncation, resolve_chain_anchor,
-    sanitize_clamped, stiffness_to_compliance, DEFAULT_DAMPING, DEFAULT_GRAVITY_POWER,
-    DEFAULT_STIFFNESS,
+    sanitize_clamped, DEFAULT_DAMPING, DEFAULT_GRAVITY_POWER, DEFAULT_STIFFNESS,
+    RIGID_LENGTH_COMPLIANCE,
 };
 
 /// Extract VRC PhysBone-derived `secondary_chains` from `ALCHEMY_avatar` v1 into [`SpringBoneSpec`]
@@ -134,7 +134,7 @@ pub(crate) fn extract_alchemy_secondary_chains(
                     damping,
                     gravity_power,
                     gravity_dir,
-                    xpbd_compliance: stiffness_to_compliance(stiffness),
+                    xpbd_compliance: RIGID_LENGTH_COMPLIANCE,
                 });
                 total_joints += 1;
             }
@@ -162,7 +162,7 @@ pub(crate) fn extract_alchemy_secondary_chains(
                     damping,
                     gravity_power,
                     gravity_dir,
-                    xpbd_compliance: stiffness_to_compliance(stiffness),
+                    xpbd_compliance: RIGID_LENGTH_COMPLIANCE,
                 });
                 total_joints += 1;
                 for &child in nodes[node_index].children.iter().rev() {
