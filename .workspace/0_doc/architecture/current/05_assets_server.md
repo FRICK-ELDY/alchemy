@@ -23,29 +23,30 @@ flowchart TB
     subgraph web["assets_web/"]
         router["router.ex"]:::web
         ctrl["controllers/"]:::web
-        plugs["plugs/AuthenticateUser · RateLimit"]:::web
+        plugs["plugs/AuthenticateUser · AuthenticateBlobRead · RateLimit"]:::web
     end
 
     subgraph dom["assets/"]
-        blobs["blobs/ · cas/"]:::dom
+        blobs["blobs/（cas · grant · ref · public_read）· cas/"]:::dom
         drive["drive/"]:::dom
         vcs["vcs/ · vcs_object/"]:::dom
         quota["quota/"]:::dom
         q["quarantine/"]:::dom
         spawn["spawn_ticket/"]:::dom
-        auth["auth/ · world/"]:::dom
+        auth["auth/ · world/（jwks · federated_worlds）· place_hash_cache"]:::dom
+        httpMod["http/bounded_get（受信上限・#1139）"]:::dom
         blake["blake3/"]:::dom
     end
 
     protoBins["protocol bins<br/>blake3-hash · vcs-object"]:::ext
     authSrv["auth-server JWKS"]
-    worldSrv["world-server JWKS"]
+    worldSrv["world-server / 連合 World JWKS"]
 
     router --> ctrl --> plugs --> dom
     blake --> protoBins
     vcs --> protoBins
     auth -->|"User JWT"| authSrv
-    auth -->|"PlaceRead 等"| worldSrv
+    auth -->|"PlaceRead / place_hashes"| httpMod --> worldSrv
 ```
 
 ---
@@ -54,7 +55,8 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    blobsR["GET/POST /api/v1/blobs<br/>POST /inventory/blobs"]
+    blobGet["GET /api/v1/blobs/:blake3（s-1116）"]
+    blobsW["POST /api/v1/blobs<br/>POST /inventory/blobs"]
     driveR["GET /drive/nodes<br/>POST take_out / put_back"]
     quotaR["GET /quota"]
     ticketR["POST /spawn_tickets"]
@@ -62,7 +64,8 @@ flowchart LR
     opPub["GET /api/v1/operator（認証不要・IP RL・s-966）"]
     well["/health · /ready · jwks"]
 
-    blobsR & driveR & quotaR & ticketR & vcsR --> userAuth["plugs/AuthenticateUser"]
+    blobGet --> blobAuth["plugs/AuthenticateBlobRead"]
+    blobsW & driveR & quotaR & ticketR & vcsR --> userAuth["plugs/AuthenticateUser"]
 ```
 
 | コントローラ | ドメインフォルダ |
@@ -117,5 +120,5 @@ flowchart TB
 **s-1116（外部読取の所有権境界）**:
 - `GET /api/v1/blobs/:blake3` は `AssetsWeb.Plugs.AuthenticateBlobRead` を経由する。`Authorization` ヘッダが存在する場合は既存 `AuthenticateUser` を厳格実行（不正 Bearer は即 `401` で外部経路へフォールバックしない）。`Authorization` 非送信時は `Blobs.fetch_federated/2` が最小読取境界のみを評価する:
   1. 明示公開 blob: `Assets.Blobs.PublicRead`（`:public_read_blake3s`・既定 `[]`・`cas_objects` へ `access` 列を追加しない）に明示登録された `blake3` は `X-Alchemy-Place-Read` の有無・発行元に関わらずローカルバイト直返し（`200`；`:s3` バックエンド時は 302 非発行で `403 forbidden`）。
-  2. 非公開 blob + `X-Alchemy-Place-Read` 付き要求: `Assets.World.FederatedWorlds`（運営者明示登録台帳・既定 `[]`・HTTPS＋公開 DNS 検証・`redirect: false`）で外部 World の `iss` と JWKS を検証し、`Assets.PlaceHashCache.resolve_federated/4`（issuer 分離キー・`redirect: false`）でシーン含有を確認した場合のみローカルバイト直返し（`200 application/octet-stream` + `nosniff`、302 非発行；`:s3` バックエンド時は外部リダイレクトを発行せず `403 forbidden`）。未登録 World や自拠点 issuer は `401`、シーン外 `blake3` は `403` で fail-closed 拒否。
+  2. 非公開 blob + `X-Alchemy-Place-Read` 付き要求: `Assets.World.FederatedWorlds`（運営者明示登録台帳・既定 `[]`・HTTPS＋公開 DNS 検証・`redirect: false`・`Assets.Http.BoundedGet` によるストリーミング受信サイズ上限 `into:` 適用・#1139）で外部 World の `iss` と JWKS を検証し、`Assets.PlaceHashCache.resolve_federated/4`（issuer 分離キー・`redirect: false`・`Assets.Http.BoundedGet` ストリーミング受信上限適用）でシーン含有を確認した場合のみローカルバイト直返し（`200 application/octet-stream` + `nosniff`、302 非発行；`:s3` バックエンド時は外部リダイレクトを発行せず `403 forbidden`）。未登録 World や自拠点 issuer は `401`、シーン外 `blake3` は `403` で fail-closed 拒否。
   3. 非公開 blob + `X-Alchemy-Place-Read` なし要求: `401 missing_auth_token`。
