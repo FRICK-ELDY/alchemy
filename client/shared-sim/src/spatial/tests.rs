@@ -46,9 +46,11 @@ fn lbvh_root_contains_leaves() {
     sheet.readiness[0] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     sheet.readiness[1] = ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
     let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
-    let root = tree.root.unwrap() as usize;
-    assert!(tree.nodes[root].aabb.min[0] <= -1.5);
-    assert!(tree.nodes[root].aabb.max[0] >= 1.5);
+    let Some(root_aabb) = tree.root_aabb() else {
+        panic!("expected non-empty root_aabb");
+    };
+    assert!(root_aabb.min[0] <= -1.5);
+    assert!(root_aabb.max[0] >= 1.5);
 }
 
 #[test]
@@ -181,16 +183,20 @@ fn lbvh_refit_tracks_leaf_motion() {
     let mut sheet = sheet_with_n_spheres(2, 2.0);
     let bounds = SceneBounds::default();
     let mut tree = FlatLbvh::build_from_sheet(&sheet, bounds);
-    let root_before = tree.nodes[tree.root.unwrap() as usize].aabb;
+    let Some(root_before) = tree.root_aabb() else {
+        panic!("expected root_aabb before refit");
+    };
 
-    sheet
-        .set_transform(0, WorldTransformf64::identity_at([10.0, 0.0, 0.0]))
-        .unwrap();
-    sheet
-        .set_transform(1, WorldTransformf64::identity_at([10.5, 0.0, 0.0]))
-        .unwrap();
+    if let Err(err) = sheet.set_transform(0, WorldTransformf64::identity_at([10.0, 0.0, 0.0])) {
+        panic!("set_transform 0 failed: {err:?}");
+    }
+    if let Err(err) = sheet.set_transform(1, WorldTransformf64::identity_at([10.5, 0.0, 0.0])) {
+        panic!("set_transform 1 failed: {err:?}");
+    }
     assert!(tree.refit_from_sheet(&sheet));
-    let root_after = tree.nodes[tree.root.unwrap() as usize].aabb;
+    let Some(root_after) = tree.root_aabb() else {
+        panic!("expected root_aabb after refit");
+    };
     assert!(root_after.min[0] > root_before.min[0]);
     assert!(root_after.max[0] > root_before.max[0]);
     let pairs = collect_overlap_pairs(&tree);
@@ -225,21 +231,30 @@ fn lbvh_refit_rejects_topology_change() {
 fn lbvh_rebuild_reuses_capacity() {
     let sheet = sheet_with_n_spheres(8, 1.0);
     let mut tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
-    let cap = tree.nodes.capacity();
+    let cap = tree.pairs.capacity();
     let pairs_cap = tree.scratch_pairs.capacity();
     let radix_cap = tree.scratch_radix_keys.capacity();
     tree.rebuild_from_sheet(&sheet, SceneBounds::default());
-    assert!(tree.nodes.capacity() >= cap);
+    assert!(tree.pairs.capacity() >= cap);
     assert!(tree.scratch_pairs.capacity() >= pairs_cap);
     assert!(tree.scratch_radix_keys.capacity() >= radix_cap);
-    assert_eq!(tree.leaf_node_indices.len(), 8);
+    assert_eq!(tree.leaf_count(), 8);
 }
 
-fn assert_aabbs_unchanged(tree: &FlatLbvh, before: &[Aabb]) {
-    assert_eq!(tree.nodes.len(), before.len());
-    for (i, node) in tree.nodes.iter().enumerate() {
-        assert_eq!(node.aabb.min, before[i].min);
-        assert_eq!(node.aabb.max, before[i].max);
+fn snapshot_pair_aabbs(tree: &FlatLbvh) -> Vec<(Aabb, Aabb)> {
+    tree.pairs
+        .iter()
+        .map(|p| (p.left.aabb(), p.right.aabb()))
+        .collect()
+}
+
+fn assert_aabbs_unchanged(tree: &FlatLbvh, before: &[(Aabb, Aabb)]) {
+    assert_eq!(tree.pairs.len(), before.len());
+    for (i, pair) in tree.pairs.iter().enumerate() {
+        assert_eq!(pair.left.aabb().min, before[i].0.min);
+        assert_eq!(pair.left.aabb().max, before[i].0.max);
+        assert_eq!(pair.right.aabb().min, before[i].1.min);
+        assert_eq!(pair.right.aabb().max, before[i].1.max);
     }
 }
 
@@ -248,7 +263,7 @@ fn lbvh_refit_fail_leaves_tree_unmodified() {
     // Path A: sheet collider count ≠ leaf_count (early return).
     let mut sheet = sheet_with_n_spheres(2, 2.0);
     let mut tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
-    let before: Vec<Aabb> = tree.nodes.iter().map(|n| n.aabb).collect();
+    let before = snapshot_pair_aabbs(&tree);
     sheet.readiness[0] = ReadinessMask(ReadinessMask::ALLOCATED);
     assert!(!tree.refit_from_sheet(&sheet));
     assert_aabbs_unchanged(&tree, &before);
@@ -257,15 +272,15 @@ fn lbvh_refit_fail_leaves_tree_unmodified() {
     // Swap COLLIDER from row 0 onto a new row so sheet_colliders == leaf_count == 2.
     sheet = sheet_with_n_spheres(2, 2.0);
     tree.rebuild_from_sheet(&sheet, SceneBounds::default());
-    let before: Vec<Aabb> = tree.nodes.iter().map(|n| n.aabb).collect();
+    let before = snapshot_pair_aabbs(&tree);
     sheet.readiness[0] = ReadinessMask(ReadinessMask::ALLOCATED);
     let extra = sheet.alloc_row();
-    sheet
-        .set_transform(
-            extra.row_id,
-            WorldTransformf64::identity_at([4.0, 0.0, 0.0]),
-        )
-        .unwrap();
+    if let Err(err) = sheet.set_transform(
+        extra.row_id,
+        WorldTransformf64::identity_at([4.0, 0.0, 0.0]),
+    ) {
+        panic!("set_transform extra failed: {err:?}");
+    }
     sheet.colliders[extra.row_id as usize] = ColliderShape::sphere(0.4);
     sheet.readiness[extra.row_id as usize] =
         ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::COLLIDER);
@@ -275,7 +290,7 @@ fn lbvh_refit_fail_leaves_tree_unmodified() {
             sheet_colliders += 1;
         }
     }
-    assert_eq!(sheet_colliders, tree.leaf_node_indices.len());
+    assert_eq!(sheet_colliders, tree.leaf_count());
     assert!(!tree.refit_from_sheet(&sheet));
     assert_aabbs_unchanged(&tree, &before);
 }

@@ -1,39 +1,19 @@
-//! Narrow-phase raycast against colliders/LBVH and capsule character extrude.
+//! Narrow-phase raycast against colliders and 64B sibling-pair BVH2.
 
 use glam::Vec3;
 
 use super::aabb::{sanitize_quat, sanitize_scale, Aabb};
+use super::bvh2_node::Bvh2Node;
 use super::lbvh::FlatLbvh;
+use super::watertight::{ray_aabb_watertight, WatertightRay};
 use crate::tape::{ColliderShape, EpochSheet, ReadinessMask, WorldTransformf64};
 
-/// Ray vs AABB (slab method). Returns entry t if hit.
+/// Fixed stack capacity for iterative BVH2 ray traversal (balanced tree depth <= 32 for 2^32 leaves).
+const RAYCAST_STACK_CAP: usize = 64;
+
+/// Watertight ray vs AABB (Ize 2013). Returns entry `t >= 0.0` if hit, or `None` on miss / invalid input.
 pub fn ray_aabb(origin: [f32; 3], dir: [f32; 3], aabb: &Aabb) -> Option<f32> {
-    let mut tmin = 0.0f32;
-    let mut tmax = f32::MAX;
-    for i in 0..3 {
-        if dir[i].abs() < 1e-8 {
-            if origin[i] < aabb.min[i] || origin[i] > aabb.max[i] {
-                return None;
-            }
-            continue;
-        }
-        let inv = 1.0 / dir[i];
-        let mut t0 = (aabb.min[i] - origin[i]) * inv;
-        let mut t1 = (aabb.max[i] - origin[i]) * inv;
-        if t0 > t1 {
-            std::mem::swap(&mut t0, &mut t1);
-        }
-        tmin = tmin.max(t0);
-        tmax = tmax.min(t1);
-        if tmin > tmax {
-            return None;
-        }
-    }
-    if tmax < 0.0 {
-        None
-    } else {
-        Some(tmin.max(0.0))
-    }
+    ray_aabb_watertight(origin, dir, aabb, f32::MAX)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -269,6 +249,38 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+#[inline]
+fn test_leaf_collider(
+    node: &Bvh2Node,
+    sheet: &EpochSheet,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    best_t: &mut f32,
+    best_row: &mut Option<u32>,
+) {
+    let Some(row) = node.leaf_row_id() else {
+        return;
+    };
+    let idx = row as usize;
+    if idx >= sheet.readiness.len() || !sheet.readiness[idx].is_ready(ReadinessMask::COLLIDER) {
+        return;
+    }
+    if let Some(t) = ray_collider(
+        origin,
+        dir,
+        &sheet.world_transforms[idx],
+        &sheet.colliders[idx],
+    ) {
+        if t.is_finite() && t >= 0.0 && t <= *best_t && (best_row.is_none() || t < *best_t) {
+            *best_t = t;
+            *best_row = Some(row);
+        }
+    }
+}
+
+/// Iterative fixed-stack ordered raycast over 64B-aligned sibling-pair BVH2.
+///
+/// Fails closed (`None`) on non-finite `origin`/`dir`/`max_t`, zero `dir`, or `max_t < 0.0`.
 pub fn raycast(
     lbvh: &FlatLbvh,
     sheet: &EpochSheet,
@@ -276,172 +288,124 @@ pub fn raycast(
     dir: [f32; 3],
     max_t: f32,
 ) -> Option<RayHit> {
-    let root = lbvh.root?;
-    let mut stack = vec![root];
-    let mut best: Option<RayHit> = None;
-    while let Some(ni) = stack.pop() {
-        let node = &lbvh.nodes[ni as usize];
-        let Some(t_box) = ray_aabb(origin, dir, &node.aabb) else {
+    if !max_t.is_finite() || max_t < 0.0 {
+        return None;
+    }
+    let ray = WatertightRay::new(origin, dir)?;
+    let root_pair = lbvh.root_pair()?;
+
+    let mut stack = [(0u32, 0.0f32); RAYCAST_STACK_CAP];
+    let mut sp = 1usize;
+    stack[0] = (root_pair, 0.0);
+
+    let mut best_t = max_t;
+    let mut best_row: Option<u32> = None;
+
+    while sp > 0 {
+        sp -= 1;
+        let (pair_idx, entry_t) = stack[sp];
+        if entry_t > best_t {
+            continue;
+        }
+        let Some(pair) = lbvh.pairs.get(pair_idx as usize) else {
             continue;
         };
-        if t_box > max_t {
-            continue;
-        }
-        if let Some(best_hit) = &best {
-            if t_box > best_hit.t {
-                continue;
-            }
-        }
-        if let Some(row) = node.row_id {
-            let idx = row as usize;
-            if idx >= sheet.readiness.len() {
-                continue;
-            }
-            if !sheet.readiness[idx].is_ready(ReadinessMask::COLLIDER) {
-                continue;
-            }
-            if let Some(t) = ray_collider(
-                origin,
-                dir,
-                &sheet.world_transforms[idx],
-                &sheet.colliders[idx],
-            ) {
-                if t >= 0.0 && t <= max_t && best.as_ref().map(|h| t < h.t).unwrap_or(true) {
-                    best = Some(RayHit {
-                        row_id: row,
-                        t,
-                        point: [
-                            origin[0] + dir[0] * t,
-                            origin[1] + dir[1] * t,
-                            origin[2] + dir[2] * t,
-                        ],
-                    });
-                }
-            }
-        } else {
-            if node.left != u32::MAX {
-                stack.push(node.left);
-            }
-            if node.right != u32::MAX {
-                stack.push(node.right);
-            }
-        }
-    }
-    best
-}
 
-/// Capsule character extrude against static boxes/spheres (position-based).
-pub fn extrude_capsule(sheet: &EpochSheet, capsule_row: u32, iterations: u32) -> Option<[f64; 3]> {
-    let idx = capsule_row as usize;
-    if idx >= sheet.colliders.len() {
-        return None;
-    }
-    if sheet.colliders[idx].shape_type != ColliderShape::CAPSULE {
-        return None;
-    }
-    let r = sheet.colliders[idx].extents[0] as f64;
-    let hh = sheet.colliders[idx].extents[1] as f64;
-    let mut pos = sheet.world_transforms[idx].position;
-    for _ in 0..iterations {
-        for other in sheet.iter_active_rows() {
-            if other == capsule_row {
-                continue;
-            }
-            let oi = other as usize;
-            if !sheet.readiness[oi].is_ready(ReadinessMask::COLLIDER) {
-                continue;
-            }
-            let opos = sheet.world_transforms[oi].position;
-            let shape = &sheet.colliders[oi];
-            match shape.shape_type {
-                ColliderShape::BOX | ColliderShape::CONE => {
-                    let is_cone = shape.shape_type == ColliderShape::CONE;
-                    let extents_ok = if is_cone {
-                        shape.extents[0].is_finite()
-                            && shape.extents[0] > 0.0
-                            && shape.extents[1].is_finite()
-                            && shape.extents[1] > 0.0
-                    } else {
-                        shape.extents.iter().all(|&v| v.is_finite() && v > 0.0)
-                    };
-                    if !opos.iter().all(|v| v.is_finite())
-                        || !extents_ok
-                        || !shape.offset.iter().all(|v| v.is_finite())
-                    {
-                        continue;
+        let t_left = if pair.left.is_empty() {
+            None
+        } else {
+            ray.intersect_aabb_raw(pair.left.aabb_min, pair.left.aabb_max, best_t)
+        };
+        let t_right = if pair.right.is_empty() {
+            None
+        } else {
+            ray.intersect_aabb_raw(pair.right.aabb_min, pair.right.aabb_max, best_t)
+        };
+
+        // Evaluate hit leaves immediately to tighten `best_t` before pushing internal siblings,
+        // and push the farther internal child first so the nearer child is popped first (LIFO).
+        match (t_left, t_right) {
+            (Some(tl), Some(tr)) => {
+                let (first, first_t, second, second_t) = if tl <= tr {
+                    (&pair.left, tl, &pair.right, tr)
+                } else {
+                    (&pair.right, tr, &pair.left, tl)
+                };
+                if first.leaf_row_id().is_some() {
+                    test_leaf_collider(first, sheet, origin, dir, &mut best_t, &mut best_row);
+                    if second_t <= best_t {
+                        if second.leaf_row_id().is_some() {
+                            test_leaf_collider(
+                                second,
+                                sheet,
+                                origin,
+                                dir,
+                                &mut best_t,
+                                &mut best_row,
+                            );
+                        } else if let Some(c) = second.child_pair_index() {
+                            if sp < RAYCAST_STACK_CAP {
+                                stack[sp] = (c, second_t);
+                                sp += 1;
+                            }
+                        }
                     }
-                    let oxf = &sheet.world_transforms[oi];
-                    let q = sanitize_quat(oxf.rotation);
-                    let s = sanitize_scale(oxf.scale);
-                    let world_off = q * (Vec3::from_array(shape.offset) * s);
-                    let ocenter = [
-                        opos[0] + f64::from(world_off.x),
-                        opos[1] + f64::from(world_off.y),
-                        opos[2] + f64::from(world_off.z),
-                    ];
-                    let (hx, hy, hz) = if is_cone {
-                        let sr = (shape.extents[0] * s.x.abs().max(s.z.abs())) as f64;
-                        let shh = (shape.extents[1] * s.y.abs()) as f64;
-                        (sr, shh, sr)
-                    } else {
-                        (
-                            (shape.extents[0] * s.x.abs()) as f64,
-                            (shape.extents[1] * s.y.abs()) as f64,
-                            (shape.extents[2] * s.z.abs()) as f64,
-                        )
-                    };
-                    // Transform capsule center into the box's rotated local frame so rotated
-                    // anisotropic OBBs extrude along the true OBB face normals.
-                    let rel = Vec3::new(
-                        (pos[0] - ocenter[0]) as f32,
-                        (pos[1] - ocenter[1]) as f32,
-                        (pos[2] - ocenter[2]) as f32,
-                    );
-                    let inv_q = q.conjugate();
-                    let local_rel = inv_q * rel;
-                    // Project world-Y capsule half-height onto each local OBB axis.
-                    let local_up = inv_q * Vec3::Y;
-                    let ex = hx + r + hh * f64::from(local_up.x.abs());
-                    let ey = hy + r + hh * f64::from(local_up.y.abs());
-                    let ez = hz + r + hh * f64::from(local_up.z.abs());
-                    let lx = f64::from(local_rel.x);
-                    let ly = f64::from(local_rel.y);
-                    let lz = f64::from(local_rel.z);
-                    if lx.abs() <= ex && ly.abs() <= ey && lz.abs() <= ez {
-                        let px = ex - lx.abs();
-                        let py = ey - ly.abs();
-                        let pz = ez - lz.abs();
-                        let local_push = if px <= py && px <= pz {
-                            Vec3::new(if lx >= 0.0 { px as f32 } else { -(px as f32) }, 0.0, 0.0)
-                        } else if py <= px && py <= pz {
-                            Vec3::new(0.0, if ly >= 0.0 { py as f32 } else { -(py as f32) }, 0.0)
-                        } else {
-                            Vec3::new(0.0, 0.0, if lz >= 0.0 { pz as f32 } else { -(pz as f32) })
-                        };
-                        let world_push = q * local_push;
-                        pos[0] += f64::from(world_push.x);
-                        pos[1] += f64::from(world_push.y);
-                        pos[2] += f64::from(world_push.z);
+                } else if second.leaf_row_id().is_some() {
+                    test_leaf_collider(second, sheet, origin, dir, &mut best_t, &mut best_row);
+                    if first_t <= best_t {
+                        if let Some(c) = first.child_pair_index() {
+                            if sp < RAYCAST_STACK_CAP {
+                                stack[sp] = (c, first_t);
+                                sp += 1;
+                            }
+                        }
+                    }
+                } else {
+                    if let Some(c_far) = second.child_pair_index() {
+                        if sp < RAYCAST_STACK_CAP {
+                            stack[sp] = (c_far, second_t);
+                            sp += 1;
+                        }
+                    }
+                    if let Some(c_near) = first.child_pair_index() {
+                        if sp < RAYCAST_STACK_CAP {
+                            stack[sp] = (c_near, first_t);
+                            sp += 1;
+                        }
                     }
                 }
-                ColliderShape::SPHERE => {
-                    let sr = shape.extents[0] as f64 + r;
-                    let d = [pos[0] - opos[0], pos[1] - opos[1], pos[2] - opos[2]];
-                    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                    if dist < sr && dist > 1e-8 {
-                        let push = (sr - dist) / dist;
-                        pos[0] += d[0] * push;
-                        pos[1] += d[1] * push;
-                        pos[2] += d[2] * push;
+            }
+            (Some(tl), None) => {
+                if pair.left.leaf_row_id().is_some() {
+                    test_leaf_collider(&pair.left, sheet, origin, dir, &mut best_t, &mut best_row);
+                } else if let Some(c) = pair.left.child_pair_index() {
+                    if sp < RAYCAST_STACK_CAP {
+                        stack[sp] = (c, tl);
+                        sp += 1;
                     }
                 }
-                _ => {}
             }
+            (None, Some(tr)) => {
+                if pair.right.leaf_row_id().is_some() {
+                    test_leaf_collider(&pair.right, sheet, origin, dir, &mut best_t, &mut best_row);
+                } else if let Some(c) = pair.right.child_pair_index() {
+                    if sp < RAYCAST_STACK_CAP {
+                        stack[sp] = (c, tr);
+                        sp += 1;
+                    }
+                }
+            }
+            (None, None) => {}
         }
     }
-    if pos.iter().all(|v| v.is_finite()) {
-        Some(pos)
-    } else {
-        None
-    }
+
+    best_row.map(|row_id| RayHit {
+        row_id,
+        t: best_t,
+        point: [
+            origin[0] + dir[0] * best_t,
+            origin[1] + dir[1] * best_t,
+            origin[2] + dir[2] * best_t,
+        ],
+    })
 }

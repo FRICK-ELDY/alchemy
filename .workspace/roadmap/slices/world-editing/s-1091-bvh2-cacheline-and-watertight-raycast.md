@@ -1,7 +1,7 @@
 ---
 id: s-1091
 slug: bvh2-cacheline-and-watertight-raycast
-status: planned
+status: done
 area: [shared-sim, client, docs]
 surface: [desktop, vr, web]
 ---
@@ -26,12 +26,21 @@ surface: [desktop, vr, web]
 
 ## 完了条件
 
-- [ ] `client/shared-sim/src/spatial/` の `FlatLbvh` 内部表現が 64B アライン兄弟ペア `Bvh2NodePair`（`Bvh2Node` 32B × 2、サイズ・アラインをコンパイル時 `const assert` で固定、旧 40B `LbvhNode` は残さない）と固定スタック反復トラバーサル（再帰なし）へ刷新されている
-- [ ] Ize 2013 Watertight AABB 交差と Woop–Benthin–Wald Watertight 三角形交差が実装され、共有辺・共有頂点・`±0.0` 軸平行・非有限値（`NaN`/`Inf`）・ゼロ長方向ベクトルに対する単体テスト（すり抜けゼロ・fail-closed）が緑
-- [ ] 既存の `spatial/` 構築・リフィット・クエリ全テスト（`aabb` / `lbvh` / `query` / `cone_tests`）および Wasm ターゲット（`web-guest` ビルド経路）が破壊なく通る
-- [ ] リリースビルドでのレイキャスト比較ベンチテスト（1,024 / 4,096 要素）を追加し、改善または非劣化の数値を記録する
-- [ ] `architecture/current/12_shared_sim.md` および保証表 `architecture/client.md`（LBVH 記載箇所）を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/shared-sim/src/spatial/` の `FlatLbvh` 内部表現が 64B アライン兄弟ペア `Bvh2NodePair`（`Bvh2Node` 32B × 2、サイズ・アラインをコンパイル時 `const assert` で固定、旧 40B `LbvhNode` は残さない）と固定スタック反復トラバーサル（再帰なし）へ刷新されている
+- [x] Ize 2013 Watertight AABB 交差と Woop–Benthin–Wald Watertight 三角形交差が実装され、共有辺・共有頂点・`±0.0` 軸平行・非有限値（`NaN`/`Inf`）・ゼロ長方向ベクトルに対する単体テスト（すり抜けゼロ・fail-closed）が緑
+- [x] 既存の `spatial/` 構築・リフィット・クエリ全テスト（`aabb` / `lbvh` / `query` / `cone_tests`）および Wasm ターゲット（`web-guest` ビルド経路）が破壊なく通る
+- [x] リリースビルドでのレイキャスト比較ベンチテスト（1,024 / 4,096 要素）を追加し、改善または非劣化の数値を記録する
+- [x] `architecture/current/12_shared_sim.md` および保証表 `architecture/client.md`（LBVH 記載箇所）を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+
+## 計測結果（release ビルド、ローカル実測）
+
+- `lbvh_build_timing_1024_4096`（前後比較）:
+  - `n=1024`: rebuild `0.153 ms → 0.109 ms`（約 29% 改善）、refit `0.014 ms → 0.009 ms`（約 36% 改善）
+  - `n=4096`: rebuild `0.411 ms → 0.338 ms`（約 18% 改善）、refit `0.036 ms → 0.036 ms`（非劣化）
+- `bvh2_raycast_bench_1024_4096`（2,048 レイ、3D グリッド球群）:
+  - `n=1024`: BVH2 `781.7 µs`（`382 ns/ray`, hits=574/2048）vs brute-force `12,895.0 µs`（**16.5×**）
+  - `n=4096`: BVH2 `1,394.9 µs`（`681 ns/ray`, hits=1002/2048）vs brute-force `63,113.1 µs`（**45.2×**）
 
 ## 主変更境界
 
