@@ -99,13 +99,13 @@ flowchart LR
 | `host-server/` | Room Token 検証・sim tick・Zenoh 配信・制御プレーン |
 | `client-core/` | 編集・マテリアル・Gizmo・Clock / `SpaceTransport` trait。**x0159** `wt_space`: protocol D11 carriage 実行・`protocols`・Datagram 黙殺検出（実 WT ソケットは非保証）。**s-1149 / s-1156** `avatar_import/`: `#![forbid(unsafe_code)]`・WASM 互換・ゼロ外部 JSON 依存の 55 種 Humanoid 骨格（`HumanoidBone`）・VRM 1.0（`VRMC_vrm` / `VRMC_springBone`）・VRM 0.x（`VRM`）・`ALCHEMY_avatar` v1（`alchemy_ext/`：`schema_version == 1` 厳格検証・`eye_height_m`・`s-1053` 互換 `liltoon_materials`・VRC PhysBone 由来 `secondary_chains`・Modular Avatar `expressions` トグル・`tools/unity-alchemy-exporter/TestVectors/ma_sample_avatar_v1.json` 単一テストベクタ同期）・厳格汎用 glTF ボーン名ヒューリスティックの純粋パーサ、SpringBone → `AvatarRigBuffer` 変換（上限超過は診断付き fail-closed 切り捨て）、およびアバター構成自動判定（`classify_avatar_structure`） |
 | `web-guest/` | S0 入室シェル（login→`/tokens`→RAM `session_sk`→WT lease、refresh 永続化なし）、二重タブ lock、公開入口診断、opaque デモ。**s-692**: `wasm` は AES-GCM / ワイヤ / Manifest gate / Host 署名済みポーズの検証、`static/public/room-guest.mjs` は WebCrypto（World JWT 検証・Intent 署名）・WT・見下ろし描画。**s-899**: `open_frame_json` / `verified_frame_tick`（`AeadKind::Frame`）が FlatBuffers `FrameDelta` 外側署名＋Verifier を検証・適用し、`open_snapshot_json`（`AeadKind::Snapshot`）は Protobuf `RenderFrame` を維持。Windows ローカルで `wasm-bindgen` の JS/Wasm を生成し、実 Host の Room Frame を読める。Wasm の公開配布・デモ bin lease ACK・ネイティブ同等描画は非保証 |
-| `shared-sim/` | Scene Store / Arena / XPBD 周辺の純ロジック |
+| `shared-sim/` | Scene Store / SimArena / Dual-AST / Shader AST / AVBD 剛体・BVH2（s-1091・s-1121）/ Humanoid 55 ボーン IK（`avatar_ik`・s-1151）/ 二次ボーン XPBD（`avatar_rig`）周辺の純ロジック |
 | `zenoh-connect/` | connect 文字列・TLS/mTLS・allocate ヘルパ |
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |
 | `ui-core/` | Dash 非依存の決定的 UI view |
 | `ui-text/` | フォント atlas / shaper（`ui-core` 上） |
 | `vcs-store/` | ローカル VCS + assets promote/negotiate/push クライアント（`redirects(0)`・timeout・`repo_id` 検証；`app` 結線済み・s-1105） |
-| `audio-core/` | 音声 DSP の安全側（ハードリミッタ・ジッタバッファ・VAD/DTX・距離減衰・パーソナルスペース・ミキサー）。`forbid(unsafe_code)`・外部依存なし・ホットパスは割り当てなし |
+| `audio-core/` | 音声 DSP の安全側（ハードリミッタ・ジッタバッファ・VAD/DTX・距離減衰・パーソナルスペース・ミキサー・**s-1152** `AudioLevelSnapshot` リップシンク向けゼロアロケーション RMS/帯域計測）。`forbid(unsafe_code)`・外部依存なし・ホットパスは割り当てなし |
 | `audio-io/` | OS デバイス（`cpal`）と Opus（`opus`）をフレーム境界（48 kHz・20 ms）に閉じる。デバイス変更で送信を止める transmit gate、ヘッドレス用 `NullAudioBackend` |
 | `voice-clip/` | 通報用の RAM 専用リング（直近 60 秒）と明示下書き（最大 5 分）。ディスク・ネットワーク I/O を持たない |
 | `voice-bus/` | Zenoh 音声バス: 受信ゲート（Fast Discard → AEAD → Ed25519 → replay → ミュート再照合）・送信（符号化 → 署名 → 封緘）・音声スレッド・ミュート/ブロック方針。GUI・部屋・HTTP を知らず、鍵・Presence・署名は組み込み側（`app` の `bus/audio_env.rs`、`voice-e2e-probe`）が `VoiceEnv` で渡す |
