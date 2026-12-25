@@ -1,7 +1,7 @@
 ---
 id: s-1153
 slug: desktop-dnd-avatar-summon-and-upload
-status: planned
+status: done
 area: [app, docs]
 surface: [desktop]
 depends_on: [s-1148, s-1149, s-1101, s-1102]
@@ -40,11 +40,11 @@ depends_on: [s-1148, s-1149, s-1101, s-1102]
 
 ## 完了条件
 
-- [ ] `client/app/src/surface/desktop/winit_handler/` に `HoveredFile` / `HoveredFileCancelled` / `DroppedFile` ハンドリングとドロップインジケータ／トースト通知が結線されている
-- [ ] `client/app/src/avatar_import/`（新設・二層分割・各 500 行以下）にファイル検疫・`.gltf` 自己完結 GLB 化・アバター構成自動判定・非同期 `assets-server` アップロード＋`SpawnTicket` 取得・視線前方 `AvatarRoot` 召喚（`EditSpawnPrefab`）が実装されている
-- [ ] 単体・結合テストで ① `.vrm` / `.glb` / `.gltf` アバターの正常召喚（`AVATAR_OWNER_SUB == local_sub`） ② 非アバター GLB の誤召喚防止 ③ サイズ超過・破損・パストラバーサル `.gltf`・`AssetsOperatorGate` 停止中・未入室・退室後遅着の fail-closed 拒否 ④ JWT・秘密情報の非露出を固定している
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p client` が緑
-- [ ] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
+- [x] `client/app/src/surface/desktop/winit_handler/` に `HoveredFile` / `HoveredFileCancelled` / `DroppedFile` ハンドリングとドロップインジケータ／トースト通知が結線されている
+- [x] `client/app/src/avatar_import/`（新設・二層分割・各 500 行以下）にファイル検疫・`.gltf` 自己完結 GLB 化・アバター構成自動判定・非同期 `assets-server` アップロード＋`SpawnTicket` 取得・視線前方 `AvatarRoot` 召喚（`EditSpawnPrefab`）が実装されている
+- [x] 単体・結合テストで ① `.vrm` / `.glb` / `.gltf` アバターの正常召喚（`AVATAR_OWNER_SUB == local_sub`） ② 非アバター GLB の誤召喚防止 ③ サイズ超過・破損・パストラバーサル `.gltf`・`AssetsOperatorGate` 停止中・未入室・退室後遅着の fail-closed 拒否 ④ JWT・秘密情報の非露出を固定している
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test -p client` が緑
+- [x] [`10_client_app.md`](../../../0_doc/architecture/current/10_client_app.md)・[`trust-boundary.md`](../../../0_doc/architecture/trust-boundary.md) をコードと同一 PR で更新する
 
 ---
 

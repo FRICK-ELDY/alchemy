@@ -218,6 +218,7 @@ impl DesktopGpu {
         let ch = viewport.canvas_h;
         let mut dash_static_storage: Option<u32> = None;
         let mut dash_hud_storage: Option<u32> = None;
+        let mut hud_toast_storage: Option<u32> = None;
         let mut hud_help_storage: Option<u32> = None;
         let mut pending_surface_bake: Option<(
             crate::spatial_lens::GpuPanelHeader,
@@ -282,18 +283,14 @@ impl DesktopGpu {
             );
         }
 
-        // Transient in-world HUD overlays (Desktop 3D view only, mutually exclusive with Dash: #407 / #361).
+        // Transient HUD toast overlay (renders in both 3D view and Dash so D&D feedback is visible: #407 / s-1153).
+        if let Some(toast) = hud_toast {
+            hud_toast_storage =
+                push_screen_overlay_panel(dash_pack, toast, cw, ch, upload_headers, upload_prims);
+        }
+
+        // Transient idle controls hint HUD (Desktop 3D view only, mutually exclusive with Dash: #361).
         if !ui.state.open {
-            if let Some(toast) = hud_toast {
-                dash_hud_storage = push_screen_overlay_panel(
-                    dash_pack,
-                    toast,
-                    cw,
-                    ch,
-                    upload_headers,
-                    upload_prims,
-                );
-            }
             if let Some(help) = hud_help {
                 hud_help_storage = push_screen_overlay_panel(
                     dash_pack,
@@ -455,11 +452,16 @@ impl DesktopGpu {
                 upload_prims,
             );
             let dash_vp = viewport.view_proj();
-            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 3];
+            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 4];
             let mut override_len = 0usize;
-            for idx in [dash_static_storage, dash_hud_storage, hud_help_storage]
-                .into_iter()
-                .flatten()
+            for idx in [
+                dash_static_storage,
+                dash_hud_storage,
+                hud_toast_storage,
+                hud_help_storage,
+            ]
+            .into_iter()
+            .flatten()
             {
                 screen_overrides[override_len] = (idx, dash_vp);
                 override_len += 1;

@@ -37,8 +37,6 @@ pub fn load_skinned_mesh_from_glb(bytes: &[u8]) -> Result<CpuSkinnedMesh> {
 }
 
 /// Same as [`load_skinned_mesh_from_glb`] with an injectable [`AssetDecodeBudget`] (s-1149).
-// 未結線 (s-1149): 予算注入可能な GLB / VRM スキンドメッシュデコーダ
-#[allow(dead_code)]
 pub fn load_skinned_mesh_from_glb_with_budget(
     bytes: &[u8],
     budget: &mut AssetDecodeBudget,

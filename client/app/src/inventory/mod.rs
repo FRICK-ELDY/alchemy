@@ -11,11 +11,13 @@
 //! (Zenoh success ≠ host accept).
 //! Non-guarantees: atomic multi-spawn rollback; XR-direct HTTP/Zenoh; put-back+despawn TX.
 
+mod blobs;
 mod drive;
 mod subtree_v2;
 #[cfg(test)]
 mod tests;
 
+pub use blobs::{issue_spawn_ticket, upload_blob, BlobUploadError, SpawnTicketError};
 pub use drive::{
     list_drive_nodes, publish_edit_proposal, put_back_auto_name, put_back_children_for_entities,
     put_back_prefab_children, put_back_subtree_prefab, room_token_role_unverified, take_out_node,

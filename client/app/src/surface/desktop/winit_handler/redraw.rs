@@ -287,7 +287,7 @@ impl App {
         let (garden_input, garden_interactive) = self.build_garden_frame_input(now);
         let garden_prefs = self.garden_quality_prefs();
         let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
-        let hud_toast_layout = (!self.ui.state.open && owns_input)
+        let hud_toast_layout = owns_input
             .then(|| {
                 self.hud_toast
                     .layout_at(now, viewport.canvas_w, viewport.canvas_h)
