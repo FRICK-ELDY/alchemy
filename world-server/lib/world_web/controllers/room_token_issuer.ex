@@ -28,6 +28,7 @@ defmodule WorldWeb.RoomTokenIssuer do
   alias World.AllocationToken
   alias World.Audit.ConnectionAuditLog
   alias World.MtlsIssuer
+  alias World.Relay
   alias World.RoomAccess
   alias World.Rooms
   alias World.Rooms.RoomKeyGrace
@@ -65,7 +66,9 @@ defmodule WorldWeb.RoomTokenIssuer do
     :audit_log_failed,
     # s-1117: Verifier.verify_ripple(:grant) reject / engine failure
     :ripple_rejected,
-    :ripple_verification_failed
+    :ripple_verification_failed,
+    # s-1118: all configured relays down/overloaded/disabled (fail-closed 503)
+    :relay_unavailable
   ]
 
   @doc """
@@ -77,8 +80,6 @@ defmodule WorldWeb.RoomTokenIssuer do
   @spec issue(Plug.Conn.t(), String.t(), String.t(), String.t(), binary(), String.t() | nil) ::
           {:ok, map()} | {:error, term()}
   def issue(conn, room_id, role, sub, session_pub, csr_pem) do
-    relay_id = Application.fetch_env!(:world, :default_relay_id)
-
     # x014a: Terms gate first — it depends on the caller only, so it leaks nothing about the
     # room (existence / rating / visibility) and no Token / Allocation material is built.
     with :ok <- authorize_tos(conn),
@@ -102,10 +103,11 @@ defmodule WorldWeb.RoomTokenIssuer do
              room_key_epoch: room.room_key_epoch,
              denied_subs: Rooms.denied_subs(room)
            }),
+         {:ok, relay} <- Relay.select_relay(),
          {:ok, room_key_b64} <- Rooms.room_key_for_token(room.room_key),
          {:ok, token, room_jti, ttl} <- Token.generate(room_id, role, sub, session_pub),
          {:ok, allocation_token, alloc_jti, _} <-
-           AllocationToken.generate(room_id, role, sub, room.wire_cap, relay_id, room_jti),
+           AllocationToken.generate(room_id, role, sub, room.wire_cap, relay.relay_id, room_jti),
          {:ok, wt} <- maybe_issue_wt_ticket(role, room_id, sub, room.wire_cap, session_pub),
          {:ok, mtls} <- maybe_issue_mtls(csr_pem, role),
          # x014c: persist issuance metadata **before** any credential leaves this process.
@@ -114,7 +116,7 @@ defmodule WorldWeb.RoomTokenIssuer do
       Logger.metadata(jti: room_jti)
 
       Logger.info(
-        "room token issued room_jti=#{room_jti} alloc_jti=#{alloc_jti} sub=#{sub} room_id=#{room_id} room_key_epoch=#{room.room_key_epoch} state=#{room.state}"
+        "room token issued room_jti=#{room_jti} alloc_jti=#{alloc_jti} sub=#{sub} room_id=#{room_id} relay_id=#{relay.relay_id} room_key_epoch=#{room.room_key_epoch} state=#{room.state}"
       )
 
       World.Metrics.inc(:token_issue_total)
@@ -128,6 +130,7 @@ defmodule WorldWeb.RoomTokenIssuer do
          ttl: ttl,
          room_key_b64: room_key_b64,
          allocation_token: allocation_token,
+         relay: relay,
          wt: wt,
          mtls: mtls
        })}
@@ -156,16 +159,28 @@ defmodule WorldWeb.RoomTokenIssuer do
       room_key: issued.room_key_b64,
       room_key_epoch: room.room_key_epoch,
       allocation_token: issued.allocation_token,
+      relay_id: issued.relay.relay_id,
       token_type: "Bearer",
       state: room.state,
       active_host_sub: room.active_host_sub
     }
 
     body
+    |> maybe_put_relay_urls(issued.relay)
     |> maybe_put_wt_ticket(issued.wt)
     |> maybe_put_host_prev_key(issued.role, issued.room_id)
     |> maybe_put_mtls(issued.mtls)
   end
+
+  # s-1118: include selected relay endpoints when configured on the node.
+  defp maybe_put_relay_urls(body, relay) do
+    body
+    |> maybe_put_non_nil(:relay_allocate_url, relay.allocate_url)
+    |> maybe_put_non_nil(:relay_connect_url, relay.connect_url)
+  end
+
+  defp maybe_put_non_nil(map, _key, nil), do: map
+  defp maybe_put_non_nil(map, key, val), do: Map.put(map, key, val)
 
   # x0155: guest-only WT ticket (Browser matches aud to wt_endpoint).
   defp maybe_put_wt_ticket(body, nil), do: body
@@ -232,7 +247,8 @@ defmodule WorldWeb.RoomTokenIssuer do
               :invalid_room_key,
               :storage_error,
               :auth_unavailable,
-              :ripple_verification_failed
+              :ripple_verification_failed,
+              :relay_unavailable
             ],
        do: true
 

@@ -5,10 +5,11 @@
 //! Throttle axis labels are only `sub`|`ip` (x0088).
 //! Non-guarantees: OTLP; public scrape; `jti`/`sub`/`room_id` as label values.
 
+use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -16,8 +17,10 @@ use crate::throughput::ThroughputAxis;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:9106";
 
-/// Process-wide allocate counters.
-#[derive(Debug, Default)]
+type ActiveProvider = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Process-wide allocate counters and gauges.
+#[derive(Default)]
 pub struct RelayMetrics {
     allocate_total: AtomicU64,
     allocate_errors_total: AtomicU64,
@@ -25,6 +28,32 @@ pub struct RelayMetrics {
     allocate_throttled_ip: AtomicU64,
     wt_allocate_total: AtomicU64,
     wt_allocate_errors_total: AtomicU64,
+    active_allocations: AtomicU64,
+    rejected_capacity_total: AtomicU64,
+    active_provider: RwLock<Option<ActiveProvider>>,
+}
+
+impl fmt::Debug for RelayMetrics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RelayMetrics")
+            .field(
+                "allocate_total",
+                &self.allocate_total.load(Ordering::Relaxed),
+            )
+            .field(
+                "allocate_errors_total",
+                &self.allocate_errors_total.load(Ordering::Relaxed),
+            )
+            .field(
+                "active_allocations",
+                &self.active_allocations.load(Ordering::Relaxed),
+            )
+            .field(
+                "rejected_capacity_total",
+                &self.rejected_capacity_total.load(Ordering::Relaxed),
+            )
+            .finish()
+    }
 }
 
 impl RelayMetrics {
@@ -43,6 +72,33 @@ impl RelayMetrics {
     pub fn inc_wt_allocate_err(&self) {
         self.wt_allocate_errors_total
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_active_allocations(&self, count: u64) {
+        self.active_allocations.store(count, Ordering::Relaxed);
+    }
+
+    /// Register a live provider evaluated on every `/metrics` scrape so expired leases are
+    /// purged and concurrent updates never race on a stale gauge value.
+    pub fn set_active_provider(&self, provider: ActiveProvider) {
+        if let Ok(mut slot) = self.active_provider.write() {
+            *slot = Some(provider);
+        }
+    }
+
+    fn current_active_allocations(&self) -> u64 {
+        if let Ok(slot) = self.active_provider.read() {
+            if let Some(ref provider) = *slot {
+                let live = provider();
+                self.active_allocations.store(live, Ordering::Relaxed);
+                return live;
+            }
+        }
+        self.active_allocations.load(Ordering::Relaxed)
+    }
+
+    pub fn inc_rejected_capacity(&self) {
+        self.rejected_capacity_total.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn inc_allocate_throttled(&self, axis: ThroughputAxis) {
@@ -99,6 +155,22 @@ impl RelayMetrics {
         out.push_str(&format!(
             "alchemy_relay_wt_allocate_errors_total {}\n",
             self.wt_allocate_errors_total.load(Ordering::Relaxed)
+        ));
+        out.push_str(
+            "# HELP alchemy_relay_active_allocations Current active allocations held on this relay-agent (s-1118)\n",
+        );
+        out.push_str("# TYPE alchemy_relay_active_allocations gauge\n");
+        out.push_str(&format!(
+            "alchemy_relay_active_allocations {}\n",
+            self.current_active_allocations()
+        ));
+        out.push_str(
+            "# HELP alchemy_relay_rejected_capacity_total Allocations rejected due to site hard capacity limit (s-1118; also counted in allocate_errors_total / wt_allocate_errors_total)\n",
+        );
+        out.push_str("# TYPE alchemy_relay_rejected_capacity_total counter\n");
+        out.push_str(&format!(
+            "alchemy_relay_rejected_capacity_total {}\n",
+            self.rejected_capacity_total.load(Ordering::Relaxed)
         ));
         out
     }
@@ -225,6 +297,8 @@ mod tests {
         m.inc_allocate_throttled(ThroughputAxis::Ip);
         m.inc_wt_allocate_ok();
         m.inc_wt_allocate_err();
+        m.set_active_allocations(42);
+        m.inc_rejected_capacity();
         let text = m.render_prometheus();
         assert!(text.contains("alchemy_relay_allocate_total 1"));
         assert!(text.contains("alchemy_relay_allocate_errors_total 1"));
@@ -232,6 +306,8 @@ mod tests {
         assert!(text.contains("alchemy_relay_allocate_throttled_total{axis=\"ip\"} 1"));
         assert!(text.contains("alchemy_relay_wt_allocate_total 1"));
         assert!(text.contains("alchemy_relay_wt_allocate_errors_total 1"));
+        assert!(text.contains("alchemy_relay_active_allocations 42"));
+        assert!(text.contains("alchemy_relay_rejected_capacity_total 1"));
     }
 
     #[test]

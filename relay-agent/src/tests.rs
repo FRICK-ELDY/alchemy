@@ -111,6 +111,7 @@ fn jwks_hard_stale_rejects_when_refresh_fails() {
         jti_seen: Mutex::new(JtiDedupe::new()),
         unknown_kid_until: Mutex::new(HashMap::new()),
         throughput: Mutex::new(SubjectThroughput::new(ThroughputLimits::default())),
+        capacity: Mutex::new(AllocationCapacity::default()),
     };
     // Minimal unsigned JWT header.kid present — verify fails on hard stale before decode.
     let token = "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ.e30.e30";
@@ -190,6 +191,7 @@ fn test_state_minimal() -> AgentState {
         jti_seen: Mutex::new(JtiDedupe::new()),
         unknown_kid_until: Mutex::new(HashMap::new()),
         throughput: Mutex::new(SubjectThroughput::new(ThroughputLimits::default())),
+        capacity: Mutex::new(AllocationCapacity::default()),
     }
 }
 
@@ -820,6 +822,7 @@ fn sign_csr_not_after_matches_ttl_and_forces_cn() {
         jti_seen: Mutex::new(JtiDedupe::new()),
         unknown_kid_until: Mutex::new(HashMap::new()),
         throughput: Mutex::new(SubjectThroughput::new(ThroughputLimits::default())),
+        capacity: Mutex::new(AllocationCapacity::default()),
     };
     fs::create_dir_all(&state.work_dir).unwrap();
 

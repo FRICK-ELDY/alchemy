@@ -52,6 +52,10 @@ config :world,
   federation_fetch_interval_ms: 0,
   federation_allow_insecure_local_endpoints: false,
   federation_seed_peers: [],
+  # s-1118: no background relay health timer in ExUnit (tests invoke HealthMonitor directly).
+  relays: nil,
+  relay_health_check_interval_ms: 0,
+  relay_health_timeout_ms: 2_000,
   voice_report_clip_dir:
     Path.expand(
       "../priv/data/test_voice_report_clips#{System.get_env("MIX_TEST_PARTITION")}",

@@ -15,8 +15,6 @@
 //! - [`sim_capability`] role → Intent/HTTP capability bits (x002a; not a wire schema).
 //! - [`item_ref`] CAS spawn pointer draft (`blake3` only; x0055; **does not bump** pin —
 //!   not on Manifest / Frame / Intent yet).
-//! - [`AgeTier`] / [`ContentRating`] zoning enums (x0144; **does not bump** pin —
-//!   not yet carried on peer Manifest / Frame / Intent; JWT / Room atoms reference the values).
 //! - [`audio_wire`] voice wire contract (x0149; **bumps** pin): [`AudioFrame`] /
 //!   [`AudioCheckpoint`] / [`VoiceReportClip`], sender Ed25519 over domain-separated canonical
 //!   bytes, `PresenceAssignment.session_pub`, `…/audio/{sender_sub}` keys.
@@ -59,7 +57,9 @@
 //! - `wire_cap` topic-name secrecy (x0069: confidentiality is Room-key AEAD).
 //! - ItemRef `repo@rev` / spawn execution / wire carriage (x0055 draft only; → x0063+).
 //! - Spatial VCS push / DB / assets Port pool (x00c8 ships codec + `vcs-object` bin only).
-//! - Auth Age Gate / Room `content_rating` execution (x0144 enums only).
+//! - Auth Age Gate / Room `content_rating` execution or peer-wire carriage (s-1125: `age_tier`
+//!   and `content_rating` are HTTP JWT + world Room API only; never carried on peer wire so age
+//!   bands are not exposed to other peers; `zoning.proto` retired without bumping `PROTOCOL_PIN`).
 //! - Audio capture / Opus codec execution, `session_pub` host/client wiring, `zenohd` audio ACL,
 //!   world report intake (x0149 ships wire + crypto contract only).
 //! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
@@ -187,5 +187,4 @@ include!(concat!(env!("OUT_DIR"), "/alchemy.scene.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.presence.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.edit.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.scrub.rs"));
-include!(concat!(env!("OUT_DIR"), "/alchemy.zoning.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.audio.rs"));
