@@ -539,3 +539,91 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     assert!(ui.state.room.worlds_rooms.is_empty());
     assert!(ui.state.inventory_nodes.is_empty());
 }
+
+#[test]
+fn login_and_register_ok_clear_gateway_prefs_modal_state() {
+    use super::auth_poll::apply_auth_outcome;
+    use super::room_bind::RoomBindDefer;
+    use crate::prefs::operator::{prefs_env_lock_for_tests, Endpoints};
+    use crate::scene::SharedState;
+    use crate::surface::desktop::job::AuthJobOutcome;
+    use std::sync::Arc;
+
+    struct EnvGuard {
+        prev: Option<std::ffi::OsString>,
+        dir: std::path::PathBuf,
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(val) => std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", val),
+                None => std::env::remove_var("ALCHEMY_CLIENT_PREFS_DIR"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    let _lock = prefs_env_lock_for_tests();
+    let dir = std::env::temp_dir().join(format!("alchemy_s1017_auth_ok_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let prev = std::env::var_os("ALCHEMY_CLIENT_PREFS_DIR");
+    std::env::set_var("ALCHEMY_CLIENT_PREFS_DIR", &dir);
+    let _guard = EnvGuard { prev, dir };
+
+    let shared = Arc::new(SharedState::new_for_test());
+    shared.apply_endpoints(&Endpoints {
+        auth_url: "https://auth.s1017.example".into(),
+        world_url: "https://world.s1017.example".into(),
+        assets_url: "https://assets.s1017.example".into(),
+        zenoh_connect: "tcp/127.0.0.1:7447".into(),
+    });
+
+    for outcome in [
+        AuthJobOutcome::LoginOk {
+            username: "alice".into(),
+        },
+        AuthJobOutcome::RegisterOk {
+            username: "bob".into(),
+            email_verified: true,
+        },
+    ] {
+        let mut ui = SystemUi::new();
+        ui.set_canvas_size(1280, 720);
+        ui.state.open = true;
+        ui.state.connection.shell = OnboardingShell::Step2Auth;
+        ui.rebuild();
+
+        let [x, y, w, h] = ui
+            .page_overlay()
+            .and_then(|layer| {
+                layer
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.widget == crate::system_ui::WidgetId::GatewayPrefsOpen)
+                    .map(|h| h.rect)
+            })
+            .unwrap_or_else(|| panic!("Step2Auth must expose GatewayPrefsOpen"));
+        let _ = ui.on_click(x + w * 0.5, y + h * 0.5);
+        assert!(ui.state.gateway_prefs_open);
+        assert!(ui.state.gateway_prefs_focus.is_some());
+        assert!(ui.state.gateway_prefs_return_focus.is_some());
+
+        let mut pending = None;
+        let mut painted = false;
+        apply_auth_outcome(
+            &mut ui,
+            &shared,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+            outcome,
+        );
+        assert_eq!(ui.state.connection.shell, OnboardingShell::MainHub);
+        assert!(!ui.state.gateway_prefs_open);
+        assert_eq!(ui.state.gateway_prefs_focus, None);
+        assert_eq!(ui.state.gateway_prefs_return_focus, None);
+    }
+}

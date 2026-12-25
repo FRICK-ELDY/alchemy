@@ -72,6 +72,7 @@ pub(in crate::surface::desktop) fn poll_auth_job(
                             );
                             ui.state.connection.home_affiliation = aff;
                             if is_mismatch {
+                                ui.state.clear_gateway_prefs_modal();
                                 ui.state.connection.shell = OnboardingShell::Step1Operator;
                                 forced_mismatch = true;
                             }
@@ -207,7 +208,7 @@ pub(in crate::surface::desktop) fn poll_auth_job(
     }
 }
 
-fn apply_auth_outcome(
+pub(super) fn apply_auth_outcome(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     room_bind: RoomBindDefer<'_>,
@@ -234,6 +235,7 @@ fn apply_auth_outcome(
             ui.state.connection.home_password_confirm.clear();
             ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
+            ui.state.clear_gateway_prefs_modal();
             ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             ui.state.connection.home_status = "Signed in — join a public session".into();
@@ -254,6 +256,7 @@ fn apply_auth_outcome(
             ui.state.connection.home_password_confirm.clear();
             ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
+            ui.state.clear_gateway_prefs_modal();
             ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             ui.state.connection.home_status = if email_verified {

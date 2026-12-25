@@ -16,9 +16,7 @@ impl SharedDashLogic {
             s.open = self.open;
             if !s.open {
                 s.mic_mode_menu_open = false;
-                s.gateway_prefs_open = false;
-                s.gateway_prefs_focus = None;
-                s.gateway_prefs_return_focus = None;
+                s.clear_gateway_prefs_modal();
             }
             // Peer Menu/Esc toggled open during enter — Desktop must not auto-close on Live (#446).
             if s.room.home_session_actions_enabled && s.room.session_enter_active {
@@ -116,6 +114,8 @@ impl SharedDashLogic {
         }
         if s.connection.shell != self.shell {
             s.connection.shell = self.shell;
+            // Shell transitions invalidate pre-auth display prefs modal & focus snapshots (#1017).
+            s.clear_gateway_prefs_modal();
             if self.shell == super::navigation::OnboardingShell::Step1Operator {
                 s.clear_auth_secrets();
                 s.auth_control_focus = None;

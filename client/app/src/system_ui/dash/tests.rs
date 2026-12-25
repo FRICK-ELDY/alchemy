@@ -598,6 +598,87 @@ fn apply_chrome_clears_hover_on_tab_change_while_open() {
 }
 
 #[test]
+fn apply_chrome_clears_gateway_prefs_modal_on_shell_transition() {
+    // Regression (#1017): peer sign-in advancing shell (e.g. Step2Auth -> MainHub / Dash)
+    // must clear surface-local pre-auth display preferences modal & saved return focus.
+    let saved_focus = GatewayPrefsReturnFocus {
+        home_focus: Some(HomeField::Identifier),
+        auth_control_focus: None,
+        custom_host_focus: false,
+        custom_endpoint_focus: None,
+        field_select_all: true,
+    };
+    for (from_shell, to_shell) in [
+        (OnboardingShell::Step1Operator, OnboardingShell::MainHub),
+        (OnboardingShell::Step2Auth, OnboardingShell::MainHub),
+        (OnboardingShell::Step2Auth, OnboardingShell::Dash),
+        (OnboardingShell::Step1Operator, OnboardingShell::Step2Auth),
+    ] {
+        let logic = SharedDashLogic {
+            open: true,
+            tab: DashTab::Home,
+            shell: to_shell,
+            ..Default::default()
+        };
+        let mut s = DashState {
+            open: true,
+            tab: DashTab::Home,
+            gateway_prefs_open: true,
+            gateway_prefs_focus: Some(WidgetId::GatewayPrefsReducedMotion),
+            gateway_prefs_return_focus: Some(saved_focus),
+            connection: ConnectionEdit {
+                shell: from_shell,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(logic.apply_chrome_to(&mut s));
+        assert_eq!(s.connection.shell, to_shell);
+        assert!(!s.gateway_prefs_open);
+        assert_eq!(s.gateway_prefs_focus, None);
+        assert_eq!(s.gateway_prefs_return_focus, None);
+    }
+}
+
+#[test]
+fn apply_chrome_preserves_gateway_prefs_modal_on_same_shell() {
+    let saved_focus = GatewayPrefsReturnFocus {
+        home_focus: Some(HomeField::Identifier),
+        auth_control_focus: None,
+        custom_host_focus: false,
+        custom_endpoint_focus: None,
+        field_select_all: false,
+    };
+    let logic = SharedDashLogic {
+        open: true,
+        tab: DashTab::Home,
+        shell: OnboardingShell::Step2Auth,
+        reduced_motion: true,
+        ..Default::default()
+    };
+    let mut s = DashState {
+        open: true,
+        tab: DashTab::Home,
+        gateway_prefs_open: true,
+        gateway_prefs_focus: Some(WidgetId::GatewayPrefsLightweightDisplay),
+        gateway_prefs_return_focus: Some(saved_focus),
+        connection: ConnectionEdit {
+            shell: OnboardingShell::Step2Auth,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(logic.apply_chrome_to(&mut s));
+    assert!(s.reduced_motion);
+    assert!(s.gateway_prefs_open);
+    assert_eq!(
+        s.gateway_prefs_focus,
+        Some(WidgetId::GatewayPrefsLightweightDisplay)
+    );
+    assert_eq!(s.gateway_prefs_return_focus, Some(saved_focus));
+}
+
+#[test]
 fn xr_apply_chrome_accepts_room_with_in_session_same_update() {
     // Regression (x00b6): tab=Room + in_session=true in one chrome update must
     // not reject Room because local in_session_peer was still false.

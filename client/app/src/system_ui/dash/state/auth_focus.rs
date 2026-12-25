@@ -184,4 +184,11 @@ impl DashState {
         };
         self.gateway_prefs_focus = next;
     }
+
+    /// Clear transient pre-auth display preferences modal state and saved return focus (#1017).
+    pub(crate) fn clear_gateway_prefs_modal(&mut self) {
+        self.gateway_prefs_open = false;
+        self.gateway_prefs_focus = None;
+        self.gateway_prefs_return_focus = None;
+    }
 }
