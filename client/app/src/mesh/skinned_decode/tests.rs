@@ -3,7 +3,7 @@ use alchemy_client_core::avatar_import::{
     MAX_AVATAR_JOINTS, MAX_AVATAR_MORPH_TARGETS, MAX_AVATAR_SKELETON_DEPTH,
 };
 use alchemy_client_core::liltoon_import::ImportSourceKind;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
 use crate::asset_decode_budget::AssetDecodeBudget;
 
@@ -361,6 +361,119 @@ fn gltf_external_uri_rejects_traversal_and_schemes_and_loads_safe_relative() -> 
     assert_eq!(b.max_avatar_joints, MAX_AVATAR_JOINTS);
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+    Ok(())
+}
+
+#[test]
+fn multiple_skins_unify_shared_joints_and_remap_vertex_indices() -> Result<()> {
+    let (json_template, bin) = build_skinned_glb_and_bin(&SkinnedFixtureSpec {
+        joints_per_vert: [[0, 1, 0, 0]; 3],
+        weights_per_vert: [[0.5, 0.5, 0.0, 0.0]; 3],
+        include_skin: true,
+        skin_joint_count: 15,
+        morph_count: 0,
+        nodes_json: standard_15_bone_nodes_json(),
+        extensions_json: None,
+        materials_json: None,
+    });
+
+    // Duplicate the mesh and add a second skin with reversed joint order (same 15 bones).
+    let mut root: serde_json::Value = serde_json::from_str(&json_template)?;
+    let mesh0 = root["meshes"][0].clone();
+    root["meshes"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("meshes array missing"))?
+        .push(mesh0);
+
+    let mut skin1 = root["skins"][0].clone();
+    let reversed_joints: Vec<serde_json::Value> = skin1["joints"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("joints array missing"))?
+        .iter()
+        .rev()
+        .cloned()
+        .collect();
+    skin1["joints"] = serde_json::Value::Array(reversed_joints);
+    root["skins"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("skins array missing"))?
+        .push(skin1);
+
+    // Attach mesh 0 -> skin 0 and mesh 1 -> skin 1 on separate nodes.
+    let nodes = root["nodes"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("nodes array missing"))?;
+    let has_mesh0_skin = nodes
+        .iter()
+        .any(|n| n.get("mesh").and_then(|v| v.as_u64()) == Some(0) && n.get("skin").is_some());
+    if !has_mesh0_skin {
+        nodes.push(serde_json::json!({ "name": "Mesh0", "mesh": 0, "skin": 0 }));
+    }
+    let mesh1_node_idx = nodes.len();
+    nodes.push(serde_json::json!({ "name": "Mesh1", "mesh": 1, "skin": 1 }));
+    if let Some(scene_nodes) = root
+        .get_mut("scenes")
+        .and_then(|s| s.get_mut(0))
+        .and_then(|s0| s0.get_mut("nodes"))
+        .and_then(|n| n.as_array_mut())
+    {
+        scene_nodes.push(serde_json::json!(mesh1_node_idx));
+    }
+
+    let multi_json = serde_json::to_string(&root)?;
+    let glb = pack_glb(&multi_json, &bin);
+    let loaded = load_skinned_mesh_from_glb(&glb)?;
+
+    assert_eq!(loaded.classification, AvatarStructureClassification::Avatar);
+    // Both skins share the same 15 (node, identity-IBM) joints -> deduplicated to 15.
+    assert_eq!(loaded.skeleton.joints.len(), 15);
+    // First mesh (3 verts) uses skin 0: local [0, 1] -> unified [0, 1].
+    assert_eq!(loaded.joints[0], [0, 1, 0, 0]);
+    // Second mesh (3 verts) uses skin 1 (reversed): local [0, 1] -> unified [14, 13].
+    assert_eq!(loaded.joints[3], [14, 13, 14, 14]);
+    Ok(())
+}
+
+#[test]
+fn mesh_referenced_by_two_skins_fails_closed() -> Result<()> {
+    let (json_template, bin) = build_skinned_glb_and_bin(&SkinnedFixtureSpec {
+        joints_per_vert: [[0, 1, 0, 0]; 3],
+        weights_per_vert: [[0.5, 0.5, 0.0, 0.0]; 3],
+        include_skin: true,
+        skin_joint_count: 15,
+        morph_count: 0,
+        nodes_json: standard_15_bone_nodes_json(),
+        extensions_json: None,
+        materials_json: None,
+    });
+
+    // Two nodes bind the SAME mesh to different skins -> ambiguous, must reject.
+    let mut root: serde_json::Value = serde_json::from_str(&json_template)?;
+    let skin1 = root["skins"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| anyhow!("skins[0] missing"))?;
+    root["skins"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("skins array missing"))?
+        .push(skin1);
+    root["nodes"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("nodes array missing"))?
+        .extend([
+            serde_json::json!({ "name": "Bind0", "mesh": 0, "skin": 0 }),
+            serde_json::json!({ "name": "Conflict", "mesh": 0, "skin": 1 }),
+        ]);
+
+    let glb = pack_glb(&serde_json::to_string(&root)?, &bin);
+    let err = match load_skinned_mesh_from_glb(&glb) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err(anyhow!("expected multi-skin mesh conflict to fail closed")),
+    };
+    assert!(
+        err.contains("multiple skins"),
+        "expected mesh/skin conflict detail, got: {err}"
+    );
     Ok(())
 }
 

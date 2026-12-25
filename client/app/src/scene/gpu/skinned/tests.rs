@@ -160,6 +160,20 @@ fn morph_packing_caps_active_targets_and_sanitizes_non_finite_weights() {
 }
 
 #[test]
+fn morph_packing_supports_targets_above_legacy_64_cap() {
+    // Regression: targets 64..128 must pack without out-of-bounds access (uniform = 32 x vec4).
+    let mut raw = vec![0.0f32; MAX_AVATAR_MORPH_TARGETS];
+    raw[100] = 0.75;
+    raw[127] = 0.5;
+
+    let (packed, active_count) = pack_active_morph_weights(&raw);
+    assert_eq!(active_count, 2);
+    assert!((packed[100 >> 2][100 & 3] - 0.75).abs() < 1e-6);
+    assert!((packed[127 >> 2][127 & 3] - 0.5).abs() < 1e-6);
+    assert_eq!(std::mem::size_of::<SkinParamsUniform>() % 16, 0);
+}
+
+#[test]
 fn sparse_morph_buffers_fail_closed_when_target_or_delta_caps_exceeded() {
     // 1. Target count exceeding MAX_AVATAR_MORPH_TARGETS fails closed.
     let too_many_targets = vec![
