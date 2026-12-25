@@ -40,9 +40,12 @@ impl HeadlessGpu {
     /// Bootstrap a headless `wgpu` device/queue. Fails closed with `Err` if no adapter exists
     /// or if `ALCHEMY_HEADLESS_WGPU_BACKEND` is set to an unknown backend name.
     pub(super) fn new() -> Result<Self, String> {
+        let _ = env_logger::try_init();
         let backends = select_backends()?;
+        let flags = select_instance_flags();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,
+            flags,
             ..Default::default()
         });
 
@@ -206,6 +209,18 @@ fn select_backends() -> Result<wgpu::Backends, String> {
             "unknown ALCHEMY_HEADLESS_WGPU_BACKEND={other:?} (expected vulkan, dx12, metal, or gl)"
         )),
     }
+}
+
+fn select_instance_flags() -> wgpu::InstanceFlags {
+    let mut flags = wgpu::InstanceFlags::from_build_config();
+    let allow = std::env::var("ALCHEMY_HEADLESS_WGPU_ALLOW_NONCOMPLIANT")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(allow.as_str(), "1" | "true") {
+        flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+    }
+    flags
 }
 
 /// Offscreen color + depth render target pair.

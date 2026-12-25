@@ -219,6 +219,7 @@ jobs:
       - name: Run headless wgpu render tests on google/vrooom ICD
         env:
           ALCHEMY_HEADLESS_WGPU_BACKEND: vulkan
+          ALCHEMY_HEADLESS_WGPU_ALLOW_NONCOMPLIANT: "1"
           RUST_LOG: wgpu_hal=info
           VK_DRIVER_FILES: /tmp/vrooom/vrooom_icd_release.json
           VK_ICD_FILENAMES: /tmp/vrooom/vrooom_icd_release.json
