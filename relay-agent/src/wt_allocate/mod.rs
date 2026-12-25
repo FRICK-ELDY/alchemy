@@ -24,6 +24,7 @@ use jsonwebtoken::{decode, Algorithm, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::capacity::CapacityError;
 use crate::metrics::RelayMetrics;
 use crate::throughput::ThroughputError;
 use crate::{
@@ -315,19 +316,74 @@ pub fn handle_wt_allocate(
         return write_http(stream, 401, err);
     }
 
-    // On initial allocate failure, free the jti so the client can retry.
-    // On lease_renew failure, **keep** the reservation — releasing would make later
-    // renewals impossible until a new ticket (`allow_jti_lease_renew` requires prior jti).
-    let rollback_jti = |state: &AgentState, jti: &str, lease_renew: bool| {
-        if !lease_renew {
-            state.release_jti(jti);
+    let capacity_result = if req.lease_renew {
+        state.renew_capacity(&claims.jti)
+    } else {
+        state.try_acquire_capacity(&claims.jti)
+    };
+    let acquired = match capacity_result {
+        Ok(acq) => {
+            metrics.set_active_allocations(acq.active as u64);
+            if acq.soft_exceeded {
+                log::warn!(
+                    "wt allocate capacity soft limit exceeded active={} room_id={} ticket_jti={}",
+                    acq.active,
+                    claims.room_id,
+                    claims.jti
+                );
+            }
+            acq
         }
+        Err(CapacityError::HardLimitReached {
+            active,
+            hard_limit,
+            retry_after_secs,
+        }) => {
+            if !req.lease_renew {
+                state.release_jti(&claims.jti);
+            }
+            metrics.set_active_allocations(active as u64);
+            metrics.inc_rejected_capacity();
+            metrics.inc_wt_allocate_err();
+            log::warn!(
+                "wt allocate capacity rejected active={active} hard_limit={hard_limit} ticket_jti={} retry_after={retry_after_secs}",
+                claims.jti
+            );
+            return write_http_retry_after(
+                stream,
+                429,
+                "{\"error\":\"capacity_exceeded\"}",
+                retry_after_secs,
+            );
+        }
+        Err(CapacityError::LockPoisoned) => {
+            if !req.lease_renew {
+                state.release_jti(&claims.jti);
+            }
+            log::error!("wt allocate deny: capacity lock poisoned");
+            metrics.inc_wt_allocate_err();
+            return write_http(stream, 503, "{\"error\":\"internal_error\"}");
+        }
+    };
+
+    // On initial allocate failure, free jti and capacity so the client can retry.
+    // On lease_renew failure, keep jti reservation (so later renewals remain allowed)
+    // but restore capacity to its exact prior expiration (or remove if newly re-acquired),
+    // using CAS on `acquired.expires_at` so a concurrent successful renew is not clobbered.
+    let rollback_alloc = |state: &AgentState, jti: &str, lease_renew: bool| {
+        let active = if lease_renew {
+            state.rollback_renew_capacity(jti, acquired.expires_at, acquired.prior_expires_at)
+        } else {
+            state.release_jti(jti);
+            state.release_capacity(jti)
+        };
+        metrics.set_active_allocations(active as u64);
     };
 
     let subj = match wt_guest_subject(&claims.sub, claims.spk_hash.as_deref()) {
         Ok(s) => s,
         Err(e) => {
-            rollback_jti(state, &claims.jti, req.lease_renew);
+            rollback_alloc(state, &claims.jti, req.lease_renew);
             log::warn!("wt allocate deny: subject: {e:#}");
             metrics.inc_wt_allocate_err();
             return write_http(stream, 400, "{\"error\":\"invalid_identity\"}");
@@ -337,7 +393,7 @@ pub fn handle_wt_allocate(
     let (cert_pem, ca_pem) = match state.sign_csr_with_subj(csr_pem, &subj) {
         Ok(v) => v,
         Err(e) => {
-            rollback_jti(state, &claims.jti, req.lease_renew);
+            rollback_alloc(state, &claims.jti, req.lease_renew);
             log::error!("wt cert issue: {e:#} ticket_jti={}", claims.jti);
             metrics.inc_wt_allocate_err();
             return write_http(stream, 500, "{\"error\":\"cert_issue_failed\"}");
@@ -360,7 +416,7 @@ pub fn handle_wt_allocate(
     let body = match serde_json::to_string(&resp) {
         Ok(b) => b,
         Err(e) => {
-            rollback_jti(state, &claims.jti, req.lease_renew);
+            rollback_alloc(state, &claims.jti, req.lease_renew);
             metrics.inc_wt_allocate_err();
             return Err(e.into());
         }
@@ -377,7 +433,7 @@ pub fn handle_wt_allocate(
             Ok(())
         }
         Err(e) => {
-            rollback_jti(state, &claims.jti, req.lease_renew);
+            rollback_alloc(state, &claims.jti, req.lease_renew);
             metrics.inc_wt_allocate_err();
             Err(e)
         }

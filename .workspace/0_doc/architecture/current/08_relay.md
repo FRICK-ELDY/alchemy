@@ -56,7 +56,9 @@ relay-agent/
 └── src/
     ├── lib.rs           # 公開 API 配線
     ├── agent_state.rs   # JWKS / 設定・状態保持
+    ├── capacity/        # s-1118 拠点全体の同時アクティブ割当上限（mod · tests）
     ├── http_server.rs   # Allocation HTTP ハンドラ
+    ├── http_wire.rs     # HTTP/1.1 フレーミング・loopback 門番・/health 収容状態応答
     ├── csr_signer.rs    # OpenSSL CSR 署名
     ├── wt_allocate/     # x0157 POST /v1/wt/allocate（案 A′: mod · tests）
     ├── main.rs
@@ -74,11 +76,12 @@ flowchart LR
     jwt["world JWKS verify"]
     claims["protocol wt_ticket claims"]
     thr["throughput<br/>sub×IP バケット"]
+    cap["capacity<br/>拠点 CCU 上限 (s-1118)"]
     csr["OpenSSL CSR 署名"]
     met["metrics"]
 
-    http --> alloc --> jwt --> thr --> csr
-    http --> wt --> jwt --> claims --> thr --> csr
+    http --> alloc --> jwt --> thr --> cap --> csr
+    http --> wt --> jwt --> claims --> thr --> cap --> csr
     http --> met
 ```
 
@@ -86,8 +89,8 @@ flowchart LR
 
 **編集増分 catchup（s-942）**: `relay-server/config.wan*.json5` は `…/snapshot` と同型の 4 ルール（`host-put-sim` / `host-egress-input` / `guest-sub-sim` / `guest-egress-sim`）に `…/edit_log` を明示許可し、guest の `put` ingress は引き続き deny とする（`.scripts/check-wan-acl-e2e-coverage.sh` と WAN `trust-probe` で固定）。
 
-**保証**: Token / WT ticket 検証後にクライアント CSR へ短命証明書を返す（秘密鍵は返さない）。Web 経路は無 ticket CSR を署名しない；claim 正本は `protocol/testdata/wt_ticket/`（コピー禁止）。  
-**非保証**: CCU/QoS、L7 Zenoh プロキシ、マルチリレー発見、Kick/revoke。
+**保証**: Token / WT ticket 検証後にクライアント CSR へ短命証明書を返す（秘密鍵は返さない）。Web 経路は無 ticket CSR を署名しない；claim 正本は `protocol/testdata/wt_ticket/`（コピー禁止）。**s-1118**: `relay_id` 不一致の Allocation Token を fail-closed 拒否（`401`）し、単一拠点内の同時アクティブ割当数にソフト上限（警告）／ハード上限（`429` + `Retry-After`、`/health` も過負荷 `429` を返却）を適用する。失敗時ロールバック・期限切れ自動回収・WT `lease_renew` 重複非カウントおよび失敗時原状復元によりアクティブ数をリークさせず、スクレイプ時 purge 同期の Prometheus メトリクス `alchemy_relay_active_allocations`（gauge）と `alchemy_relay_rejected_capacity_total`（counter）を公開する。なお `GET /health` は `world-server` のフェイルオーバー用 readiness/capacity プローブとしてハード上限時に `429` を返すため、コンテナ再起動を伴うオーケストレータの liveness probe へ直接結線してはならない。  
+**非保証**: 分散クラスタ横断の CCU カウンタ、L7 Zenoh プロキシ、公網マルチリレー自動発見、Kick/revoke。
 
 ---
 

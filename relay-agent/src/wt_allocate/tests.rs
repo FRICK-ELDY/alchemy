@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Instant;
 
+use crate::capacity::AllocationCapacity;
 use crate::openssl_version;
 use crate::throughput::{SubjectThroughput, ThroughputLimits};
 use crate::{run_openssl, JtiDedupe, KeyCache};
@@ -63,6 +64,7 @@ fn test_state(wt_endpoint: &str) -> AgentState {
         jti_seen: Mutex::new(JtiDedupe::new()),
         unknown_kid_until: Mutex::new(HashMap::new()),
         throughput: Mutex::new(SubjectThroughput::new(ThroughputLimits::default())),
+        capacity: Mutex::new(AllocationCapacity::default()),
     }
 }
 

@@ -43,6 +43,7 @@ flowchart TB
     world <-->|"⑯ zenohex アダプタ"| zenohd
     client & host -.->|"⑰ RELAY_ALLOCATE_URL<br/>短命 mTLS"| agent
     agent -->|"⑱ JWKS / Allocation Token 検証"| world
+    world -.->|"⑲ /health 死活・過負荷監視 (s-1118)"| agent
 ```
 
 `assets-server` と `world-server` は、Elixir から [protocol の外部バイナリ](07_protocol.md)も Port で呼ぶ。各 HTTP ルートや Port の利用箇所は [auth](04_auth_server.md)・[assets](05_assets_server.md)・[world](06_world_server.md)・[relay](08_relay.md) の文書を参照。

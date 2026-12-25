@@ -323,6 +323,76 @@ if config_env() != :test do
           raise "WORLD_FEDERATION_PEERS_JSON must be a JSON array of peer objects."
       end
   end
+
+  # s-1118: multi-relay config & health monitor intervals (test ignores shell env).
+  case System.get_env("DEFAULT_RELAY_ID") do
+    val when is_binary(val) ->
+      trimmed = String.trim(val)
+      if trimmed != "", do: config(:world, default_relay_id: trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("RELAY_ALLOCATE_URL") do
+    val when is_binary(val) ->
+      trimmed = String.trim(val)
+      if trimmed != "", do: config(:world, default_relay_allocate_url: trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("RELAY_CONNECT_URL") do
+    val when is_binary(val) ->
+      trimmed = String.trim(val)
+      if trimmed != "", do: config(:world, default_relay_connect_url: trimmed)
+
+    _ ->
+      :ok
+  end
+
+  case System.get_env("WORLD_RELAYS_JSON") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Jason.decode(raw) do
+        {:ok, list} when is_list(list) ->
+          config :world, relays: list
+
+        _ ->
+          raise "WORLD_RELAYS_JSON must be a JSON array of relay node objects."
+      end
+  end
+
+  case System.get_env("WORLD_RELAY_HEALTH_INTERVAL_MS") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Integer.parse(String.trim(raw)) do
+        {ms, ""} when ms >= 0 ->
+          config :world, relay_health_check_interval_ms: ms
+
+        _ ->
+          raise "WORLD_RELAY_HEALTH_INTERVAL_MS must be an integer >= 0 (got: #{inspect(raw)})"
+      end
+  end
+
+  case System.get_env("WORLD_RELAY_HEALTH_TIMEOUT_MS") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Integer.parse(String.trim(raw)) do
+        {ms, ""} when ms > 0 ->
+          config :world, relay_health_timeout_ms: ms
+
+        _ ->
+          raise "WORLD_RELAY_HEALTH_TIMEOUT_MS must be an integer >= 1 (got: #{inspect(raw)})"
+      end
+  end
 end
 
 if bin = System.get_env("MANIFEST_SEAL_HASH_BIN") do
