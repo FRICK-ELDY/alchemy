@@ -149,11 +149,17 @@ jobs:
       - name: Run headless wgpu render tests on Mesa Lavapipe
         env:
           ALCHEMY_HEADLESS_WGPU_BACKEND: vulkan
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: |
           set -euo pipefail
-          test -f "$VK_DRIVER_FILES"
+          LVP_ICD=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' | sort | head -n 1)
+          if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
+            echo "::error::Mesa Lavapipe ICD manifest (lvp_icd*.json) not found under /usr/share/vulkan/icd.d"
+            ls -la /usr/share/vulkan/icd.d || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          export VK_DRIVER_FILES="$LVP_ICD"
+          export VK_ICD_FILENAMES="$LVP_ICD"
           vulkaninfo --summary || true
           time cargo test -p client --features headless-gpu-tests headless_gpu_tests -- --test-threads=1 --nocapture
 
@@ -213,6 +219,7 @@ jobs:
       - name: Run headless wgpu render tests on google/vrooom ICD
         env:
           ALCHEMY_HEADLESS_WGPU_BACKEND: vulkan
+          RUST_LOG: wgpu_hal=info
           VK_DRIVER_FILES: /tmp/vrooom/vrooom_icd_release.json
           VK_ICD_FILENAMES: /tmp/vrooom/vrooom_icd_release.json
         run: |

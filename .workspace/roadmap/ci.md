@@ -32,8 +32,9 @@ cargo test --manifest-path client/Cargo.toml -p client --features headless-gpu-t
 
 # Linux（Mesa Lavapipe 固定 — GitHub Actions 必須ゲートと同条件）
 sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+LVP_ICD=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' | sort | head -n 1)
 ALCHEMY_HEADLESS_WGPU_BACKEND=vulkan \
-  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+  VK_DRIVER_FILES="$LVP_ICD" \
   cargo test --manifest-path client/Cargo.toml -p client --features headless-gpu-tests headless_gpu_tests -- --test-threads=1 --nocapture
 ```
 
