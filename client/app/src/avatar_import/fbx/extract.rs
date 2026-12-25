@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use glam::{EulerRot, Quat};
@@ -95,7 +95,9 @@ pub(super) fn extract_fbx_scene(
     let mut model_order: Vec<i64> = Vec::new();
     let mut clusters: HashMap<i64, RawCluster> = HashMap::new();
     let mut skins: Vec<i64> = Vec::new();
-    let mut base_color_texture: Option<ExtractedTexture> = None;
+    let mut blendshape_deformers: HashSet<i64> = HashSet::new();
+    let mut embedded_video_nodes: Vec<&FbxNode> = Vec::new();
+    let mut fallback_texture_nodes: Vec<&FbxNode> = Vec::new();
 
     for node in &objects.children {
         match node.name.as_str() {
@@ -137,19 +139,44 @@ pub(super) fn extract_fbx_scene(
                     skins.push(id);
                 } else if kind == "Cluster" {
                     clusters.insert(id, parse_cluster(node)?);
+                } else if kind == "BlendShape" || kind == "BlendShapeChannel" {
+                    blendshape_deformers.insert(id);
                 }
             }
-            "Video" | "Texture" if base_color_texture.is_none() => {
-                if let Some(tex) = extract_texture_from_node(node, base_dir, budget)? {
-                    base_color_texture = Some(tex);
+            "Video" => {
+                if has_embedded_content(node) {
+                    embedded_video_nodes.push(node);
+                } else {
+                    fallback_texture_nodes.push(node);
                 }
+            }
+            "Texture" => {
+                fallback_texture_nodes.push(node);
             }
             _ => {}
         }
     }
 
+    let mut base_color_texture: Option<ExtractedTexture> = None;
+    for node in embedded_video_nodes {
+        if let Some(tex) = extract_texture_from_node(node, base_dir, budget)? {
+            base_color_texture = Some(tex);
+            break;
+        }
+    }
+    if base_color_texture.is_none() {
+        for node in fallback_texture_nodes {
+            if let Some(tex) = extract_texture_from_node(node, base_dir, budget)? {
+                base_color_texture = Some(tex);
+                break;
+            }
+        }
+    }
+
     let &geom_id = geometry_order.first().ok_or(FbxImportError::NoGeometry)?;
-    let raw_geom = geometries.get(&geom_id).ok_or(FbxImportError::NoGeometry)?;
+    let raw_geom = geometries
+        .remove(&geom_id)
+        .ok_or(FbxImportError::NoGeometry)?;
 
     let mut child_to_parents: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut parent_to_children: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -168,15 +195,15 @@ pub(super) fn extract_fbx_scene(
 
     let (nodes, model_id_to_idx) = build_node_hierarchy(&model_order, &models, &child_to_parents)?;
 
-    let indices = triangulate_polygons(&raw_geom.poly_indices, raw_geom.positions.len(), budget)?;
     let vcount = raw_geom.positions.len();
+    let indices = triangulate_polygons(&raw_geom.poly_indices, vcount, budget)?;
     let normals = if raw_geom.normals.len() == vcount {
-        raw_geom.normals.clone()
+        raw_geom.normals
     } else {
         vec![[0.0, 1.0, 0.0]; vcount]
     };
     let uvs = if raw_geom.uvs.len() == vcount {
-        raw_geom.uvs.clone()
+        raw_geom.uvs
     } else {
         vec![[0.0, 0.0]; vcount]
     };
@@ -190,12 +217,14 @@ pub(super) fn extract_fbx_scene(
         &model_id_to_idx,
     )?;
 
-    let morph_targets = build_morph_targets(&shapes, vcount, budget)?;
+    let connected_shape_ids =
+        collect_connected_shapes(geom_id, &shapes, &blendshape_deformers, &parent_to_children);
+    let morph_targets = build_morph_targets(&shapes, &connected_shape_ids, vcount, budget)?;
 
     Ok(ExtractedFbxScene {
         nodes,
         mesh: ExtractedMesh {
-            positions: raw_geom.positions.clone(),
+            positions: raw_geom.positions,
             normals,
             uvs,
             indices,
@@ -206,6 +235,45 @@ pub(super) fn extract_fbx_scene(
         skin,
         base_color_texture,
     })
+}
+
+fn has_embedded_content(node: &FbxNode) -> bool {
+    node.child("Content")
+        .and_then(|c| c.properties.first())
+        .and_then(|p| p.as_raw())
+        .is_some_and(|b| !b.is_empty())
+}
+
+fn collect_connected_shapes(
+    geom_id: i64,
+    shapes: &HashMap<i64, RawShape>,
+    blendshape_deformers: &HashSet<i64>,
+    parent_to_children: &HashMap<i64, Vec<i64>>,
+) -> Vec<i64> {
+    const MAX_SHAPE_CONN_DEPTH: usize = 4;
+    let mut visited: HashSet<i64> = HashSet::new();
+    let mut stack: Vec<(i64, usize)> = vec![(geom_id, 0)];
+    let mut out: Vec<i64> = Vec::new();
+    visited.insert(geom_id);
+
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_SHAPE_CONN_DEPTH {
+            continue;
+        }
+        let Some(kids) = parent_to_children.get(&cur) else {
+            continue;
+        };
+        for &kid in kids {
+            if shapes.contains_key(&kid) {
+                if visited.insert(kid) {
+                    out.push(kid);
+                }
+            } else if blendshape_deformers.contains(&kid) && visited.insert(kid) {
+                stack.push((kid, depth + 1));
+            }
+        }
+    }
+    out
 }
 
 fn build_node_hierarchy(

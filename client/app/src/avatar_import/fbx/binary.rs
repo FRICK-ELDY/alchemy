@@ -172,14 +172,14 @@ fn parse_node(
     }
 
     let (end_offset, num_properties, property_list_len) = if is_64bit {
-        let end = read_u64(bytes, cursor)? as usize;
-        let num = read_u64(bytes, cursor)? as usize;
-        let prop_len = read_u64(bytes, cursor)? as usize;
+        let end = u64_to_usize(read_u64(bytes, cursor)?)?;
+        let num = u64_to_usize(read_u64(bytes, cursor)?)?;
+        let prop_len = u64_to_usize(read_u64(bytes, cursor)?)?;
         (end, num, prop_len)
     } else {
-        let end = read_u32(bytes, cursor)? as usize;
-        let num = read_u32(bytes, cursor)? as usize;
-        let prop_len = read_u32(bytes, cursor)? as usize;
+        let end = u32_to_usize(read_u32(bytes, cursor)?)?;
+        let num = u32_to_usize(read_u32(bytes, cursor)?)?;
+        let prop_len = u32_to_usize(read_u32(bytes, cursor)?)?;
         (end, num, prop_len)
     };
     let name_len = usize::from(read_u8(bytes, cursor)?);
@@ -296,7 +296,7 @@ fn parse_property(
             ])))
         }
         b'S' => {
-            let len = read_u32_bounded(bytes, cursor, limit)? as usize;
+            let len = u32_to_usize(read_u32_bounded(bytes, cursor, limit)?)?;
             budget
                 .add_expanded_bytes(len)
                 .map_err(|_| FbxImportError::BudgetExceeded)?;
@@ -305,7 +305,7 @@ fn parse_property(
             Ok(FbxProperty::String(s))
         }
         b'R' => {
-            let len = read_u32_bounded(bytes, cursor, limit)? as usize;
+            let len = u32_to_usize(read_u32_bounded(bytes, cursor, limit)?)?;
             budget
                 .add_expanded_bytes(len)
                 .map_err(|_| FbxImportError::BudgetExceeded)?;
@@ -367,9 +367,9 @@ fn read_array_bytes(
     elem_size: usize,
     budget: &mut AssetDecodeBudget,
 ) -> Result<Vec<u8>, FbxImportError> {
-    let array_len = read_u32_bounded(bytes, cursor, limit)? as usize;
+    let array_len = u32_to_usize(read_u32_bounded(bytes, cursor, limit)?)?;
     let encoding = read_u32_bounded(bytes, cursor, limit)?;
-    let compressed_len = read_u32_bounded(bytes, cursor, limit)? as usize;
+    let compressed_len = u32_to_usize(read_u32_bounded(bytes, cursor, limit)?)?;
     let expected_bytes = array_len
         .checked_mul(elem_size)
         .ok_or(FbxImportError::BudgetExceeded)?;
@@ -435,6 +435,14 @@ fn read_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, FbxImportError> {
     Ok(u64::from_le_bytes([
         b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
     ]))
+}
+
+fn u32_to_usize(v: u32) -> Result<usize, FbxImportError> {
+    usize::try_from(v).map_err(|_| FbxImportError::MalformedBinary)
+}
+
+fn u64_to_usize(v: u64) -> Result<usize, FbxImportError> {
+    usize::try_from(v).map_err(|_| FbxImportError::MalformedBinary)
 }
 
 fn read_slice<'a>(
