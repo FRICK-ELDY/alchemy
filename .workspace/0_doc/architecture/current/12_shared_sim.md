@@ -41,13 +41,14 @@ flowchart TB
         ids["ids/ · demo/"]:::core
     end
 
-    subgraph runtime["実行時バッファ"]
+    subgraph runtime["実行時バッファ・空間"]
         arena["sim_arena/"]:::core
         bridge["bridge/"]:::core
-        tape["tape/ · topology/ · spatial/"]:::core
+        tape["tape/ · topology/"]:::core
+        spatial["spatial/（BVH2 · watertight）"]:::core
     end
 
-    subgraph phys["物理（部分配線）"]
+    subgraph phys["物理・IK・リグ"]
         xpbd["xpbd/"]:::phys
         avatarIk["avatar_ik/"]:::phys
         avatar["avatar_rig/"]:::phys
@@ -60,6 +61,7 @@ flowchart TB
     ss --> arena & slots & dual & sast
     dual & sast --> ncat
     arena --> bridge
+    spatial --> rigid & xpbd
     xpbd --> avatar
     rigid -.->|"Phase B AVBD (default) / Rapier (optional)"| arena
 ```
