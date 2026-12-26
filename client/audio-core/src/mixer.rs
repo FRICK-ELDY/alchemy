@@ -177,32 +177,16 @@ impl Mixer {
             let start_r = self.prev_r[p.slot];
             let step_l = (target_l - start_l) / n as f32;
             let step_r = (target_r - start_r) / n as f32;
-            let (mut gl, mut gr) = (start_l, start_r);
-            let mut nonfinite = 0u32;
-            for ((s, l), r) in p.samples.iter().zip(out_l.iter_mut()).zip(out_r.iter_mut()) {
-                gl += step_l;
-                gr += step_r;
-                // Clamp keeps every intermediate finite (no `Inf` / `NaN` from huge samples),
-                // so the limiter sees real overshoot and reduces gain instead of zeroing.
-                let x = if s.is_finite() {
-                    s.clamp(-MAX_INPUT_ABS, MAX_INPUT_ABS)
-                } else {
-                    nonfinite += 1;
-                    0.0
-                };
-                *l += x * gl;
-                *r += x * gr;
-            }
+            let nonfinite = crate::kernels::mix::mix_peer_accumulate(
+                p.samples, start_l, start_r, step_l, step_r, out_l, out_r,
+            );
             self.prev_l[p.slot] = target_l;
             self.prev_r[p.slot] = target_r;
             stats.nonfinite_inputs = stats.nonfinite_inputs.saturating_add(nonfinite);
         }
 
         let master = volume(master_volume);
-        for (l, r) in out_l.iter_mut().zip(out_r.iter_mut()) {
-            *l *= master;
-            *r *= master;
-        }
+        crate::kernels::mix::apply_master(master, out_l, out_r);
         stats.limit = self.limiter.process_stereo(out_l, out_r);
         Ok(stats)
     }

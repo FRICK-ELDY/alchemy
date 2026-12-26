@@ -69,8 +69,8 @@ log = "0.4"
 gltf = "1"
 blake3 = "1"
 glam = "0.29"
-# Human-approved (2026-11-14): Zlib OR Apache-2.0 OR MIT; SoA Safe SIMD (mvcc_xpbd Q5 / x00a5).
-wide = "0.7"
+# Human-approved (2026-12-26): Apache-2.0 OR MIT; portable Safe SIMD (s-1096). Replaces unused `wide`.
+fearless_simd = "1.4.0"
 openxr = "0.22"
 ash = "0.38"
 # Human-approved (2026-12-06): Apache-2.0; OS audio device I/O (x0150). Linux build needs libasound2-dev.

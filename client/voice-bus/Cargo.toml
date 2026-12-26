@@ -22,7 +22,7 @@ test-support = []
 [dependencies]
 # In-repo path dependencies plus workspace crates the client already uses (no new external crate).
 alchemy-protocol = { workspace = true }
-alchemy-audio-core = { workspace = true }
+alchemy-audio-core = { workspace = true, features = ["simd"] }
 alchemy-audio-io = { workspace = true }
 alchemy-voice-clip = { workspace = true }
 anyhow = { workspace = true }

@@ -50,6 +50,7 @@ pub mod rigid_solver;
 pub mod scene_store;
 pub mod shader_ast;
 pub mod sim_arena;
+pub(crate) mod simd;
 pub mod slot_graph;
 pub mod slot_undo;
 pub mod spatial;
