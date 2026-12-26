@@ -36,21 +36,12 @@ impl Aabb {
     }
 
     pub fn merge(self, other: Self) -> Self {
-        Self {
-            min: [
-                self.min[0].min(other.min[0]),
-                self.min[1].min(other.min[1]),
-                self.min[2].min(other.min[2]),
-            ],
-            max: [
-                self.max[0].max(other.max[0]),
-                self.max[1].max(other.max[1]),
-                self.max[2].max(other.max[2]),
-            ],
-        }
+        crate::simd::aabb_merge(self, other)
     }
 
     pub fn overlaps(&self, other: &Self) -> bool {
+        // s-1096: single-AABB overlap is faster in scalar than SIMD dispatch on x86-64.
+        // NaN fail-closed (`<=` / `>=`) is the original chain.
         self.min[0] <= other.max[0]
             && self.max[0] >= other.min[0]
             && self.min[1] <= other.max[1]

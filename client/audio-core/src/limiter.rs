@@ -112,22 +112,12 @@ impl PeakLimiter {
 
     /// Limit a mono buffer in place.
     pub fn process_mono(&mut self, buf: &mut [f32]) -> LimitReport {
-        let mut report = LimitReport::default();
-        for s in buf.iter_mut() {
-            let x = if s.is_finite() {
-                *s
-            } else {
-                report.nonfinite_zeroed = report.nonfinite_zeroed.saturating_add(1);
-                0.0
-            };
-            let g = self.next_gain(x.abs());
-            let y = (x * g).clamp(-self.ceiling, self.ceiling);
-            if y != x {
-                report.engaged = true;
-            }
-            *s = y;
-        }
-        report
+        let nonfinite = crate::kernels::limit::sanitize_nonfinite(buf);
+        let ceiling = self.ceiling;
+        let engaged = crate::kernels::limit::process_sanitized_mono(buf, ceiling, |peak| {
+            self.next_gain(peak)
+        });
+        crate::kernels::limit::report(nonfinite, engaged)
     }
 
     /// Limit a stereo pair in place with linked gain (the image does not shift).
@@ -135,33 +125,19 @@ impl PeakLimiter {
     /// Only the common prefix of `left` / `right` is processed; any excess samples of the
     /// longer slice are zeroed so that no unlimited sample can escape.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) -> LimitReport {
-        let mut report = LimitReport::default();
         let n = left.len().min(right.len());
-        for i in 0..n {
-            let l = if left[i].is_finite() {
-                left[i]
-            } else {
-                report.nonfinite_zeroed = report.nonfinite_zeroed.saturating_add(1);
-                0.0
-            };
-            let r = if right[i].is_finite() {
-                right[i]
-            } else {
-                report.nonfinite_zeroed = report.nonfinite_zeroed.saturating_add(1);
-                0.0
-            };
-            let g = self.next_gain(l.abs().max(r.abs()));
-            let yl = (l * g).clamp(-self.ceiling, self.ceiling);
-            let yr = (r * g).clamp(-self.ceiling, self.ceiling);
-            if yl != l || yr != r {
-                report.engaged = true;
-            }
-            left[i] = yl;
-            right[i] = yr;
-        }
+        let nonfinite = crate::kernels::limit::sanitize_nonfinite(&mut left[..n])
+            .saturating_add(crate::kernels::limit::sanitize_nonfinite(&mut right[..n]));
+        let ceiling = self.ceiling;
+        let engaged = crate::kernels::limit::process_sanitized_stereo(
+            &mut left[..n],
+            &mut right[..n],
+            ceiling,
+            |peak| self.next_gain(peak),
+        );
         left[n..].fill(0.0);
         right[n..].fill(0.0);
-        report
+        crate::kernels::limit::report(nonfinite, engaged)
     }
 }
 

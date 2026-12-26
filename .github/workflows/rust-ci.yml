@@ -46,6 +46,8 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # s-1096: audio-core optional `simd` is off by default; lint the SIMD kernels too.
+      - run: cargo clippy -p alchemy-audio-core --all-targets --features simd -- -D warnings
       # x0121: xr-emulator feature path (default OFF) must also stay clean.
       - run: cargo clippy -p client --all-targets --features xr-emulator -- -D warnings
       - run: cargo check -p client --features xr-emulator
@@ -120,6 +122,10 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo test --workspace
+      # s-1096: workspace tests unify `simd` via app/voice-bus/audio-io. Also run the
+      # dependency-free default crate tests, then SIMD parity with the feature on.
+      - run: cargo test -p alchemy-audio-core
+      - run: cargo test -p alchemy-audio-core --features simd
       # s-1092: ConcurrentSlab stress must pass in Release as well as Debug.
       - run: cargo test -p alchemy-pool --release
 
@@ -330,6 +336,8 @@ jobs:
         run: cargo build -p alchemy-ui-text --target wasm32-unknown-unknown --release
       - name: cargo build shared-sim (wasm release · S21)
         run: cargo build -p alchemy-shared-sim --target wasm32-unknown-unknown --release
+      - name: cargo build audio-core simd (wasm release · s-1096 scalar fallback)
+        run: cargo build -p alchemy-audio-core --features simd --target wasm32-unknown-unknown --release
       - name: cargo build client-core (wasm release · S21)
         run: cargo build -p alchemy-client-core --target wasm32-unknown-unknown --release
       - name: Build Web Guest Wasm and check the bindgen input

@@ -81,6 +81,9 @@ dependencies = [
 [[package]]
 name = "alchemy-audio-core"
 version = "0.1.0"
+dependencies = [
+ "fearless_simd",
+]
 
 [[package]]
 name = "alchemy-audio-io"
@@ -162,9 +165,9 @@ dependencies = [
  "alchemy-protocol",
  "arc-swap",
  "bytemuck",
+ "fearless_simd",
  "glam 0.29.3",
  "rapier3d",
- "wide",
 ]
 
 [[package]]
@@ -1748,6 +1751,12 @@ dependencies = [
  "nalgebra 0.34.2",
  "ttf-parser 0.25.1",
 ]
+
+[[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "fiat-crypto"

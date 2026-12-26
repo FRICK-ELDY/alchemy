@@ -102,12 +102,6 @@ fn finite3(v: Vec3) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
 }
 
-#[inline]
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Euclidean distance between two points (non-finite → `+Inf`).
 pub fn distance(a: Vec3, b: Vec3) -> f32 {
     if !finite3(a) || !finite3(b) {
@@ -117,47 +111,30 @@ pub fn distance(a: Vec3, b: Vec3) -> f32 {
     dot(d, d).sqrt()
 }
 
+/// Batch distances from `listener` to each peer position (non-finite → `+Inf`).
+///
+/// s-1096: production path is scalar (batch SIMD was slower than scalar on x86-64).
+pub fn distances_batch(listener: Vec3, peers: &[Vec3], out: &mut [f32]) {
+    crate::kernels::distance::distances_batch(listener, peers, out);
+}
+
 /// Compute distance attenuation and stereo pan for a peer at `peer_pos`.
 pub fn spatialize(cfg: &SpatialConfig, listener: &ListenerPose, peer_pos: Vec3) -> SpatialGains {
     if !finite3(listener.position) || !finite3(peer_pos) {
         return SpatialGains::SILENT;
     }
-    let ref_d = if cfg.ref_distance_m.is_finite() {
-        cfg.ref_distance_m.max(1.0e-3)
-    } else {
-        1.0
-    };
-    let max_d = if cfg.max_distance_m.is_finite() {
-        cfg.max_distance_m.max(ref_d)
-    } else {
-        SpatialConfig::default().max_distance_m.max(ref_d)
-    };
-    let rolloff = if cfg.rolloff.is_finite() {
-        cfg.rolloff.max(0.0)
-    } else {
-        1.0
-    };
-
     let to_peer = sub(peer_pos, listener.position);
     let d = dot(to_peer, to_peer).sqrt();
     if !d.is_finite() {
         return SpatialGains::SILENT;
     }
 
-    let base = if d <= ref_d {
-        1.0
-    } else {
-        (ref_d / d).powf(rolloff)
-    };
-    let fade_start = max_d * 0.8;
-    let edge = if d >= max_d {
-        0.0
-    } else if d <= fade_start {
-        1.0
-    } else {
-        1.0 - smoothstep((d - fade_start) / (max_d - fade_start))
-    };
-    let distance_gain = (base * edge).clamp(0.0, 1.0);
+    let mut distance_gain = 0.0f32;
+    crate::kernels::distance::attenuate_distances(
+        cfg,
+        &[d],
+        std::slice::from_mut(&mut distance_gain),
+    );
 
     // Normalize each vector first (scaled by its max component) so huge-but-finite inputs
     // cannot overflow the dot / cross products into `Inf` / `NaN`.

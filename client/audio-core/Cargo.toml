@@ -12,5 +12,12 @@ workspace = true
 name = "alchemy_audio_core"
 path = "src/lib.rs"
 
+[features]
+default = []
+# s-1096: optional portable SIMD. Default stays dependency-free (x014e).
+simd = ["dep:fearless_simd"]
+
 [dependencies]
-# Intentionally empty: no new crates (x014e). Device I/O and Opus live in x0150.
+# Default: no external crates (x014e). Device I/O and Opus live in x0150.
+# Human-approved (2026-12-26, s-1096): optional `simd` pulls `fearless_simd` 1.4.0.
+fearless_simd = { workspace = true, optional = true }

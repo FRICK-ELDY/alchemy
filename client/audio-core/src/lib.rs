@@ -9,9 +9,13 @@
 //! - [`spatial`]: 3D distance attenuation + stereo pan
 //! - [`shield`]: non-friend proximity shield (voice gain / avatar opacity), minor-forced
 //! - [`mixer`]: per-peer / master volume, ramped gains, immediate mute, final limiter
+//! - `kernels` (crate-private): mix / limiter / distance-batch DSP with optional `simd`
 //!
 //! # Guarantees
-//! - `#![forbid(unsafe_code)]`, no external dependencies.
+//! - `#![forbid(unsafe_code)]`. Default features have no external dependencies; optional
+//!   feature `simd` links human-approved `fearless_simd` (s-1096) for mix / limiter
+//!   kernels. Distance batch production stays scalar (AoS gather SIMD was slower).
+//!   wasm32 builds without simd128 use the crate's scalar fallback.
 //! - Hot-path functions (`push`, `pop_into`, `process`, `mix_frame`) allocate nothing,
 //!   take no locks, and do no I/O; all buffers are sized at construction.
 //! - Final mix output is finite and at or below the limiter ceiling.
@@ -26,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod jitter;
+pub(crate) mod kernels;
 pub mod limiter;
 pub mod mixer;
 pub mod pitch;

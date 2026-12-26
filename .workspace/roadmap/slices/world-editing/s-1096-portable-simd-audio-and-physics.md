@@ -1,9 +1,10 @@
 ---
 id: s-1096
 slug: portable-simd-audio-and-physics
-status: planned
+status: done
 area: [audio, shared-sim, docs]
 surface: [desktop, vr, web]
+retires: [wide]
 ---
 
 # s-1096 — ポータブル SIMD（`fearless_simd`・NEON/AVX2 パリティ規約）の音声ミキサー・物理ホットパス導入
@@ -32,22 +33,30 @@ surface: [desktop, vr, web]
 2. `client/audio-core/` の「外部依存なし」契約（`client/audio-core/Cargo.toml`・`09_client_workspace.md`）の扱い（例: 既定は依存ゼロ維持＋optional `simd` feature、または契約改定して保証文書を同時更新）を明記し、人間の承認を取得する。
 3. 採択結果に応じて必要なら `retires`（例: `wide` 引退時）を本スライス frontmatter へ追記する。不承認時は `deferred` とし実装へ進まない。
 
+**Phase 0 結果（2026-12-26）:** 監査は [`deps-audit-fearless-simd-2026-12-26.md`](../../../0_doc/evaluation/deps-audit-fearless-simd-2026-12-26.md)。Issue #1096 で所有者が推奨案を承認（`fearless_simd` 1.4.0 導入、未使用 `wide` 引退、`audio-core` は既定依存ゼロ + optional `simd`、wasm32 はスカラー fallback）。
+
+**`wide` 引退条件:** workspace / `shared-sim` から `wide` 宣言と参照が消え、`fearless_simd` が音声・空間ホットパスの正本になった時点で完了。目標レビュー期日: 本スライス PR マージ時。
+
 ### Phase 1: `audio-core` 音声ミキサー・リミッタ SIMD 化
 1. 複数ストリームの加算ミックス・距離減衰ゲイン適用・ハードリミッタへ承認済みポータブル SIMD カーネルを導入する。
 2. 48 kHz / 20 ms（960 サンプル）フレーム・端数長・`NaN`/`Inf`・クリッピング境界のスカラー一致テストとベンチマークを追加する。
+
+**Phase 1 選定:** ミックス accumulate / master とリミッタ sanitize・gain apply。距離バッチ SIMD は x86-64 release でスカラーより遅かったため本番はスカラー。`spatialize` の減衰式は `powf` を含むスカラーのまま（監査メモの計測表）。
 
 ### Phase 2: `shared-sim` 物理／空間ホットパス SIMD 化
 1. プロファイルに基づき、AVBD / XPBD のバッチ積分・距離制約または空間クエリの最も効果の高いホットパスへ承認済みポータブル SIMD カーネルを適用する。
 2. スカラー版との等価テスト・NEON/x86-64 NaN パリティテスト・ベンチマークを追加する。
 
+**Phase 2 選定:** 空間 `Aabb::merge`。`Aabb::overlaps` と AVBD 並進の SIMD は x86-64 release でスカラーより遅かったため本番はスカラーのまま（監査メモの計測表）。
+
 ## 完了条件
 
-- [ ] Phase 0: `.workspace/0_doc/evaluation/` に `wide` 比較・`audio-core` 依存境界方針を含む依存監査レポートが作成され、人間の承認記録が得られている
-- [ ] Phase 1: `client/audio-core/` のミキサー・リミッタ・減衰パスが `#![forbid(unsafe_code)]`・ゼロアロケーションを維持したまま SIMD 化され、スカラー参照実装との一致テスト（端数長・`NaN`/`±Inf`・NaN パリティ境界含む）が緑
-- [ ] Phase 2: `client/shared-sim/` の選定ホットパスが SIMD 化され、既存物理・空間全テストおよびスカラー一致テストが緑
-- [ ] Desktop（x86-64）および `web-guest`（`wasm32` 経路）のビルドが通り、リリースビルドのマイクロベンチマークで改善結果を記録する
-- [ ] `architecture/current/{09_client_workspace.md,12_shared_sim.md}` および保証表 `architecture/client.md`（特に `audio-core` の外部依存契約変更がある場合）をコードと同じ PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] Phase 0: `.workspace/0_doc/evaluation/` に `wide` 比較・`audio-core` 依存境界方針を含む依存監査レポートが作成され、人間の承認記録が得られている
+- [x] Phase 1: `client/audio-core/` のミキサー・リミッタ・減衰パスが `#![forbid(unsafe_code)]`・ゼロアロケーションを維持したまま SIMD 化され、スカラー参照実装との一致テスト（端数長・`NaN`/`±Inf`・NaN パリティ境界含む）が緑
+- [x] Phase 2: `client/shared-sim/` の選定ホットパスが SIMD 化され、既存物理・空間全テストおよびスカラー一致テストが緑
+- [x] Desktop（x86-64）および `web-guest`（`wasm32` 経路）のビルドが通り、リリースビルドのマイクロベンチマークで改善結果を記録する
+- [x] `architecture/current/{09_client_workspace.md,12_shared_sim.md}` および保証表 `architecture/client.md`（特に `audio-core` の外部依存契約変更がある場合）をコードと同じ PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 
