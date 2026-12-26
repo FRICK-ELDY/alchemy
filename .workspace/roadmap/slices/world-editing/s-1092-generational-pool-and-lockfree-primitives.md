@@ -1,7 +1,7 @@
 ---
 id: s-1092
 slug: generational-pool-and-lockfree-primitives
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 ---
@@ -26,13 +26,13 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] `client/pool/`（`alchemy-pool`、`license.workspace = true` = `MPL-2.0`、`[lints] workspace = true`、外部依存ゼロ）が `client/Cargo.toml` ワークスペースへ追加され、`client/client-core/` および `client/web-guest/` に一切依存・混入しない
-- [ ] `CachePadded<T>`（128B アラインを `const assert` で固定）・`SlotPool<T>`・`ConcurrentSlab<T>`＋安全なエポック解放ファサードが保証単位ファイル（各 500 行以下）で実装されている
-- [ ] `SlotPool` の FIFO 再利用・24-bit 世代ラップアラウンド（`0` スキップ）・`alloc_reused`/`remove_recycle` の容量保持・`get_two_mut` の同一スロット拒否を単体テストで検証する
-- [ ] `ConcurrentSlab` の安全ファサードに対し、複数リーダースレッド＋1 ライタースレッド＋エポック回収の並列ストレステストで stale 世代アクセスが必ず `None`（fail-closed）になることを Debug / Release 双方で検証する
-- [ ] `[lints] workspace = true` 配下の `clippy::undocumented_unsafe_blocks = "deny"` を満たし、公開 API に生 `unsafe` を漏らさない
-- [ ] `architecture/current/09_client_workspace.md`（クレート一覧・依存グラフ）をコードと同じ PR で更新する
-- [ ] `check-pr-hygiene.sh`・`cargo fmt`・`clippy -D warnings`・全関連テストが通る
+- [x] `client/pool/`（`alchemy-pool`、`license.workspace = true` = `MPL-2.0`、`[lints] workspace = true`、外部依存ゼロ）が `client/Cargo.toml` ワークスペースへ追加され、`client/client-core/` および `client/web-guest/` に一切依存・混入しない
+- [x] `CachePadded<T>`（128B アラインを `const assert` で固定）・`SlotPool<T>`・`ConcurrentSlab<T>`＋安全なエポック解放ファサードが保証単位ファイル（各 500 行以下）で実装されている
+- [x] `SlotPool` の FIFO 再利用・24-bit 世代ラップアラウンド（`0` スキップ）・`alloc_reused`/`remove_recycle` の容量保持・`get_two_mut` の同一スロット拒否を単体テストで検証する
+- [x] `ConcurrentSlab` の安全ファサードに対し、複数リーダースレッド＋1 ライタースレッド＋エポック回収の並列ストレステストで stale 世代アクセスが必ず `None`（fail-closed）になることを Debug / Release 双方で検証する
+- [x] `[lints] workspace = true` 配下の `clippy::undocumented_unsafe_blocks = "deny"` を満たし、公開 API に生 `unsafe` を漏らさない
+- [x] `architecture/current/09_client_workspace.md`（クレート一覧・依存グラフ）をコードと同じ PR で更新する
+- [x] `check-pr-hygiene.sh`・`cargo fmt`・`clippy -D warnings`・全関連テストが通る
 
 ## 主変更境界
 
