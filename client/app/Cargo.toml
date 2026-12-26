@@ -25,6 +25,7 @@ headless-gpu-tests = []
 alchemy-protocol = { workspace = true }
 alchemy-client-core = { workspace = true }
 alchemy-shared-sim = { workspace = true }
+alchemy-pool = { workspace = true }
 alchemy-client-trust = { workspace = true }
 alchemy-vcs-store = { workspace = true }
 alchemy-ui-core = { workspace = true }

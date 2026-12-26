@@ -1,7 +1,7 @@
 ---
 id: s-1093
 slug: material-cpu-slot-pool-recycle
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-1092]
@@ -27,12 +27,12 @@ depends_on: [s-1092]
 
 ## 完了条件
 
-- [ ] `client/app/Cargo.toml` に `alchemy-pool`（in-repo path 依存）を接続し、`MaterialTableCpu`（`material/cpu.rs`・`material/dual_ast.rs`）の `DualAstShaderEntry` / `DualAstMaterialInstance` スロット管理を `SlotPool`（`alloc_reused` / `remove_recycle`）へ置換する
-- [ ] 削除・再利用・ルーム切替後に旧世代ハンドルが必ず fail-closed で無効化される単体テストが緑
-- [ ] 連続生成・破棄・再利用サイクルで再利用スロット内部の `wgsl` / `default_uniform_bytes` / `uniform_bytes` の `capacity()` が保持され（再確保ゼロ）、定常フレーム再確保ゼロを維持することを単体テストで確認する
-- [ ] 既存の `material/`・`scene/gpu/`・`dual_ast` 非同期 PSO・`lilToon` 全テストが退行なく緑
-- [ ] `architecture/current/{09_client_workspace.md,10_client_app.md}` および保証表 `architecture/client.md` を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/Cargo.toml` に `alchemy-pool`（in-repo path 依存）を接続し、`MaterialTableCpu`（`material/cpu.rs`・`material/dual_ast.rs`）の `DualAstShaderEntry` / `DualAstMaterialInstance` スロット管理を `SlotPool`（`alloc_reused` / `remove_recycle`）へ置換する
+- [x] 削除・再利用・ルーム切替後に旧世代ハンドルが必ず fail-closed で無効化される単体テストが緑
+- [x] 連続生成・破棄・再利用サイクルで再利用スロット内部の `wgsl` / `default_uniform_bytes` / `uniform_bytes` の `capacity()` が保持され（再確保ゼロ）、定常フレーム再確保ゼロを維持することを単体テストで確認する
+- [x] 既存の `material/`・`scene/gpu/`・`dual_ast` 非同期 PSO・`lilToon` 全テストが退行なく緑
+- [x] `architecture/current/{09_client_workspace.md,10_client_app.md}` および保証表 `architecture/client.md` を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
 
 ## 主変更境界
 

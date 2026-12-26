@@ -15,7 +15,9 @@
 //!   writers with an internal mutex; readers never take that mutex.
 //!
 //! # Non-guarantees
-//! - Production wiring into `client/app` or `shared-sim` (s-1093 / s-1094).
+//! - `ConcurrentSlab` production wiring into `client/app` `shared_state` (s-1094).
+//!   `SlotPool` is consumed by `client/app` `MaterialTableCpu` Dual-AST CPU slots (s-1093).
+//! - `shared-sim` does not depend on this crate.
 //! - `BoundedRing` / `MagazineIndexPool` (deferred until a parallel-worker consumer exists).
 //! - General-purpose GC, unbounded auto-grow, or cross-process shared memory.
 //! - Wasm / `client-core` / `web-guest` linkage.

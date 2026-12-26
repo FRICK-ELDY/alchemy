@@ -8,7 +8,7 @@ use alchemy_shared_sim::{
     PropValue, ShaderMode,
 };
 
-use super::super::dual_ast::{register_dual_ast_instance, resolve_shader_root_mode};
+use super::super::dual_ast::resolve_shader_root_mode;
 use super::super::lil_toon::LilToonTextureSlots;
 use super::super::sync_key::{MaterialSyncKey, ToonPipelineVariant};
 use super::table::{
@@ -56,8 +56,7 @@ impl MaterialTableCpu {
         self.toon_pipeline_variants
             .push(ToonPipelineVariant::default());
         self.entity_slots.clear();
-        self.dual_ast_shaders.clear();
-        self.dual_ast_materials.clear();
+        self.dual_ast.recycle_all();
 
         let empty_pending = alchemy_client_core::pending_edits::PendingEditOverlay::default();
         let pending_ref = pending.unwrap_or(&empty_pending);
@@ -273,15 +272,15 @@ impl MaterialTableCpu {
                     fallback_pbs,
                 } => {
                     let slot = self.alloc_pbs_slot(fallback_pbs);
-                    let da = register_dual_ast_instance(
-                        &mut self.dual_ast_shaders,
-                        &mut self.dual_ast_materials,
-                        scene,
-                        mat_cid,
-                        shader_root_cid,
-                        &alchemy_shared_sim::MaterialDynamicParams::default(),
-                    )
-                    .then_some(mat_cid);
+                    let da = self
+                        .dual_ast
+                        .register(
+                            scene,
+                            mat_cid,
+                            shader_root_cid,
+                            &alchemy_shared_sim::MaterialDynamicParams::default(),
+                        )
+                        .then_some(mat_cid);
                     (slot, da)
                 }
             }
@@ -344,14 +343,10 @@ impl MaterialTableCpu {
                     }
                     _ => alchemy_shared_sim::MaterialDynamicParams::default(),
                 };
-                if register_dual_ast_instance(
-                    &mut self.dual_ast_shaders,
-                    &mut self.dual_ast_materials,
-                    scene,
-                    mat_cid,
-                    shader_cid,
-                    &overrides,
-                ) {
+                if self
+                    .dual_ast
+                    .register(scene, mat_cid, shader_cid, &overrides)
+                {
                     dual_ast_cid = Some(mat_cid);
                 }
                 false
