@@ -927,6 +927,7 @@ dependencies = [
  "alchemy-audio-io",
  "alchemy-client-core",
  "alchemy-client-trust",
+ "alchemy-pool",
  "alchemy-protocol",
  "alchemy-shared-sim",
  "alchemy-ui-core",

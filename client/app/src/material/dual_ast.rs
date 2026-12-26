@@ -12,6 +12,7 @@
 //!
 //! Non-guarantees:
 //! - GPU PSO compilation or bind group caching (see [`super::async_pso`] and `scene::gpu`).
+//! - Slot allocation / recycle of CPU entries (see [`super::cpu`] Dual-AST `SlotPool` storage).
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +24,68 @@ use alchemy_shared_sim::{
 
 use super::async_pso::{wgsl_blake3_hash, WgslHash};
 use super::texture_cache::TextureCacheKey;
+
+impl DualAstShaderEntry {
+    /// Vacant recycled slot: empty heap buffers, capacity filled on first live insert.
+    pub(super) fn empty_slot() -> Self {
+        Self {
+            wgsl_hash: [0; 32],
+            wgsl: String::new(),
+            param_schema: ShaderParamSchema::default(),
+            layout: ShaderUniformLayout {
+                fields: Vec::new(),
+                total_size: 16,
+            },
+            default_uniform_bytes: Vec::new(),
+            default_uniform_hash: [0; 32],
+            texture_keys: [None; MAX_SHADER_TEX_SLOTS],
+        }
+    }
+
+    /// Drop live contents while retaining `wgsl` / `default_uniform_bytes` (and schema/layout) capacity.
+    pub(super) fn recycle_reset(&mut self) {
+        self.wgsl.clear();
+        self.default_uniform_bytes.clear();
+        self.param_schema.params.clear();
+        self.param_schema.textures.clear();
+        self.layout.fields.clear();
+    }
+}
+
+impl DualAstMaterialInstance {
+    /// Vacant recycled slot: empty uniform buffer, capacity filled on first live insert.
+    pub(super) fn empty_slot() -> Self {
+        Self {
+            shader_root_cid: 0,
+            uniform_bytes: Vec::new(),
+            uniform_hash: [0; 32],
+            texture_keys: [None; MAX_SHADER_TEX_SLOTS],
+        }
+    }
+
+    /// Drop live contents while retaining `uniform_bytes` capacity.
+    pub(super) fn recycle_reset(&mut self) {
+        self.uniform_bytes.clear();
+    }
+}
+
+fn assign_string_keep_capacity(dst: &mut String, src: String) {
+    if dst.capacity() >= src.len() {
+        dst.clear();
+        dst.push_str(&src);
+    } else {
+        *dst = src;
+    }
+}
+
+fn assign_bytes_keep_capacity(dst: &mut Vec<u8>, src: Vec<u8>) {
+    if dst.capacity() >= src.len() {
+        dst.clear();
+        dst.extend_from_slice(&src);
+    } else {
+        *dst = src;
+    }
+}
 
 /// Emitted Dual-AST shader artifact cached per live `ShaderRoot` in [`super::MaterialTableCpu`].
 #[derive(Clone, Debug, PartialEq)]
@@ -58,39 +121,60 @@ pub struct DualAstMaterialInstance {
 
 /// Extract and emit a [`DualAstShaderEntry`] for `shader_root_cid`, failing closed to `None`
 /// on any validation, cycle, budget, or codegen error.
+// 公開API (s-1093): 本番テーブルは fill_shader_slot を使い、headless GPU テストが本関数を呼ぶ
+#[cfg_attr(not(all(test, feature = "headless-gpu-tests")), allow(dead_code))]
 #[must_use]
 pub fn extract_dual_ast_shader_entry(
     scene: &SceneStore,
     shader_root_cid: ComponentId,
 ) -> Option<DualAstShaderEntry> {
-    let graph = ShaderGraph::from_scene_store(scene, shader_root_cid)?;
-    let emitted = emit_wgsl(&graph).ok()?;
-    let wgsl_hash = wgsl_blake3_hash(&emitted.wgsl);
-    let default_uniform_bytes = emitted.layout.pack_default_bytes();
-    let default_uniform_hash = *blake3::hash(&default_uniform_bytes).as_bytes();
+    let mut entry = DualAstShaderEntry::empty_slot();
+    fill_shader_slot(scene, shader_root_cid, &mut entry).then_some(entry)
+}
 
-    let mut texture_keys = [None; MAX_SHADER_TEX_SLOTS];
-    for tex in &graph.param_schema.textures {
-        let slot = tex.tex_slot as usize;
-        if slot >= MAX_SHADER_TEX_SLOTS || tex.default_texture_ref == 0 {
+/// Write a validated Dual-AST shader artifact into `slot`, reusing retained heap capacity.
+pub(super) fn fill_shader_slot(
+    scene: &SceneStore,
+    shader_root_cid: ComponentId,
+    slot: &mut DualAstShaderEntry,
+) -> bool {
+    let Some(graph) = ShaderGraph::from_scene_store(scene, shader_root_cid) else {
+        return false;
+    };
+    let Ok(emitted) = emit_wgsl(&graph) else {
+        return false;
+    };
+    slot.wgsl_hash = wgsl_blake3_hash(&emitted.wgsl);
+    assign_string_keep_capacity(&mut slot.wgsl, emitted.wgsl);
+    slot.param_schema.params.clear();
+    slot.param_schema.params.extend(graph.param_schema.params);
+    slot.param_schema.textures.clear();
+    slot.param_schema
+        .textures
+        .extend(graph.param_schema.textures);
+    slot.layout.fields.clear();
+    slot.layout.fields.extend(emitted.layout.fields);
+    slot.layout.total_size = emitted.layout.total_size;
+    assign_bytes_keep_capacity(
+        &mut slot.default_uniform_bytes,
+        slot.layout.pack_default_bytes(),
+    );
+    slot.default_uniform_hash = *blake3::hash(&slot.default_uniform_bytes).as_bytes();
+    slot.texture_keys = [None; MAX_SHADER_TEX_SLOTS];
+    for tex in &slot.param_schema.textures {
+        let tex_slot = tex.tex_slot as usize;
+        if tex_slot >= MAX_SHADER_TEX_SLOTS || tex.default_texture_ref == 0 {
             continue;
         }
-        texture_keys[slot] = resolve_texture_key(scene, tex.default_texture_ref);
+        slot.texture_keys[tex_slot] = resolve_texture_key(scene, tex.default_texture_ref);
     }
-
-    Some(DualAstShaderEntry {
-        wgsl_hash,
-        wgsl: emitted.wgsl,
-        param_schema: graph.param_schema,
-        layout: emitted.layout,
-        default_uniform_bytes,
-        default_uniform_hash,
-        texture_keys,
-    })
+    true
 }
 
 /// Resolve per-material dynamic parameter overrides against `entry` into a GPU-ready
 /// [`DualAstMaterialInstance`] without altering `entry.wgsl_hash` (PSO rebuild count = 0 · s-1050).
+// 公開API (s-1093): 本番テーブルは fill_material_slot を使い、headless GPU テストが本関数を呼ぶ
+#[cfg_attr(not(all(test, feature = "headless-gpu-tests")), allow(dead_code))]
 #[must_use]
 pub fn resolve_dual_ast_material_instance(
     scene: &SceneStore,
@@ -98,30 +182,40 @@ pub fn resolve_dual_ast_material_instance(
     entry: &DualAstShaderEntry,
     overrides: &MaterialDynamicParams,
 ) -> DualAstMaterialInstance {
+    let mut instance = DualAstMaterialInstance::empty_slot();
+    fill_material_slot(scene, shader_root_cid, entry, overrides, &mut instance);
+    instance
+}
+
+/// Write resolved Dual-AST uniform bytes into `slot`, reusing retained heap capacity.
+pub(super) fn fill_material_slot(
+    scene: &SceneStore,
+    shader_root_cid: ComponentId,
+    entry: &DualAstShaderEntry,
+    overrides: &MaterialDynamicParams,
+    slot: &mut DualAstMaterialInstance,
+) {
+    slot.shader_root_cid = shader_root_cid;
     if overrides.is_empty() {
-        return DualAstMaterialInstance {
-            shader_root_cid,
-            uniform_bytes: entry.default_uniform_bytes.clone(),
-            uniform_hash: entry.default_uniform_hash,
-            texture_keys: entry.texture_keys,
-        };
+        slot.uniform_bytes.clear();
+        slot.uniform_bytes
+            .extend_from_slice(&entry.default_uniform_bytes);
+        slot.uniform_hash = entry.default_uniform_hash;
+        slot.texture_keys = entry.texture_keys;
+        return;
     }
 
-    let uniform_bytes = entry.layout.pack_with_overrides(overrides);
-    let uniform_hash = *blake3::hash(&uniform_bytes).as_bytes();
+    assign_bytes_keep_capacity(
+        &mut slot.uniform_bytes,
+        entry.layout.pack_with_overrides(overrides),
+    );
+    slot.uniform_hash = *blake3::hash(&slot.uniform_bytes).as_bytes();
     let resolved_refs = resolve_dual_ast_texture_refs(&entry.param_schema, overrides);
-    let mut texture_keys = [None; MAX_SHADER_TEX_SLOTS];
-    for (slot, &tex_ref) in resolved_refs.iter().enumerate() {
+    slot.texture_keys = [None; MAX_SHADER_TEX_SLOTS];
+    for (tex_slot, &tex_ref) in resolved_refs.iter().enumerate() {
         if tex_ref != 0 {
-            texture_keys[slot] = resolve_texture_key(scene, tex_ref);
+            slot.texture_keys[tex_slot] = resolve_texture_key(scene, tex_ref);
         }
-    }
-
-    DualAstMaterialInstance {
-        shader_root_cid,
-        uniform_bytes,
-        uniform_hash,
-        texture_keys,
     }
 }
 
@@ -169,30 +263,4 @@ pub(super) fn resolve_shader_root_mode(
         return None;
     };
     ShaderMode::from_u32(mode_raw).map(|m| (shader_cid, m))
-}
-
-/// Register a `Material` component's Dual-AST shader entry and resolved per-material
-/// instance (s-1050 / s-1103) into the CPU material table's Dual-AST maps.
-/// Returns `true` when `shader_root_cid` extracted cleanly and `mat_cid` was registered.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn register_dual_ast_instance(
-    dual_ast_shaders: &mut std::collections::HashMap<u64, DualAstShaderEntry>,
-    dual_ast_materials: &mut std::collections::HashMap<u64, DualAstMaterialInstance>,
-    scene: &SceneStore,
-    mat_cid: u64,
-    shader_root_cid: u64,
-    overrides: &MaterialDynamicParams,
-) -> bool {
-    if let std::collections::hash_map::Entry::Vacant(e) = dual_ast_shaders.entry(shader_root_cid) {
-        if let Some(entry) = extract_dual_ast_shader_entry(scene, shader_root_cid) {
-            e.insert(entry);
-        }
-    }
-    let Some(entry) = dual_ast_shaders.get(&shader_root_cid) else {
-        return false;
-    };
-    dual_ast_materials.entry(mat_cid).or_insert_with(|| {
-        resolve_dual_ast_material_instance(scene, shader_root_cid, entry, overrides)
-    });
-    true
 }

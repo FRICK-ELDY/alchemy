@@ -15,7 +15,7 @@ use super::tests_dual_ast_sync::setup_dual_ast_root_scene;
 use super::MaterialTableCpu;
 use crate::spatial_lens::frame_view::InspectorDraft;
 
-fn setup_parameterized_dual_ast_scene() -> SceneStore {
+pub(super) fn setup_parameterized_dual_ast_scene() -> SceneStore {
     let mut store = setup_dual_ast_root_scene();
     let ts2 = OpTimestamp::new(2, 1);
     for (node, cid, name, op, vtype) in [

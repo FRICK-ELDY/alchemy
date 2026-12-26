@@ -66,6 +66,8 @@ mod tests;
 #[cfg(test)]
 mod tests_async_pso;
 #[cfg(test)]
+mod tests_dual_ast_pool;
+#[cfg(test)]
 mod tests_dual_ast_sync;
 #[cfg(test)]
 mod tests_dynamic_params;

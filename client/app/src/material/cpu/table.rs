@@ -3,9 +3,10 @@
 use alchemy_client_core::material::{MaterialPbsUniform, MaterialToonUniform};
 use alchemy_protocol::MAX_MESH_MATERIAL_SLOTS;
 
-use super::super::dual_ast::{DualAstMaterialInstance, DualAstShaderEntry};
+use super::super::dual_ast::DualAstMaterialInstance;
 use super::super::lil_toon::LilToonTextureSlots;
 use super::super::sync_key::{MaterialSyncKey, ToonPipelineVariant};
+use super::dual_ast_slots::{DualAstCpuSlots, DualAstMaterialMap, DualAstShaderMap};
 
 /// Maximum per-entity material slots per shader kind (slot 0 = default material · S18).
 pub const MAX_MATERIAL_SLOTS: usize = 256;
@@ -89,8 +90,7 @@ pub struct MaterialTableCpu {
     pub(super) toon_texture_slots: Vec<LilToonTextureSlots>,
     pub(super) toon_pipeline_variants: Vec<ToonPipelineVariant>,
     pub(super) entity_slots: std::collections::HashMap<u32, EntitySubmeshMaterials>,
-    pub(super) dual_ast_shaders: std::collections::HashMap<u64, DualAstShaderEntry>,
-    pub(super) dual_ast_materials: std::collections::HashMap<u64, DualAstMaterialInstance>,
+    pub(super) dual_ast: DualAstCpuSlots,
     /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18 / s-1040 / s-1103).
     pub(super) scratch_bindings: std::collections::HashMap<u32, EntityMaterialBinding>,
     pub(super) scratch_renderer_seen: std::collections::HashSet<u32>,
@@ -110,8 +110,7 @@ impl Default for MaterialTableCpu {
             toon_texture_slots: vec![LilToonTextureSlots::default()],
             toon_pipeline_variants: vec![ToonPipelineVariant::default()],
             entity_slots: std::collections::HashMap::new(),
-            dual_ast_shaders: std::collections::HashMap::new(),
-            dual_ast_materials: std::collections::HashMap::new(),
+            dual_ast: DualAstCpuSlots::new(),
             scratch_bindings: std::collections::HashMap::new(),
             scratch_renderer_seen: std::collections::HashSet::new(),
             scratch_owners: Vec::new(),
@@ -235,9 +234,9 @@ impl MaterialTableCpu {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn resolve_entity_dual_ast_root(&self, entity_id: u32) -> Option<u64> {
         let mat_cid = self.resolve_entity_dual_ast_material(entity_id)?;
-        self.dual_ast_materials
-            .get(&mat_cid)
-            .map(|inst| inst.shader_root_cid)
+        self.dual_ast
+            .material(mat_cid)
+            .map(|inst: &DualAstMaterialInstance| inst.shader_root_cid)
     }
 
     /// Resolve the Dual-AST `Material` `ComponentId` for `entity_id` (primary slot · s-1050).
@@ -262,14 +261,14 @@ impl MaterialTableCpu {
 
     /// All currently active valid Dual-AST shader entries keyed by `ShaderRoot` `ComponentId`.
     #[inline]
-    pub fn dual_ast_shaders(&self) -> &std::collections::HashMap<u64, DualAstShaderEntry> {
-        &self.dual_ast_shaders
+    pub fn dual_ast_shaders(&self) -> DualAstShaderMap<'_> {
+        self.dual_ast.shader_map()
     }
 
     /// All currently active Dual-AST material instances keyed by `Material` `ComponentId` (s-1050).
     #[inline]
-    pub fn dual_ast_materials(&self) -> &std::collections::HashMap<u64, DualAstMaterialInstance> {
-        &self.dual_ast_materials
+    pub fn dual_ast_materials(&self) -> DualAstMaterialMap<'_> {
+        self.dual_ast.material_map()
     }
 
     #[inline]
@@ -306,5 +305,44 @@ impl MaterialTableCpu {
             0
         };
         EntityMaterialSlot::Toon(slot)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_shader_handle(&self, shader_root_cid: u64) -> Option<alchemy_pool::SlotHandle> {
+        self.dual_ast.shader_handle(shader_root_cid)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_material_handle(&self, mat_cid: u64) -> Option<alchemy_pool::SlotHandle> {
+        self.dual_ast.material_handle(mat_cid)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_shader_by_handle(
+        &self,
+        handle: alchemy_pool::SlotHandle,
+    ) -> Option<&super::super::dual_ast::DualAstShaderEntry> {
+        self.dual_ast.shader_by_handle(handle)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_material_by_handle(
+        &self,
+        handle: alchemy_pool::SlotHandle,
+    ) -> Option<&DualAstMaterialInstance> {
+        self.dual_ast.material_by_handle(handle)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_shader_buffer_capacities(
+        &self,
+        shader_root_cid: u64,
+    ) -> Option<(usize, usize)> {
+        self.dual_ast.shader_buffer_capacities(shader_root_cid)
+    }
+
+    #[cfg(test)]
+    pub fn dual_ast_material_uniform_capacity(&self, mat_cid: u64) -> Option<usize> {
+        self.dual_ast.material_uniform_capacity(mat_cid)
     }
 }
