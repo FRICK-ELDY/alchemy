@@ -239,16 +239,12 @@ pub(in crate::surface::desktop) fn inventory_vcs_commit(
         .and_then(|&idx| ui.state.scene_meshes.get(idx).map(|(eid, _)| *eid))
         .and_then(|root_eid| {
             let scene = shared.scene_store.load();
-            let world = shared.world.lock().ok();
+            let world = shared.world.read();
             alchemy_shared_sim::export_subtree_prefab_document(&scene, root_eid, |eid| {
-                world.as_ref().and_then(|w| {
-                    w.entities
-                        .get(&eid)
-                        .map(|p| alchemy_shared_sim::PrefabNodeTrs {
-                            translation: [p.x as f64, p.y as f64, p.z as f64],
-                            rotation: [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
-                            scale: [p.sx as f64, p.sy as f64, p.sz as f64],
-                        })
+                world.pose(eid).map(|p| alchemy_shared_sim::PrefabNodeTrs {
+                    translation: [p.x as f64, p.y as f64, p.z as f64],
+                    rotation: [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
+                    scale: [p.sx as f64, p.sy as f64, p.sz as f64],
                 })
             })
         });

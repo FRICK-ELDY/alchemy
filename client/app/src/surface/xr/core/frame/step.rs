@@ -73,17 +73,12 @@ impl XrFrameCore {
         box_defs: &BoxDefs,
         grabbable_boxes: &[(u32, EntityPose)],
     ) {
-        let draw_box_count = shared
-            .world
-            .lock()
-            .ok()
-            .map(|w| {
-                w.entities
-                    .keys()
-                    .filter(|id| box_defs.half_extents.contains_key(id))
-                    .count()
-            })
-            .unwrap_or(0);
+        let mut draw_box_count = 0;
+        shared.world.read().for_each_pose(|id, _| {
+            if box_defs.half_extents.contains_key(&id) {
+                draw_box_count += 1;
+            }
+        });
         if self.logged_box_count != Some(draw_box_count) {
             if draw_box_count == 0 {
                 log::warn!("XR: no Manifest boxes in entity map yet (waiting for host frame)");

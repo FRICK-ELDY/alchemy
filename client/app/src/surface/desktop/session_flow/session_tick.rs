@@ -33,7 +33,7 @@ pub(in crate::surface::desktop) fn tick_worlds_session_ui(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     waiting_session_job: &mut Option<Receiver<WaitingSessionSnapshot>>,
 ) {
-    let tick = shared.world.lock().ok().and_then(|w| w.last_frame_tick);
+    let tick = shared.world.last_frame_tick();
     let now = std::time::Instant::now();
     let mut dirty = false;
     // x00d5: pending grace → hard KeyStale even when no wire sample arrives.

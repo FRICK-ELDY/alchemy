@@ -161,7 +161,8 @@ fn spawn_named_node(
 }
 
 fn set_pose(shared: &SharedState, entity_id: u32, pos: [f32; 3]) {
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(
             entity_id,
             EntityPose {

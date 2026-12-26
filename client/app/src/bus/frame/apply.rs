@@ -281,8 +281,8 @@ where
     }
     let keep_root = shared.local_user_root();
     // Single lock for tick gate + entity mutate (+ optional Interest prune).
-    let Ok(mut world) = shared.world.lock() else {
-        log::warn!("drop RenderFrame: world lock poisoned/failed");
+    let Some(mut world) = shared.world.try_write() else {
+        log::warn!("drop Frame: world writer poisoned");
         return ApplyFrameOutcome::Dropped;
     };
     let prev_tick = world.last_frame_tick;
@@ -294,6 +294,9 @@ where
         replace_entities,
         from_room,
     );
+    if outcome != ApplyFrameOutcome::Applied {
+        world.skip_publish();
+    }
     if outcome == ApplyFrameOutcome::Applied && replace_entities {
         if let Some(near) = interest_near {
             prune_entities_outside_moore(&mut world, near, interest_lod, keep_root);
@@ -358,9 +361,9 @@ where
             shared.metrics.note_frame_accepted();
             shared.note_host_alive();
             shared.note_room_acked_intent_seq(acked_intent_seq.clone());
-            if let Ok(mut ov) = shared.volatile_visual_overrides.lock() {
-                ov.apply_wire(visual_overrides);
-            }
+            shared
+                .volatile_visual_overrides
+                .apply_wire(visual_overrides);
             if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
                 crate::sync::epoch_mirror::ingest_applied_world(

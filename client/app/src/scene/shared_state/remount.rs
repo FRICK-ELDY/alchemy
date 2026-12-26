@@ -1,8 +1,9 @@
 //! World mesh remount gating, StaticMesh URI submission, and pending mesh snapshot polling.
 //!
-//! Guarantees: generation-gated upsert/clear under `pending_world_mesh` lock order
+//! Guarantees: generation-gated upsert/clear under `pending_world_mesh` writer lock order
 //! (`pending_world_mesh -> remounted_blake3 -> remount_enqueued_static_uris`) so stale GETs
-//! from prior sessions cannot pollute re-Join or MainHub empty shells.
+//! from prior sessions cannot pollute re-Join or MainHub empty shells. Readers load the
+//! published snapshot without the writer mutex (s-1094).
 //! Non-guarantees: HTTP asset download transport or GPU buffer upload (`gpu::frame_sync`).
 
 use std::collections::HashSet;
@@ -35,18 +36,16 @@ impl SharedState {
         remounted: RemountedBlake3Update,
         asset_status: AssetStatusUpdate,
     ) -> bool {
-        let mut pending = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending_world_mesh.write();
         if self.remount_generation.load(Ordering::SeqCst) != job_generation {
+            pending.abort();
             return false;
         }
         if self.wire_cap().is_none() {
+            pending.abort();
             return false;
         }
         let budget_fallback_reason = pending.upsert_with_budget(blake3.clone(), mesh);
-        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(reason) = budget_fallback_reason {
             log::warn!(
                 "mesh remount over budget (fallback box) blake3={}: {reason}",
@@ -58,6 +57,8 @@ impl SharedState {
             Self::apply_remounted_update(&self.remounted_blake3, remounted);
             Self::apply_asset_status_update(&self.asset_status, asset_status);
         }
+        pending.commit();
+        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         true
     }
 
@@ -71,24 +72,24 @@ impl SharedState {
         remounted: RemountedBlake3Update,
         asset_status: AssetStatusUpdate,
     ) -> bool {
-        let mut pending = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending_world_mesh.write();
         if self.remount_generation.load(Ordering::SeqCst) != job_generation {
+            pending.abort();
             return false;
         }
         if self.wire_cap().is_none() {
+            pending.abort();
             return false;
         }
         pending.clear_meshes_keep_session();
         self.bump_remount_generation();
-        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         Self::apply_remounted_update(&self.remounted_blake3, remounted);
         if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
             enqueued.clear();
         }
         Self::apply_asset_status_update(&self.asset_status, asset_status);
+        pending.commit();
+        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         true
     }
 
@@ -96,11 +97,9 @@ impl SharedState {
     ///
     /// Lock order matches remount apply: `pending_world_mesh` → `remounted_blake3` → `remount_enqueued_static_uris`.
     pub fn prune_pending_world_meshes(&self, keep: &HashSet<String>) {
-        let mut pending = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending_world_mesh.write();
         if pending.empty_shell {
+            pending.abort();
             return;
         }
         let before = pending.meshes.len();
@@ -111,8 +110,12 @@ impl SharedState {
         if let Ok(mut enqueued) = self.remount_enqueued_static_uris.lock() {
             enqueued.retain(|(blake3, _)| keep.contains(blake3));
         }
-        if pending.meshes.len() != before {
+        let changed = pending.meshes.len() != before;
+        if changed {
+            pending.commit();
             self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
+        } else {
+            pending.abort();
         }
     }
 
@@ -218,26 +221,22 @@ impl SharedState {
     /// Leave: bump generation, clear remounted/status, queue empty shell — all under
     /// `pending_world_mesh` so remount cannot write back remounted after clear.
     pub(super) fn finish_leave_empty_shell(&self) {
-        let mut pending = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending_world_mesh.write();
         self.bump_remount_generation();
         Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Clear);
         Self::apply_asset_status_update(&self.asset_status, AssetStatusUpdate::Clear);
         pending.clear_to_empty_shell();
+        pending.commit();
         self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Host-generation: bump + clear remounted set under `pending_world_mesh`.
     /// GPU mesh intentionally unchanged until the next remount GET.
     pub(super) fn invalidate_remount_for_host_generation(&self) {
-        let _pending = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending_world_mesh.write();
         self.bump_remount_generation();
         Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Clear);
+        pending.abort();
     }
 
     pub(super) fn apply_remounted_update(
@@ -275,17 +274,23 @@ impl SharedState {
     }
 
     /// If `applied_epoch` is behind the pending epoch, return a cumulative snapshot and advance.
-    /// Epoch and state are read under the same lock as remount apply so a concurrent upsert
-    /// cannot pair an older epoch with a newer map.
+    /// Epoch is sampled around the ArcSwap load so a concurrent writer cannot pair an older
+    /// epoch with a newer map (s-1094; readers do not take the pending writer mutex).
     pub fn pending_mesh_if_newer(&self, applied_epoch: &mut u64) -> Option<PendingWorldMeshState> {
-        let guard = self.pending_world_mesh.lock().ok()?;
-        let epoch = self.pending_mesh_epoch.load(Ordering::SeqCst);
-        if epoch == *applied_epoch {
-            return None;
+        const MAX_STABLE_READS: u8 = 8;
+        for _ in 0..MAX_STABLE_READS {
+            let epoch = self.pending_mesh_epoch.load(Ordering::SeqCst);
+            if epoch == *applied_epoch {
+                return None;
+            }
+            let state = (*self.pending_world_mesh.load()).clone();
+            let epoch_after = self.pending_mesh_epoch.load(Ordering::SeqCst);
+            if epoch == epoch_after {
+                *applied_epoch = epoch;
+                return Some(state);
+            }
         }
-        let state = guard.clone();
-        *applied_epoch = epoch;
-        Some(state)
+        None
     }
 
     pub fn remounted_blake3_contains(&self, hex: &str) -> bool {

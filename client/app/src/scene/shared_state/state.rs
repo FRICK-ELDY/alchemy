@@ -1,8 +1,9 @@
 //! `SharedState` cross-thread state container definition.
 //!
-//! Guarantees: single source of shared mutex/atomic ownership across Desktop, XR, Zenoh bus,
-//! and HTTP workers. Behavioral methods live in sibling use-case modules.
-//! Non-guarantees: wgpu pipeline ownership (`gpu`) or network transport I/O.
+//! Guarantees: shared mutex/atomic ownership across Desktop, XR, Zenoh bus, and HTTP workers.
+//! **s-1094:** hot-path readers use [`WorldTable::read`], [`PublishedArc::load`], and
+//! [`VolatileOverrideTable::snapshot`]. Writer mutexes serialize apply / remount only.
+//! Non-guarantees: wgpu ownership (`gpu`); low-frequency control mutexes stay mutex-backed.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
@@ -12,8 +13,12 @@ use std::time::{Duration, Instant};
 use crate::api::auth::AuthGate;
 use crate::scene::pose_uniforms::{
     BoxDefs, CameraLook, EntityPose, InventorySpawnBatch, MeshRemountJob, MoveIntent,
-    PendingRoomAead, PendingWorldMeshState, VolatileVisualOverrides, WorldView,
+    PendingRoomAead, PendingWorldMeshState,
 };
+
+use super::override_table::VolatileOverrideTable;
+use super::published::PublishedArc;
+use super::world_table::WorldTable;
 
 pub struct SharedState {
     /// Local camera / aim follows this host entity (`LOCAL_USER_ROOT_UNSET` until Presence).
@@ -96,27 +101,24 @@ pub struct SharedState {
     pub liveliness: Mutex<Option<zenoh::liveliness::LivelinessToken>>,
     /// Previous liveliness key retained one Intent put after refresh rebind (x0022).
     pub liveliness_prev: Mutex<Option<zenoh::liveliness::LivelinessToken>>,
-    /// Entity poses + last applied frame tick (single mutex).
-    pub world: Mutex<WorldView>,
-    /// Wall time of last accepted host signal (Frame / Presence / Manifest).
-    /// Empty-delta hosts do not advance `net_tick` (x0024); stall UX must not rely on tick alone.
+    /// Entity poses + last applied frame tick (s-1094 lock-free readers).
+    pub world: WorldTable,
+    /// Wall time of last accepted host signal (Frame / Presence / Manifest). Empty-delta hosts do not advance `net_tick` (x0024).
     pub last_host_alive_at: Mutex<Option<Instant>>,
     /// Optional localhost Prometheus metrics (x0049); always present, server off unless env.
     pub metrics: Arc<crate::metrics::ClientMetrics>,
     /// Single-clock boot phase & milestone timing tracker (s-972).
     pub boot_timing: Arc<crate::boot_timing::BootTiming>,
-    /// Manifest cuboid defs (Grab flags + half_extents); Arc-swapped on apply (x0027).
-    pub box_defs: Mutex<Arc<BoxDefs>>,
+    /// Manifest cuboid defs; ArcSwap publish on apply (x0027 / s-1094).
+    pub box_defs: PublishedArc<BoxDefs>,
     /// Primary mesh entity id from Manifest (`blake3` entry); 0 until set.
     pub mesh_entity_id: AtomicU32,
     /// Scene mesh blake3 map for Inventory put-back (x006e); updated on Manifest.
     pub scene_meshes: Mutex<Vec<(u32, String)>>,
-    /// Authenticated asset-load failure message for dash Home status (x0048).
-    /// `None` when mesh came from assets GET or empty shell / no failure.
+    /// Authenticated asset-load failure message for dash Home status (x0048). `None` when mesh came from assets GET or empty shell / no failure.
     pub asset_status: Mutex<Option<String>>,
-    /// Cumulative world meshes for GPU remount (x007d / #354). Written by remount worker;
-    /// surfaces poll by epoch and clone the whole snapshot (Desktop + XR).
-    pub pending_world_mesh: Mutex<PendingWorldMeshState>,
+    /// Cumulative world meshes for GPU remount (x007d / #354 / s-1094 ArcSwap readers).
+    pub pending_world_mesh: PublishedArc<PendingWorldMeshState>,
     /// Bumped on each pending mesh mutation so Desktop + XR companion both remount.
     pub pending_mesh_epoch: AtomicU64,
     /// Successfully remounted blake3 set (multi-GLB); worker skips GET when hex is present.
@@ -241,8 +243,8 @@ pub struct SharedState {
     /// Local-authored `EditCommit` queue consumed by Optional-Profile AI box-row approval tracking (s-1002).
     #[cfg(feature = "ai-experimental")]
     pub ai_box_row_commits: Mutex<Vec<alchemy_protocol::EditCommit>>,
-    /// Dual-AST Ring 2 volatile visual overrides (light intensity / material emissive · S24).
-    pub volatile_visual_overrides: Mutex<VolatileVisualOverrides>,
+    /// Dual-AST Ring 2 volatile visual overrides (S24 / s-1094).
+    pub volatile_visual_overrides: VolatileOverrideTable,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -421,15 +423,15 @@ impl SharedState {
             pending_presence: Mutex::new(Default::default()),
             liveliness: Mutex::new(None),
             liveliness_prev: Mutex::new(None),
-            world: Mutex::new(WorldView::default()),
+            world: WorldTable::new(),
             last_host_alive_at: Mutex::new(None),
             metrics: Arc::new(crate::metrics::ClientMetrics::default()),
             boot_timing: Arc::new(crate::boot_timing::BootTiming::start_now()),
-            box_defs: Mutex::new(Arc::new(BoxDefs::default())),
+            box_defs: PublishedArc::new(BoxDefs::default()),
             mesh_entity_id: AtomicU32::new(0),
             scene_meshes: Mutex::new(Vec::new()),
             asset_status: Mutex::new(None),
-            pending_world_mesh: Mutex::new(PendingWorldMeshState::empty_shell()),
+            pending_world_mesh: PublishedArc::new(PendingWorldMeshState::empty_shell()),
             pending_mesh_epoch: AtomicU64::new(0),
             remounted_blake3: Mutex::new(HashSet::new()),
             mesh_remount_tx: Mutex::new(None),
@@ -487,7 +489,7 @@ impl SharedState {
             xr_text_apply_publish_results: Mutex::new(Vec::new()),
             #[cfg(feature = "ai-experimental")]
             ai_box_row_commits: Mutex::new(Vec::new()),
-            volatile_visual_overrides: Mutex::new(VolatileVisualOverrides::default()),
+            volatile_visual_overrides: VolatileOverrideTable::new(),
             eye_pose_cache: Mutex::new(None),
             avatar_rig_clear_epoch: AtomicU64::new(0),
             local_xr_avatar_anchors: Mutex::new(None),

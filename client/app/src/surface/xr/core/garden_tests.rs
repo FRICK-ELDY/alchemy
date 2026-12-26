@@ -282,7 +282,8 @@ fn xr_garden_never_invokes_shared_world_grab_or_mutates_scene_store() {
         std::collections::HashMap::from([(42, 0.4), (43, 0.4)]),
         0,
     );
-    if let Ok(mut w) = shared.world.lock() {
+    {
+        let mut w = shared.world.write();
         for (id, p) in [(42, crystal_stage), (43, off_crystal_box)] {
             w.entities.insert(
                 id,

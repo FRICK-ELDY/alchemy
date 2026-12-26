@@ -2,7 +2,7 @@
 //!
 //! Guarantees:
 //! - Distances are between the **local `user_root`** and the peer's `user_root` entity in the
-//!   host-authoritative world table, read under one `world` lock. The peer ↔ entity mapping comes
+//!   host-authoritative world table, read from one `WorldTable` pin. The peer ↔ entity mapping comes
 //!   from every Presence assignment (`SharedState::presence_peer_entities`), so a peer is
 //!   identified even before it announced a voice `session_pub`.
 //! - **Fail-closed on position**: a missing pose (peer not in the frame yet, local pose not set,
@@ -52,9 +52,9 @@ impl SharedState {
         if local == LOCAL_USER_ROOT_UNSET || local == entity_id {
             return None;
         }
-        let world = self.world.lock().ok()?;
-        let a = world.entities.get(&local)?;
-        let b = world.entities.get(&entity_id)?;
+        let world = self.world.read();
+        let a = world.pose(local)?;
+        let b = world.pose(entity_id)?;
         Some((a.position() - b.position()).length())
     }
 
@@ -88,11 +88,9 @@ impl SharedState {
             return Vec::new();
         }
         let wires: Vec<(u32, crate::scene::EntityPose)> = {
-            let Ok(world) = self.world.lock() else {
-                return Vec::new();
-            };
+            let world = self.world.read();
             ids.into_iter()
-                .filter_map(|id| world.entities.get(&id).map(|wire| (id, *wire)))
+                .filter_map(|id| world.pose(id).map(|wire| (id, wire)))
                 .collect()
         };
         wires

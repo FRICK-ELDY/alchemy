@@ -2,7 +2,8 @@
 //!
 //! Guarantees: cohesive world-state value contracts shared between `SharedState`, `SceneGpu`,
 //! and room remount workers, including vertex/VRAM budget admission and volatile override tracking.
-//! Non-guarantees: thread synchronization (callers own mutexes) or GPU uploads (see `gpu`).
+//! Non-guarantees: thread synchronization (`SharedState` owns ArcSwap / ConcurrentSlab tables;
+//! s-1094) or GPU uploads (see `gpu`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

@@ -1,13 +1,12 @@
 //! Manifest / Snapshot / SceneStore render-definition projection and edit mirroring.
 //!
-//! Guarantees: atomic `box_defs -> scene_meshes` lock order, monotonic snapshot watermark gating
+//! Guarantees: atomic `box_defs` writer -> `scene_meshes` lock order, monotonic snapshot watermark gating
 //! (`last_edit_scene_rev -> last_op_chain_hash`), and non-destructive Manifest seeding into
 //! `scene_store`.
 //! Non-guarantees: mesh HTTP remount downloads (`remount`) or GPU upload (`gpu::frame_sync`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use crate::scene::mesh_gpu::project_render_defs_from_scene_store;
 use crate::scene::pose_uniforms::BoxDefs;
@@ -65,17 +64,15 @@ impl SharedState {
         half_extents: HashMap<u32, f32>,
         mesh_id: u32,
     ) {
-        if let Ok(mut slot) = self.box_defs.lock() {
-            *slot = Arc::new(BoxDefs {
-                grabbable,
-                half_extents,
-                draw_shapes: HashMap::new(),
-                grab_half_extents: HashMap::new(),
-                grab_hit_obbs: HashMap::new(),
-                static_meshes: HashMap::new(),
-                planar_mirrors: HashMap::new(),
-            });
-        }
+        self.box_defs.store(BoxDefs {
+            grabbable,
+            half_extents,
+            draw_shapes: HashMap::new(),
+            grab_half_extents: HashMap::new(),
+            grab_hit_obbs: HashMap::new(),
+            static_meshes: HashMap::new(),
+            planar_mirrors: HashMap::new(),
+        });
         self.mesh_entity_id.store(mesh_id, Ordering::Relaxed);
     }
 
@@ -170,10 +167,9 @@ impl SharedState {
         let mut next_meshes = scene_meshes;
         let store = self.scene_store.load();
         {
-            // Lock order: `box_defs` -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
-            let (Ok(mut box_slot), Ok(mut mesh_slot)) =
-                (self.box_defs.lock(), self.scene_meshes.lock())
-            else {
+            // Lock order: `box_defs` writer -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
+            let mut box_slot = self.box_defs.write();
+            let Ok(mut mesh_slot) = self.scene_meshes.lock() else {
                 return;
             };
             let first_mesh =
@@ -183,7 +179,7 @@ impl SharedState {
             } else {
                 first_mesh.unwrap_or(0)
             };
-            *box_slot = Arc::new(next_defs);
+            *box_slot = next_defs;
             *mesh_slot = next_meshes;
             self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
         }
@@ -197,13 +193,12 @@ impl SharedState {
     pub fn sync_render_defs_from_scene_store(&self) {
         let store = self.scene_store.load();
         {
-            // Lock order: `box_defs` -> `scene_meshes` (serialized across manifest/frame/edit threads).
-            let (Ok(mut box_slot), Ok(mut mesh_slot)) =
-                (self.box_defs.lock(), self.scene_meshes.lock())
-            else {
+            // Lock order: `box_defs` writer -> `scene_meshes` (serialized across manifest/frame/edit threads).
+            let mut box_slot = self.box_defs.write();
+            let Ok(mut mesh_slot) = self.scene_meshes.lock() else {
                 return;
             };
-            let mut next_defs = (**box_slot).clone();
+            let mut next_defs = (*box_slot).clone();
             let mut next_meshes = mesh_slot.clone();
             let first_mesh =
                 project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
@@ -213,7 +208,7 @@ impl SharedState {
             } else {
                 first_mesh.unwrap_or(0)
             };
-            *box_slot = Arc::new(next_defs);
+            *box_slot = next_defs;
             *mesh_slot = next_meshes;
             self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
         }
@@ -252,9 +247,7 @@ impl SharedState {
         if let Ok(mut cmds) = self.context_radial_commands.lock() {
             cmds.clear();
         }
-        if let Ok(mut ov) = self.volatile_visual_overrides.lock() {
-            ov.clear();
-        }
+        self.volatile_visual_overrides.clear();
         if let Ok(mut ops) = self.pending_light_attach_ops.lock() {
             ops.clear();
         }
@@ -294,8 +287,9 @@ impl SharedState {
         if entity_map.is_empty() {
             return;
         }
-        if let Ok(mut slot) = self.box_defs.lock() {
-            let mut next = (**slot).clone();
+        {
+            let mut slot = self.box_defs.write();
+            let mut next = (*slot).clone();
             let mut changed = false;
             for &(old_id, new_id) in entity_map {
                 if old_id == 0 || new_id == 0 {
@@ -333,7 +327,9 @@ impl SharedState {
                 }
             }
             if changed {
-                *slot = Arc::new(next);
+                *slot = next;
+            } else {
+                slot.abort();
             }
         }
         if let Ok(mut meshes) = self.scene_meshes.lock() {
@@ -359,14 +355,15 @@ impl SharedState {
         if entity_id == 0 || !(half_extent.is_finite() && half_extent > 0.0) {
             return;
         }
-        if let Ok(mut slot) = self.box_defs.lock() {
-            let mut next = (**slot).clone();
+        {
+            let mut slot = self.box_defs.write();
+            let mut next = (*slot).clone();
             next.half_extents.insert(entity_id, half_extent);
             next.draw_shapes.remove(&entity_id);
             if alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags) {
                 next.grabbable.insert(entity_id);
             }
-            *slot = Arc::new(next);
+            *slot = next;
         }
     }
 
@@ -380,8 +377,9 @@ impl SharedState {
         if remap.is_empty() {
             return;
         }
-        if let Ok(mut slot) = self.box_defs.lock() {
-            let mut next = (**slot).clone();
+        {
+            let mut slot = self.box_defs.write();
+            let mut next = (*slot).clone();
             let mut changed = false;
             for n in &p.nodes {
                 let Some(&new_id) = remap.get(&n.local_entity_id) else {
@@ -404,7 +402,9 @@ impl SharedState {
                 }
             }
             if changed {
-                *slot = Arc::new(next);
+                *slot = next;
+            } else {
+                slot.abort();
             }
         }
         if let Ok(mut meshes) = self.scene_meshes.lock() {

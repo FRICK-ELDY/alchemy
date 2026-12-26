@@ -1685,7 +1685,8 @@ fn s905_xr_ref_grab_left_right_grip_trigger_apply_release_and_margin_panel_grab(
     shared.scene_store.publish(store);
 
     // Publish a grabbable pose for panel Slot 900 at (0, 1.4, -1.5) facing +Z.
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(
             900,
             EntityPose {
@@ -1703,10 +1704,10 @@ fn s905_xr_ref_grab_left_right_grip_trigger_apply_release_and_margin_panel_grab(
             },
         );
     }
-    if let Ok(mut defs) = shared.box_defs.lock() {
-        let defs_mut = std::sync::Arc::make_mut(&mut *defs);
-        defs_mut.grabbable.insert(900);
-        defs_mut.half_extents.insert(900, 0.76);
+    {
+        let mut defs = shared.box_defs.write();
+        defs.grabbable.insert(900);
+        defs.half_extents.insert(900, 0.76);
     }
 
     let mut core = core_for_logic_tests();

@@ -95,12 +95,7 @@ impl SceneGpu {
         } else {
             mesh_id
         };
-        self.shared
-            .world
-            .lock()
-            .ok()
-            .and_then(|w| w.entities.get(&id).copied())
-            .unwrap_or_default()
+        self.shared.world.read().pose(id).unwrap_or_default()
     }
 
     /// Display-frame eye at `local_user_root` (x0092; delegates to [`crate::scene::SharedState::user_root_pose`]).
@@ -230,52 +225,50 @@ impl SceneGpu {
         let box_defs = self.shared.box_defs_snapshot();
         let local_root = self.shared.local_user_root();
 
-        if let Ok(w) = self.shared.world.lock() {
-            if listed.is_empty() {
-                let mid = self.shared.mesh_entity_id();
-                let id = if mid != 0 { mid } else { MESH_ENTITY_ID };
-                if let Some(&pose) = w.entities.get(&id) {
-                    self.draw_cache.mesh_poses.push((id, String::new(), pose));
-                }
-            } else {
-                for (id, blake3) in listed {
-                    if let Some(&pose) = w.entities.get(&id) {
-                        self.draw_cache.mesh_poses.push((id, blake3, pose));
-                    }
-                }
+        let world = self.shared.world.read();
+        if listed.is_empty() {
+            let mid = self.shared.mesh_entity_id();
+            let id = if mid != 0 { mid } else { MESH_ENTITY_ID };
+            if let Some(pose) = world.pose(id) {
+                self.draw_cache.mesh_poses.push((id, String::new(), pose));
             }
-
-            for (&id, &pose) in &w.entities {
-                if let Some(blake3) = box_defs.static_meshes.get(&id) {
-                    self.draw_cache
-                        .static_mesh_poses
-                        .push((id, Arc::clone(blake3), pose));
-                } else if let Some(shape) = box_defs.draw_shape(id) {
-                    self.draw_cache.box_poses.push((id, pose, shape));
-                    if let (
-                        crate::scene::ProceduralDrawShape::Quad { width, depth },
-                        Some(&mirror_view),
-                    ) = (shape, box_defs.planar_mirrors.get(&id))
-                    {
-                        let (display, _) = self.shared.display_pose_for_draw(id, pose);
-                        self.draw_cache
-                            .mirror_candidates
-                            .push(super::mirror::MirrorCandidate {
-                                entity_id: id,
-                                pose: display,
-                                width,
-                                depth,
-                                view: mirror_view,
-                            });
-                    }
-                }
-                if is_user_root_entity(id)
-                    && (local_root == LOCAL_USER_ROOT_UNSET || id != local_root)
-                {
-                    self.draw_cache.remote_poses.push((id, pose));
+        } else {
+            for (id, blake3) in listed {
+                if let Some(pose) = world.pose(id) {
+                    self.draw_cache.mesh_poses.push((id, blake3, pose));
                 }
             }
         }
+
+        world.for_each_pose(|id, pose| {
+            if let Some(blake3) = box_defs.static_meshes.get(&id) {
+                self.draw_cache
+                    .static_mesh_poses
+                    .push((id, Arc::clone(blake3), pose));
+            } else if let Some(shape) = box_defs.draw_shape(id) {
+                self.draw_cache.box_poses.push((id, pose, shape));
+                if let (
+                    crate::scene::ProceduralDrawShape::Quad { width, depth },
+                    Some(&mirror_view),
+                ) = (shape, box_defs.planar_mirrors.get(&id))
+                {
+                    let (display, _) = self.shared.display_pose_for_draw(id, pose);
+                    self.draw_cache
+                        .mirror_candidates
+                        .push(super::mirror::MirrorCandidate {
+                            entity_id: id,
+                            pose: display,
+                            width,
+                            depth,
+                            view: mirror_view,
+                        });
+                }
+            }
+            if is_user_root_entity(id) && (local_root == LOCAL_USER_ROOT_UNSET || id != local_root)
+            {
+                self.draw_cache.remote_poses.push((id, pose));
+            }
+        });
     }
 
     /// Drive client-local Humanoid IK (s-1151) and secondary-bone XPBD (s-1111) for local +
@@ -454,11 +447,9 @@ impl SceneGpu {
     ) {
         self.apply_pending_texture_uploads();
 
-        let ov_guard = self.shared.volatile_visual_overrides.lock().ok();
-        let emissive_ov = ov_guard
-            .as_deref()
-            .map(|ov| (ov.emissive_rev, &ov.material_emissive));
-        let light_ov = ov_guard.as_deref().map(|ov| &ov.light_intensity);
+        let ov = self.shared.volatile_visual_overrides.snapshot();
+        let emissive_ov = Some((ov.emissive_rev, &ov.material_emissive));
+        let light_ov = Some(&ov.light_intensity);
 
         self.material_table.upload_if_dirty_with_overrides(
             &self.queue,
@@ -471,7 +462,6 @@ impl SceneGpu {
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
         lights.pack_from_frame_with_overrides(frame, light_ov);
         self.frame_lights_gpu.upload(&self.queue, &lights);
-        drop(ov_guard);
 
         self.sync_dual_ast_gpu_state();
     }

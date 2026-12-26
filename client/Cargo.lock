@@ -936,6 +936,7 @@ dependencies = [
  "alchemy-voice-bus",
  "alchemy-voice-clip",
  "anyhow",
+ "arc-swap",
  "ash",
  "base64 0.22.1",
  "blake3",

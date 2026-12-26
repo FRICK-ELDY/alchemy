@@ -75,16 +75,14 @@ pub(in crate::surface::desktop) fn run_put_back_for_entities_result(
 ) -> Result<String, String> {
     let meshes = shared.scene_meshes();
     let children = {
-        let world = shared.world.lock().ok();
+        let world = shared.world.read();
         match crate::inventory::put_back_children_for_entities(&meshes, entity_ids, |eid| {
-            world.as_ref().and_then(|w| {
-                w.entities.get(&eid).map(|p| {
-                    (
-                        [p.x as f64, p.y as f64, p.z as f64],
-                        [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
-                        [p.sx as f64, p.sy as f64, p.sz as f64],
-                    )
-                })
+            world.pose(eid).map(|p| {
+                (
+                    [p.x as f64, p.y as f64, p.z as f64],
+                    [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
+                    [p.sx as f64, p.sy as f64, p.sz as f64],
+                )
             })
         }) {
             Ok(c) => c,
@@ -177,16 +175,12 @@ pub(in crate::surface::desktop) fn run_put_back_subtree_prefab_result(
 ) -> Result<String, String> {
     let scene = shared.scene_store.load();
     let doc = {
-        let world = shared.world.lock().ok();
+        let world = shared.world.read();
         alchemy_shared_sim::export_subtree_prefab_document(&scene, root_entity_id, |eid| {
-            world.as_ref().and_then(|w| {
-                w.entities
-                    .get(&eid)
-                    .map(|p| alchemy_shared_sim::PrefabNodeTrs {
-                        translation: [p.x as f64, p.y as f64, p.z as f64],
-                        rotation: [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
-                        scale: [p.sx as f64, p.sy as f64, p.sz as f64],
-                    })
+            world.pose(eid).map(|p| alchemy_shared_sim::PrefabNodeTrs {
+                translation: [p.x as f64, p.y as f64, p.z as f64],
+                rotation: [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
+                scale: [p.sx as f64, p.sy as f64, p.sz as f64],
             })
         })
     };
