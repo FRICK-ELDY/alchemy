@@ -19,6 +19,7 @@
 | `client/app/assets/icons/` | Material Icons（静的同梱） |
 | `client/host-server` | オンデマンド子プロセスの計算ホスト（AVBD 既定の剛体ソルバー＋XPBD 互換・user_root loco・Dual-AST Kernel） |
 | `client/vcs-store` | Spatial VCS ローカル CAS + `HttpRemote`（`redirects(0)`・connect/read/write timeout・`repo_id`/`node_id` パスセグメント検証；`client/app` へ workspace 結線済み・s-1105） |
+| `client/pool` | **s-1092:** 内部クレート `alchemy-pool`。`unsafe` をこのクレートに閉じ、公開 API は安全。`client-core` / `web-guest` 非依存。`app` 本番結線は s-1093 / s-1094 |
 | `client/app/src/host_supervisor.rs` | 親 client からの spawn / ready / IPC shutdown / Job Object |
 | `client/fixtures/` | Coin_PolygonalMind GLB（CC0） |
 | `../protocol` | 共有ワイヤ契約（workspace 外） |

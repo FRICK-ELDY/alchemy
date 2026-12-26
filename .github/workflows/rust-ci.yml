@@ -120,6 +120,8 @@ jobs:
             libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo test --workspace
+      # s-1092: ConcurrentSlab stress must pass in Release as well as Debug.
+      - run: cargo test -p alchemy-pool --release
 
   # s-1095: headless wgpu offscreen render regression tests on Mesa Lavapipe (required Linux CI gate).
   rust-headless-gpu-test:
@@ -294,6 +296,7 @@ jobs:
           while IFS= read -r -d '' f; do
             case "$f" in
               client/app/*) continue ;;
+              client/pool/*) continue ;; # s-1092: alchemy-pool confines unsafe
               */fuzz/*) continue ;;
             esac
             for known in "${files[@]}"; do
