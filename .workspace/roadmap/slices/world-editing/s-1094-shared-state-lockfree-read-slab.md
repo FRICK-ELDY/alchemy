@@ -1,7 +1,7 @@
 ---
 id: s-1094
 slug: shared-state-lockfree-read-slab
-status: planned
+status: done
 area: [client, docs]
 surface: [desktop, vr]
 depends_on: [s-1092]
@@ -28,13 +28,24 @@ depends_on: [s-1092]
 
 ## 完了条件
 
-- [ ] `client/app/Cargo.toml` にワークスペース依存 `arc-swap` および `alchemy-pool`（未接続時）を接続し、`SharedState` の低頻度一括差し替えスナップショット（`box_defs` 等）を `arc-swap` へ移行、高頻度部分更新テーブル（`WorldView` ポーズ／ホルダー・`volatile_visual_overrides` 等）を `alchemy-pool::ConcurrentSlab` 安全ファサードへ置換する（`client/app` 側に生 `unsafe` を持ち込まない）
-- [ ] `EntityId` から `(slot, gen)` への解決境界・ロック順序階層・エポック回収（退出・ルームリマウント・`remount_generation` 切替時の遅延解放）の不変条件がモジュール doc と単体テストで固定されている
-- [ ] 多スレッド同時読み取り＋高頻度個別更新＋リマウント切替のストレステストで、データ破損・パニック・stale 世代誤読がゼロであることを検証する
-- [ ] 移行前後の読み取りホットパスのマイクロベンチ（競合あり／なし）を実行し、改善結果を記録する
-- [ ] 既存の `scene/shared_state/`・Grab 予測・リマウント・Desktop/XR 同期の全テストが緑
-- [ ] `architecture/current/{09_client_workspace.md,10_client_app.md}` および保証表 `architecture/client.md` を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
-- [ ] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+- [x] `client/app/Cargo.toml` にワークスペース依存 `arc-swap` および `alchemy-pool`（未接続時）を接続し、`SharedState` の低頻度一括差し替えスナップショット（`box_defs` 等）を `arc-swap` へ移行、高頻度部分更新テーブル（`WorldView` ポーズ／ホルダー・`volatile_visual_overrides` 等）を `alchemy-pool::ConcurrentSlab` 安全ファサードへ置換する（`client/app` 側に生 `unsafe` を持ち込まない）
+- [x] `EntityId` から `(slot, gen)` への解決境界・ロック順序階層・エポック回収（退出・ルームリマウント・`remount_generation` 切替時の遅延解放）の不変条件がモジュール doc と単体テストで固定されている
+- [x] 多スレッド同時読み取り＋高頻度個別更新＋リマウント切替のストレステストで、データ破損・パニック・stale 世代誤読がゼロであることを検証する
+- [x] 移行前後の読み取りホットパスのマイクロベンチ（競合あり／なし）を実行し、改善結果を記録する
+- [x] 既存の `scene/shared_state/`・Grab 予測・リマウント・Desktop/XR 同期の全テストが緑
+- [x] `architecture/current/{09_client_workspace.md,10_client_app.md}` および保証表 `architecture/client.md` を確認し、構成・保証が変わる箇所をコードと同じ PR で更新する
+- [x] 各変更ファイルが 500 行以下ルール（`check-pr-hygiene.sh`）を満たし、`cargo fmt` / `clippy -D warnings` / 全関連テストが通る
+
+## 計測（2026-12-26, Windows, debug `cargo test -p client lockfree`）
+
+`client/app/src/scene/shared_state/lockfree_tests.rs` の読み取りホットパス。反復 20_000。Mutex 側は移行前と同じ `Mutex<WorldView>` + `Mutex<Arc<BoxDefs>>` を試験内で再現。競合時の書き手は 64 エンティティを連続更新。
+
+| 経路 | 競合なし (ns) | 競合あり (ns) |
+|:---|---:|---:|
+| Mutex（移行前相当） | 4_855_000 | 7_746_072_400 |
+| `arc-swap` + `ConcurrentSlab` | 7_999_600 | 9_839_200 |
+
+競合なしでは非競合 Mutex の方が速い。競合ありでは Mutex 読み手が書き手解放待ちで約 7.75 s、ロックフリー読み取りは約 9.8 ms に留まった。
 
 ## 主変更境界
 

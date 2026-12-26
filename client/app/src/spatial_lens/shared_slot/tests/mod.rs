@@ -108,7 +108,8 @@ fn make_shared_inspector_store(entity_id: u32) -> (SceneStore, u64, u64) {
 }
 
 fn set_world_entity_pose(shared: &SharedState, entity_id: u32, pos: [f32; 3], rot: Quat) {
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(
             entity_id,
             EntityPose {

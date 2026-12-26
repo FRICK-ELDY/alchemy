@@ -114,7 +114,8 @@ fn dev_tool_open_inspector_connected_applies_deferred_selection_after_external_r
     };
     assert!(apply_duplicate_plan_sparse(&mut store, &plan));
     assert!(store.is_live(200));
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(
             200,
             crate::scene::EntityPose {

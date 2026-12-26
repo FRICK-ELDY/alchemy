@@ -38,8 +38,7 @@ pub(crate) fn wire_user_root_xyz(shared: &SharedState) -> Option<[f64; 3]> {
     if id == LOCAL_USER_ROOT_UNSET {
         return None;
     }
-    let world = shared.world.lock().ok()?;
-    let p = world.entities.get(&id)?;
+    let p = shared.world.read().pose(id)?;
     Some([f64::from(p.x), f64::from(p.y), f64::from(p.z)])
 }
 
@@ -141,10 +140,14 @@ pub(crate) fn prune_shared_outside_moore(
 ) {
     let keep = shared.local_user_root();
     let (poses, tick) = {
-        let Ok(mut world) = shared.world.lock() else {
+        let Some(mut world) = shared.world.try_write() else {
             return;
         };
+        let before = world.entities.len();
         prune_entities_outside_moore(&mut world, near, lod, keep);
+        if world.entities.len() == before {
+            world.skip_publish();
+        }
         let tick = world.last_frame_tick.unwrap_or(0);
         (snapshot_world_poses_for_epoch(&world), tick)
     };
@@ -186,10 +189,14 @@ pub(crate) fn prune_shared_lod_outside(
 ) {
     let keep = shared.local_user_root();
     let (poses, tick) = {
-        let Ok(mut world) = shared.world.lock() else {
+        let Some(mut world) = shared.world.try_write() else {
             return;
         };
+        let before = world.entities.len();
         prune_lod_user_roots_outside(&mut world, lod, near, keep);
+        if world.entities.len() == before {
+            world.skip_publish();
+        }
         let tick = world.last_frame_tick.unwrap_or(0);
         (snapshot_world_poses_for_epoch(&world), tick)
     };

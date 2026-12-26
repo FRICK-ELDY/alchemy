@@ -64,7 +64,7 @@ impl SceneGpu {
     }
 
     /// Phase 1 (before render pass): pack all uniforms into the dynamic-offset pool with zero
-    /// fixed 16-slot cap and zero `shared.world.lock()` inside `draw_world` (S23 / s-1103).
+    /// fixed 16-slot cap and zero `shared.world` reads inside `draw_world` (S23 / s-1103 / s-1094).
     ///
     /// # Precondition
     /// Callers must call [`Self::begin_frame_draw_state`] once before mirror / main preparation.

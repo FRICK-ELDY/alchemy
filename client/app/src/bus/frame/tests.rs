@@ -1185,8 +1185,7 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
     assert_eq!(
         shared
             .volatile_visual_overrides
-            .lock()
-            .unwrap_or_else(|e| panic!("overrides lock: {e}"))
+            .snapshot()
             .light_intensity
             .get(&101)
             .copied(),
@@ -1217,14 +1216,11 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
     );
 
     {
-        let w = shared
-            .world
-            .lock()
-            .unwrap_or_else(|e| panic!("world lock: {e}"));
-        assert_eq!(w.last_frame_tick, Some(10));
-        assert!(w.entities.contains_key(&101));
-        assert!(w.entities.contains_key(&102));
-        assert!(w.entities.contains_key(&103));
+        let w = shared.world.read();
+        assert_eq!(shared.world.last_frame_tick(), Some(10));
+        assert!(w.pose(101).is_some());
+        assert!(w.pose(102).is_some());
+        assert!(w.pose(103).is_some());
     }
 
     // Tick 11 (cell): remove 102 succeeds on next tick.
@@ -1248,12 +1244,9 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
         ApplyFrameOutcome::Applied
     );
     {
-        let w = shared
-            .world
-            .lock()
-            .unwrap_or_else(|e| panic!("world lock: {e}"));
-        assert_eq!(w.last_frame_tick, Some(11));
-        assert!(!w.entities.contains_key(&102));
+        let w = shared.world.read();
+        assert_eq!(shared.world.last_frame_tick(), Some(11));
+        assert!(w.pose(102).is_none());
     }
 
     // Stale tick 9 (Room) must be dropped.
@@ -1286,9 +1279,5 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
         apply_frame_delta(&shared, &d_gap, true),
         ApplyFrameOutcome::NeedResync
     );
-    let w = shared
-        .world
-        .lock()
-        .unwrap_or_else(|e| panic!("world lock: {e}"));
-    assert!(!w.entities.contains_key(&104));
+    assert!(shared.world.read().pose(104).is_none());
 }

@@ -25,11 +25,7 @@ impl SharedState {
 
     /// Cheap Arc clone of Manifest box defs (draw / Grab hot paths).
     pub fn box_defs_snapshot(&self) -> Arc<BoxDefs> {
-        self.box_defs
-            .lock()
-            .ok()
-            .map(|d| Arc::clone(&d))
-            .unwrap_or_else(|| Arc::new(BoxDefs::default()))
+        self.box_defs.load()
     }
 
     /// Freeze display faces/α/pose cache for this client frame (once; before Grab/eye).
@@ -118,12 +114,7 @@ impl SharedState {
                 == Some(held_id)
             {
                 let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
-                if let Some(parent_wire) = self
-                    .world
-                    .lock()
-                    .ok()
-                    .and_then(|w| w.entities.get(&held_id).copied())
-                {
+                if let Some(parent_wire) = self.world.read().pose(held_id) {
                     let mut inherited =
                         inherit_grab_prediction_under_parent(wire, parent_wire, parent_pred);
                     inherited.sx = sx;
@@ -262,11 +253,7 @@ impl SharedState {
         if id == LOCAL_USER_ROOT_UNSET {
             return default_eye_pose();
         }
-        self.world
-            .lock()
-            .ok()
-            .and_then(|w| w.entities.get(&id).copied())
-            .unwrap_or_else(default_eye_pose)
+        self.world.read().pose(id).unwrap_or_else(default_eye_pose)
     }
 
     /// FPS / loco / XR-floor **eye** TRS from the frozen display snap (x0092).
@@ -346,12 +333,7 @@ impl SharedState {
         let defs = self.box_defs_snapshot();
         let store = self.scene_store.load();
         // Snapshot wires then drop `world` before `display_pose_for` (may take `owned_prediction`).
-        let wires: std::collections::HashMap<u32, EntityPose> = self
-            .world
-            .lock()
-            .ok()
-            .map(|w| w.entities.iter().map(|(&id, &wire)| (id, wire)).collect())
-            .unwrap_or_default();
+        let wires: std::collections::HashMap<u32, EntityPose> = self.world.read().pose_map();
 
         // One hit pose per grab id (lowest draw eid wins for stable pick center; else body/ObjectRoot).
         let boxes = collect_grabbable_display_poses(store.as_ref(), &defs, &wires, |eid, wire| {
@@ -362,7 +344,7 @@ impl SharedState {
 
     /// Display pose of the Grab **move target** (ObjectRoot / Grabbable 載体) for prediction.
     pub fn grab_move_display_pose(&self, grab_eid: u32) -> Option<EntityPose> {
-        let wire = self.world.lock().ok()?.entities.get(&grab_eid).copied()?;
+        let wire = self.world.read().pose(grab_eid)?;
         Some(self.display_pose_for(grab_eid, wire))
     }
 
@@ -374,16 +356,11 @@ impl SharedState {
         entity_id: u32,
         display: Option<&crate::sync::epoch_view::DisplayFrame>,
     ) -> Option<EntityPose> {
-        let wire = self
-            .world
-            .lock()
-            .ok()
-            .and_then(|w| w.entities.get(&entity_id).copied())
-            .or_else(|| {
-                display
-                    .and_then(|d| d.pose_for_entity(entity_id))
-                    .map(|row| entity_pose_from_gpu_row(row, EntityPose::default()))
-            })?;
+        let wire = self.world.read().pose(entity_id).or_else(|| {
+            display
+                .and_then(|d| d.pose_for_entity(entity_id))
+                .map(|row| entity_pose_from_gpu_row(row, EntityPose::default()))
+        })?;
         Some(
             self.display_pose_for_draw_with_display(entity_id, wire, display)
                 .0,

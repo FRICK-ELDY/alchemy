@@ -434,12 +434,14 @@ pub(super) fn drain_lod_samples(
     }
     let keep = shared.local_user_root();
     let (poses_for_epoch, epoch_tick) = {
-        let Ok(mut world) = shared.world.lock() else {
-            log::warn!("drop RenderFrame lod: world lock poisoned/failed");
+        let Some(mut world) = shared.world.try_write() else {
+            log::warn!("drop FrameDelta lod: world writer poisoned");
             return;
         };
         let (changed, epoch_tick) = apply_lod_drain_frames(&mut world, &mut frames, near, keep);
         if changed == 0 {
+            // Pose-stable LOD upserts can still refresh `entity_holders`; publish so readers
+            // observe the holder slab even when epoch ingest is skipped.
             return;
         }
         gates.applied = gates.applied.saturating_add(changed as u64);

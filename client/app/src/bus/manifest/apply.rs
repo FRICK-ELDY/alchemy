@@ -125,10 +125,14 @@ pub(super) fn apply_accepted_manifest(
         })
         .map(|e| (e.entity_id, e.blake3.clone()))
         .collect();
-    if let Ok(mut world) = shared.world.lock() {
-        // `generation_changed` forces Vacant seed even if a Frame Applied during the unlocked
-        // Intent window inside `reset_for_host_generation` (last_frame_tick may already be Some).
-        apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
+    {
+        if let Some(mut world) = shared.world.try_write() {
+            // `generation_changed` forces Vacant seed even if a Frame Applied during the unlocked
+            // Intent window inside `reset_for_host_generation` (last_frame_tick may already be Some).
+            apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
+        } else {
+            log::warn!("skip Manifest pose seed: world writer poisoned");
+        }
     }
     shared.seed_scene_store_from_manifest(&manifest.entries);
     // S12: apply Manifest fallback defs merged atomically with live SceneStore definitions

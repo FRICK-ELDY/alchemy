@@ -225,7 +225,8 @@ fn s885_uix_pose_and_hit_obb_follow_live_grab_prediction_and_release_without_lag
         y: 1.0,
         ..EntityPose::default()
     };
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(root_eid, initial_pose);
     }
 
@@ -291,7 +292,8 @@ fn s885_uix_pose_and_hit_obb_follow_live_grab_prediction_and_release_without_lag
 
     // Release Grab and apply authoritative wire pose: Canvas stays locked on released pose.
     shared.clear_held_grab_prediction();
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(
             root_eid,
             EntityPose {
@@ -368,7 +370,8 @@ fn s885_child_canvas_inherits_parent_object_root_grab_prediction_and_self_occlus
 
     let shared = SharedState::new_for_test();
     shared.scene_store.publish(store.clone());
-    if let Ok(mut world) = shared.world.lock() {
+    {
+        let mut world = shared.world.write();
         world.entities.insert(root_eid, EntityPose::default());
         world.entities.insert(
             canvas_eid,

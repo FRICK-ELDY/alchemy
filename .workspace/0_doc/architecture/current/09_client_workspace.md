@@ -19,7 +19,7 @@ client/
 ├── voice-bus/          # Zenoh 音声バス（受信ゲート・送信・ミックス）
 ├── e2e-probe/          # 試験用
 ├── voice-e2e-probe/    # 音声 WAN E2E 試験用
-├── pool/               # 世代付きプール／ロックフリー読み取りスラブ（s-1092；s-1093 で `app` Dual-AST CPU スロットへ結線）
+├── pool/               # 世代付きプール／ロックフリー読み取りスラブ（s-1092；s-1093 で `app` Dual-AST CPU スロットへ結線；s-1094 で `shared_state` が高頻度ポーズ／override を `ConcurrentSlab` 消費）
 ├── web-guest/          # Web Guest（S0 入室シェル・wasm・static）
 └── fixtures/
 ```
@@ -73,7 +73,7 @@ flowchart TB
     pool --> app
 ```
 
-音声帯は `host-server` にリンクしない（音声は端末同士が Relay 経由で送受信し、空間ホストは通らない）。`pool`（`alchemy-pool`）は **s-1093** で `app` の `MaterialTableCpu` Dual-AST CPU スロットへ結線済み。`shared_state` 読み取りスラブへの結線は s-1094。`client-core` / `web-guest` からは依存しない。
+音声帯は `host-server` にリンクしない（音声は端末同士が Relay 経由で送受信し、空間ホストは通らない）。`pool`（`alchemy-pool`）は **s-1093** で `app` の `MaterialTableCpu` Dual-AST CPU スロットへ結線済み。**s-1094** で `app` の `shared_state` が高頻度ポーズ／ホルダー／volatile override を `ConcurrentSlab`、低頻度一括スナップショット（`box_defs`・`pending_world_mesh`）を `arc-swap` で読む。`client-core` / `web-guest` からは依存しない。
 
 ---
 
@@ -114,7 +114,7 @@ flowchart LR
 | `voice-bus/` | Zenoh 音声バス: 受信ゲート（Fast Discard → AEAD → Ed25519 → replay → ミュート再照合）・送信（符号化 → 署名 → 封緘）・音声スレッド・ミュート/ブロック方針。GUI・部屋・HTTP を知らず、鍵・Presence・署名は組み込み側（`app` の `bus/audio_env.rs`、`voice-e2e-probe`）が `VoiceEnv` で渡す |
 | `voice-e2e-probe/` | Compose の WAN 音声 E2E（なりすまし・改ざん・ミュートすり抜けの否定系を含む）。`voice-bus` を `test-support` で呼び、本番と同じゲートを通す。**s-1114:** `VOICE_E2E_MODE=load`（Phase 2c）で Release 計測・決定論的パケットロス／ジッタ注入・30Hz Frame トラフィック併走・構造化 JSON/CSV メトリクス出力ハーネスを提供 |
 | `e2e-probe/` | ワイヤ結合試験 |
-| `pool/` | **s-1092:** ゼロ外部依存の内部クレート `alchemy-pool`。`CachePadded`（128B）・`SlotPool`（24-bit 世代・FIFO 再利用）・`ConcurrentSlab`＋エポック解放の安全ファサード。`unsafe` はこのクレート内に閉じ、公開 API は安全。`client-core` / `web-guest` からは独立。**s-1093:** `app` の `MaterialTableCpu` が Dual-AST `SlotPool` を消費。`ConcurrentSlab` の `shared_state` 結線は s-1094 |
+| `pool/` | **s-1092:** ゼロ外部依存の内部クレート `alchemy-pool`。`CachePadded`（128B）・`SlotPool`（24-bit 世代・FIFO 再利用）・`ConcurrentSlab`＋エポック解放の安全ファサード。`unsafe` はこのクレート内に閉じ、公開 API は安全。`client-core` / `web-guest` からは独立。**s-1093:** `app` の `MaterialTableCpu` が Dual-AST `SlotPool` を消費。**s-1094:** `app` の `shared_state` が `ConcurrentSlab` を消費 |
 
 通報フロー（`ReportFlow`）と HTTP は音声クレートではなく `app/src/voice/report/`・`report_api.rs` にある。`app` の音声結線は `bus/audio*.rs`・`voice/control.rs`（Voice パネルは `system_ui/dash/room/`・`system_ui/voice_ui/`、通報ダイアログは `system_ui/dash/report/`・`report_ui.rs`・`click/voice_report.rs`、シールド用のフレンド取得は `friend_refresh.rs`、ローカル永続ブロックは `voice/block_prefs.rs`）。
 

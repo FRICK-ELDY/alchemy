@@ -9,7 +9,8 @@
 //! GPU asset (multi-GLB; dynamic draw uniform pool);
 //! [`SharedState::asset_status`] sticky Home overlay for auth asset failure (x0048);
 //! empty shell skips floor+world mesh (MainHub; x007d);
-//! [`SceneGpu::apply_world_mesh_state`] + [`SharedState::pending_world_mesh`] for Manifest remount;
+//! [`SceneGpu::apply_world_mesh_state`] + [`SharedState::pending_world_mesh`] for Manifest remount
+//! (s-1094 ArcSwap readers);
 //! Epoch Prev/Curr GPU interpolate before the world pass (x0090); mesh/box **display TRS** from
 //! `epoch_out` (x0091; full active pack; no readback);
 //! [`SharedState::begin_display_frame`] freezes α/PrevCurr/pose cache once per frame; Grab /
@@ -44,7 +45,10 @@ pub use pose_uniforms::{
     ACKED_INTENT_SEQ_UNSET, DEFAULT_EYE_Y, INITIAL_DRAW_UNIFORM_CAPACITY, LOCAL_USER_ROOT_UNSET,
     MAX_DRAW_UNIFORM_CAPACITY, MESH_DRAW_SLOTS, REMOTE_ROOT_HALF_EXTENT, ROOM_KEY_EPOCH_PROBE,
 };
-pub use shared_state::{PendingTextureState, PreConnectProbeOutcome, SharedState, TextureFetchJob};
+pub use shared_state::{
+    PendingTextureState, PreConnectProbeOutcome, PublishedArc, SharedState, TextureFetchJob,
+    VolatileOverrideTable, WorldTable,
+};
 
 #[cfg(test)]
 use gpu::{

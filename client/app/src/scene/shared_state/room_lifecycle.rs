@@ -5,10 +5,9 @@
 //! Non-guarantees: closing Zenoh sessions or undeclaring liveliness tokens on the wire (see `room::leave_room`).
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use crate::scene::pose_uniforms::{
-    reset_camera_look, BoxDefs, InventorySpawnBatch, MoveIntent, WorldView, ACKED_INTENT_SEQ_UNSET,
+    reset_camera_look, BoxDefs, InventorySpawnBatch, MoveIntent, ACKED_INTENT_SEQ_UNSET,
     LOCAL_USER_ROOT_UNSET,
 };
 
@@ -143,15 +142,11 @@ impl SharedState {
             peers.clear();
         }
         self.voice.on_room_left();
-        if let Ok(mut world) = self.world.lock() {
-            *world = WorldView::default();
-        }
+        self.world.clear();
         if let Ok(mut alive) = self.last_host_alive_at.lock() {
             *alive = None;
         }
-        if let Ok(mut slot) = self.box_defs.lock() {
-            *slot = Arc::new(BoxDefs::default());
-        }
+        self.box_defs.store(BoxDefs::default());
         self.mesh_entity_id.store(0, Ordering::Relaxed);
         self.set_scene_meshes(Vec::new());
         if let Ok(mut tx) = self.mesh_remount_tx.lock() {
@@ -194,15 +189,11 @@ impl SharedState {
         if let Ok(mut owned) = self.owned_prediction.lock() {
             owned.reset_intent_seq_gate();
         }
-        if let Ok(mut world) = self.world.lock() {
-            *world = WorldView::default();
-        }
+        self.world.clear();
         if let Ok(mut alive) = self.last_host_alive_at.lock() {
             *alive = None;
         }
-        if let Ok(mut slot) = self.box_defs.lock() {
-            *slot = Arc::new(BoxDefs::default());
-        }
+        self.box_defs.store(BoxDefs::default());
         self.mesh_entity_id.store(0, Ordering::Relaxed);
         self.set_scene_meshes(Vec::new());
         self.reset_scene_store_mirror();
