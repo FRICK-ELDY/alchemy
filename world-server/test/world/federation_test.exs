@@ -710,15 +710,253 @@ defmodule World.FederationTest do
     test "the periodic :poll attempts a new peer and then honors its backoff" do
       # No outbound token: the attempt fails before any HTTP request is made.
       {:ok, _peer} = upsert_receivable_peer(%{})
-      state = %{interval_ms: 0, backoff: %{}, timer_ref: nil}
 
-      assert {:noreply, first} = Fetcher.handle_info(:poll, state)
+      {first, _log} = poll(poll_state())
       assert %{@op_b => %{failures: 1, next_due_ms: next_due_ms}} = first.backoff
       assert next_due_ms > System.monotonic_time(:millisecond)
 
-      assert {:noreply, second} = Fetcher.handle_info(:poll, first)
+      assert {second, ""} = poll(first)
       assert second.backoff == first.backoff
     end
+  end
+
+  describe "A-side fetch failure logs and retry after a ledger change (s-1187)" do
+    @token "dummy-outbound-secret"
+
+    setup do
+      previous = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      {:ok, _} = upsert_receivable_peer(%{outbound_token: @token})
+      # `updated_at` has second precision, so the row must predate the attempts under test.
+      backdate_peer()
+      :ok
+    end
+
+    test "each kind of failure is logged once with its reason and without secrets" do
+      # The error Mint returns for a malformed header carries the header value.
+      leaky = %Req.HTTPError{
+        protocol: :http1,
+        reason: {:invalid_header_value, "x-alchemy-federation-token", @token}
+      }
+
+      tls = %Req.TransportError{reason: {:tls_alert, {:unknown_ca, ~c"#{@token}"}}}
+
+      for {response, reason} <- [
+            {{:ok, %{status: 401, body: @token}}, "remote_revoked:401"},
+            {{:ok, %{status: 403, body: @token}}, "remote_revoked:403"},
+            {{:ok, %{status: 503, body: @token}}, "http_status:503"},
+            {{:ok, %{status: 302, body: @token}}, "redirect_rejected"},
+            {{:ok, %{status: 200, body: @token}}, "invalid_json"},
+            {{:error, :body_too_large}, "body_too_large"},
+            {{:error, %Req.TransportError{reason: :econnrefused}},
+             "transport_error:econnrefused"},
+            {{:error, tls}, "transport_error:tls_alert:unknown_ca"},
+            {{:error, leaky}, "transport_error:invalid_header_value"},
+            {{:error, @token}, "transport_error:other"}
+          ] do
+        {_state, log} = poll(poll_state(response))
+        assert_failure_log(log, reason, 1, 60)
+      end
+    end
+
+    test "the real HTTP transport reports the status of an oversized error page" do
+      oversized = String.duplicate("a", Fetcher.max_body_bytes() + 1)
+      plug = fn conn, _opts -> Plug.Conn.send_resp(conn, status_from_path(conn), oversized) end
+      options = [plug: plug, ip: {127, 0, 0, 1}, port: 0, startup_log: false]
+      server = start_supervised!({Bandit, options})
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+      Application.put_env(:world, :federation_allow_insecure_local_endpoints, true)
+
+      for {status, reason} <- [
+            {403, "remote_revoked:403"},
+            {503, "http_status:503"},
+            {200, "body_too_large"}
+          ] do
+        log = poll_real_transport("http://127.0.0.1:#{port}/#{status}", @token)
+        assert_failure_log(log, reason, 1, 60)
+      end
+
+      log = poll_real_transport("http://127.0.0.1:#{port}/200", "#{@token}\nbroken")
+      assert_failure_log(log, "transport_error:invalid_header_value", 1, 60)
+    end
+
+    test "a missing outbound token and an unconfigured operator ID are logged" do
+      {_state, log} = poll(poll_state(ok_response(), self_operator_id: nil))
+      assert_failure_log(log, "self_operator_unconfigured", 1, 60)
+
+      {:ok, _} = Federation.upsert_peer(peer_attrs(%{outbound_token: nil}))
+      {_state, log} = poll(poll_state())
+      assert_failure_log(log, "missing_outbound_token", 1, 60)
+    end
+
+    test "logs while the delay grows, then only a reason change and the recovery" do
+      state =
+        for {failures, delay_s} <- [{1, 60}, {2, 120}, {3, 240}, {4, 480}, {5, 600}],
+            reduce: poll_state(http_error(503)) do
+          state ->
+            {state, log} = poll(expire(state))
+            assert_failure_log(log, "http_status:503", failures, delay_s)
+            state
+        end
+
+      assert {state, ""} = poll(expire(state))
+      assert state.backoff[@op_b].failures == 6
+
+      {state, log} = poll(state |> expire() |> respond(http_error(500)))
+      assert_failure_log(log, "http_status:500", 7, 600)
+
+      {state, log} = poll(state |> expire() |> respond(ok_response()))
+      assert log =~ "[info]"
+      assert log =~ "recovered: operator_id=#{@op_b} previous_reason=http_status:500 failures=7"
+      refute log =~ @token
+      assert state.backoff == %{}
+
+      assert {_state, ""} = poll(state)
+    end
+
+    test "the logged delay is rounded up to the polling interval" do
+      # `handle_info/2` schedules the next poll in this process, long after the test ends.
+      {state, log} = poll(%{poll_state(http_error(503)) | interval_ms: 1_200_000})
+      Process.cancel_timer(state.timer_ref)
+      assert_failure_log(log, "http_status:503", 1, 1200)
+
+      {state, log} = poll(%{poll_state(http_error(503)) | interval_ms: 45_000})
+      Process.cancel_timer(state.timer_ref)
+      assert_failure_log(log, "http_status:503", 1, 90)
+    end
+
+    test "a waiting peer is fetched on the next poll only after its ledger row changed" do
+      {failed, _log} = poll(poll_state(http_error(503)))
+      waiting = respond(failed, ok_response())
+
+      assert {^waiting, ""} = poll(waiting)
+
+      # Same values, newer `updated_at`.
+      {:ok, _} = Federation.suspend_peer(@op_b)
+      assert {^waiting, ""} = poll(waiting)
+      {:ok, _} = Federation.resume_peer(@op_b)
+      {state, log} = poll(waiting)
+      assert log =~ "recovered: operator_id=#{@op_b}"
+      assert state.backoff == %{}
+    end
+
+    test "a value changed within the same second as the attempt is detected" do
+      {failed, _log} = poll(poll_state(http_error(503)))
+      {:ok, before} = Federation.get_peer(@op_b)
+
+      {:ok, _} = Federation.upsert_peer(peer_attrs(%{outbound_token: "tok-new"}))
+      set_updated_at(before.updated_at)
+
+      {state, log} = poll(respond(failed, ok_response()))
+      assert log =~ "recovered: operator_id=#{@op_b}"
+      assert state.backoff == %{}
+    end
+
+    test "after a ledger change the same failure is logged as a new start" do
+      capped =
+        for _ <- 1..6, reduce: poll_state(http_error(503)) do
+          state -> state |> expire() |> poll() |> elem(0)
+        end
+
+      assert {_state, ""} = poll(expire(capped))
+
+      {:ok, _} = Federation.upsert_peer(peer_attrs(%{display_name: "Mori Town 2"}))
+      {_state, log} = poll(capped)
+      assert_failure_log(log, "http_status:503", 1, 60)
+    end
+
+    test "a deleted peer leaves no retry state" do
+      {failed, _log} = poll(poll_state(http_error(503)))
+      assert Map.has_key?(failed.backoff, @op_b)
+
+      :ok = Federation.delete_peer(@op_b)
+      assert {%{backoff: backoff}, ""} = poll(failed)
+      assert backoff == %{}
+    end
+
+    test "fetch_all_now ignores the wait and restarts the failure count" do
+      {failed, _log} = poll(poll_state(http_error(503)))
+      opts = failed.fetch_opts
+
+      {failed_again, log} =
+        with_log(fn ->
+          {:reply, :ok, state} = Fetcher.handle_call({:fetch_all_now, opts}, nil, failed)
+          state
+        end)
+
+      assert_failure_log(log, "http_status:503", 1, 60)
+      assert %{@op_b => %{failures: 1}} = failed_again.backoff
+    end
+
+    test "the retry state never holds the token" do
+      {state, _log} = poll(poll_state(http_error(503)))
+      refute inspect(state.backoff, limit: :infinity, printable_limit: :infinity) =~ @token
+    end
+
+    defp assert_failure_log(log, reason, failures, delay_s) do
+      assert log =~ "[warning]"
+
+      assert log =~
+               "exhibit fetch failed: operator_id=#{@op_b} reason=#{reason} " <>
+                 "failures=#{failures} next_attempt_in_s=#{delay_s}"
+
+      assert length(String.split(log, "world.federation")) == 2
+      refute log =~ @token
+    end
+
+    defp status_from_path(%Plug.Conn{path_info: [status]}), do: String.to_integer(status)
+
+    defp poll_real_transport(url, token) do
+      {:ok, _} =
+        Federation.upsert_peer(peer_attrs(%{exhibit_endpoint: url, outbound_token: token}))
+
+      state = poll_state()
+      {_state, log} = poll(%{state | fetch_opts: Keyword.delete(state.fetch_opts, :http_fun)})
+      log
+    end
+
+    defp http_error(status), do: {:ok, %{status: status, body: ""}}
+
+    defp ok_response do
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      body = valid_payload_json(@op_b, "https://mori.example", now, DateTime.add(now, 120), 1)
+      {:ok, %{status: 200, body: body}}
+    end
+
+    defp respond(state, response) do
+      put_in(state.fetch_opts[:http_fun], fn _url, _headers, _opts -> response end)
+    end
+
+    # Ends the current wait without sleeping.
+    defp expire(state) do
+      due_ms = System.monotonic_time(:millisecond)
+      backoff = Map.new(state.backoff, fn {id, e} -> {id, %{e | next_due_ms: due_ms}} end)
+      %{state | backoff: backoff}
+    end
+
+    defp backdate_peer do
+      set_updated_at(DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.truncate(:second))
+    end
+
+    defp set_updated_at(updated_at) do
+      {1, _} = World.Repo.update_all(Peer, set: [updated_at: updated_at])
+    end
+  end
+
+  # State for calling `handle_info/2` directly; an interval of 0 schedules no further polls.
+  defp poll_state(response \\ {:error, :unused}, opts \\ []) do
+    http_fun = fn _url, _headers, _opts -> response end
+    fetch_opts = Keyword.merge([http_fun: http_fun, self_operator_id: @op_a], opts)
+    %{interval_ms: 0, backoff: %{}, timer_ref: nil, fetch_opts: fetch_opts}
+  end
+
+  defp poll(state) do
+    with_log(fn ->
+      {:noreply, state} = Fetcher.handle_info(:poll, state)
+      state
+    end)
   end
 
   defp upsert_receivable_peer(extra) do
