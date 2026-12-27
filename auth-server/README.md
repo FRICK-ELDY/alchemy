@@ -175,6 +175,7 @@ Content-Type: application/json
 ```
 
 - アクセストークン(`jti`)を失効。`refresh_token` を渡すとそれも失効(任意)
+- どちらかの失効に失敗すると `422`(もう一方の失効は試みる)。該当なし・失効済みの `refresh_token` は成功扱い
 
 **Me**
 

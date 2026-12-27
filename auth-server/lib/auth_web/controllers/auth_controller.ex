@@ -305,6 +305,14 @@ defmodule AuthWeb.AuthController do
         conn
         |> put_status(:unprocessable_entity)
         |> json(%{errors: register_errors(error)})
+
+      {:error, other} ->
+        # Class of the reason only: a failed refresh token revocation can carry token hashes.
+        Logger.error("change_password failed reason=#{Auth.AshErrors.reason(other)}")
+
+        conn
+        |> put_status(:internal_server_error)
+        |> json(%{errors: %{detail: "An unexpected error occurred"}})
     end
   end
 

@@ -185,7 +185,7 @@ defmodule Auth.Accounts do
 
   @doc "See `Auth.Accounts.Sessions.logout/4`."
   @spec logout(String.t(), String.t(), DateTime.t(), String.t() | nil) ::
-          {:ok, TokenRevocation.t()} | {:error, Ash.Error.t()}
+          {:ok, TokenRevocation.t()} | {:error, term()}
   defdelegate logout(jti, user_id, expires_at, refresh_token \\ nil), to: Sessions
 
   # ── Recovery & lifecycle (`Auth.Accounts.Recovery`) ──────────────────────────
@@ -214,7 +214,7 @@ defmodule Auth.Accounts do
 
   @doc "See `Auth.Accounts.Recovery.deactivate_account/4`."
   @spec deactivate_account(User.t(), String.t(), DateTime.t(), String.t() | nil) ::
-          :ok | {:error, Ash.Error.t()}
+          :ok | {:error, term()}
   defdelegate deactivate_account(user, jti, expires_at, refresh_token \\ nil), to: Recovery
 
   @doc false

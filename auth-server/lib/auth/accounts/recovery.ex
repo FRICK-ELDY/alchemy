@@ -9,7 +9,8 @@ defmodule Auth.Accounts.Recovery do
   - `verify_email/1` and `reset_password/2` lock the token row (`FOR UPDATE`), verify
     usability and user status, and consume the token atomically inside one transaction.
   - `reset_password/2`, `change_password/3`, and `deactivate_account/4` revoke all
-    outstanding refresh tokens for the user within the same transaction.
+    outstanding refresh tokens for the user within the same transaction, so a failed
+    revocation rolls the whole operation back.
   - `resend_verification_email/1` and `request_password_reset/1` always return `:ok` to
     avoid account enumeration.
 
@@ -95,10 +96,20 @@ defmodule Auth.Accounts.Recovery do
              _ -> Repo.rollback(:invalid_token)
            end
          end) do
-      {:ok, :ok} -> :ok
-      {:error, %Ash.Error.Invalid{} = error} -> {:error, error}
-      {:error, :invalid_token} -> {:error, :invalid_token}
-      {:error, _} -> {:error, :invalid_token}
+      {:ok, :ok} ->
+        :ok
+
+      {:error, %Ash.Error.Invalid{} = error} ->
+        {:error, error}
+
+      {:error, :invalid_token} ->
+        {:error, :invalid_token}
+
+      {:error, error} ->
+        # Not the token's fault (e.g. refresh tokens could not be revoked): the answer stays the
+        # same, but operators must see it. Class of the reason only.
+        Logger.error("password reset rolled back reason=#{Auth.AshErrors.reason(error)}")
+        {:error, :invalid_token}
     end
   end
 
@@ -131,23 +142,33 @@ defmodule Auth.Accounts.Recovery do
     end
   end
 
-  @doc "Deactivate an account, revoking all refresh tokens and the current access token."
+  @doc """
+  Deactivate an account, revoking all refresh tokens and the current access token.
+
+  If any revocation fails, the whole deactivation is rolled back and `{:error, _}` is returned.
+  Raises when no DB connection is available to begin the transaction (nothing is changed).
+  """
   @spec deactivate_account(User.t(), String.t(), DateTime.t(), String.t() | nil) ::
-          :ok | {:error, Ash.Error.t()}
+          :ok | {:error, term()}
   def deactivate_account(%User{} = user, jti, expires_at, refresh_token \\ nil) do
     now = utc_now()
 
     case Repo.transaction(fn ->
            with {:ok, _} <- User.deactivate(user),
-                :ok <- Sessions.revoke_all_refresh_tokens(user.id, now),
-                {:ok, _} <- Sessions.logout(jti, user.id, expires_at, refresh_token) do
+                :ok <-
+                  Sessions.revoke_for_deactivation(jti, user.id, expires_at, refresh_token, now) do
              :ok
            else
              {:error, error} -> Repo.rollback(error)
            end
          end) do
-      {:ok, :ok} -> :ok
-      {:error, error} -> {:error, error}
+      {:ok, :ok} ->
+        :ok
+
+      {:error, error} ->
+        # Class of the reason only: error messages can contain token hashes.
+        Logger.error("account deactivation rolled back reason=#{Auth.AshErrors.reason(error)}")
+        {:error, error}
     end
   end
 

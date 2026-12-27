@@ -10,17 +10,24 @@ defmodule Auth.Accounts.Sessions do
     revokes the entire token family (committed outside the rolled-back refresh TX).
   - Refresh tokens expire after `refresh_token_inactivity_days` of inactivity.
   - Logout revokes the current access `jti` and, when provided, only a refresh token owned
-    by the same `user_id`.
+    by the same `user_id`. Both revocations are always attempted, and logout succeeds only
+    when neither failed. A refresh token that is unknown, owned by another user, or already
+    revoked is not a failure, nor is a `jti` that a concurrent logout already revoked.
+  - A failed family or logout revocation is logged at `error` with the class of the reason
+    only (no token plaintext, hash, or JWT). Reuse of a revoked token is answered with
+    `:invalid_refresh_token` whether or not the family revocation succeeded.
 
-  Non-guarantees: user registration, password verification, ToS consent swap, or email
-  verification / password reset (`Auth.Accounts` and `Auth.Accounts.Recovery`).
+  Non-guarantees: retrying a failed revocation (a refresh token that could not be revoked stays
+  usable until it expires from inactivity or is revoked another way), user registration,
+  password verification, ToS consent swap, or email verification / password reset
+  (`Auth.Accounts` and `Auth.Accounts.Recovery`).
 
   Internal implementation unit for `Auth.Accounts`; external callers should use `Auth.Accounts`.
   """
 
   alias Auth.Accounts
   alias Auth.Accounts.{RefreshToken, TokenRevocation, User}
-  alias Auth.{Repo, Token}
+  alias Auth.{AshErrors, Repo, Token}
 
   require Ash.Query
   require Logger
@@ -105,17 +112,40 @@ defmodule Auth.Accounts.Sessions do
   @doc """
   Revokes the current access token, and the given refresh token when provided
   (only if it belongs to the same user).
+
+  The access token is revoked even when revoking the refresh token fails; the result is
+  `{:error, _}` if either failed. Must not be called inside a transaction: a failed first
+  statement would abort it and the second revocation with it.
   """
   @spec logout(String.t(), String.t(), DateTime.t(), String.t() | nil) ::
-          {:ok, TokenRevocation.t()} | {:error, Ash.Error.t()}
+          {:ok, TokenRevocation.t()} | {:error, term()}
   def logout(jti, user_id, expires_at, refresh_token \\ nil) do
-    if is_binary(refresh_token), do: revoke_refresh_token(refresh_token, user_id)
+    refresh_result =
+      log_failure("logout: refresh token", fn -> revoke_refresh_token(refresh_token, user_id) end)
 
-    TokenRevocation.revoke(%{
-      jti: jti,
-      user_id: user_id,
-      expires_at: expires_at
-    })
+    access_result =
+      log_failure("logout: access token", fn -> revoke_access_token(jti, user_id, expires_at) end)
+
+    with :ok <- refresh_result, do: access_result
+  end
+
+  @doc false
+  # Must run inside the caller's transaction. Stops at the first failure: Ash then either rolls
+  # back to the outermost transaction without returning here, or the error is returned and the
+  # caller must roll back. Logging is therefore left to the caller of the transaction.
+  @spec revoke_for_deactivation(
+          String.t(),
+          Ecto.UUID.t(),
+          DateTime.t(),
+          String.t() | nil,
+          DateTime.t()
+        ) :: :ok | {:error, term()}
+  def revoke_for_deactivation(jti, user_id, expires_at, refresh_token, now) do
+    with :ok <- revoke_all_refresh_tokens(user_id, now),
+         :ok <- revoke_refresh_token(refresh_token, user_id),
+         {:ok, _} <- revoke_access_token(jti, user_id, expires_at) do
+      :ok
+    end
   end
 
   @doc false
@@ -179,7 +209,7 @@ defmodule Auth.Accounts.Sessions do
         if stale_record_error?(error) do
           {:error, :already_revoked}
         else
-          Logger.warning("refresh revoke failed: #{inspect(error)}")
+          Logger.warning("refresh revoke failed reason=#{AshErrors.reason(error)}")
           {:error, :revoke_failed}
         end
     end
@@ -208,7 +238,7 @@ defmodule Auth.Accounts.Sessions do
         {:ok, record}
 
       {:error, error} ->
-        if Auth.AshErrors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
+        if AshErrors.not_found?(error), do: {:error, :not_found}, else: {:error, error}
     end
   end
 
@@ -228,22 +258,70 @@ defmodule Auth.Accounts.Sessions do
   end
 
   defp revoke_refresh_token_family(family_id, now) do
-    RefreshToken
-    |> Ash.Query.filter(expr(family_id == ^family_id and is_nil(revoked_at)))
-    |> Ash.bulk_update(:revoke, %{revoked_at: now})
-
-    :ok
+    log_failure("refresh reuse: token family family_id=#{family_id}", fn ->
+      RefreshToken
+      |> Ash.Query.filter(expr(family_id == ^family_id and is_nil(revoked_at)))
+      |> Ash.bulk_update(:revoke, %{revoked_at: now}, return_errors?: true)
+      |> case do
+        %Ash.BulkResult{status: :success} -> :ok
+        %Ash.BulkResult{errors: errors} -> {:error, errors}
+      end
+    end)
   end
 
-  defp revoke_refresh_token(plaintext, user_id) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-
+  defp revoke_refresh_token(plaintext, user_id) when is_binary(plaintext) do
     case get_refresh_token_record(plaintext) do
       {:ok, %{user_id: ^user_id, revoked_at: nil} = record} ->
-        RefreshToken.revoke(record, %{revoked_at: now})
+        revoke_refresh_token_record(record)
 
-      _ ->
-        :noop
+      # Another user's token, or already revoked.
+      {:ok, _record} ->
+        :ok
+
+      {:error, error} ->
+        if AshErrors.not_found?(error), do: :ok, else: {:error, error}
+    end
+  end
+
+  defp revoke_refresh_token(_not_given, _user_id), do: :ok
+
+  defp revoke_refresh_token_record(record) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    case RefreshToken.revoke(record, %{revoked_at: now}) do
+      {:ok, _} -> :ok
+      # Revoked concurrently between the lookup and the conditional update.
+      {:error, error} -> if stale_record_error?(error), do: :ok, else: {:error, error}
+    end
+  end
+
+  defp revoke_access_token(jti, user_id, expires_at) do
+    with {:error, error} <-
+           TokenRevocation.revoke(%{jti: jti, user_id: user_id, expires_at: expires_at}) do
+      # The insert also fails when a concurrent request has already revoked this `jti`.
+      case TokenRevocation.get_by_jti(jti) do
+        {:ok, %TokenRevocation{} = existing} -> {:ok, existing}
+        _ -> {:error, error}
+      end
+    end
+  end
+
+  # When no DB connection can be obtained some calls raise, or exit if the pool is down, instead of
+  # returning `{:error, _}`; all of them count as a failed revocation. Only the class of the reason
+  # is logged: error messages can contain token hashes.
+  defp log_failure(target, revoke) do
+    result =
+      try do
+        revoke.()
+      rescue
+        error -> {:error, error}
+      catch
+        :exit, _reason -> {:error, :exit}
+      end
+
+    with {:error, error} <- result do
+      Logger.error("#{target} revocation failed reason=#{AshErrors.reason(error)}")
+      result
     end
   end
 end
