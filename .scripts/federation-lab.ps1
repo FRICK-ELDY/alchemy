@@ -706,7 +706,12 @@ switch ($Action) {
             '--exhibit-endpoint', $aExportUrl,
             '--entry-endpoint', $aEntryUrl,
             '--inbound-token-env', 'ALCHEMY_FED_INBOUND_TOKEN',
-            '--publish'
+            '--publish', '--no-receive'
+        )
+        # upsert never clears a stop (s-1186), so resume explicitly.
+        Invoke-ComposeForSite $cfgB.Project $cfgB.EnvFile @(
+            'exec', '-T', 'world', 'mix', 'world.federation.peer', 'resume',
+            '--operator-id', $cfgA.OperatorId
         )
 
         # Site A: register Site B as a receive peer (publish stays OFF).
@@ -718,7 +723,11 @@ switch ($Action) {
             '--exhibit-endpoint', $bExportUrl,
             '--entry-endpoint', $bEntryUrl,
             '--outbound-token-env', 'ALCHEMY_FED_OUTBOUND_TOKEN',
-            '--receive'
+            '--receive', '--no-publish'
+        )
+        Invoke-ComposeForSite $cfgA.Project $cfgA.EnvFile @(
+            'exec', '-T', 'world', 'mix', 'world.federation.peer', 'resume',
+            '--operator-id', $cfgB.OperatorId
         )
 
         Write-Host ("EXHIBIT FEDERATION ENABLED (B -> A): Site B ({0}) publishes exhibits to Site A ({1}). S2S token stored in {2} (not printed)." -f `

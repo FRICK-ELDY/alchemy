@@ -8,6 +8,7 @@ defmodule World.FederationTest do
   alias World.Federation.ExhibitCache
   alias World.Federation.ExhibitExport
   alias World.Federation.Fetcher
+  alias World.Federation.Ledger
   alias World.Federation.Peer
   alias World.Rooms
 
@@ -196,6 +197,188 @@ defmodule World.FederationTest do
       assert length(Federation.list_active_exhibits(now)) == 1
       {:ok, _} = Federation.set_flags(@op_b, %{receive_exhibits: false})
       assert Federation.list_active_exhibits(now) == []
+    end
+  end
+
+  describe "an operator stop survives re-registration (s-1186)" do
+    test "upsert_peer updates tokens without changing omitted flags of a suspended peer" do
+      {:ok, _} =
+        upsert_receivable_peer(%{
+          publish_exhibits: true,
+          allow_external_assets: true,
+          outbound_token: "tok-old"
+        })
+
+      {:ok, _} = Federation.suspend_peer(@op_b)
+
+      assert {:ok, _} = Federation.upsert_peer(peer_attrs(%{outbound_token: "tok-new"}))
+
+      assert {:ok,
+              %Peer{
+                suspended: true,
+                receive_exhibits: true,
+                publish_exhibits: true,
+                allow_external_assets: true,
+                outbound_token: "tok-new"
+              }} = Federation.get_peer(@op_b)
+    end
+
+    test "upsert_peer refuses to clear suspended and leaves the ledger untouched" do
+      {:ok, _} = upsert_receivable_peer(%{outbound_token: "tok-old"})
+      {:ok, stopped} = Federation.suspend_peer(@op_b)
+
+      for value <- [false, "false"] do
+        assert {:error, changeset} =
+                 Federation.upsert_peer(
+                   peer_attrs(%{suspended: value, outbound_token: "tok-new"})
+                 )
+
+        assert {_message, meta} = changeset.errors[:suspended]
+        assert meta[:reason] == :resume_required
+        assert Federation.get_peer(@op_b) == {:ok, stopped}
+      end
+
+      assert {:ok, %Peer{suspended: false}} = Federation.resume_peer(@op_b)
+      assert {:ok, _} = Federation.upsert_peer(peer_attrs(%{suspended: false}))
+    end
+  end
+
+  describe "startup seed config (s-1186)" do
+    setup do
+      previous = Application.get_env(:world, :federation_seed_peers)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:world, :federation_seed_peers, previous),
+          else: Application.delete_env(:world, :federation_seed_peers)
+      end)
+    end
+
+    test "a new peer takes the configured flags without a warning" do
+      log = seed(%{"receive_exhibits" => true, "suspended" => false})
+
+      assert {:ok,
+              %Peer{
+                receive_exhibits: true,
+                publish_exhibits: false,
+                allow_external_assets: false,
+                suspended: false
+              }} = Federation.get_peer(@op_b)
+
+      refute log =~ "world.federation:"
+    end
+
+    test "loosening flags are ignored with a warning while other fields are updated" do
+      {:ok, _} = Federation.upsert_peer(peer_attrs(%{outbound_token: "tok-old"}))
+      {:ok, _} = Federation.suspend_peer(@op_b)
+
+      log =
+        seed(%{
+          "display_name" => "Mori Town 2",
+          "outbound_token" => "tok-new",
+          "suspended" => false,
+          "receive_exhibits" => true,
+          "publish_exhibits" => true,
+          "allow_external_assets" => true
+        })
+
+      assert {:ok,
+              %Peer{
+                display_name: "Mori Town 2",
+                outbound_token: "tok-new",
+                suspended: true,
+                receive_exhibits: false,
+                publish_exhibits: false,
+                allow_external_assets: false
+              }} = Federation.get_peer(@op_b)
+
+      assert log =~ "[warning]"
+
+      assert log =~
+               "ignored seed config that would loosen flags: operator_id=#{@op_b} " <>
+                 "flags=suspended,receive_exhibits,publish_exhibits,allow_external_assets"
+
+      refute log =~ "tok-new"
+    end
+
+    test "stopping flags are applied to an existing peer and logged once" do
+      {:ok, _} = upsert_receivable_peer(%{publish_exhibits: true, allow_external_assets: true})
+
+      config = %{
+        "suspended" => true,
+        "receive_exhibits" => false,
+        "allow_external_assets" => false
+      }
+
+      assert seed(config) =~
+               "seed config stopped flags: operator_id=#{@op_b} " <>
+                 "flags=suspended,receive_exhibits,allow_external_assets"
+
+      assert {:ok,
+              %Peer{
+                suspended: true,
+                receive_exhibits: false,
+                publish_exhibits: true,
+                allow_external_assets: false
+              }} = Federation.get_peer(@op_b)
+
+      refute seed(config) =~ "world.federation:"
+    end
+
+    test "an invalid entry is skipped but still stops an existing peer" do
+      {:ok, _} = upsert_receivable_peer(%{outbound_token: "tok-old"})
+
+      log =
+        seed(%{
+          "entry_endpoint" => "http://127.0.0.1",
+          "display_name" => "Not applied",
+          "outbound_token" => "tok-new",
+          "suspended" => true,
+          "publish_exhibits" => true
+        })
+
+      assert log =~ "skipping invalid seed peer: operator_id=\"#{@op_b}\""
+      assert log =~ "seed config stopped flags: operator_id=#{@op_b} flags=suspended"
+      refute log =~ "tok-new"
+
+      assert {:ok,
+              %Peer{
+                suspended: true,
+                publish_exhibits: false,
+                display_name: "Mori Town",
+                entry_endpoint: "https://mori.example",
+                outbound_token: "tok-old"
+              }} = Federation.get_peer(@op_b)
+    end
+
+    test "a null flag is rejected for a new peer and never loosens an existing one" do
+      assert seed(%{"receive_exhibits" => nil}) =~ "skipping invalid seed peer"
+      assert {:error, :not_found} = Federation.get_peer(@op_b)
+
+      {:ok, _} = upsert_receivable_peer(%{})
+      {:ok, _} = Federation.suspend_peer(@op_b)
+
+      assert seed(%{"suspended" => nil}) =~ "skipping invalid seed peer"
+      assert {:error, _} = Federation.upsert_peer(peer_attrs(%{suspended: nil}))
+      assert {:ok, %Peer{suspended: true}} = Federation.get_peer(@op_b)
+    end
+
+    test "an entry that is not an object is skipped without affecting later entries" do
+      {:ok, _} = upsert_receivable_peer(%{})
+
+      attrs = peer_attrs(%{suspended: true})
+      Application.put_env(:world, :federation_seed_peers, ["stray-secret", attrs])
+      log = capture_log(fn -> assert :ok = Ledger.seed_from_config!() end)
+
+      assert log =~ "skipping invalid seed peer: not an object"
+      refute log =~ "stray-secret"
+      assert {:ok, %Peer{suspended: true}} = Federation.get_peer(@op_b)
+    end
+
+    defp seed(overrides) do
+      attrs = Map.new(peer_attrs(%{}), fn {key, value} -> {Atom.to_string(key), value} end)
+      Application.put_env(:world, :federation_seed_peers, [Map.merge(attrs, overrides)])
+      capture_log(fn -> assert :ok = Ledger.seed_from_config!() end)
     end
   end
 
@@ -539,17 +722,18 @@ defmodule World.FederationTest do
   end
 
   defp upsert_receivable_peer(extra) do
-    Federation.upsert_peer(
-      Map.merge(
-        %{
-          operator_id: @op_b,
-          display_name: "Mori Town",
-          exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
-          entry_endpoint: "https://mori.example",
-          receive_exhibits: true
-        },
-        extra
-      )
+    Federation.upsert_peer(peer_attrs(Map.merge(%{receive_exhibits: true}, extra)))
+  end
+
+  defp peer_attrs(extra) do
+    Map.merge(
+      %{
+        operator_id: @op_b,
+        display_name: "Mori Town",
+        exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
+        entry_endpoint: "https://mori.example"
+      },
+      extra
     )
   end
 
