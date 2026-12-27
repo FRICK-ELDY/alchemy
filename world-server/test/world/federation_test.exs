@@ -99,6 +99,57 @@ defmodule World.FederationTest do
       refute String.contains?(inspected, peer.inbound_token_hash)
     end
 
+    test "valid changeset inspect redacts the outbound token and inbound token hash" do
+      outbound = "changeset-secret-outbound"
+      inbound = "changeset-secret-inbound"
+
+      changeset =
+        Peer.changeset(%Peer{}, peer_attrs(%{outbound_token: outbound, inbound_token: inbound}))
+
+      assert changeset.valid?
+      assert changeset.changes.outbound_token == outbound
+      assert changeset.changes.inbound_token_hash == Peer.hash_token(inbound)
+
+      inspected = inspect(changeset)
+      # The fields stay visible as redacted changes, so the check is not vacuous.
+      assert inspected =~ "outbound_token:"
+      assert inspected =~ "inbound_token_hash:"
+      refute inspected =~ outbound
+      refute inspected =~ inbound
+      refute inspected =~ Peer.hash_token(inbound)
+    end
+
+    test "invalid changeset inspect redacts tokens, including an over-long outbound token" do
+      inbound = "changeset-secret-inbound"
+      hash = Peer.hash_token(inbound)
+
+      for {outbound, overrides, error_field} <- [
+            {"changeset-secret-outbound", %{exhibit_endpoint: "http://mori.example"},
+             :exhibit_endpoint},
+            {"changeset-secret-outbound" <> String.duplicate("x", 512), %{}, :outbound_token}
+          ] do
+        attrs = Map.merge(%{outbound_token: outbound, inbound_token: inbound}, overrides)
+        changeset = Peer.changeset(%Peer{}, peer_attrs(attrs))
+
+        refute changeset.valid?
+        assert Keyword.has_key?(changeset.errors, error_field)
+        assert changeset.changes.outbound_token == outbound
+        assert changeset.changes.inbound_token_hash == hash
+
+        inspected = inspect(changeset)
+        assert inspected =~ "outbound_token:"
+        assert inspected =~ "inbound_token_hash:"
+        refute inspected =~ "changeset-secret"
+        refute inspected =~ hash
+
+        message =
+          Exception.message(%Ecto.InvalidChangesetError{action: :insert, changeset: changeset})
+
+        refute message =~ "changeset-secret"
+        refute message =~ hash
+      end
+    end
+
     test "ledger writes never expose tokens in SQL debug logs" do
       previous = Logger.level()
       Logger.configure(level: :debug)

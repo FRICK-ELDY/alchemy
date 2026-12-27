@@ -1,7 +1,7 @@
 ---
 id: s-1188
 slug: peer-changeset-token-redaction
-status: planned
+status: done
 area: [world]
 depends_on: [s-1115]
 ---

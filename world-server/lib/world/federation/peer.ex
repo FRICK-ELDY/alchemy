@@ -6,13 +6,18 @@ defmodule World.Federation.Peer do
   - Every peer is manually registered by the operator; all capability flags
     (`receive_exhibits`, `publish_exhibits`, `suspended`) default to `false`.
   - Dedicated federation S2S credentials (`outbound_token`, `inbound_token_hash`)
-    are excluded from `Inspect` so secrets never leak into logs or error reports.
+    are marked `redact: true`: `inspect/1` omits them from the struct and shows
+    `**redacted**` for them in the changes of a changeset, valid or not.
   - `inbound_token` is never stored in plaintext; only its lowercase SHA-256 hex
     digest (`inbound_token_hash`) is persisted.
 
   Non-guarantees:
   - Automatic discovery (WebFinger / `.well-known`), transitive trust, or
     OIDC / cross-operator user identity verification.
+  - Secrecy when inspecting raw attrs before `changeset/2`, or values read directly
+    from a struct or changeset (e.g. `changeset.changes`, `changeset.params`,
+    `inspect(term, structs: false)`).
+  - Encryption of `outbound_token` at rest, or redaction of Ecto telemetry params.
   """
 
   use Ecto.Schema
@@ -22,8 +27,8 @@ defmodule World.Federation.Peer do
   alias World.Federation.Endpoint
   alias World.Rooms.CatalogPreview
 
-  @derive {Inspect, except: [:outbound_token, :inbound_token_hash]}
-
+  # Ecto derives `Inspect` for the struct from the `redact: true` fields below; an explicit
+  # `@derive Inspect` here would replace that and could drift from the field list.
   @primary_key {:operator_id, :string, autogenerate: false}
   schema "federation_peers" do
     field :display_name, :string
@@ -34,8 +39,8 @@ defmodule World.Federation.Peer do
     field :publish_exhibits, :boolean, default: false
     field :allow_external_assets, :boolean, default: false
     field :suspended, :boolean, default: false
-    field :outbound_token, :string
-    field :inbound_token_hash, :string
+    field :outbound_token, :string, redact: true
+    field :inbound_token_hash, :string, redact: true
 
     timestamps(type: :utc_datetime)
   end
