@@ -654,6 +654,8 @@ defmodule World.RoomsTest do
   end
 
   defp stop_repo! do
+    rollback_sandbox!()
+
     case Supervisor.terminate_child(World.Supervisor, World.Repo) do
       :ok -> :ok
       {:error, :not_found} -> :ok
