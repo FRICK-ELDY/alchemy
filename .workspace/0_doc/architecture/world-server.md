@@ -58,7 +58,7 @@
 
 Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）・`room_key` / `room_key_epoch`（x0069 / x007e）・任意 `mtls`（x0066）・host のみ任意 `room_key_prev*`（x007e）。**guest 成功時のみ** `wt_ticket`（短命 JWT）+ `wt_endpoint`（Gateway URI・ticket `aud` と一致・x0155）。host には WT ticket を付けない。Allocation JWT には `room_key` を載せない。WT claim 正本は [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)。
 
-検証は host-server が JWKS を取得して行う（転送経路は Zenoh、権威は Token）。bind 時は Intent の `session_pub` と `cnf.spk` の一致が必須（盗聴 JWT だけでは別鍵 bind 不可）。HTTP credential（scene / attest / seal）は **host `role` + `cnf.spk` PoP**（x0081 / x00d4: `x-alchemy-pop-ts` / `x-alchemy-pop-nonce` / `x-alchemy-pop-sig`。署名 `alchemy/pop/v1|METHOD|path|ts|nonce|raw_body`；`{jti,nonce}` は ETS 一回限り・`exp=pop_ts+skew`。盗んだ Token alone → 401。nonce は解放しないため host は毎リクエスト fresh）。
+検証は host-server が JWKS を取得して行う（転送経路は Zenoh、権威は Token）。bind 時は Intent の `session_pub` と `cnf.spk` の一致が必須（盗聴 JWT だけでは別鍵 bind 不可）。HTTP credential（scene / attest / seal）は **host `role` + `cnf.spk` PoP**（x0081 / x00d4: `x-alchemy-pop-ts` / `x-alchemy-pop-nonce` / `x-alchemy-pop-sig`。署名 `alchemy/pop/v1|METHOD|path|ts|nonce|raw_body`；`{jti,nonce}` は ETS 一回限り・`exp=pop_ts+skew`・行の掃除は `exp` の 60 秒後以降。盗んだ Token alone → 401。nonce は解放しないため host は毎リクエスト fresh）。
 
 ## API（Slice B.5）
 

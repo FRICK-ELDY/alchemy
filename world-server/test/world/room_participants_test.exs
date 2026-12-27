@@ -3,6 +3,7 @@ defmodule World.RoomParticipantsTest do
 
   alias World.RoomParticipants
   alias World.Rooms
+  alias World.TestPruneMetaHelpers
 
   @owner "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   @editor "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -35,4 +36,55 @@ defmodule World.RoomParticipantsTest do
     refute @editor in List.wrap(room.editor_subs)
     assert @editor in Rooms.editor_subs(room)
   end
+
+  describe "automatic prune (s-1185)" do
+    setup do
+      TestPruneMetaHelpers.isolate_last_prune!(RoomParticipants)
+
+      now = System.system_time(:second)
+      room_id = "rp-prune-#{System.unique_integer([:positive])}"
+      insert_expired!(room_id, now)
+      %{room_id: room_id, now: now}
+    end
+
+    test "first note/3 after boot prunes expired rows and keeps live ones", ctx do
+      live_room = ctx.room_id <> "-live"
+      :ets.insert(RoomParticipants, {{live_room, @editor}, ctx.now + 300})
+
+      assert :ok = RoomParticipants.note(ctx.room_id, @editor, ctx.now + 300)
+
+      refute expired_row?(ctx.room_id)
+      assert RoomParticipants.participant?(live_room, @editor)
+      assert RoomParticipants.participant?(ctx.room_id, @editor)
+    end
+
+    test "first participant?/2 after boot prunes rows other than the queried key", ctx do
+      refute RoomParticipants.participant?(ctx.room_id, @editor)
+      refute expired_row?(ctx.room_id)
+    end
+
+    test "second call within the interval does not prune", ctx do
+      assert :ok = RoomParticipants.note(ctx.room_id, @editor, ctx.now + 300)
+      refute expired_row?(ctx.room_id)
+      insert_expired!(ctx.room_id, ctx.now)
+
+      assert :ok = RoomParticipants.note(ctx.room_id, @editor, ctx.now + 600)
+      assert RoomParticipants.participant?(ctx.room_id, @editor)
+      assert expired_row?(ctx.room_id)
+    end
+
+    test "prunes again once the interval has elapsed", ctx do
+      TestPruneMetaHelpers.put_last_prune_ago!(RoomParticipants, 30_000)
+
+      assert :ok = RoomParticipants.note(ctx.room_id, @editor, ctx.now + 300)
+      refute expired_row?(ctx.room_id)
+    end
+  end
+
+  defp insert_expired!(room_id, now) do
+    :ets.insert(RoomParticipants, {{room_id, @stranger}, now - 60})
+  end
+
+  # Raw lookup: `participant?/2` would itself delete the expired row it is asked about.
+  defp expired_row?(room_id), do: :ets.member(RoomParticipants, {room_id, @stranger})
 end

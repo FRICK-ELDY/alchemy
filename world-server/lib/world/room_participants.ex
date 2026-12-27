@@ -5,7 +5,11 @@ defmodule World.RoomParticipants do
   Guarantees: `note/3` on successful Room Token issue; `participant?/2` is true when
   an unexpired ledger entry exists **or** `sub` is room `owner_sub` / decoded
   `editor_subs` / `active_host_sub` (same JSON decode as `Rooms.ensure_scene_writer/2`).
-  Non-guarantees: persistence across world restart (re-issue Token or rely on room roles);
+  Expired rows are pruned by the first `note/3` / `participant?/2` after boot and then
+  about every 30s.
+  Non-guarantees: pruning while neither is called; exactly one prune per interval under
+  concurrent callers (redundant prunes are harmless); a row-count cap;
+  persistence across world restart (re-issue Token or rely on room roles);
   presence / host SessionTable as authority.
   """
 
@@ -83,9 +87,10 @@ defmodule World.RoomParticipants do
 
   defp maybe_prune_expired! do
     now_ms = System.monotonic_time(:millisecond)
-    last = :persistent_term.get(@prune_meta_key, 0)
+    # Monotonic time is usually negative, so a `0` default would mean "never due" (s-1185).
+    last = :persistent_term.get(@prune_meta_key, nil)
 
-    if now_ms - last >= @prune_interval_ms do
+    if is_nil(last) or now_ms - last >= @prune_interval_ms do
       :persistent_term.put(@prune_meta_key, now_ms)
       now = System.system_time(:second)
 

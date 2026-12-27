@@ -3,8 +3,13 @@ defmodule World.HttpPop.Nonce do
   Single-use `{jti, nonce}` store for HTTP PoP (x00d4).
 
   Guarantees: `insert_new` rejects reuse until `exp = pop_ts + skew` (covers the full
-  remaining skew window for future-skewed timestamps); expired rows are pruned.
-  Non-guarantees: persistence across world restart (short replay window after boot);
+  remaining skew window for future-skewed timestamps). Rows are kept 60s past `exp`, so a
+  replay that passed the skew check just before `exp` still finds the claim. Older rows are
+  pruned by the first `claim/3` after boot and then about every 5s.
+  Non-guarantees: single-use when skew check → `claim/3` takes longer than that 60s;
+  pruning while no `claim/3` arrives; exactly one prune per interval under concurrent
+  callers (redundant prunes are harmless); a row-count cap;
+  persistence across world restart (short replay window after boot);
   releasing a claim on downstream failure (host must send a fresh nonce each request).
   """
 
@@ -12,6 +17,8 @@ defmodule World.HttpPop.Nonce do
 
   @consume_table __MODULE__.Consumed
   @prune_interval_ms 5_000
+  # `HttpPop` checks skew before the signature, then claims; the clock may pass `exp` between.
+  @prune_grace_secs 60
   @prune_meta_key {__MODULE__, :last_prune_ms}
   @max_nonce_bytes 128
 
@@ -84,9 +91,10 @@ defmodule World.HttpPop.Nonce do
 
   defp maybe_prune_expired! do
     now_ms = System.monotonic_time(:millisecond)
-    last = :persistent_term.get(@prune_meta_key, 0)
+    # Monotonic time is usually negative, so a `0` default would mean "never due" (s-1185).
+    last = :persistent_term.get(@prune_meta_key, nil)
 
-    if now_ms - last >= @prune_interval_ms do
+    if is_nil(last) or now_ms - last >= @prune_interval_ms do
       :persistent_term.put(@prune_meta_key, now_ms)
       prune_expired!()
     else
@@ -95,12 +103,12 @@ defmodule World.HttpPop.Nonce do
   end
 
   defp prune_expired! do
-    now = System.system_time(:second)
+    cutoff = System.system_time(:second) - @prune_grace_secs
 
     :ets.select_delete(@consume_table, [
       {
         {:"$1", :"$2"},
-        [{:<, :"$2", now}],
+        [{:<, :"$2", cutoff}],
         [true]
       }
     ])
