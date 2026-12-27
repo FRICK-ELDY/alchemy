@@ -98,5 +98,7 @@ flowchart TB
     access --> social & accounts
 ```
 
+**失効の失敗**（s-1189）: `accounts/sessions.ex` はファミリー失効・ログアウトの失敗を `error` ログに出し、ログアウトを成功として返さない。退会（`accounts/recovery.ex`）は失効に失敗したら全体を巻き戻す。保証の詳細は [auth-server.md](../auth-server.md#保証すること--しないこと)。
+
 **外向き**: `world_notify` → world `/internal/v1/relation_changed`（関係解消時の Room key 回転トリガ）。  
 **内向き**: world → `/internal/v1/access`。

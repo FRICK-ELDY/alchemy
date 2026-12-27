@@ -3,6 +3,7 @@ defmodule AuthWeb.AuthControllerTest do
   use AuthWeb.ConnCase, async: false
 
   import Auth.AccountsFixtures
+  import ExUnit.CaptureLog
 
   alias Auth.Accounts
   alias Auth.Token.Keys
@@ -299,6 +300,74 @@ defmodule AuthWeb.AuthControllerTest do
         post(build_conn(), ~p"/api/v1/auth/refresh", %{"refresh_token" => refresh_token})
 
       assert json_response(refresh_conn, 401)
+    end
+
+    test "POST /api/v1/auth/logout is 422 but revokes the access token when the refresh token fails",
+         %{auth_conn: conn, access_token: access_token, refresh_token: refresh_token} do
+      Auth.RevocationFaults.fail_refresh_token_updates!()
+
+      log =
+        capture_log(fn ->
+          conn = post(conn, ~p"/api/v1/auth/logout", %{"refresh_token" => refresh_token})
+
+          assert %{"errors" => %{"detail" => "could not revoke token"}} =
+                   json_response(conn, 422)
+        end)
+
+      assert log =~ "logout: refresh token revocation failed"
+      refute log =~ access_token
+      refute log =~ refresh_token
+
+      me_conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> access_token)
+        |> get(~p"/api/v1/auth/me")
+
+      assert json_response(me_conn, 401)
+    end
+
+    test "POST /api/v1/auth/deactivate is 422 and keeps the account when revocation fails", %{
+      auth_conn: conn,
+      access_token: access_token,
+      refresh_token: refresh_token
+    } do
+      Auth.RevocationFaults.fail_refresh_token_updates!()
+
+      capture_log(fn ->
+        conn = post(conn, ~p"/api/v1/auth/deactivate", %{"refresh_token" => refresh_token})
+
+        assert %{"errors" => %{"detail" => "could not deactivate account"}} =
+                 json_response(conn, 422)
+      end)
+
+      me_conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> access_token)
+        |> get(~p"/api/v1/auth/me")
+
+      assert %{"status" => "active"} = json_response(me_conn, 200)
+    end
+
+    test "POST /api/v1/auth/change-password is 500 without leaking the token hash when revocation fails",
+         %{auth_conn: conn, refresh_token: refresh_token, user: user} do
+      Auth.RevocationFaults.fail_refresh_token_updates!()
+
+      log =
+        capture_log(fn ->
+          conn =
+            post(conn, ~p"/api/v1/auth/change-password", %{
+              "current_password" => default_password(),
+              "new_password" => "Newpassword1"
+            })
+
+          assert %{"errors" => %{"detail" => "An unexpected error occurred"}} =
+                   json_response(conn, 500)
+        end)
+
+      assert log =~ "change_password failed reason=Postgrex.Error(P0001)"
+      refute log =~ Auth.Accounts.Sessions.hash_token(refresh_token)
+      # Rolled back: the old password still works.
+      assert {:ok, _} = Accounts.login(to_string(user.email), default_password())
     end
 
     test "rejects missing bearer token" do

@@ -1,7 +1,7 @@
 ---
 id: s-1189
 slug: auth-refresh-revoke-failure-handling
-status: planned
+status: done
 area: [auth]
 ---
 
