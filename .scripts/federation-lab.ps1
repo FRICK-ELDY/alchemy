@@ -735,7 +735,7 @@ switch ($Action) {
                     'exec', '-T', 'world', 'mix', 'world.federation.peer', 'suspend',
                     '--operator-id', $cfgB.OperatorId
                 )
-                Write-Host "SITE A IMMEDIATE STOP: suspended peer $($cfgB.OperatorId) and purged local exhibit cache."
+                Write-Host "SITE A IMMEDIATE STOP: suspended peer $($cfgB.OperatorId); its exhibits are hidden from Site A listings immediately."
             }
         }
         if ($Site -eq 'B' -or $Site -eq 'Both') {

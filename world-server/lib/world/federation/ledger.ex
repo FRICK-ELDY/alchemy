@@ -5,12 +5,17 @@ defmodule World.Federation.Ledger do
   Guarantees:
   - Peers are added/updated only by explicit operator action or validated startup seed config.
   - Independent flags (`receive_exhibits`, `publish_exhibits`, `suspended`) default to `false`.
-  - Unilateral stop (`suspend_peer/1` or setting `receive_exhibits: false`) immediately purges
-    that peer's entries from `World.Federation.ExhibitCache` without waiting for remote response.
+  - Unilateral stop (`suspend_peer/1` or setting `receive_exhibits: false`) immediately hides
+    that peer from exhibit listings, which are filtered by this ledger, without waiting for a
+    remote response. It also purges `World.Federation.ExhibitCache` in the calling VM.
   - Inbound B-side S2S authentication (`authenticate_inbound_peer/2`) uses constant-time
     comparison against `inbound_token_hash` (SHA-256) and never logs secrets.
+  - Peer inserts and updates (the writes that can carry tokens) are excluded from Ecto query
+    logs, so `outbound_token` and `inbound_token_hash` never appear in SQL debug output.
 
   Non-guarantees:
+  - Purging the cache of another running VM (e.g. when called from `mix world.federation.peer`).
+  - Redacting bound parameters in Ecto telemetry events (only the log output is suppressed).
   - Automatic peer discovery, transitive trust propagation, or user self-registration of peers.
   """
 
@@ -22,6 +27,10 @@ defmodule World.Federation.Ledger do
   alias World.Repo
 
   require Logger
+
+  # Ecto debug logs print bound parameters, which would expose `outbound_token` in plaintext
+  # and `inbound_token_hash`.
+  @secret_write_opts [log: false]
 
   @doc "Lists all registered federation peers ordered by `operator_id`."
   @spec list_peers() :: [Peer.t()]
@@ -111,7 +120,7 @@ defmodule World.Federation.Ledger do
   Creates or updates a peer in the ledger.
 
   When the resulting peer has `suspended == true` or `receive_exhibits == false`,
-  immediately purges its cached exhibits from `ExhibitCache`.
+  it is hidden from listings immediately and purged from the calling VM's `ExhibitCache`.
   """
   @spec upsert_peer(map()) :: {:ok, Peer.t()} | {:error, Ecto.Changeset.t()}
   def upsert_peer(attrs) when is_map(attrs) do
@@ -120,9 +129,9 @@ defmodule World.Federation.Ledger do
 
     result =
       if existing do
-        Repo.update(changeset)
+        Repo.update(changeset, @secret_write_opts)
       else
-        Repo.insert(changeset)
+        Repo.insert(changeset, @secret_write_opts)
       end
 
     case result do
@@ -150,7 +159,8 @@ defmodule World.Federation.Ledger do
   Updates independent capability flags (`receive_exhibits`, `publish_exhibits`,
   `allow_external_assets`, `suspended`).
 
-  Purges `ExhibitCache` immediately if `suspended` becomes `true` or `receive_exhibits` becomes `false`.
+  Purges the calling VM's `ExhibitCache` if `suspended` becomes `true` or `receive_exhibits`
+  becomes `false`.
   """
   @spec set_flags(String.t(), map()) ::
           {:ok, Peer.t()} | {:error, :not_found | :invalid_operator_id | Ecto.Changeset.t()}
@@ -172,7 +182,7 @@ defmodule World.Federation.Ledger do
         end)
         |> Map.new()
 
-      case peer |> Peer.changeset(allowed) |> Repo.update() do
+      case peer |> Peer.changeset(allowed) |> Repo.update(@secret_write_opts) do
         {:ok, %Peer{} = updated} ->
           maybe_purge_cache(updated)
           {:ok, updated}
@@ -183,7 +193,7 @@ defmodule World.Federation.Ledger do
     end
   end
 
-  @doc "Unilaterally suspends `operator_id` and immediately purges its cached exhibits."
+  @doc "Unilaterally suspends `operator_id`: hidden from listings immediately, purged from the calling VM's cache."
   @spec suspend_peer(String.t()) ::
           {:ok, Peer.t()} | {:error, :not_found | :invalid_operator_id | Ecto.Changeset.t()}
   def suspend_peer(operator_id) when is_binary(operator_id) do
@@ -197,7 +207,7 @@ defmodule World.Federation.Ledger do
     set_flags(operator_id, %{suspended: false})
   end
 
-  @doc "Deletes a peer from the ledger and purges its cached exhibits."
+  @doc "Deletes a peer from the ledger and purges its exhibits from the calling VM's cache."
   @spec delete_peer(String.t()) :: :ok | {:error, :not_found | :invalid_operator_id}
   def delete_peer(operator_id) when is_binary(operator_id) do
     with {:ok, %Peer{} = peer} <- get_peer(operator_id),
