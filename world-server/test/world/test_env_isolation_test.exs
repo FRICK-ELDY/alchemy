@@ -7,6 +7,9 @@ defmodule World.TestEnvIsolationTest do
 
   CI (`ci.sh` / `ci-world-local.sh`) sets non-empty pollution values so these
   tests can prove the live config is not those env values.
+
+  Also pins test settings that other tests rely on, such as the Repo `pool_size` (see the comment
+  in `config/test.exs`). Only the configured value is checked, not the behavior.
   """
 
   test "test database path is the sqlite fixture not compose WORLD_DATABASE_PATH" do
@@ -24,6 +27,10 @@ defmodule World.TestEnvIsolationTest do
         # Local `mix test` without pollution env — fixture path alone is the contract.
         :ok
     end
+  end
+
+  test "Repo pool_size stays 1 in test (#1196)" do
+    assert Application.get_env(:world, World.Repo)[:pool_size] == 1
   end
 
   test "auth_jwks_fetch_on_start stays false in test" do

@@ -1692,6 +1692,8 @@ defmodule WorldWeb.RoomControllerTest do
   end
 
   defp stop_repo! do
+    World.DataCase.rollback_sandbox!()
+
     case Supervisor.terminate_child(World.Supervisor, World.Repo) do
       :ok -> :ok
       {:error, :not_found} -> :ok

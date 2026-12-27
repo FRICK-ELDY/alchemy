@@ -7,9 +7,13 @@ config :world, World.Repo,
       __DIR__
     ),
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: 5,
-  # Secondary only: primary anti-flake is host_lease_sweep_ms: 0 below.
-  # Longer wait softens residual SQLITE_BUSY if a lock remains; can delay a true hang.
+  # One connection, so that a test waits in the pool until the previous test has rolled back (#1196).
+  # `Sandbox.stop_owner/1` returns before the rollback. On a second connection, a write could then
+  # meet the lock that the previous test still holds.
+  pool_size: 1,
+  # Waits for a lock only when a transaction starts with a write. After a read in the same
+  # transaction, SQLite skips the busy handler and fails at once, so this does not replace
+  # `pool_size: 1`.
   busy_timeout: 10_000
 
 config :world, WorldWeb.Endpoint,
@@ -42,7 +46,7 @@ config :world,
   # x008d: small pool so ExUnit exercises multi-Port without spawning many OS procs
   manifest_seal_hash_partitions: 2,
   # Disable periodic lease sweep in ExUnit (direct `expire_due_host_leases/0` coverage).
-  # Avoids SQLITE_BUSY races with Sandbox-owned create/CAS (stride-ceiling leftovers).
+  # In shared Sandbox mode a sweep would run on the test's own connection and change its rows.
   host_lease_sweep_ms: 0,
   # x014c: no background purge in ExUnit (same Sandbox reasoning as the lease sweep).
   connection_audit_purge_ms: 0,
