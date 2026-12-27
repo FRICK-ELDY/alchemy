@@ -91,7 +91,17 @@ defmodule World.Federation.Peer do
       :outbound_token,
       :inbound_token_hash
     ])
-    |> validate_required([:operator_id, :display_name, :exhibit_endpoint, :entry_endpoint])
+    |> validate_required([
+      :operator_id,
+      :display_name,
+      :exhibit_endpoint,
+      :entry_endpoint,
+      # Defaults cover omitted flags; this rejects an explicit null before the NOT NULL columns do.
+      :receive_exhibits,
+      :publish_exhibits,
+      :allow_external_assets,
+      :suspended
+    ])
     |> validate_operator_id()
     |> validate_display_name()
     |> validate_endpoint(:exhibit_endpoint, allow_path: true)

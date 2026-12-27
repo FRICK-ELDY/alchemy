@@ -4,7 +4,11 @@ defmodule World.Federation.Ledger do
 
   Guarantees:
   - Peers are added/updated only by explicit operator action or validated startup seed config.
-  - Independent flags (`receive_exhibits`, `publish_exhibits`, `suspended`) default to `false`.
+  - Independent flags (`receive_exhibits`, `publish_exhibits`, `allow_external_assets`,
+    `suspended`) default to `false`; updating an existing peer never changes omitted flags.
+  - An operator stop survives re-registration and restarts (s-1186): `suspended` is cleared only
+    by `resume_peer/1` or `set_flags/2`. `upsert_peer/1` rejects such a request, and
+    `seed_from_config!/0` only moves the flags of an existing peer toward "stopped".
   - Unilateral stop (`suspend_peer/1` or setting `receive_exhibits: false`) immediately hides
     that peer from exhibit listings, which are filtered by this ledger, without waiting for a
     remote response. It also purges `World.Federation.ExhibitCache` in the calling VM.
@@ -14,6 +18,10 @@ defmodule World.Federation.Ledger do
     logs, so `outbound_token` and `inbound_token_hash` never appear in SQL debug output.
 
   Non-guarantees:
+  - Keeping a `resume_peer/1` across the next seeding (server start or a supervised restart of
+    `World.Federation.Fetcher`) while the seed config still asks for a stop.
+  - Remembering a deleted peer: one still present in the seed config is registered again.
+  - Recording who stopped a peer, or an approval flow for resuming it.
   - Purging the cache of another running VM (e.g. when called from `mix world.federation.peer`).
   - Redacting bound parameters in Ecto telemetry events (only the log output is suppressed).
   - Automatic peer discovery, transitive trust propagation, or user self-registration of peers.
@@ -21,12 +29,21 @@ defmodule World.Federation.Ledger do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Ecto.Changeset
   alias World.Federation.AssetAuthority
   alias World.Federation.ExhibitCache
   alias World.Federation.Peer
   alias World.Repo
 
   require Logger
+
+  # The value of each flag that stops or narrows federation with a peer.
+  @stop_values [
+    suspended: true,
+    receive_exhibits: false,
+    publish_exhibits: false,
+    allow_external_assets: false
+  ]
 
   # Ecto debug logs print bound parameters, which would expose `outbound_token` in plaintext
   # and `inbound_token_hash`.
@@ -117,24 +134,44 @@ defmodule World.Federation.Ledger do
   def get_peer(_), do: {:error, :invalid_operator_id}
 
   @doc """
-  Creates or updates a peer in the ledger.
+  Creates or updates a peer in the ledger. Flags omitted from `attrs` keep their current value
+  (`false` for a new peer).
+
+  Never resumes a suspended peer: `suspended: false` for one returns a changeset error on
+  `:suspended` with `reason: :resume_required` and leaves the ledger untouched.
 
   When the resulting peer has `suspended == true` or `receive_exhibits == false`,
   it is hidden from listings immediately and purged from the calling VM's `ExhibitCache`.
   """
   @spec upsert_peer(map()) :: {:ok, Peer.t()} | {:error, Ecto.Changeset.t()}
   def upsert_peer(attrs) when is_map(attrs) do
-    existing = lookup_existing_peer(attrs)
-    changeset = Peer.changeset(existing || %Peer{}, attrs)
+    attrs
+    |> build_changeset()
+    |> reject_resume()
+    |> save_peer()
+  end
 
-    result =
-      if existing do
-        Repo.update(changeset, @secret_write_opts)
-      else
-        Repo.insert(changeset, @secret_write_opts)
-      end
+  defp build_changeset(attrs) do
+    Peer.changeset(lookup_existing_peer(attrs) || %Peer{}, attrs)
+  end
 
-    case result do
+  defp reject_resume(%Changeset{data: %Peer{suspended: true}} = changeset) do
+    case Changeset.fetch_change(changeset, :suspended) do
+      {:ok, _not_true} ->
+        Changeset.add_error(changeset, :suspended, "cannot be cleared by upsert",
+          reason: :resume_required
+        )
+
+      :error ->
+        changeset
+    end
+  end
+
+  defp reject_resume(changeset), do: changeset
+
+  # Only changed fields are written, so a stop made after the row was read is not overwritten.
+  defp save_peer(changeset) do
+    case Repo.insert_or_update(changeset, @secret_write_opts) do
       {:ok, %Peer{} = peer} ->
         maybe_purge_cache(peer)
         {:ok, peer}
@@ -262,6 +299,14 @@ defmodule World.Federation.Ledger do
 
   @doc """
   Seeds peers configured via `:world, :federation_seed_peers` (e.g. Docker lab startup).
+
+  A new peer takes every configured value. For an existing peer, every configured non-flag field
+  (display name, URLs, `asset_authority`, tokens) is updated, but flags only move toward "stopped": such changes are applied and logged,
+  while changes that would loosen a flag are ignored with a warning.
+
+  An invalid entry is skipped with a warning, except that its valid stopping flags still apply to
+  an existing peer. Runs whenever `World.Federation.Fetcher` starts, including a supervised
+  restart while the server keeps running.
   """
   @spec seed_from_config!() :: :ok
   def seed_from_config! do
@@ -274,16 +319,60 @@ defmodule World.Federation.Ledger do
     :ok
   end
 
-  defp seed_one_peer(attrs) do
-    case upsert_peer(attrs) do
-      {:ok, _peer} ->
-        :ok
+  # The entry itself is not logged because it may contain a token.
+  defp seed_one_peer(attrs) when not is_map(attrs) do
+    Logger.warning("world.federation: skipping invalid seed peer: not an object")
+  end
 
-      {:error, changeset} ->
+  defp seed_one_peer(attrs) do
+    {changeset, stopped, ignored} = attrs |> build_changeset() |> keep_stops()
+
+    case save_peer(changeset) do
+      {:ok, %Peer{operator_id: operator_id}} ->
+        log_seed_flags(operator_id, stopped, "seed config stopped flags")
+        log_seed_flags(operator_id, ignored, "ignored seed config that would loosen flags")
+
+      {:error, invalid} ->
         Logger.warning(
-          "world.federation: skipping invalid seed peer: #{inspect(changeset.errors)}"
+          "world.federation: skipping invalid seed peer: " <>
+            "operator_id=#{inspect(Changeset.get_field(invalid, :operator_id))} " <>
+            "errors=#{inspect(invalid.errors)}"
         )
+
+        save_stops_only(invalid, stopped)
     end
+  end
+
+  # A mistake in another field must not keep federating with a peer the config asks to stop.
+  defp save_stops_only(_invalid, []), do: :ok
+
+  defp save_stops_only(%Changeset{data: peer, changes: changes}, stopped) do
+    {:ok, _} = peer |> Changeset.change(Map.take(changes, stopped)) |> save_peer()
+    log_seed_flags(peer.operator_id, stopped, "seed config stopped flags")
+  end
+
+  # Drops flag changes that would loosen an existing peer. Returns the changeset with the names of
+  # the flags it will stop and of those it ignored.
+  defp keep_stops(%Changeset{data: %Peer{operator_id: nil}} = changeset), do: {changeset, [], []}
+
+  defp keep_stops(%Changeset{} = changeset) do
+    changed = Enum.filter(@stop_values, fn {flag, _} -> Changeset.changed?(changeset, flag) end)
+
+    {stopped, ignored} =
+      Enum.split_with(changed, fn {flag, stop} -> changeset.changes[flag] == stop end)
+
+    ignored = Keyword.keys(ignored)
+
+    {Enum.reduce(ignored, changeset, &Changeset.delete_change(&2, &1)), Keyword.keys(stopped),
+     ignored}
+  end
+
+  defp log_seed_flags(_operator_id, [], _message), do: :ok
+
+  defp log_seed_flags(operator_id, flags, message) do
+    Logger.warning(
+      "world.federation: #{message}: operator_id=#{operator_id} flags=#{Enum.join(flags, ",")}"
+    )
   end
 
   defp maybe_purge_cache(%Peer{operator_id: op_id, suspended: true}) do

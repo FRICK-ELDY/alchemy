@@ -10,7 +10,8 @@ defmodule World.Federation do
   - A-side background fetcher (`World.Federation.Fetcher`) and independent ETS cache
     (`World.Federation.ExhibitCache`) that never blocks `/api/v1/rooms` or pollutes `rooms`.
   - Unilateral immediate stop on A-side (`suspend_peer/1`, `receive_exhibits: false`, or
-    `allow_external_assets: false`).
+    `allow_external_assets: false`). Startup seeding and flags omitted from `upsert_peer/1` never
+    undo it, and only `resume_peer/1` or `set_flags/2` clears `suspended` (s-1186).
   - Fail-closed public DNS authority allowlist distribution (`list_allowed_asset_authorities/0`)
     rejecting private networks, IP literals, ports, and reserved TLDs at both registration
     and distribution time.
