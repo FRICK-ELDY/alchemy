@@ -1,6 +1,8 @@
 defmodule World.FederationTest do
   use World.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias World.Federation
   alias World.Federation.Endpoint
   alias World.Federation.ExhibitCache
@@ -94,6 +96,41 @@ defmodule World.FederationTest do
       refute String.contains?(inspected, "super-secret-outbound-token")
       refute String.contains?(inspected, "super-secret-inbound-token")
       refute String.contains?(inspected, peer.inbound_token_hash)
+    end
+
+    test "ledger writes never expose tokens in SQL debug logs" do
+      previous = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      attrs = %{
+        operator_id: @op_b,
+        display_name: "Mori Town",
+        exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
+        entry_endpoint: "https://mori.example",
+        outbound_token: "log-secret-outbound-1",
+        inbound_token: "log-secret-inbound-1"
+      }
+
+      log =
+        capture_log([level: :debug], fn ->
+          assert {:ok, _} = Federation.upsert_peer(attrs)
+
+          assert {:ok, _} =
+                   Federation.upsert_peer(%{
+                     attrs
+                     | outbound_token: "log-secret-outbound-2",
+                       inbound_token: "log-secret-inbound-2"
+                   })
+
+          assert {:ok, _} = Federation.suspend_peer(@op_b)
+        end)
+
+      # Reads are still logged, which proves SQL debug logging was active during the capture.
+      assert log =~ "federation_peers"
+      refute log =~ "log-secret"
+      refute log =~ Peer.hash_token("log-secret-inbound-1")
+      refute log =~ Peer.hash_token("log-secret-inbound-2")
     end
 
     test "A-side suspend or receive_exhibits=false immediately purges cached exhibits" do
@@ -466,6 +503,54 @@ defmodule World.FederationTest do
       assert {:ok, [_], ^tight_env_exp} =
                Fetcher.validate_and_parse_response(tight_body, peer, now)
     end
+  end
+
+  describe "A-side Fetcher poll cycle" do
+    test "a newly registered peer is fetched on the first cycle" do
+      {:ok, _peer} = upsert_receivable_peer(%{outbound_token: "fed-secret-token"})
+
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      body = valid_payload_json(@op_b, "https://mori.example", now, DateTime.add(now, 120), 1)
+      test_pid = self()
+
+      http_fun = fn url, _headers, _opts ->
+        send(test_pid, {:fetched, url})
+        {:ok, %{status: 200, body: body}}
+      end
+
+      assert :ok = Federation.fetch_all_now(http_fun: http_fun, self_operator_id: @op_a)
+
+      assert_received {:fetched, "https://world.mori.example/api/v1/federation/export/exhibits"}
+      assert [%{exhibit_id: "room-1"}] = Federation.list_active_exhibits()
+    end
+
+    test "the periodic :poll attempts a new peer and then honors its backoff" do
+      # No outbound token: the attempt fails before any HTTP request is made.
+      {:ok, _peer} = upsert_receivable_peer(%{})
+      state = %{interval_ms: 0, backoff: %{}, timer_ref: nil}
+
+      assert {:noreply, first} = Fetcher.handle_info(:poll, state)
+      assert %{@op_b => %{failures: 1, next_due_ms: next_due_ms}} = first.backoff
+      assert next_due_ms > System.monotonic_time(:millisecond)
+
+      assert {:noreply, second} = Fetcher.handle_info(:poll, first)
+      assert second.backoff == first.backoff
+    end
+  end
+
+  defp upsert_receivable_peer(extra) do
+    Federation.upsert_peer(
+      Map.merge(
+        %{
+          operator_id: @op_b,
+          display_name: "Mori Town",
+          exhibit_endpoint: "https://world.mori.example/api/v1/federation/export/exhibits",
+          entry_endpoint: "https://mori.example",
+          receive_exhibits: true
+        },
+        extra
+      )
+    )
   end
 
   defp valid_payload_json(op_id, entry_endpoint, now, exp, count) do

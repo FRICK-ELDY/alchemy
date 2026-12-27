@@ -13,6 +13,11 @@ defmodule Mix.Tasks.World.Federation.Peer do
 
   Tokens are read from environment variables (`--outbound-token-env` / `--inbound-token-env`)
   so secrets are not exposed in command-line arguments or printed in output.
+
+  Boots only `World.Repo` (`World.MixBoot`), so it can run next to a live `world-server`
+  without binding its HTTP port. It does not touch the running server's exhibit cache:
+  `suspend`, `--receive false`, and `delete` hide a peer immediately because every listing is
+  filtered by the ledger, but a `resume` before the cached TTL expires shows those entries again.
   """
 
   use Mix.Task
@@ -21,7 +26,7 @@ defmodule Mix.Tasks.World.Federation.Peer do
 
   @impl true
   def run(args) do
-    Mix.Task.run("app.start")
+    World.MixBoot.boot()
 
     case args do
       ["list"] ->

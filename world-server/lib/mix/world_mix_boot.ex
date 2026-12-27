@@ -1,7 +1,7 @@
 defmodule World.MixBoot do
   @moduledoc """
   Boot for operator Mix tasks that read / write `World.Repo` without starting the server
-  (`world.voice_report.*`, `world.audit.issuances`).
+  (`world.voice_report.*`, `world.audit.issuances`, `world.federation.peer`).
 
   Guarantees: app config loaded; SQLite adapter and `Req` started; `World.Repo` running
   (reused if already started). Non-guarantees: Zenoh, HTTP endpoints, supervisors of the

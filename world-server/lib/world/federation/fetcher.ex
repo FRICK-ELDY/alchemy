@@ -205,7 +205,8 @@ defmodule World.Federation.Fetcher do
   end
 
   defp poll_one_peer(peer, acc, now_ms, base_ms, opts) do
-    entry = Map.get(acc, peer.operator_id, %{failures: 0, next_due_ms: 0})
+    # `System.monotonic_time/1` is usually negative, so a literal `0` would mean "never due".
+    entry = Map.get(acc, peer.operator_id, %{failures: 0, next_due_ms: now_ms})
 
     if now_ms < entry.next_due_ms do
       acc
