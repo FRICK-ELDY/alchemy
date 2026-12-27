@@ -62,8 +62,8 @@ defmodule Auth.MixProject do
       {:alchemy_client_ip, path: "../shared/alchemy_client_ip"},
       {:alchemy_rate_limit, path: "../shared/alchemy_rate_limit"},
       {:remote_ip, "~> 1.2"},
-      # 3.42.0+: hex.audit (EEF-CVE-2026-149518 / prior 141127 / 135701 / 126333 / 137159)
-      {:ash, "~> 3.42"},
+      # 3.43.0+: hex.audit (EEF-CVE-2026-133554 / 147785 / 140865 / 147603 / 154312; prior 149518 / 141127 / 135701 / 126333 / 137159)
+      {:ash, "~> 3.43"},
       {:ash_postgres, "~> 2.6"},
       {:argon2_elixir, "~> 4.0"},
       {:joken, "~> 2.6"},
