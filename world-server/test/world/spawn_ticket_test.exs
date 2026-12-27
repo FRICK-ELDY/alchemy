@@ -5,6 +5,7 @@ defmodule World.SpawnTicketTest do
 
   alias World.RoomParticipants
   alias World.SpawnTicket
+  alias World.TestPruneMetaHelpers
   alias World.TestSpawnTicketHelpers
 
   setup do
@@ -201,5 +202,75 @@ defmodule World.SpawnTicketTest do
     assert {:ok, _exp} = SpawnTicket.consume_exp(claims["jti"], blake3)
     assert {:error, :spawn_ticket_invalid} = SpawnTicket.claim_authorized(claims, blake3)
     assert {:error, :spawn_ticket_invalid} = SpawnTicket.authorize(ticket, room_id, blake3)
+  end
+
+  describe "automatic prune via authorize/3 (s-1185)" do
+    setup %{signer: signer} do
+      TestPruneMetaHelpers.isolate_last_prune!(SpawnTicket)
+
+      id = System.unique_integer([:positive])
+      sub = "99999999-9999-9999-9999-999999999999"
+      room_id = "room-auto-prune-#{id}"
+      blake3 = String.duplicate("ee", 32)
+      now = System.system_time(:second)
+      RoomParticipants.note(room_id, sub, now + 600)
+
+      ticket =
+        TestSpawnTicketHelpers.spawn_ticket(signer,
+          sub: sub,
+          room_id: room_id,
+          blake3s: [blake3]
+        )
+
+      stale_claims = %{"jti" => "jti-stale-#{id}", "exp" => now - 3_600}
+      :ok = SpawnTicket.claim_authorized(stale_claims, blake3)
+
+      %{ticket: ticket, room_id: room_id, blake3: blake3, stale_claims: stale_claims, now: now}
+    end
+
+    test "exp passing between verification and claim does not reopen reuse", ctx do
+      # Already consumed; a second request verified just before exp has yet to claim.
+      claims = %{"jti" => ctx.stale_claims["jti"] <> "-edge", "exp" => ctx.now - 1}
+      :ok = SpawnTicket.claim_authorized(claims, ctx.blake3)
+
+      # Another request prunes in between.
+      assert {:ok, _} = SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+      assert :error = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+
+      assert {:error, :spawn_ticket_invalid} = SpawnTicket.claim_authorized(claims, ctx.blake3)
+    end
+
+    test "first call after boot prunes expired claims", ctx do
+      assert {:ok, _} = SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+      assert :error = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+    end
+
+    test "live claim survives the prune and reuse stays rejected", ctx do
+      {:ok, claims} = SpawnTicket.verify(ctx.ticket)
+      :ok = SpawnTicket.claim_authorized(claims, ctx.blake3)
+
+      # This call prunes (stale row gone) and must still see the live claim.
+      assert {:error, :spawn_ticket_invalid} =
+               SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+
+      assert :error = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+      assert {:ok, _} = SpawnTicket.consume_exp(claims["jti"], ctx.blake3)
+    end
+
+    test "second call within the interval does not prune", ctx do
+      assert {:ok, _} = SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+      assert :error = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+      :ok = SpawnTicket.claim_authorized(ctx.stale_claims, ctx.blake3)
+
+      assert {:ok, _} = SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+      assert {:ok, _} = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+    end
+
+    test "prunes again once the interval has elapsed", ctx do
+      TestPruneMetaHelpers.put_last_prune_ago!(SpawnTicket, 5_000)
+
+      assert {:ok, _} = SpawnTicket.authorize(ctx.ticket, ctx.room_id, ctx.blake3)
+      assert :error = SpawnTicket.consume_exp(ctx.stale_claims["jti"], ctx.blake3)
+    end
   end
 end

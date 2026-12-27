@@ -1,7 +1,7 @@
 ---
 id: s-1185
 slug: world-ttl-prune-first-run
-status: planned
+status: done
 area: [world]
 ---
 
@@ -23,6 +23,7 @@ area: [world]
 | 3 つの台帳とも、VM 起動後の最初の呼び出しで掃除が走り、以後は既定の間隔（SpawnTicket・nonce は 5 秒、Room Token 台帳は 30 秒）を守る | 呼び出しがない間の掃除（従来どおり、呼び出し時にだけ掃除する） |
 | 期限内の `(jti, blake3)` と `{jti, nonce}` は掃除で消えず、再利用を拒否し続ける | world-server の再起動をまたいだ消費記録の永続化 |
 | 期限の判定・認可・ETS の行の形式を変えない | 台帳の件数上限や、期限内の大量発行への対策 |
+| SpawnTicket と nonce の行は `exp` の 60 秒後まで残す。検証から消費までの間に `exp` を過ぎても、再利用を拒否する | 検証から消費までが 60 秒を超えた場合の一回限り |
 
 ## 完了条件
 

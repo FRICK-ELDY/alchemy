@@ -8,7 +8,13 @@ defmodule World.SpawnTicket do
   `:scene_revision_conflict` releases the claim (host CAS retry). Other append failures
   (budget, storage, …) keep the claim burned — client must re-issue
   / re-take_out (intentional fail-closed; Prefab mid-fail needs a fresh ticket for that blake3).
-  Non-guarantees: host-server honesty; persisting consume store across restart (re-issue tickets).
+  Claims are kept 60s past `exp`, so a reuse that was verified just before `exp` still finds
+  the claim. Older claims are pruned by the first `authorize/3` after boot and then about
+  every 5s.
+  Non-guarantees: host-server honesty; persisting consume store across restart (re-issue tickets);
+  single-use when JWT verification → `claim_authorized/2` takes longer than that 60s;
+  pruning while no `authorize/3` arrives; exactly one prune per interval under concurrent
+  callers (redundant prunes are harmless); a row-count cap.
   """
 
   require Logger
@@ -21,6 +27,8 @@ defmodule World.SpawnTicket do
   @blake3_hex_bytes 64
   @consume_table __MODULE__.Consumed
   @prune_interval_ms 5_000
+  # The JWT is verified before the consume store is read; the clock may pass `exp` between.
+  @prune_grace_secs 60
   @prune_meta_key {__MODULE__, :last_prune_ms}
 
   @doc false
@@ -218,9 +226,10 @@ defmodule World.SpawnTicket do
 
   defp maybe_prune_expired_claims! do
     now_ms = System.monotonic_time(:millisecond)
-    last = :persistent_term.get(@prune_meta_key, 0)
+    # Monotonic time is usually negative, so a `0` default would mean "never due" (s-1185).
+    last = :persistent_term.get(@prune_meta_key, nil)
 
-    if now_ms - last >= @prune_interval_ms do
+    if is_nil(last) or now_ms - last >= @prune_interval_ms do
       :persistent_term.put(@prune_meta_key, now_ms)
       prune_expired_claims!()
     else
@@ -229,12 +238,12 @@ defmodule World.SpawnTicket do
   end
 
   defp prune_expired_claims! do
-    now = System.system_time(:second)
+    cutoff = System.system_time(:second) - @prune_grace_secs
 
     :ets.select_delete(@consume_table, [
       {
         {:"$1", :"$2"},
-        [{:<, :"$2", now}],
+        [{:<, :"$2", cutoff}],
         [true]
       }
     ])
