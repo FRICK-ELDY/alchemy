@@ -5,11 +5,24 @@ defmodule Mix.Tasks.World.Federation.Peer do
 
   Subcommands:
     * `mix world.federation.peer list`
-    * `mix world.federation.peer upsert --operator-id UUID --display-name NAME --exhibit-endpoint URL --entry-endpoint URL [--receive] [--publish] [--suspended] [--outbound-token-env VAR] [--inbound-token-env VAR]`
+    * `mix world.federation.peer upsert --operator-id UUID --display-name NAME --exhibit-endpoint URL --entry-endpoint URL [--[no-]receive] [--[no-]publish] [--suspended] [--outbound-token-env VAR] [--inbound-token-env VAR]`
     * `mix world.federation.peer suspend --operator-id UUID`
     * `mix world.federation.peer resume --operator-id UUID`
-    * `mix world.federation.peer flags --operator-id UUID [--receive true|false] [--publish true|false] [--suspended true|false]`
+    * `mix world.federation.peer flags --operator-id UUID [--receive true|false] [--publish true|false] [--suspended true|false] [--allow-external-assets true|false]`
     * `mix world.federation.peer delete --operator-id UUID`
+
+  `upsert` changes only the flags given on the command line; omitted flags keep their value
+  (`false` for a new peer). It never resumes a suspended peer: use `resume` or
+  `flags --suspended false` (s-1186).
+
+  Peers listed in `WORLD_FEDERATION_PEERS_JSON` are seeded again at every `world-server` start, and
+  also when its federation fetcher is restarted after a crash:
+    * `delete` must be paired with removing the peer from that variable, otherwise the peer is
+      registered again as a new one with the configured flags.
+    * For an existing peer, only flags that stop it (`"suspended": true`,
+      `"receive_exhibits": false`, ...) are applied. A peer resumed here is therefore stopped
+      again at the next seeding while such a flag remains; fix the variable as well.
+    * Loosening a flag there has no effect on an existing peer; use `flags`.
 
   Tokens are read from environment variables (`--outbound-token-env` / `--inbound-token-env`)
   so secrets are not exposed in command-line arguments or printed in output.
@@ -59,7 +72,7 @@ defmodule Mix.Tasks.World.Federation.Peer do
 
     Enum.each(peers, fn p ->
       Mix.shell().info(
-        "#{p.operator_id} | #{p.display_name} | receive=#{p.receive_exhibits} publish=#{p.publish_exhibits} suspended=#{p.suspended} | entry=#{p.entry_endpoint}"
+        "#{p.operator_id} | #{p.display_name} | receive=#{p.receive_exhibits} publish=#{p.publish_exhibits} suspended=#{p.suspended} allow_external_assets=#{p.allow_external_assets} | entry=#{p.entry_endpoint}"
       )
     end)
   end
@@ -83,11 +96,11 @@ defmodule Mix.Tasks.World.Federation.Peer do
         operator_id: opts[:operator_id],
         display_name: opts[:display_name],
         exhibit_endpoint: opts[:exhibit_endpoint],
-        entry_endpoint: opts[:entry_endpoint],
-        receive_exhibits: Keyword.get(opts, :receive, false),
-        publish_exhibits: Keyword.get(opts, :publish, false),
-        suspended: Keyword.get(opts, :suspended, false)
+        entry_endpoint: opts[:entry_endpoint]
       }
+      |> maybe_put_flag(:receive_exhibits, opts[:receive])
+      |> maybe_put_flag(:publish_exhibits, opts[:publish])
+      |> maybe_put_flag(:suspended, opts[:suspended])
       |> maybe_put_env(:outbound_token, opts[:outbound_token_env])
       |> maybe_put_env(:inbound_token, opts[:inbound_token_env])
 
@@ -96,7 +109,17 @@ defmodule Mix.Tasks.World.Federation.Peer do
         Mix.shell().info("Upserted peer #{peer.operator_id} (#{peer.display_name})")
 
       {:error, changeset} ->
-        Mix.raise("Failed to upsert peer: #{inspect(changeset.errors)}")
+        Mix.raise("Failed to upsert peer: " <> upsert_error(changeset))
+    end
+  end
+
+  defp upsert_error(%Ecto.Changeset{data: peer, errors: errors}) do
+    with {_message, meta} <- errors[:suspended],
+         :resume_required <- meta[:reason] do
+      "#{peer.operator_id} is suspended and upsert cannot resume it. " <>
+        "Run `mix world.federation.peer resume --operator-id #{peer.operator_id}` instead."
+    else
+      _ -> inspect(errors)
     end
   end
 
@@ -124,7 +147,8 @@ defmodule Mix.Tasks.World.Federation.Peer do
         operator_id: :string,
         receive: :string,
         publish: :string,
-        suspended: :string
+        suspended: :string,
+        allow_external_assets: :string
       )
 
     flags =
@@ -132,11 +156,12 @@ defmodule Mix.Tasks.World.Federation.Peer do
       |> maybe_put_bool(:receive_exhibits, opts[:receive])
       |> maybe_put_bool(:publish_exhibits, opts[:publish])
       |> maybe_put_bool(:suspended, opts[:suspended])
+      |> maybe_put_bool(:allow_external_assets, opts[:allow_external_assets])
 
     case Federation.set_flags(opts[:operator_id] || "", flags) do
       {:ok, peer} ->
         Mix.shell().info(
-          "Updated flags for #{peer.operator_id}: receive=#{peer.receive_exhibits} publish=#{peer.publish_exhibits} suspended=#{peer.suspended}"
+          "Updated flags for #{peer.operator_id}: receive=#{peer.receive_exhibits} publish=#{peer.publish_exhibits} suspended=#{peer.suspended} allow_external_assets=#{peer.allow_external_assets}"
         )
 
       {:error, reason} ->
@@ -173,6 +198,9 @@ defmodule Mix.Tasks.World.Federation.Peer do
       _ -> Mix.raise("Environment variable #{env_var} is not set or empty.")
     end
   end
+
+  defp maybe_put_flag(map, _key, nil), do: map
+  defp maybe_put_flag(map, key, value) when is_boolean(value), do: Map.put(map, key, value)
 
   defp maybe_put_bool(map, _key, nil), do: map
   defp maybe_put_bool(map, key, "true"), do: Map.put(map, key, true)

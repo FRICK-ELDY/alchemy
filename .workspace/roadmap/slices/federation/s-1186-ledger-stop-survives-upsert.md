@@ -1,7 +1,7 @@
 ---
 id: s-1186
 slug: ledger-stop-survives-upsert
-status: planned
+status: done
 area: [world, ci]
 depends_on: [s-1115, s-1116]
 ---
