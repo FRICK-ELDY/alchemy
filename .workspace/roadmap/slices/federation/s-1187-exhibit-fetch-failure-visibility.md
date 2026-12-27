@@ -1,7 +1,7 @@
 ---
 id: s-1187
 slug: exhibit-fetch-failure-visibility
-status: planned
+status: done
 area: [world]
 depends_on: [s-1115]
 ---

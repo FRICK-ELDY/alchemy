@@ -21,9 +21,14 @@ defmodule World.Federation.Fetcher do
   - On 401/403 (remote revoke/suspend), immediately purges cached exhibits for that peer and
     applies exponential backoff. On transient errors/timeouts, keeps existing cache until natural
     TTL expiry (never extending `expires_at`) and applies exponential backoff.
+  - Polling failures and recoveries are logged per peer without secrets, and a changed ledger row
+    is fetched on the next poll regardless of its backoff (`World.Federation.FetchBackoff`, s-1187).
 
   Non-guarantees:
   - Sub-second propagation of B-side exhibit updates (bounded by polling interval and 5-minute TTL).
+  - Noticing that only the B side was fixed: without a ledger change on the A side, the next attempt
+    waits for the backoff (up to 10 minutes). To retry on the next poll, run
+    `mix world.federation.peer suspend` and then `resume` for that peer on the A side.
   """
 
   use GenServer
@@ -31,15 +36,13 @@ defmodule World.Federation.Fetcher do
   alias World.Federation.Endpoint
   alias World.Federation.ExhibitCache
   alias World.Federation.ExhibitExport
+  alias World.Federation.FetchBackoff
   alias World.Federation.Ledger
   alias World.Federation.Peer
   alias World.Operator
   alias World.Rooms.CatalogPreview
 
-  require Logger
-
   @default_interval_ms 60_000
-  @max_backoff_ms 600_000
   @timeout_ms 3_000
   @max_body_bytes 65_536
   @max_exhibits 20
@@ -62,7 +65,10 @@ defmodule World.Federation.Fetcher do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Triggers an immediate synchronous poll of all receivable peers (useful in ops/tests)."
+  @doc """
+  Triggers an immediate synchronous poll of all receivable peers, ignoring and restarting their
+  backoff (useful in ops/tests).
+  """
   @spec fetch_all_now(keyword()) :: :ok
   def fetch_all_now(opts \\ []) do
     GenServer.call(__MODULE__, {:fetch_all_now, opts}, 30_000)
@@ -72,7 +78,8 @@ defmodule World.Federation.Fetcher do
   Fetches and validates exhibits from a single `Peer` using `http_fun` (defaults to `Req`),
   updating or purging `ExhibitCache` accordingly.
 
-  Returns `{:ok, exhibits}` on success or `{:error, reason}` on fail-closed rejection.
+  Returns `{:ok, exhibits}` on success or `{:error, reason}` on fail-closed rejection. Does not log:
+  do not print `reason` as is, because a transport error may contain a request header value.
   """
   @spec fetch_peer(Peer.t(), keyword()) :: {:ok, [ExhibitCache.exhibit()]} | {:error, term()}
   def fetch_peer(peer, opts \\ [])
@@ -118,6 +125,9 @@ defmodule World.Federation.Fetcher do
         {:ok, %{status: status}} ->
           {:error, {:http_status, status}}
 
+        {:error, :body_too_large} = err ->
+          err
+
         {:error, reason} ->
           {:error, {:transport_error, reason}}
       end
@@ -125,17 +135,9 @@ defmodule World.Federation.Fetcher do
   end
 
   defp handle_ok_body(body, peer, now) do
-    case validate_and_parse_response(body, peer, now) do
-      {:ok, exhibits, slot_expires_at} ->
-        ExhibitCache.put_exhibits(peer.operator_id, exhibits, now, slot_expires_at)
-        {:ok, exhibits}
-
-      {:error, reason} = err ->
-        Logger.warning(
-          "world.federation.fetcher: rejected exhibit payload from #{peer.operator_id}: #{inspect(reason)}"
-        )
-
-        err
+    with {:ok, exhibits, slot_expires_at} <- validate_and_parse_response(body, peer, now) do
+      ExhibitCache.put_exhibits(peer.operator_id, exhibits, now, slot_expires_at)
+      {:ok, exhibits}
     end
   end
 
@@ -160,9 +162,9 @@ defmodule World.Federation.Fetcher do
   # ── GenServer callbacks ─────────────────────────────────────────────────────
 
   @impl true
-  def init(_opts) do
-    interval_ms = fetch_interval_ms()
-    state = %{interval_ms: interval_ms, backoff: %{}, timer_ref: nil}
+  def init(opts) do
+    # `fetch_opts` are the `fetch_peer/2` options used by the periodic poll (empty in production).
+    state = %{interval_ms: fetch_interval_ms(), backoff: %{}, timer_ref: nil, fetch_opts: opts}
     {:ok, state, {:continue, :seed_and_schedule}}
   end
 
@@ -179,14 +181,14 @@ defmodule World.Federation.Fetcher do
   @impl true
   def handle_info(:poll, state) do
     state = %{state | timer_ref: nil}
-    new_backoff = run_poll_cycle(state.backoff, state.interval_ms, [])
+    new_backoff = run_poll_cycle(state.backoff, state.interval_ms, state.fetch_opts)
     {:noreply, schedule_next(%{state | backoff: new_backoff})}
   end
 
   @impl true
   def handle_call({:fetch_all_now, opts}, _from, state) do
-    new_backoff = run_poll_cycle(%{}, state.interval_ms, opts)
-    {:reply, :ok, %{state | backoff: new_backoff}}
+    released = FetchBackoff.release_all(state.backoff)
+    {:reply, :ok, %{state | backoff: run_poll_cycle(released, state.interval_ms, opts)}}
   end
 
   defp schedule_next(%{interval_ms: ms} = state) when is_integer(ms) and ms > 0 do
@@ -198,36 +200,31 @@ defmodule World.Federation.Fetcher do
 
   defp run_poll_cycle(backoff, interval_ms, opts) do
     now_ms = System.monotonic_time(:millisecond)
-    base_ms = max(interval_ms, @default_interval_ms)
+    backoff = drop_deleted_peers(backoff)
 
     Ledger.list_receivable_peers()
-    |> Enum.reduce(backoff, &poll_one_peer(&1, &2, now_ms, base_ms, opts))
+    |> Enum.reduce(backoff, &poll_one_peer(&1, &2, now_ms, interval_ms, opts))
   end
 
-  defp poll_one_peer(peer, acc, now_ms, base_ms, opts) do
-    # `System.monotonic_time/1` is usually negative, so a literal `0` would mean "never due".
-    entry = Map.get(acc, peer.operator_id, %{failures: 0, next_due_ms: now_ms})
+  # A suspended peer keeps its entry so that the recovery after a later resume is still logged.
+  defp drop_deleted_peers(backoff) when map_size(backoff) == 0, do: backoff
 
-    if now_ms < entry.next_due_ms do
-      acc
-    else
+  defp drop_deleted_peers(backoff) do
+    Map.take(backoff, Enum.map(Ledger.list_peers(), & &1.operator_id))
+  end
+
+  defp poll_one_peer(peer, backoff, now_ms, interval_ms, opts) do
+    if FetchBackoff.due?(backoff, peer, now_ms) do
       case fetch_peer(peer, opts) do
         {:ok, _exhibits} ->
-          Map.delete(acc, peer.operator_id)
+          FetchBackoff.record_success(backoff, peer)
 
-        {:error, _reason} ->
-          failures = entry.failures + 1
-          delay_ms = compute_backoff_ms(base_ms, failures)
-          Map.put(acc, peer.operator_id, %{failures: failures, next_due_ms: now_ms + delay_ms})
+        {:error, reason} ->
+          FetchBackoff.record_failure(backoff, peer, reason, now_ms, interval_ms)
       end
+    else
+      backoff
     end
-  end
-
-  @doc false
-  @spec compute_backoff_ms(pos_integer(), pos_integer()) :: pos_integer()
-  def compute_backoff_ms(base_ms, failures) when failures >= 1 do
-    shift = min(failures - 1, 4)
-    min(base_ms * Bitwise.bsl(1, shift), @max_backoff_ms)
   end
 
   # ── Default HTTP transport (Req, no redirects, 3s timeout, 64 KiB cap) ──────
@@ -258,7 +255,8 @@ defmodule World.Federation.Fetcher do
            into: into_fun
          ) do
       {:ok, %Req.Response{} = resp} ->
-        if Req.Response.get_private(resp, :body_too_large, false) do
+        # An oversized error page must not hide a 401/403 or another status, whose body is unused.
+        if resp.status == 200 and Req.Response.get_private(resp, :body_too_large, false) do
           {:error, :body_too_large}
         else
           body = Req.Response.get_private(resp, :bounded_body, <<>>)
