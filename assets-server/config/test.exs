@@ -3,7 +3,13 @@ import Config
 config :assets, Assets.Repo,
   database: Path.expand("../priv/assets_test.sqlite3", Path.dirname(__ENV__.file)),
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: 5,
+  # One connection, so that a test waits in the pool until the previous test has rolled back (#1198).
+  # `Sandbox.stop_owner/1` returns before the rollback. On a second connection, a write could then
+  # meet the lock that the previous test still holds.
+  pool_size: 1,
+  # Waits for a lock only when a transaction starts with a write. After a read in the same
+  # transaction, SQLite skips the busy handler and fails at once, so this does not replace
+  # `pool_size: 1`.
   busy_timeout: 5_000
 
 config :assets, AssetsWeb.Endpoint,

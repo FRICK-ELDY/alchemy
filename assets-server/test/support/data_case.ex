@@ -30,4 +30,18 @@ defmodule Assets.DataCase do
 
     {:ok, CasTmp.install(tags)}
   end
+
+  @doc """
+  Rolls back everything the current test wrote and returns once its SQLite write lock is released.
+
+  Call this before stopping `Assets.Repo`. An open sandbox transaction outlives the Repo, so its
+  lock could otherwise fail the next test, which gets a connection from the new pool (#1198).
+  Only for `async: false` tests. Relies on `pool_size: 1`: the checkout below has to wait until the
+  test's connection has been rolled back and returned.
+  """
+  def rollback_sandbox! do
+    Sandbox.mode(Repo, :manual)
+    :ok = Sandbox.checkout(Repo)
+    :ok = Sandbox.checkin(Repo)
+  end
 end

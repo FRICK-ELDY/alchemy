@@ -10,6 +10,9 @@ defmodule Assets.TestEnvIsolationTest do
   test fixtures (CAS → R2, shared DATABASE_PATH, etc.).
 
   x0086: reaper / orphan GC GenServers stay off in MIX_ENV=test.
+
+  Also pins the Repo `pool_size` that other tests rely on (see the comment in `config/test.exs`).
+  Only the configured value is checked, not the behavior.
   """
 
   test "cas_backend stays :local in MIX_ENV=test" do
@@ -35,6 +38,10 @@ defmodule Assets.TestEnvIsolationTest do
     db = Application.get_env(:assets, Assets.Repo)[:database]
     assert is_binary(db)
     assert String.ends_with?(db, "assets_test.sqlite3")
+  end
+
+  test "Repo pool_size stays 1 in test (#1198)" do
+    assert Application.get_env(:assets, Assets.Repo)[:pool_size] == 1
   end
 
   test "reserved reaper and orphan GC do not start in test" do

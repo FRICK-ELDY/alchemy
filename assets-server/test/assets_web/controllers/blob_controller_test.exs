@@ -463,6 +463,7 @@ defmodule AssetsWeb.BlobControllerTest do
   end
 
   test "ready returns 503 when repo is down", %{conn: conn} do
+    Assets.DataCase.rollback_sandbox!()
     :ok = Supervisor.terminate_child(Assets.Supervisor, Repo)
 
     assert %{
