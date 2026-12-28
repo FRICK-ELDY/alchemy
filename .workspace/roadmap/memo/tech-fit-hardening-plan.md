@@ -8,7 +8,15 @@
 
 ## 目的
 
-Elixir を制御面、Rust を実行面、Zenoh をリアルタイム通信に充てる方針を保ったまま、各技術の弱点が表に出ている箇所と、責務が重複している箇所を解消する。
+[目標アーキテクチャ](../../0_doc/architecture/overview.md#技術選定の原則)に従い、Elixir/OTP による運営管理と Rust による空間実行を維持する。通信は **配送（何を誰に）・転送（どう運ぶか）・連合（運営間で何を許すか）** に分け、性能と相互運用を別々に検証する。
+
+## 通信と連合の進め方
+
+1. **契約を先に決める。** [配送契約](../../../protocol/peer-delivery.md)に鮮度・順序・欠落時の復旧・操作の確定主体を置く。空間購読は Zenoh、WAN 転送の第一候補は QUIC。Web は [WebTransport Gateway](../../0_doc/architecture/wt-gateway.md) の対応範囲で同じ意味を守る。転送ライブラリ固有の設定を公開仕様の必須条件にしない。
+2. **基準を作る。** [s-1248](../slices/relay/s-1248-wan-transport-baseline.md) で現行 TLS/TCP を測る。Host の送信処理整理（s-1238）と並行できる。途中で基準版が変われば比較相手も再測定する。
+3. **変更を一つずつ比べる。** s-1209 で TCP のまま QoS の差を測り、s-1210 で同じ QoS のまま QUIC Stream と混合配送を比較する。同一 PC の短絡経路（s-1213）は WAN 系列から外す。
+4. **連合は独立に進める。** [s-1246](../slices/federation/s-1246-exhibit-https-interop.md) で相手の技術スタックに依存しない展示交換を実証する。QUIC の採否は着手条件にしない。本人確認や素材の利用許諾は[別の合意](federation-plan.md)とする。
+5. **実機で判断する。** [s-1247](../slices/relay/s-1247-wan-transport-decision.md) で操作・音声・運営費を確認する。改善が再現しなければ現状維持。配送側の制約が残る場合のみ専用 Gateway、音声だけが悪化する場合は音声分離を次の比較候補にする。独自転送プロトコルの開発や既定切替は含めない。
 
 ## 設計判断
 
@@ -54,8 +62,10 @@ Elixir を制御面、Rust を実行面、Zenoh をリアルタイム通信に�
 | [s-1206](../slices/wire-protocol/s-1206-cell-frame-per-cell-sequence.md) | セルごとの連番と購読者のいないフレーム生成の省略 | x0107, s-1205 |
 | [s-1207](../slices/relay/s-1207-wt-gateway-nonblocking-driver.md) | wt-gateway のブロッキング処理を分離する | x0163 |
 | [s-1208](../slices/relay/s-1208-wt-gateway-inprocess-crypto.md) | wt-gateway の暗号処理をプロセス内に移す | x0158 |
-| [s-1209](../slices/wire-protocol/s-1209-zenoh-delivery-class-qos.md) | 配信クラスに合わせた Zenoh QoS | s-1238 |
-| [s-1210](../slices/relay/s-1210-zenoh-quic-mixed-reliability.md) | Zenoh QUIC の混合信頼性を検証する | s-1209 |
+| [s-1248](../slices/relay/s-1248-wan-transport-baseline.md) | 隔離した回線で音声・入力・空間同期の TLS/TCP 基準を取る | s-1114 |
+| [s-1209](../slices/wire-protocol/s-1209-zenoh-delivery-class-qos.md) | 配信クラスに合わせた Zenoh QoS | s-1205, s-1238, s-1248 |
+| [s-1210](../slices/relay/s-1210-zenoh-quic-mixed-reliability.md) | Zenoh の TLS/TCP・QUIC Stream・混合配送を比較する | s-1209 |
+| [s-1247](../slices/relay/s-1247-wan-transport-decision.md) | 実 WAN の体感と運営コストで採否を決める | s-1210 |
 | [s-1211](../slices/wire-protocol/s-1211-split-edit-propose-commit-keys.md) | 編集の提案と確定のキーを分ける | s-942 |
 | [s-1212](../slices/wire-protocol/s-1212-compact-frame-delta-pose.md) | FrameDelta のポーズ表現を小さくする | s-899 |
 | [s-1213](../slices/onboarding/s-1213-local-host-client-transport.md) | 同じ PC 上の client と host をローカル経路でつなぐ | — |

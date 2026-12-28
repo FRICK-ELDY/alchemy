@@ -2,6 +2,17 @@
 
 > **ステータス**: 目標アーキテクチャ
 
+## 技術選定の原則
+
+**Elixir で自治と協調を管理し、Rust で空間を実行し、QUIC で時間制約のあるデータを運び、Zenoh で空間的なデータ配送を管理し、公開プロトコルで世界を連合する。**
+
+これは設計の方向であり、QUIC への切替完了や遅延保証を意味しない。[現行の接続](current/02_runtime_flows.md)ではネイティブ WAN は Zenoh over TLS/TCP、Web Guest は WebTransport から同居の zenohd に中継する。採否は[同じ負荷・回線での比較](../../roadmap/memo/performance-measurement-plan.md#34-wan-転送経路の比較)で決める。
+
+- **自治と実行**：運営者が入室・権限・保存を決め、選ばれた Host がその世代の物理と操作を調停する。計算を端末に委ねても所有権は移らず、ライブ計算の正当性も保証しない。
+- **配送と転送**：Zenoh はセル別の購読・配信と欠落時の問い合わせを担う。QUIC は再送の要否に応じて Stream と Datagram を選べる。どちらの送信成功も操作の適用・保存完了ではない。[配送契約](../../../protocol/peer-delivery.md)を実装より先に決める。
+- **連合**：独立した運営者は明示許可した機能ごとに HTTPS で情報を交換する。展示を知ることと入室できることは別。入室とライブ通信は訪問先が管理し、運営間で Zenoh 網・BEAM クラスタ・DB を共有しない。
+- **独自開発の範囲**：暗号・DB・転送・音声コーデックは成熟した既存実装を優先する。空間購読、権威移譲、共同編集、所有権、運営間の許諾に開発を集中する。性能のために認証・認可・検証を弱めない。
+
 ---
 
 ## 図の読み方（要約）
@@ -76,10 +87,10 @@ flowchart TB
 
             ThirdPartyRelay["サードパーティ『Zenoh リレー貸し屋』ノード群 (Open Zenoh Relay 規格)<br/>【インフラ提供者が自前VPSや10G回線で zenohd コンテナのみを起動 (DB不要)】<br/>・/.well-known/alchemy-relay-info.json 公開<br/>・個人運営者から指名されると、その運営者の月額サブスクの 30% を毎月獲得<br/>・market-server でイベント用の『VIP専用リレー貸切パス』も販売可能"]:::relay3rd
 
-            FedNodeB["他運営者の連合ノード (Node B)<br/>・S2S HTTPS で World一覧 / JWKS / Marketカタログを相互交換<br/>・Trusted 設定時のみ ACL 制限付き Zenoh ブリッジ接続"]:::vps
-
             EvilMarketNode["外部の悪質マーケット (Blocked)<br/>・海賊版・盗品に偽ライセンスを発行<br/>➔ FederationPolicy で『Blocked』指定し即時遮断"]:::evil
         end
+
+        FedNodeB["独立した運営者 B<br/>・公開仕様に基づく HTTPS 展示交換（方向別の許可・停止）<br/>・訪問先の入室判断とライブ配送は B の責務"]:::vps
     end
 
     %% ====================================================================================
@@ -95,7 +106,7 @@ flowchart TB
             %% --- CT1: 通信ブリッジ ---
             subgraph CT1_Bridge["CT 1: 通信ブリッジ層 (Ubuntu LXC / 1Core / 1GB)"]
                 Cloudflared["cloudflared (Cloudflare Tunnel)<br/>RTX1300のポート開放ゼロで内側からHTTPS公開"]:::cf
-                HomeZenoh["ローカル relay-server (zenohd)<br/>・拠点LAN内(作業用PC等)を 0.5ms で高速ルーティング<br/>・ConoHa VPS (または指名リレー屋) へ外向きブリッジ接続"]:::vps
+                HomeZenoh["ローカル relay-server (zenohd)<br/>・拠点 LAN 内の空間配送<br/>・自運営の配送用に契約したリレーへ外向き接続（連合とは独立）"]:::vps
             end
 
             %% --- CT2: Elixir コア & オプション群 ---
@@ -110,8 +121,8 @@ flowchart TB
 
                     AssetsServer["assets-server (Elixir / Ash + Git型 Spatial VCS + 容量管理)<br/>・Quota Enforcer (プラン別容量上限ゲート):<br/> $0: 1GB ｜ $1: 5GB ｜ $5: 25GB ｜ $10: 50GB ｜ $20: 100GB + グループ共有Vault 50GB<br/> (※マーケット購入品はリンク保持のみで容量消費0 / 改変Commit差分のみ計上)<br/>・インベントリ階層整理 ＆ WorldManifest / AlchemyPrefab 管理<br/>・Git操作: Commit / Branch / Tag / Diff / Fork<br/>・原産地証明 (Origin Cert: origin_id + 作者sub + CommitHash + 親ID) 電子署名<br/>・アップロード検疫: クライアントビルド済みGLB/KTX2の軽量ヘッダ検査<br/>・3D特徴量検疫 (pgvector): ボーン構造/UV形状/画像pHash類似度で頂点ずらし盗品を自動隔離"]:::vcs
 
-                    WorldServer["world-server (100% Pure Elixir Umbrella — NIF完全廃止・案内所・門番・波及検証)<br/>・apps/core & network:<br/> - World一覧配信 ＆ S2S HTTPS による他運営者との連合リスト交換<br/> - /.well-known/alchemy-node-info.json (機能ディスカバリ配信)<br/> - alchemy:// ディープリンク解決 (URL 1つで特定座標へ直ワープ)<br/> - 7段階公開範囲 (LAN/Private/Friends/Friends+/Followers/Followers+/Public) ＆ 短命 Room Token 発行<br/>
- - 空間台帳 (Scene Manifest: 誰が何をスポーン・着用可能か) の署名発行<br/> - ※独自UDP (Network.UDP) と空間用Phoenix Channelは廃止し Zenoh に一本化<br/>・apps/contents:<br/> - 空間オーディオの『指揮者(Conductor)』として非同期コマンド発行<br/> - 旧v1第一級コンテンツ3本 (CanvasTest/BulletHell3D/FormulaTest) を検証用Manifestとして保持"]:::elixir
+                    WorldServer["運営者 A の world-server (100% Pure Elixir Umbrella — NIF完全廃止・案内所・門番・波及検証)<br/>・apps/core & network:<br/> - 自拠点の World 一覧配信と S2S HTTPS の展示交換を分離<br/> - /.well-known/alchemy-node-info.json (将来の機能発見候補・自動承認なし)<br/> - alchemy:// ディープリンク解決 (URL 1つで特定座標へ直ワープ)<br/> - 7段階公開範囲 (LAN/Private/Friends/Friends+/Followers/Followers+/Public) ＆ 短命 Room Token 発行<br/>
+ - 空間台帳 (Scene Manifest: 誰が何をスポーン・着用可能か) の署名発行<br/> - 連合許可と入室権限を別々に判定。高頻度の空間配送はリレーに委ねる<br/>・apps/contents:<br/> - 空間オーディオの『指揮者(Conductor)』として非同期コマンド発行<br/> - 旧v1第一級コンテンツ3本 (CanvasTest/BulletHell3D/FormulaTest) を検証用Manifestとして保持"]:::elixir
 
 
                     VerifierApp["world-server: Verifier（波及検証フック ＆ スマート死活監視移譲）<br/>・【B案】ライブ Frame / 物理（AVBD・XPBD）の正しさは保証しない（Frame Spot-Check は追わない）。host 署名は出所追跡まで<br/>・【波及】Save / RoomSnapshot / 所有権・付与などルーム外へ効く操作は world が schema・ManifestSeal・サイズ・op_chain 等で検証（RippleEngine 注入点）<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
@@ -225,7 +236,7 @@ flowchart TB
             direction LR
             Step1["Step 1: Windows<br/>DX12/Vulkan + OpenXR<br/>(別プロセス host-server)"]:::platform
             Step2["Step 2: Linux / macOS<br/>Linux: Vulkan + OpenXR / macOS: Metal Desktop（OpenXR Vulkan 未対応）<br/>(別プロセス host-server)"]:::platform
-            Step3["Step 3: Web (Browser)<br/>Wasm32 + WebGPU + WebXR<br/>(インプロセス Worker Host<br/>+ Zenoh over WebTransport)"]:::platform
+            Step3["Step 3: Web (Browser)<br/>Wasm32 + WebGPU + WebXR<br/>WebTransport ⇄ wt-gateway ⇄ zenohd<br/>Worker Host は将来構想"]:::platform
             Step4["Step 4: Android / iOS<br/>Vulkan/Metal + Touch/AR<br/>(インプロセス Worker Host)"]:::platform
             Step5["Step 5: Quest等 Standalone VR<br/>Android Vulkan + OpenXR<br/>(インプロセス Worker Host<br/>+ 軽量KTX2/LOD自動取得)"]:::platform
             Step1 --> Step2 --> Step3 --> Step4 --> Step5
@@ -242,7 +253,7 @@ flowchart TB
     %% 2. HTTPS API 通信 (Cloudflare Tunnel 経由で拠点IP完全秘匿)
     ClientMenuUI & TrustedMembers & ExternalGuests ===>|"③ HTTPS REST API (ログインJWT / 規約同意 / World一覧 / Room Token取得 / 買い物)"| CFWAF
     CFWAF ===>|"Cloudflare Tunnel (ポート開放不要)"| Cloudflared
-    WorldServer <===>|"④ S2S HTTPS 連合 (World一覧・JWKS・Marketカタログ交換)"| FedNodeB
+    FedNodeB ===>|"④ S2S HTTPS 連合（A が取得・B が許可した展示のみ）"| WorldServer
     MarketServer -.->|"ドメイン＆公開鍵を『Blocked』遮断"| EvilMarketNode
 
     %% 3. アセットLODビルド保存 ＆ R2 / NAS 配信 (ホストやリレーを一切圧迫しない直結経路)
@@ -251,13 +262,13 @@ flowchart TB
     CFR2 & QNAPStorage -.->|"⑦ 重い3D/画像バイナリはCDN/S3から直接高速DL (Egress 0円・ホスト負荷 0)"| ClientAssetAndCache & TrustedMembers & ExternalGuests
 
     %% 4. Zenoh 空間物理同期 (60Hz内部計算 ➔ 30Hz可変デルタ FrameDelta 配信)
-    LocalHostEngine ===>|"⑧ 30Hz(20/30/60Hz可変) デルタ FrameDelta(FlatBuffers) を1回だけPublish"| HomeZenoh
-    HomeZenoh <===>|"⑨ ブリッジ接続 (拠点から外向き接続)"| OfficialVPS & ThirdPartyRelay
-    OfficialVPS & ThirdPartyRelay ===>|"⑩ 全参加者へ一斉配信 (Fan-out)。ライブ正しさは host 信頼（verifier は Frame 抜き打ちしない）"| TrustedMembers & ExternalGuests & VerifierApp
+    LocalHostEngine ===>|"⑧ FrameDelta（Room・セル・距離別）を Publish"| HomeZenoh
+    HomeZenoh <===>|"⑨ 自運営の空間配送（拠点から指名リレーへ）"| OfficialVPS & ThirdPartyRelay
+    OfficialVPS & ThirdPartyRelay ===>|"⑩ 購読範囲別に配信。ライブ正しさは host 信頼（verifier は Frame 抜き打ちしない）"| TrustedMembers & ExternalGuests & VerifierApp
 
     %% 5. 音声 (Zenoh Audio Streaming)・フルトラ表情・キャッシュのハイブリッド経路 (host-server バイパス)
     ClientAVEngine <===>|"⑪ 仲間内(登録メンバー/フレンド)は1対1ダイレクトP2Pで音声・表情・キャッシュを直接交換 (リレー負荷 0)"| TrustedMembers
-    ExternalGuests <===>|"⑫ 外部ゲスト分の音声(Opus over QUIC)・表情・入力のみリレーがIP秘匿中継"| OfficialVPS & ThirdPartyRelay
+    ExternalGuests <===>|"⑫ 外部ゲストの音声・表情を中継（Opus over QUIC は比較候補）"| OfficialVPS & ThirdPartyRelay
 
     %% 6. 入力・死活監視・スマートフェイルオーバー
     TrustedMembers & ExternalGuests ===>|"⑬ 移動・空間編集入力 (with Room Token)"| OfficialVPS & ThirdPartyRelay ===>|"入力転送"| LocalHostEngine & CloudHosts
@@ -294,4 +305,4 @@ flowchart TB
 
 ### 転送と OSC
 
-クライアント⇔サーバー／ホスト間の **Network Transport は Zenoh のみ**。OSC over UDP はクライアント局所の Device Input Edge（検証・Protobuf 後に Zenoh 送信）。
+OSC over UDP は端末内のデバイス入力に限定する。検証後は通常の入力と同じ配送契約に従う。ネイティブと Web の経路選択は[技術計画](../../roadmap/memo/tech-fit-hardening-plan.md)、運営者間の交換は[連合計画](../../roadmap/memo/federation-plan.md)を参照。
