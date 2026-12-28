@@ -3,6 +3,7 @@
 * **種別**: `memo/` 設計＆実装分割（正本は各 [`../slices/world-editing/s-*`](../slices/world-editing/)）
 * **日付**: 2026-12-23
 * **親本線**: [`../../0_doc/architecture/overview.md`](../../0_doc/architecture/overview.md) · [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`dual-ast-kernel-plan.md`](dual-ast-kernel-plan.md) · [`shader-dual-ast-and-liltoon-plan.md`](shader-dual-ast-and-liltoon-plan.md)
+* **後続計画**: [ProtoFlux 公開コアの分析に基づく Formula の表現力と共同編集の強化](protoflux-formula-evolution-plan.md)（2026-12-29）。以下の現状記述は本書策定時点のもの。
 
 ---
 
