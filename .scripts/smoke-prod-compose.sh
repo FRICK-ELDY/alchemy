@@ -32,6 +32,8 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "${TMP_DIR}"
+# Keep the assets Origin Cert checks independent of the caller's shell.
+unset ORIGIN_CERT_PRIVATE_KEY_PATH ORIGIN_CERT_GENERATE_KEY ORIGIN_CERT_KID
 
 SECRET_KEY_BASE="$(openssl rand -base64 48 | tr -d '\n')"
 POSTGRES_PASSWORD="$(openssl rand -hex 16)"
@@ -64,6 +66,8 @@ SECRET_KEY_BASE=${SECRET_KEY_BASE}
 AUTH_JWKS_URL=http://host.docker.internal:4002/.well-known/jwks.json
 # e8ac46c: prod compose requires an absolute SpawnTicket key path (config-only; no file is read).
 SPAWN_TICKET_PRIVATE_KEY_PATH=/data/spawn_ticket_private.pem
+# s-1203: prod compose requires an absolute Origin Cert key path (config-only; no file is read).
+ORIGIN_CERT_PRIVATE_KEY_PATH=/data/origin_cert_private.pem
 EOF
 
 echo "smoke-prod-compose: docker compose config (auth)…"
@@ -105,6 +109,14 @@ echo "${world_cfg}" | grep -q 'AUTH_INTERNAL_URL' || {
 }
 echo "${world_cfg}" | grep -q 'ASSETS_JWKS_URL' || {
   echo "smoke-prod-compose: FAILED — world prod compose missing ASSETS_JWKS_URL" >&2
+  exit 1
+}
+echo "${assets_cfg}" | grep -q 'ORIGIN_CERT_PRIVATE_KEY_PATH: /data/origin_cert_private.pem' || {
+  echo "smoke-prod-compose: FAILED — assets prod compose missing ORIGIN_CERT_PRIVATE_KEY_PATH" >&2
+  exit 1
+}
+echo "${assets_cfg}" | grep -Eq 'ORIGIN_CERT_GENERATE_KEY: "?false"?' || {
+  echo "smoke-prod-compose: FAILED — assets prod compose must default ORIGIN_CERT_GENERATE_KEY to false" >&2
   exit 1
 }
 

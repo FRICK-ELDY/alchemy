@@ -95,6 +95,10 @@ cd world-server && docker compose -f docker-compose.prod.yml --env-file .env.pro
 # Room Token 鍵は named volume `world_prod_keys`。`down -v` で消すと鍵が再生成され
 # 既存 Room Token はすべて無効 → クライアントは再 login / 再発行が必要。
 
+# assets の .env.prod には ORIGIN_CERT_PRIVATE_KEY_PATH が必須。
+# コンテナ内の /data 配下の絶対パス（例: /data/origin_cert_private.pem）を指定する。
+# 初回だけ ORIGIN_CERT_GENERATE_KEY=true で鍵を生成し、起動後に外す。
+# 鍵 ID は ORIGIN_CERT_KID（任意・既定 default）。詳細は assets-server/README.md。
 cd assets-server && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build && cd ..
 # migrate は entrypoint 経由（su-exec assets）。素の `exec` は使わない。
 docker compose -f assets-server/docker-compose.prod.yml --env-file assets-server/.env.prod \

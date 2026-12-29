@@ -17,6 +17,10 @@ x-assets-environment: &assets-environment
   # #365: absolute secrets path required in prod; generate only when explicitly set.
   SPAWN_TICKET_PRIVATE_KEY_PATH: ${SPAWN_TICKET_PRIVATE_KEY_PATH:?set SPAWN_TICKET_PRIVATE_KEY_PATH in .env.prod}
   SPAWN_TICKET_GENERATE_KEY: ${SPAWN_TICKET_GENERATE_KEY:-false}
+  # s-1203: Origin Cert Ed25519 key (PKCS#8 PEM); generate only when explicitly set.
+  ORIGIN_CERT_PRIVATE_KEY_PATH: ${ORIGIN_CERT_PRIVATE_KEY_PATH:?set ORIGIN_CERT_PRIVATE_KEY_PATH in .env.prod}
+  ORIGIN_CERT_GENERATE_KEY: ${ORIGIN_CERT_GENERATE_KEY:-false}
+  ORIGIN_CERT_KID: ${ORIGIN_CERT_KID:-default}
   ASSETS_CAS_BACKEND: ${ASSETS_CAS_BACKEND:-local}
   AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://host.docker.internal:4002/.well-known/jwks.json}
   ASSETS_S3_BUCKET: ${ASSETS_S3_BUCKET:-}

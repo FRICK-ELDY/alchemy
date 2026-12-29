@@ -39,7 +39,8 @@
 | test: ReservedReaper / OrphanGc は **起動しない**（`*_start: false`）。CAS 書き込み suite は `use …, cas: true`（tmp_dir + `Assets.CasTmp`・**async: false**）で隔離（x0086）。`run_now/0` 単体は継続。x001e boot `cas_path` 正本は `TestEnvIsolationTest` | 全 suite の async: true；`put_env` の数学的排他；並列フレーク 0 の証明 |
 | s3 時 GET は短命署名 URL へ 302（x001d） | Upload の署名 URL 直 PUT |
 | PUT の軽量ヘッダ検疫: `Assets.Quarantine.Worker` Behaviour を `:assets, :quarantine_worker` で差し込む。既定の `HeaderCheckWorker` は明示的な glTF Binary MIME に対するマジックバイト（`glTF`）検査のみ。拒否理由は `Quarantine.public_reason/1` の許可リストで固定コードに写し、未知・独自の理由は `"rejected"` に畳む | メッシュ整合性・深い形式検査；盗品判定・知覚ハッシュ・pgvector 類似度（Proprietary 層。この OSS ツリーには置かない） |
-| Quota 超過のアップロード拒否（既定 1GiB；`used + reserved`） | **現行の範囲外**: 課金連動 Quota；pgvector 類似検疫（Proprietary。この OSS ツリーには実装しない）。**まだ保証しない運用水準**: Origin Cert の本番鍵管理（署名・検証の実装自体は x0096 / x00ca で現行の範囲）；Ash 本格導入 |
+| Quota 超過のアップロード拒否（既定 1GiB；`used + reserved`） | **現行の範囲外**: 課金連動 Quota；pgvector 類似検疫（Proprietary。この OSS ツリーには実装しない）。**まだ保証しない運用水準**: Ash 本格導入 |
+| Origin Cert 署名鍵の起動時読み込み（**s-1203**）: `config/runtime.exs` が `ORIGIN_CERT_PRIVATE_KEY_PATH`・`ORIGIN_CERT_KID`・`ORIGIN_CERT_GENERATE_KEY` を読み、`Assets.Vcs.Cert.SigningKey` が暗号化なしの PKCS#8 Ed25519 PEM から公開鍵を導出して `:cert_signing_priv_key` / `:cert_signing_pub_key` を設定する。本番は絶対パス必須で、パス未設定・ファイル欠落・不正な鍵・不正な `kid` では起動を止める。鍵の自動生成はファイルが無く自動生成が有効なときだけ行い（本番は既定で無効、`ORIGIN_CERT_GENERATE_KEY=true` で有効化。dev / test は既定で有効）、既存ファイルは上書きしない。ログとエラーには鍵の内容を出さない | 既存 Cert の再署名；外部 KMS 連携；複数 `kid` の並行検証；鍵ローテーションの自動化 |
 | auth `sub` を **PUT・Quota の所有者キー**、Grant の `grantee_sub` として使う | — |
 | GET は常に **当該 `auth_sub` の BlobGrant**、またはカバーする **PlaceRead**（x006b / x006c） | License Token / market Webhook；Bearer 単独の認証済み capability |
 | PlaceRead 検証は world JWKS（`WORLD_JWKS_URL` / `WORLD_JWT_ISSUER`）。`sub` 一致必須。hash ∈ **seal-time scene** のみ（`extra_blake3` 無効）。place_hashes 応答の identity 照合 | PlaceRead TTL 専用 UI；連合ミラー；extra による inventory バイパス |
@@ -151,5 +152,5 @@ bash .scripts/smoke-assets-glb.sh   # Coin fixture → CAS
 - カスタムドメイン / CDN キャッシュ本配信
 - 署名付き Upload（client → R2 直 PUT）— Content-Length 固定署名を必須に
 - Ash、pgvector
-- Origin Cert 鍵管理本番化（秘密鍵を secrets manager から注入。`cert_signing_priv_key` / `cert_signing_kid` は runtime config のみ）。v1→v2 自動再署名なし（x00ca で v1 廃止）
+- Origin Cert 鍵の外部 KMS 連携・ローテーション自動化・複数 `kid` の並行検証（鍵ファイルの起動時読み込みは s-1203 で対応済み）。v1→v2 自動再署名なし（x00ca で v1 廃止）
 - VcsRepo 共有・fork・Transfer（現在 owner-only）；販売ロック拒否・market 出品照合

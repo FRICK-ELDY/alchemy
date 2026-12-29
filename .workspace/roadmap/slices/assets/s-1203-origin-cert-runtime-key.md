@@ -1,7 +1,7 @@
 ---
 id: s-1203
 slug: origin-cert-runtime-key
-status: planned
+status: done
 area: [assets]
 depends_on: [x0065, x00ca]
 ---
@@ -30,17 +30,18 @@ depends_on: [x0065, x00ca]
 ## 設計方針
 
 - 既存の SpawnTicket 鍵と同じく、鍵ファイルのパスを環境変数で指定する。
-- 開発用と e2e 用の compose は `MIX_ENV=prod` のイメージを使うため、`SPAWN_TICKET_GENERATE_KEY` と同様に、明示的に有効にした場合だけ起動時に鍵を生成できるようにする。本番 compose ではこの自動生成を既定で無効にする。
+- `SPAWN_TICKET_GENERATE_KEY` と同様に、開発用と e2e 用の compose では `ORIGIN_CERT_GENERATE_KEY=true` を明示して起動時に鍵を生成できるようにする。本番 compose ではこの自動生成を既定で無効にする。
+- 鍵ファイルは暗号化なしの PKCS#8 Ed25519 PEM とし、設定名は `ORIGIN_CERT_PRIVATE_KEY_PATH`・`ORIGIN_CERT_KID`・`ORIGIN_CERT_GENERATE_KEY` とする。
 
 ## 完了条件
 
-- [ ] 環境変数から鍵を読み込む設定と、不正な鍵で起動を止めるテストがある
-- [ ] 開発用と e2e 用の compose で assets-server が起動できる
-- [ ] 本番 compose のスモークが緑で、`assets-server/.env.prod.example` に鍵の設定例がある
-- [ ] テスト専用関数を使わずに設定した鍵で Cert を発行・検証できる
-- [ ] 本番 compose と運用手順に必要な設定名を記載する
-- [ ] [05_assets_server.md](../../../0_doc/architecture/current/05_assets_server.md)・[assets-server.md](../../../0_doc/architecture/assets-server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
-- [ ] 関連する `mix format` / `mix credo --strict` / `mix test` が緑
+- [x] 環境変数から鍵を読み込む設定と、不正な鍵で起動を止めるテストがある
+- [x] 開発用と e2e 用の compose で assets-server が起動できる
+- [x] 本番 compose のスモークが緑で、`assets-server/.env.prod.example` に鍵の設定例がある
+- [x] テスト専用関数を使わずに設定した鍵で Cert を発行・検証できる
+- [x] 本番 compose と運用手順に必要な設定名を記載する
+- [x] [05_assets_server.md](../../../0_doc/architecture/current/05_assets_server.md)・[assets-server.md](../../../0_doc/architecture/assets-server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
+- [x] 関連する `mix format` / `mix credo --strict` / `mix test` が緑
 
 ## 主変更境界
 
