@@ -2,6 +2,9 @@
 //!
 //! # Guarantees
 //! - Content-addressed local objects / blobs; hash mismatch → error.
+//! - CAS paths accept only 64-char hex; writes are temp-file + rename (s-1204).
+//! - Push rejects negotiate hashes outside the request set and re-hashes local
+//!   blob / object bytes before upload (s-1204).
 //! - `commit` encodes Tree/Commit via `alchemy-protocol::vcs_object`.
 //! - `push` runs negotiate → upload missing blobs → push (Bearer JWT).
 //! - Push CAS `old_commit_hash` is remote-tracking tip (`refs/remotes/origin/<branch>`),

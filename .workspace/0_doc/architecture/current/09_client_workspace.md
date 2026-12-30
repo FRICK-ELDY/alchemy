@@ -107,7 +107,7 @@ flowchart LR
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |
 | `ui-core/` | Dash 非依存の決定的 UI view |
 | `ui-text/` | フォント atlas / shaper（`ui-core` 上） |
-| `vcs-store/` | ローカル VCS + assets promote/negotiate/push クライアント（`redirects(0)`・timeout・`repo_id` 検証；`app` 結線済み・s-1105） |
+| `vcs-store/` | ローカル VCS + assets promote/negotiate/push クライアント（`redirects(0)`・timeout・`repo_id` 検証；`app` 結線済み・s-1105）。**s-1204:** CAS は 64 桁 16 進パス・原子的書き込み。push は negotiate 未要求ハッシュ拒否とアップロード前の内容ハッシュ再照合 |
 | `audio-core/` | 音声 DSP の安全側（ハードリミッタ・ジッタバッファ・VAD/DTX・距離減衰・パーソナルスペース・ミキサー・**s-1152** `AudioLevelSnapshot` リップシンク向けゼロアロケーション RMS/帯域計測）。`forbid(unsafe_code)`・ホットパスは割り当てなし。**s-1096:** 既定は外部依存なし。optional feature `simd` のときだけ `fearless_simd` でミックス／リミッタを SIMD 化（`voice-bus` / `app` / `audio-io` が `simd` を有効化）。距離バッチ本番はスカラー（AoS gather SIMD が遅かった）。wasm32 は simd128 なしでスカラー fallback |
 | `audio-io/` | OS デバイス（`cpal`）と Opus（`opus`）をフレーム境界（48 kHz・20 ms）に閉じる。デバイス変更で送信を止める transmit gate、ヘッドレス用 `NullAudioBackend` |
 | `voice-clip/` | 通報用の RAM 専用リング（直近 60 秒）と明示下書き（最大 5 分）。ディスク・ネットワーク I/O を持たない |

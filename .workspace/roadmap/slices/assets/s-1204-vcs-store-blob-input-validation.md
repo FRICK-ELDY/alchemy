@@ -1,7 +1,7 @@
 ---
 id: s-1204
 slug: vcs-store-blob-input-validation
-status: planned
+status: done
 area: [client]
 depends_on: [x00cd, s-1105]
 ---
@@ -30,12 +30,12 @@ depends_on: [x00cd, s-1105]
 
 ## 完了条件
 
-- [ ] 16 進数以外の値を `cas_parts` が拒否するテストがある
-- [ ] 要求していないハッシュを含む negotiate 応答で、何もアップロードせずに失敗するテストがある
-- [ ] 内容が壊れたローカル blob と VCS オブジェクトをアップロードしないテストがある
-- [ ] CAS 書き込みが原子的になる
-- [ ] [client.md](../../../0_doc/architecture/client.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
-- [ ] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] 16 進数以外の値を `cas_parts` が拒否するテストがある
+- [x] 要求していないハッシュを含む negotiate 応答で、何もアップロードせずに失敗するテストがある
+- [x] 内容が壊れたローカル blob と VCS オブジェクトをアップロードしないテストがある
+- [x] CAS 書き込みが原子的になる
+- [x] [client.md](../../../0_doc/architecture/client.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
+- [x] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

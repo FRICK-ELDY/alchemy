@@ -1,6 +1,7 @@
 //! Local CAS storage, configuration, and ref management for [`Store`].
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use alchemy_protocol::vcs_object::{self, hash_to_hex};
@@ -95,7 +96,7 @@ impl Store {
     }
 
     pub fn put_object(&self, hash_hex: &str, bytes: &[u8]) -> Result<(), VcsStoreError> {
-        let expected = hash_hex.to_ascii_lowercase();
+        let expected = normalize_cas_hash(hash_hex)?;
         let actual = hash_to_hex(&vcs_object::object_id(bytes));
         if actual != expected {
             return Err(VcsStoreError::HashMismatch { expected, actual });
@@ -104,12 +105,21 @@ impl Store {
     }
 
     pub fn get_object(&self, hash_hex: &str) -> Result<Vec<u8>, VcsStoreError> {
-        let hash = hash_hex.to_ascii_lowercase();
-        read_cas(&self.root.join("objects"), &hash).ok_or(VcsStoreError::MissingObject { hash })
+        let hash = normalize_cas_hash(hash_hex)?;
+        let bytes = read_cas(&self.root.join("objects"), &hash)?
+            .ok_or_else(|| VcsStoreError::MissingObject { hash: hash.clone() })?;
+        let actual = hash_to_hex(&vcs_object::object_id(&bytes));
+        if actual != hash {
+            return Err(VcsStoreError::HashMismatch {
+                expected: hash,
+                actual,
+            });
+        }
+        Ok(bytes)
     }
 
     pub fn put_blob(&self, blake3_hex: &str, bytes: &[u8]) -> Result<(), VcsStoreError> {
-        let expected = blake3_hex.to_ascii_lowercase();
+        let expected = normalize_cas_hash(blake3_hex)?;
         let actual = blake3_hex_of(bytes);
         if actual != expected {
             return Err(VcsStoreError::HashMismatch { expected, actual });
@@ -118,8 +128,20 @@ impl Store {
     }
 
     pub fn get_blob(&self, blake3_hex: &str) -> Result<Vec<u8>, VcsStoreError> {
-        let hash = blake3_hex.to_ascii_lowercase();
-        read_cas(&self.root.join("blobs"), &hash).ok_or(VcsStoreError::MissingBlob { blake3: hash })
+        let hash = normalize_cas_hash(blake3_hex)?;
+        let bytes = read_cas(&self.root.join("blobs"), &hash)?.ok_or_else(|| {
+            VcsStoreError::MissingBlob {
+                blake3: hash.clone(),
+            }
+        })?;
+        let actual = blake3_hex_of(&bytes);
+        if actual != hash {
+            return Err(VcsStoreError::HashMismatch {
+                expected: hash,
+                actual,
+            });
+        }
+        Ok(bytes)
     }
 
     pub fn head(&self) -> Result<Option<String>, VcsStoreError> {
@@ -128,13 +150,7 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let raw = fs::read_to_string(path)?;
-        let hash = raw.trim();
-        if hash.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(hash.to_ascii_lowercase()))
-        }
+        read_ref_hash(&path)
     }
 
     pub fn set_head(&self, commit_hash: &str) -> Result<(), VcsStoreError> {
@@ -155,13 +171,7 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let raw = fs::read_to_string(path)?;
-        let hash = raw.trim();
-        if hash.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(hash.to_ascii_lowercase()))
-        }
+        read_ref_hash(&path)
     }
 
     /// Record remote tip for CAS (`None` clears → create-on-push old=nil).
@@ -227,11 +237,16 @@ pub(super) fn validate_branch_name(name: &str) -> Result<(), VcsStoreError> {
 }
 
 fn normalize_commit_hash(hash: &str) -> Result<String, VcsStoreError> {
+    normalize_cas_hash(hash)
+}
+
+/// Lowercase a 64-char hex digest used as a CAS path component.
+pub(super) fn normalize_cas_hash(hash: &str) -> Result<String, VcsStoreError> {
     let lower = hash.to_ascii_lowercase();
-    if lower.len() == 64 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
+    if lower.len() == 64 && lower.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(lower)
     } else {
-        Err(VcsStoreError::InvalidHash(lower))
+        Err(VcsStoreError::InvalidHash(hash.to_string()))
     }
 }
 
@@ -241,26 +256,99 @@ fn write_cas(root: &Path, hash_hex: &str, bytes: &[u8]) -> Result<(), VcsStoreEr
     fs::create_dir_all(&dir_path)?;
     let path = dir_path.join(file);
     if path.exists() {
-        let existing = fs::read(&path)?;
-        if existing != bytes {
-            return Err(VcsStoreError::HashMismatch {
-                expected: hash_hex.to_string(),
-                actual: "content-mismatch".into(),
-            });
-        }
-        return Ok(());
+        return same_cas_bytes(&path, hash_hex, bytes);
     }
-    fs::write(path, bytes)?;
+
+    let tmp_path = create_cas_tmp(&dir_path, file, bytes)?;
+
+    match fs::rename(&tmp_path, &path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            if path.exists() {
+                same_cas_bytes(&path, hash_hex, bytes)
+            } else {
+                Err(err.into())
+            }
+        }
+    }
+}
+
+fn read_ref_hash(path: &Path) -> Result<Option<String>, VcsStoreError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path)?;
+    let hash = raw.trim();
+    if hash.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(normalize_cas_hash(hash)?))
+    }
+}
+
+fn create_cas_tmp(dir_path: &Path, file: &str, bytes: &[u8]) -> Result<PathBuf, VcsStoreError> {
+    let mut last_err = None;
+    for attempt in 0..8 {
+        let tmp_name = if attempt == 0 {
+            format!("{file}.tmp")
+        } else {
+            format!("{file}.tmp.{attempt}")
+        };
+        let tmp_path = dir_path.join(tmp_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(mut tmp) => {
+                let written = tmp.write_all(bytes).and_then(|_| tmp.sync_all());
+                if let Err(err) = written {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err.into());
+                }
+                return Ok(tmp_path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::other("cas temp create retries exhausted"))
+        .into())
+}
+
+fn same_cas_bytes(path: &Path, hash_hex: &str, bytes: &[u8]) -> Result<(), VcsStoreError> {
+    let existing = fs::read(path)?;
+    if existing != bytes {
+        return Err(VcsStoreError::HashMismatch {
+            expected: hash_hex.to_string(),
+            actual: "content-mismatch".into(),
+        });
+    }
     Ok(())
 }
 
-fn read_cas(root: &Path, hash_hex: &str) -> Option<Vec<u8>> {
-    let (dir, file) = cas_parts(hash_hex).ok()?;
-    fs::read(root.join(dir).join(file)).ok()
+fn read_cas(root: &Path, hash_hex: &str) -> Result<Option<Vec<u8>>, VcsStoreError> {
+    let (dir, file) = cas_parts(hash_hex)?;
+    match fs::read(root.join(dir).join(file)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
 }
 
-fn cas_parts(hash_hex: &str) -> Result<(&str, &str), VcsStoreError> {
-    if hash_hex.len() != 64 {
+/// Split a CAS digest into directory / file components.
+///
+/// Accepts only 64 lowercase hex digits so the path cannot escape the CAS root.
+pub(super) fn cas_parts(hash_hex: &str) -> Result<(&str, &str), VcsStoreError> {
+    if hash_hex.len() != 64
+        || !hash_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(VcsStoreError::InvalidHash(hash_hex.to_string()));
     }
     Ok((&hash_hex[..2], &hash_hex[2..]))
