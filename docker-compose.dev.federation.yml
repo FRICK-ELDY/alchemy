@@ -78,6 +78,8 @@ services:
       ASSETS_CAS_BACKEND: local
       SPAWN_TICKET_PRIVATE_KEY_PATH: /var/lib/alchemy/spawn_ticket_private.pem
       SPAWN_TICKET_GENERATE_KEY: "true"
+      ORIGIN_CERT_PRIVATE_KEY_PATH: /var/lib/alchemy/origin_cert_private.pem
+      ORIGIN_CERT_GENERATE_KEY: "true"
       SPAWN_TICKET_ISSUER: ${LAB_SPAWN_TICKET_ISSUER:?LAB_SPAWN_TICKET_ISSUER is required}
       AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
       AUTH_JWT_ISSUER: ${LAB_JWT_ISSUER:?LAB_JWT_ISSUER is required}

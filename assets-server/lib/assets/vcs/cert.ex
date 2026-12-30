@@ -37,6 +37,8 @@ defmodule Assets.Vcs.Cert do
 
   Guarantees:
   - Authorship / Release issue+verify fail-closed; private key never logged.
+  - `load_signing_key!/0` loads the Ed25519 key file at boot and derives the public key
+    from it (s-1203; see `Assets.Vcs.Cert.SigningKey`).
   - Authorship subject must equal `Commit.author_sub`; at most one row per commit_hash
     (re-issue returns the existing row; subject/`target_id` mismatch → `:cert_conflict`).
   - Release subject must equal `VcsRepo.owner_sub`; tag must exist and match commit_hash;
@@ -252,6 +254,10 @@ defmodule Assets.Vcs.Cert do
       "|"
     )
   end
+
+  @doc "Load the configured signing key at boot. See `Assets.Vcs.Cert.SigningKey.load!/0`."
+  @spec load_signing_key!() :: :ok
+  defdelegate load_signing_key!, to: Assets.Vcs.Cert.SigningKey, as: :load!
 
   @spec install_test_key!() :: :ok
   def install_test_key! do

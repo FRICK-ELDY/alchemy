@@ -67,6 +67,8 @@ services:
       ASSETS_CAS_BACKEND: local
       SPAWN_TICKET_PRIVATE_KEY_PATH: /var/lib/alchemy/spawn_ticket_private.pem
       SPAWN_TICKET_GENERATE_KEY: "true"
+      ORIGIN_CERT_PRIVATE_KEY_PATH: /var/lib/alchemy/origin_cert_private.pem
+      ORIGIN_CERT_GENERATE_KEY: "true"
       AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
       WORLD_JWKS_URL: http://world:4003/.well-known/jwks.json
       WORLD_BASE_URL: http://world:4003

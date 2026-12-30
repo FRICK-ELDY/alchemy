@@ -3,9 +3,13 @@ defmodule Assets.Application do
 
   use Application
 
+  alias Assets.Vcs.Cert
+
   @impl true
   def start(_type, _args) do
     Assets.Operator.validate_config!()
+    # s-1203: fail-closed before any child starts when the Origin Cert key is unusable.
+    Cert.load_signing_key!()
 
     if Application.fetch_env!(:assets, :cas_backend) == :local do
       File.mkdir_p!(Application.fetch_env!(:assets, :cas_path))

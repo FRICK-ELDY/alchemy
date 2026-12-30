@@ -18,6 +18,8 @@ services:
       # #365: absolute path so cwd cannot relocate the signing key.
       SPAWN_TICKET_PRIVATE_KEY_PATH: /app/priv/spawn_ticket_private.pem
       SPAWN_TICKET_GENERATE_KEY: "true"
+      ORIGIN_CERT_PRIVATE_KEY_PATH: /app/priv/origin_cert_private.pem
+      ORIGIN_CERT_GENERATE_KEY: "true"
       AUTH_JWKS_URL: http://host.docker.internal:4002/.well-known/jwks.json
       # PlaceRead (x006b): container loopback is not the host world — use gateway.
       WORLD_BASE_URL: http://host.docker.internal:4003

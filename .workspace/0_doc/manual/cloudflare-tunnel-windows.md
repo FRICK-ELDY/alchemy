@@ -128,6 +128,9 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 cd D:\github\frick\alchemy\world-server
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 
+# .env.prod に ORIGIN_CERT_PRIVATE_KEY_PATH が必須。
+# コンテナ内の /data 配下の絶対パス（例: /data/origin_cert_private.pem）を指定する。
+# 初回だけ ORIGIN_CERT_GENERATE_KEY=true で鍵を生成し、起動後に外す。鍵 ID は ORIGIN_CERT_KID（任意）。
 cd D:\github\frick\alchemy\assets-server
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```

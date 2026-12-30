@@ -149,6 +149,38 @@ if config_env() != :test do
     end
   end
 
+  # s-1203 Origin Cert signing key (Ed25519 PKCS#8 PEM; separate from SpawnTicket).
+  # Prod requirements live in the `:prod` block below.
+  if config_env() != :prod do
+    case System.get_env("ORIGIN_CERT_PRIVATE_KEY_PATH") do
+      path when is_binary(path) and path != "" ->
+        config :assets, cert_signing_private_key_path: path
+
+      _ ->
+        :ok
+    end
+
+    case System.get_env("ORIGIN_CERT_GENERATE_KEY") do
+      value when value in ~w(true 1) ->
+        config :assets, cert_signing_generate_key_on_startup: true
+
+      value when value in ~w(false 0) ->
+        config :assets, cert_signing_generate_key_on_startup: false
+
+      _ ->
+        :ok
+    end
+  end
+
+  # Validated at boot by Assets.Vcs.Cert.SigningKey.load!/0.
+  case System.get_env("ORIGIN_CERT_KID") do
+    kid when is_binary(kid) and kid != "" ->
+      config :assets, cert_signing_kid: kid
+
+    _ ->
+      :ok
+  end
+
   if iss = System.get_env("SPAWN_TICKET_ISSUER") do
     config :assets, spawn_ticket_issuer: iss
   end
@@ -391,6 +423,20 @@ if config_env() == :prod do
     raise "SPAWN_TICKET_PRIVATE_KEY_PATH must be an absolute path (got: #{inspect(spawn_ticket_key_path)})"
   end
 
+  # s-1203: same absolute-path contract for the Origin Cert key.
+  origin_cert_key_path =
+    case System.get_env("ORIGIN_CERT_PRIVATE_KEY_PATH") do
+      path when is_binary(path) and path != "" ->
+        path
+
+      _ ->
+        raise "environment variable ORIGIN_CERT_PRIVATE_KEY_PATH is missing (absolute path required)."
+    end
+
+  if Path.type(origin_cert_key_path) != :absolute do
+    raise "ORIGIN_CERT_PRIVATE_KEY_PATH must be an absolute path (got: #{inspect(origin_cert_key_path)})"
+  end
+
   config :assets, AssetsWeb.Endpoint,
     http: [ip: {0, 0, 0, 0}, port: port],
     secret_key_base: secret_key_base
@@ -400,5 +446,7 @@ if config_env() == :prod do
   config :assets,
     spawn_ticket_private_key_path: spawn_ticket_key_path,
     spawn_ticket_generate_key_on_startup:
-      System.get_env("SPAWN_TICKET_GENERATE_KEY") in ~w(true 1)
+      System.get_env("SPAWN_TICKET_GENERATE_KEY") in ~w(true 1),
+    cert_signing_private_key_path: origin_cert_key_path,
+    cert_signing_generate_key_on_startup: System.get_env("ORIGIN_CERT_GENERATE_KEY") in ~w(true 1)
 end

@@ -41,8 +41,13 @@ config :assets,
   place_hashes_ttl_floor_ms: 300_000,
   place_read_verify_ttl_ms: 5_000,
   place_read_verify_cache_max: 4_096,
-  # x00ca Origin Cert v2 Ed25519 kid (keys injected at runtime / test).
+  # x00ca / s-1203 Origin Cert v2 Ed25519 key (PKCS#8 PEM) and kid.
+  # Dev/test default: relative path → Mix project root.
+  # Production: runtime.exs requires absolute ORIGIN_CERT_PRIVATE_KEY_PATH
+  # and disables generate_key_on_startup unless ORIGIN_CERT_GENERATE_KEY=true.
   cert_signing_kid: "default",
+  cert_signing_private_key_path: "priv/origin_cert_private.pem",
+  cert_signing_generate_key_on_startup: true,
   # x00b5 SpawnTicket (RS256; separate from Origin Cert Ed25519).
   # Dev/test default: relative path → Mix project root (source priv/, #365).
   # Production: runtime.exs requires absolute SPAWN_TICKET_PRIVATE_KEY_PATH
