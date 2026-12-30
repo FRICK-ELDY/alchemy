@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# x0108 / x0113 / s-942: ACL key_exprs in config.wan.e2e.json5 must have matching E2E coverage tags.
+# x0108 / x0113 / s-942 / s-1205: ACL key_exprs in config.wan.e2e.json5 must have matching E2E coverage tags.
 # Guarantees: fails if frame/cell, frame/lod, edit, edit_log, sim_state, or audio lack a documented
 # probe tag (including lod/edit/edit_log runtime tags). x014d: exact `audio/*` key_expr, no `audio/**`,
 # and `audio-peer` wired to host+guest policies in BOTH e2e and production configs; s-942: exact 4
-# `edit_log` ACL entries in BOTH configs (comments ignored).
+# `edit_log` ACL entries in BOTH configs (comments ignored); s-1205: exact 4 `visual_overrides` and
+# `grab_correct/*` ACL entries in BOTH configs.
 # Intended to run from e2e workflow + smoke (CI red if skipped).
-# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift beyond the audio and
-# edit_log families (spot-check only; flows/messages equality is not compared);
-# tag strings alone do not prove the assertion body still runs.
+# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift beyond the audio,
+# edit_log, visual_overrides, and grab_correct families (spot-check only; flows/messages equality
+# is not compared); tag strings alone do not prove the assertion body still runs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,6 +63,10 @@ for cfg in "${ACL}" "${ROOT}/relay-server/config.wan.json5"; do
   [[ "${peer_refs}" -ge 3 ]] || die "${cfg}: audio-peer must be a rule and in both host+guest policies (found ${peer_refs})"
   edit_log_refs="$(grep -c '"alchemy/dev/room/\*/\*/edit_log"' <<<"${code}" || true)"
   [[ "${edit_log_refs}" -eq 4 ]] || die "${cfg}: edit_log must appear in exactly 4 ACL rules (host-put-sim, host-egress-input, guest-sub-sim, guest-egress-sim; found ${edit_log_refs})"
+  ov_refs="$(grep -c '"alchemy/dev/room/\*/\*/visual_overrides"' <<<"${code}" || true)"
+  [[ "${ov_refs}" -eq 4 ]] || die "${cfg}: visual_overrides must appear in exactly 4 ACL rules (host-put-sim, host-egress-declare, guest-sub-sim, guest-egress-sim; found ${ov_refs})"
+  grab_refs="$(grep -c '"alchemy/dev/room/\*/\*/grab_correct/\*"' <<<"${code}" || true)"
+  [[ "${grab_refs}" -eq 4 ]] || die "${cfg}: grab_correct/* must appear in exactly 4 ACL rules (host-put-sim, host-egress-declare, guest-sub-sim, guest-egress-sim; found ${grab_refs})"
 done
 
 # Coverage tags / patterns in probes (x0108 cell/sim_state · x0113 lod/edit).

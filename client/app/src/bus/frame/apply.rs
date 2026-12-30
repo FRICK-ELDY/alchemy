@@ -360,10 +360,20 @@ where
         ApplyFrameOutcome::Applied => {
             shared.metrics.note_frame_accepted();
             shared.note_host_alive();
-            shared.note_room_acked_intent_seq(acked_intent_seq.clone());
-            shared
-                .volatile_visual_overrides
-                .apply_wire(visual_overrides);
+            // Room frames and snapshots keep override / ack / grab apply.
+            // Override / ack stay tick-gated so a newer dedicated key is not rewound.
+            // Snapshot still replaces pose / holder without that gate, so grab reconcile
+            // and the grab_correct watermark follow the snapshot even when overrides skip.
+            // Cell FrameDelta leaves dedicated-key state unchanged (s-1205).
+            let room_or_snapshot = from_room || replace_entities;
+            if room_or_snapshot {
+                let _ = shared.volatile_visual_overrides.apply_wire_at_tick(
+                    meta.tick,
+                    visual_overrides,
+                    || shared.note_room_acked_intent_seq(acked_intent_seq.clone()),
+                );
+                shared.note_grab_correct_watermark(meta.tick);
+            }
             if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
                 crate::sync::epoch_mirror::ingest_applied_world(
@@ -374,13 +384,15 @@ where
                 );
                 // x00ab / #558 / #565: reconcile held Grab on authority with wire Entity.holder
                 // and local slot `acked_intent_seq`.
-                if let Some(holders) = holders.as_ref() {
-                    shared.reconcile_held_on_authority(
-                        &poses,
-                        holders,
-                        Some(meta.tick),
-                        acked_intent_seq,
-                    );
+                if room_or_snapshot {
+                    if let Some(holders) = holders.as_ref() {
+                        shared.reconcile_held_on_authority(
+                            &poses,
+                            holders,
+                            Some(meta.tick),
+                            acked_intent_seq,
+                        );
+                    }
                 }
             }
         }

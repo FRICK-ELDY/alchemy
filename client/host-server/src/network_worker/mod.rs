@@ -48,12 +48,13 @@ pub use publish::{
 #[cfg(test)]
 use publish::{
     apply_last_wire_cell, bucket_upserts_by_cell, collect_keyframe_entities,
-    lru_evicts_before_insert, pick_lru_victim,
+    lru_evicts_before_insert, pick_lru_victim, visual_overrides_put_decision,
+    VisualOverridesPutDecision,
 };
 #[allow(unused_imports)]
 pub use types::{
-    FrameSample, ManifestJob, ManifestReason, NetworkWorkerConfig, NetworkWorkerHandles, Pose,
-    PresenceJob, PublishStats, PublishStatsWindow,
+    FrameSample, GrabCorrectSample, ManifestJob, ManifestReason, NetworkWorkerConfig,
+    NetworkWorkerHandles, Pose, PresenceJob, PublishStats, PublishStatsWindow,
 };
 
 #[cfg(test)]

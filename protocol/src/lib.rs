@@ -33,7 +33,8 @@
 //! - [`frame_delta`] 30Hz FlatBuffers `FrameDelta` contract + domain-separated outer Ed25519
 //!   envelope (`[host_sig(64B) || "ALCHFD01" || fb_payload]`, `file_identifier "ALFD"`) and
 //!   zero-copy Verifier + `decode_limits` validation (s-897 contract; s-899 active wire format
-//!   on `…/frame*` with `PROTOCOL_PIN` bumped to `0.30.0-s899`, while `…/snapshot` stays
+//!   on `…/frame*` (s-899). `PROTOCOL_PIN` is `0.31.0-s1205` after dedicated
+//!   `…/visual_overrides` / `…/grab_correct/{slot}` keys; `…/snapshot` stays
 //!   Protobuf `RenderFrame`; host `NET_HZ=30`, internal physics `PHYSICS_HZ=60` · s-941).
 //! - Delivery class table: [`peer-delivery.md`](../peer-delivery.md). Frame tick gap → snapshot
 //!   ([`decide_frame_tick`], [`FRAME_TICK_GAP_RESYNC`]; x0024). Spatial Interest tick gates:
@@ -163,17 +164,18 @@ pub use room_keys::{
     audio_key, audio_sender_sub_from_key, audio_wildcard_key, cell_to_lod_cell, edit_key,
     edit_log_key, format_cell_id_segment, frame_cell_interest_keyexpr, frame_cell_key,
     frame_cell_wildcard_key, frame_key, frame_lod_key, frame_lod_key_from_cell,
-    frame_lod_wildcard_key, host_control_key, input_key, inventory_despawn_key,
-    inventory_spawn_key, liveliness_binding_from_key, liveliness_key, liveliness_wildcard,
-    manifest_key, moore_neighborhood_cells, parse_cell_id_segment, presence_key, scrub_key,
-    sim_state_key, snapshot_key, validate_audio_sender_sub, validate_room_id, validate_wire_cap,
+    frame_lod_wildcard_key, grab_correct_key, grab_correct_wildcard_key, host_control_key,
+    input_key, inventory_despawn_key, inventory_spawn_key, liveliness_binding_from_key,
+    liveliness_key, liveliness_wildcard, manifest_key, moore_neighborhood_cells,
+    parse_cell_id_segment, presence_key, scrub_key, sim_state_key, snapshot_key,
+    validate_audio_sender_sub, validate_room_id, validate_wire_cap, visual_overrides_key,
     AudioSenderSubError, CellIdSegmentError, RoomIdError, WireCapError, AUDIO_SENDER_SUB_MAX_BYTES,
     EDIT_KEY_LOCAL, FRAME_CELL_KEY_LOCAL_ORIGIN, FRAME_KEY_LOCAL, FRAME_LOD_KEY_LOCAL_ORIGIN,
-    HOST_CONTROL_KEY_LOCAL, HOST_CONTROL_SHUTDOWN, INPUT_KEY_LOCAL, INVENTORY_DESPAWN_KEY_LOCAL,
-    INVENTORY_SPAWN_KEY_LOCAL, LIVELINESS_KEY_LOCAL_PREFIX, LOCAL_ROOM_KEY, LOCAL_WIRE_CAP,
-    LOD_CELL_STRIDE, MANIFEST_KEY_LOCAL, MOORE_NEIGHBORHOOD_LEN, PRESENCE_KEY_LOCAL,
-    ROOM_ID_MAX_BYTES, SCRUB_KEY_LOCAL, SIM_STATE_KEY_LOCAL, SNAPSHOT_KEY_LOCAL,
-    WIRE_CAP_MAX_BYTES,
+    GRAB_CORRECT_KEY_LOCAL_SLOT0, HOST_CONTROL_KEY_LOCAL, HOST_CONTROL_SHUTDOWN, INPUT_KEY_LOCAL,
+    INVENTORY_DESPAWN_KEY_LOCAL, INVENTORY_SPAWN_KEY_LOCAL, LIVELINESS_KEY_LOCAL_PREFIX,
+    LOCAL_ROOM_KEY, LOCAL_WIRE_CAP, LOD_CELL_STRIDE, MANIFEST_KEY_LOCAL, MOORE_NEIGHBORHOOD_LEN,
+    PRESENCE_KEY_LOCAL, ROOM_ID_MAX_BYTES, SCRUB_KEY_LOCAL, SIM_STATE_KEY_LOCAL,
+    SNAPSHOT_KEY_LOCAL, VISUAL_OVERRIDES_KEY_LOCAL, WIRE_CAP_MAX_BYTES,
 };
 
 pub use scene_entity::{

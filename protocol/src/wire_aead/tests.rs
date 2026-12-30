@@ -96,6 +96,32 @@ fn open_current_or_prev_accepts_prev() {
 }
 
 #[test]
+fn visual_overrides_and_grab_correct_kinds_cross_reject() {
+    let ov = seal(&key(), "local", 0, AeadKind::VisualOverrides, b"ov")
+        .unwrap_or_else(|e| panic!("seal overrides: {e}"));
+    assert_eq!(
+        open(&key(), "local", 0, AeadKind::VisualOverrides, &ov)
+            .unwrap_or_else(|e| panic!("open overrides: {e}")),
+        b"ov"
+    );
+    assert_eq!(
+        open(&key(), "local", 0, AeadKind::Frame, &ov),
+        Err(WireAeadError::CryptographicFailure)
+    );
+    let grab = seal(&key(), "local", 0, AeadKind::GrabCorrect, b"gc")
+        .unwrap_or_else(|e| panic!("seal grab: {e}"));
+    assert_eq!(
+        open(&key(), "local", 0, AeadKind::GrabCorrect, &grab)
+            .unwrap_or_else(|e| panic!("open grab: {e}")),
+        b"gc"
+    );
+    assert_eq!(
+        open(&key(), "local", 0, AeadKind::VisualOverrides, &grab),
+        Err(WireAeadError::CryptographicFailure)
+    );
+}
+
+#[test]
 fn snapshot_not_frame_aad() {
     let env = seal(&key(), "local", 0, AeadKind::Snapshot, b"full").unwrap();
     assert_eq!(

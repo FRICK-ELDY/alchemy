@@ -10,7 +10,7 @@ use crate::network_worker::publish::cell::{
     plan_cell_frame_buckets, CellPublisherCache,
 };
 use crate::network_worker::publish::lod::{collect_lod_user_root_entities, LodPublisherCache};
-use crate::network_worker::publish::{FrameDeltaBatch, SoftPutCtx};
+use crate::network_worker::publish::{AuxPublisherCache, FrameDeltaBatch, SoftPutCtx};
 use crate::network_worker::{
     pose_changed, to_entity, FrameSample, OutboundHub, Pose, PublishStats, WorkerState,
 };
@@ -57,6 +57,7 @@ impl WorkerState {
         acked_intent_seq: &[u64],
         removes: &[u32],
         scene_rev: u64,
+        visual_overrides: &[alchemy_protocol::VolatileVisualOverride],
     ) {
         let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.tick = tick;
@@ -64,6 +65,7 @@ impl WorkerState {
         cache.sim_tick = sim_tick;
         cache.redundancy = 0;
         cache.acked_intent_seq = acked_intent_seq.to_vec();
+        cache.visual_overrides = visual_overrides.to_vec();
         cache.scene_rev = scene_rev;
         // #359: dirty-authored Frame samples are a subset; late join needs the full roster.
         cache.upserts = snapshot_roster_from_last_sent(&self.last_sent, removes);
@@ -154,6 +156,7 @@ impl WorkerState {
         frame_pub: &zenoh::pubsub::Publisher<'_>,
         cell_pubs: &mut CellPublisherCache,
         lod_pubs: &mut LodPublisherCache,
+        aux_pubs: &mut AuxPublisherCache,
         key: &SigningKey,
         room_id: &str,
         room_aead: &host_server::room_aead::SharedRoomAead,
@@ -175,6 +178,7 @@ impl WorkerState {
             dirty_inflight_mask,
             scene_rev,
             visual_overrides,
+            grab_corrects,
         } = sample;
         // Drop returns the scratch even on early return (x0095).
         let pose_return = PoseScratchReturn { hub, poses };
@@ -202,6 +206,7 @@ impl WorkerState {
                 c.host_time_ms = host_time_ms;
                 c.sim_tick = sim_tick;
                 c.acked_intent_seq = acked_intent_seq.clone();
+                c.visual_overrides = self.last_visual_overrides.clone();
                 c.scene_rev = scene_rev;
                 c.host_sig.clear();
             }
@@ -245,6 +250,7 @@ impl WorkerState {
                     &acked_intent_seq,
                     &[],
                     scene_rev,
+                    &visual_overrides,
                 );
             } else {
                 // No published tick yet — warm poses only; leave tick untouched.
@@ -252,6 +258,7 @@ impl WorkerState {
                 c.host_time_ms = host_time_ms;
                 c.sim_tick = sim_tick;
                 c.acked_intent_seq = acked_intent_seq;
+                c.visual_overrides = visual_overrides;
                 c.scene_rev = scene_rev;
                 c.upserts = warm_snapshot_upserts(&self.last_sent, poses, dirty_authored);
                 c.removes.clear();
@@ -311,6 +318,7 @@ impl WorkerState {
                     &acked_intent_seq,
                     &removes,
                     scene_rev,
+                    &visual_overrides,
                 );
                 self.put_signed_frame(
                     frame_pub,
@@ -324,9 +332,22 @@ impl WorkerState {
                     vec![],
                     host_time_ms,
                     sim_tick,
-                    acked_intent_seq,
+                    acked_intent_seq.clone(),
                     scene_rev,
                     vec![],
+                );
+                self.put_cell_aux_after_sample(
+                    aux_pubs,
+                    key,
+                    room_id,
+                    room_aead,
+                    self.last_published_tick.unwrap_or(0),
+                    host_time_ms,
+                    sim_tick,
+                    &acked_intent_seq,
+                    &visual_overrides,
+                    &grab_corrects,
+                    Instant::now(),
                 );
                 return;
             }
@@ -339,8 +360,22 @@ impl WorkerState {
                     &acked_intent_seq,
                     &removes,
                     scene_rev,
+                    &visual_overrides,
                 );
             }
+            self.put_cell_aux_after_sample(
+                aux_pubs,
+                key,
+                room_id,
+                room_aead,
+                self.last_published_tick.unwrap_or(self.net_tick),
+                host_time_ms,
+                sim_tick,
+                &acked_intent_seq,
+                &visual_overrides,
+                &grab_corrects,
+                Instant::now(),
+            );
             return;
         }
 
@@ -352,6 +387,7 @@ impl WorkerState {
             &acked_intent_seq,
             &removes,
             scene_rev,
+            &visual_overrides,
         );
         let remove_ids = removes.clone();
         self.last_visual_overrides = visual_overrides.clone();
@@ -367,9 +403,22 @@ impl WorkerState {
             remove_ids,
             host_time_ms,
             sim_tick,
-            acked_intent_seq,
+            acked_intent_seq.clone(),
             scene_rev,
-            visual_overrides,
+            visual_overrides.clone(),
+        );
+        self.put_cell_aux_after_sample(
+            aux_pubs,
+            key,
+            room_id,
+            room_aead,
+            self.last_published_tick.unwrap_or(0),
+            host_time_ms,
+            sim_tick,
+            &acked_intent_seq,
+            &visual_overrides,
+            &grab_corrects,
+            Instant::now(),
         );
         // Success: drop inflight mask without restore — bits stay detached from acc.
         // Re-dirties absorbed after pack remain in acc (detach only removed the packed set).

@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::coalesce::OutboundHub;
-use super::publish::{CellPublisherCache, FrameWireScratch, LodPublisherCache};
+use super::publish::{AuxPublisherCache, CellPublisherCache, FrameWireScratch, LodPublisherCache};
 use super::types::{NetworkWorkerConfig, NetworkWorkerHandles, Pose, PublishStats};
 use crate::pose_delta;
 pub(crate) fn to_entity(id: u32, pose: Pose) -> Entity {
@@ -68,6 +68,14 @@ pub(crate) struct WorkerState {
     /// Reusable plaintext/ciphertext scratch for 30Hz `AeadKind::Frame` publishing (s-898 / s-941).
     /// Separate from `snapshot_cache` (Protobuf `RenderFrame`).
     pub(in crate::network_worker) frame_scratch: FrameWireScratch,
+    /// Last visual-override table successfully put on `…/visual_overrides` (s-1205).
+    pub(crate) last_dedicated_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
+    /// Last ack vector successfully put on `…/visual_overrides` (s-1205).
+    pub(crate) last_dedicated_acks: Vec<u64>,
+    /// Wall clock of last successful dedicated override put (s-1205).
+    pub(crate) last_overrides_put_at: Option<Instant>,
+    /// True when a change was skipped by the override rate gate (s-1205).
+    pub(crate) overrides_put_pending: bool,
 }
 
 /// Spawn `zenoh-publish`. Returns hub/stats for the physics loop.
@@ -94,7 +102,9 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
             } = config;
             let mut cell_pubs =
                 CellPublisherCache::new(session.clone(), room_id.clone(), wire_cap.clone());
-            let mut lod_pubs = LodPublisherCache::new(session, room_id.clone(), wire_cap);
+            let mut lod_pubs =
+                LodPublisherCache::new(session.clone(), room_id.clone(), wire_cap.clone());
+            let mut aux_pubs = AuxPublisherCache::new(session, room_id.clone(), wire_cap);
             let mut state = WorkerState {
                 last_sent: HashMap::new(),
                 last_wire_cell: HashMap::new(),
@@ -109,6 +119,10 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
                 deferred_catchup: false,
                 last_visual_overrides: Vec::new(),
                 frame_scratch: FrameWireScratch::default(),
+                last_dedicated_overrides: Vec::new(),
+                last_dedicated_acks: Vec::new(),
+                last_overrides_put_at: None,
+                overrides_put_pending: false,
             };
             log::info!(
                 "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7; cell keyframe ≤1Hz attempt-gated x0107)"
@@ -125,6 +139,7 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
                         &frame_pub,
                         &mut cell_pubs,
                         &mut lod_pubs,
+                        &mut aux_pubs,
                         &host_key,
                         &room_id,
                         &room_aead,

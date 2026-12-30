@@ -2,8 +2,8 @@ use prost::Message;
 
 use super::*;
 use crate::{
-    InputEvent, PresenceAssignment, PresenceState, RenderFrame, SceneEntry, SceneManifest,
-    SimState, USER_ROOT_ENTITY_FIRST, USER_ROOT_SLOTS_MAX,
+    GrabCorrect, InputEvent, PresenceAssignment, PresenceState, RenderFrame, SceneEntry,
+    SceneManifest, SimState, USER_ROOT_ENTITY_FIRST, USER_ROOT_SLOTS_MAX,
 };
 
 #[test]
@@ -450,6 +450,42 @@ fn sim_state_accepts_formula_prev_contact_and_gaze_and_rejects_legacy_non_formul
         Err(DecodeLimitError::ValueOutOfRange {
             field: "dual_ast_state.prev_contact_or_gaze",
             ..
+        })
+    ));
+}
+
+#[test]
+fn grab_correct_rejects_non_finite_or_zero_quat_when_exists() {
+    let ok = GrabCorrect {
+        slot: 0,
+        exists: true,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        ..Default::default()
+    };
+    assert!(check_grab_correct(&ok).is_ok());
+    let missing = GrabCorrect {
+        exists: false,
+        ..Default::default()
+    };
+    assert!(check_grab_correct(&missing).is_ok());
+    let nan = GrabCorrect {
+        x: f64::NAN,
+        ..ok.clone()
+    };
+    assert!(matches!(
+        check_grab_correct(&nan),
+        Err(DecodeLimitError::NonFinite {
+            field: "grab_correct.pose",
+        })
+    ));
+    let zero_quat = GrabCorrect { qw: 0.0, ..ok };
+    assert!(matches!(
+        check_grab_correct(&zero_quat),
+        Err(DecodeLimitError::NonFinite {
+            field: "grab_correct.pose",
         })
     ));
 }

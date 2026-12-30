@@ -16,8 +16,8 @@ use prost::Message;
 use rand::rngs::OsRng;
 
 use crate::{
-    EditCommit, EditProposal, InputEvent, InspectorPosScrub, PresenceState, RenderFrame,
-    SceneManifest, SimEntity, SimState,
+    EditCommit, EditProposal, GrabCorrect, InputEvent, InspectorPosScrub, PresenceState,
+    RenderFrame, SceneManifest, SimEntity, SimState, VisualOverridesState,
 };
 
 // `VerifyingKey` is re-exported so clients can cache a parsed `session_pub`
@@ -291,6 +291,55 @@ pub fn verify_edit_commit(host_pub: &[u8], commit: &EditCommit) -> Result<(), Wi
     let vk = verifying_key_from(host_pub)?;
     let sig = signature_from(&commit.host_sig)?;
     let msg = edit_commit_signing_bytes(commit);
+    vk.verify(&msg, &sig)
+        .map_err(|_| WireCryptoError::VerifyFailed)
+}
+
+/// Encode `VisualOverridesState` for signing (`host_sig` cleared) (s-1205).
+pub fn visual_overrides_signing_bytes(state: &VisualOverridesState) -> Vec<u8> {
+    let mut s = state.clone();
+    s.host_sig.clear();
+    s.encode_to_vec()
+}
+
+/// Sign visual-override state in place (`host_sig` filled).
+pub fn sign_visual_overrides(key: &SigningKey, state: &mut VisualOverridesState) {
+    state.host_sig.clear();
+    let msg = state.encode_to_vec();
+    state.host_sig = key.sign(&msg).to_bytes().to_vec();
+}
+
+/// Verify visual-override state with Manifest `host_pub`.
+pub fn verify_visual_overrides(
+    host_pub: &[u8],
+    state: &VisualOverridesState,
+) -> Result<(), WireCryptoError> {
+    let vk = verifying_key_from(host_pub)?;
+    let sig = signature_from(&state.host_sig)?;
+    let msg = visual_overrides_signing_bytes(state);
+    vk.verify(&msg, &sig)
+        .map_err(|_| WireCryptoError::VerifyFailed)
+}
+
+/// Encode `GrabCorrect` for signing (`host_sig` cleared) (s-1205).
+pub fn grab_correct_signing_bytes(sample: &GrabCorrect) -> Vec<u8> {
+    let mut s = sample.clone();
+    s.host_sig.clear();
+    s.encode_to_vec()
+}
+
+/// Sign grab-correction sample in place (`host_sig` filled).
+pub fn sign_grab_correct(key: &SigningKey, sample: &mut GrabCorrect) {
+    sample.host_sig.clear();
+    let msg = sample.encode_to_vec();
+    sample.host_sig = key.sign(&msg).to_bytes().to_vec();
+}
+
+/// Verify grab-correction sample with Manifest `host_pub`.
+pub fn verify_grab_correct(host_pub: &[u8], sample: &GrabCorrect) -> Result<(), WireCryptoError> {
+    let vk = verifying_key_from(host_pub)?;
+    let sig = signature_from(&sample.host_sig)?;
+    let msg = grab_correct_signing_bytes(sample);
     vk.verify(&msg, &sig)
         .map_err(|_| WireCryptoError::VerifyFailed)
 }

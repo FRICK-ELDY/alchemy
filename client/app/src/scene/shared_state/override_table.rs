@@ -7,12 +7,16 @@
 //! - Writers serialize, apply [`VolatileVisualOverrides::apply_wire`] / [`VolatileVisualOverrides::clear`],
 //!   then publish per-`component_id` slab updates. `emissive_rev` is Acquire/Release.
 //! - Leave / scene-store reset clears both slabs and reclaims retired values.
+//! - **s-1205:** dedicated-key / snapshot override apply checks tick and full-replaces
+//!   under the same writer mutex, so a concurrent older snapshot cannot rewind a newer apply.
 //!
 //! # Non-guarantees
 //! - GPU upload (`frame_sync`) or Ring 1 `SceneStore` mutation.
 //!
 //! # Lock order
 //! Override writer → (`ConcurrentSlab` internal alloc lock). Readers take neither.
+//! [`VolatileOverrideTable::apply_wire_at_tick`] may run a caller callback while holding the
+//! writer; that callback may store acks / take `owned_prediction`, and must not re-enter this table.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +41,8 @@ pub struct VolatileOverrideTable {
     emissive: ConcurrentSlab<[f32; 3]>,
     emissive_index: ArcSwap<HashMap<u64, SlotHandle>>,
     emissive_rev: AtomicU64,
+    /// Last applied dedicated-key / snapshot override tick (`u64::MAX` = unset · s-1205).
+    applied_tick: AtomicU64,
 }
 
 impl VolatileOverrideTable {
@@ -54,6 +60,7 @@ impl VolatileOverrideTable {
             emissive: ConcurrentSlab::new(),
             emissive_index: ArcSwap::from_pointee(HashMap::new()),
             emissive_rev: AtomicU64::new(0),
+            applied_tick: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -70,6 +77,31 @@ impl VolatileOverrideTable {
         self.publish(&mut guard);
     }
 
+    /// Full-replace overrides when `tick` is not older than the last apply (s-1205).
+    ///
+    /// Tick check, replace, and `then` run under the writer mutex so snapshot and
+    /// dedicated-key threads cannot interleave an older table after a newer one.
+    /// Returns `false` when the sample is stale (table unchanged, `then` not run).
+    pub fn apply_wire_at_tick<I, F>(&self, tick: u64, overrides: I, then: F) -> bool
+    where
+        I: IntoIterator<Item = VisualOverrideEntry>,
+        F: FnOnce(),
+    {
+        let mut guard = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = self.applied_tick.load(Ordering::Acquire);
+        if prev != u64::MAX && tick < prev {
+            return false;
+        }
+        guard.view.apply_wire(overrides);
+        self.publish(&mut guard);
+        self.applied_tick.store(tick, Ordering::Release);
+        then();
+        true
+    }
+
     /// Drop every override (Leave / host-generation / scene-store reset).
     pub fn clear(&self) {
         let mut guard = self
@@ -77,6 +109,7 @@ impl VolatileOverrideTable {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.view.clear();
+        self.applied_tick.store(u64::MAX, Ordering::Release);
         self.publish(&mut guard);
     }
 

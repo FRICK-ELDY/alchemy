@@ -74,6 +74,9 @@
           "alchemy/dev/room/*/*/frame/cell/*",
           // x00c7 Avatar sync LOD: explicit lod frames (do NOT widen to frame/**)
           "alchemy/dev/room/*/*/frame/lod/*",
+          // s-1205 cell-mainline visual overrides + per-slot grab correction (host put only)
+          "alchemy/dev/room/*/*/visual_overrides",
+          "alchemy/dev/room/*/*/grab_correct/*",
           "alchemy/dev/room/*/*/presence",
           "alchemy/dev/room/*/*/snapshot",
           // s-942: incremental EditCommit catchup queryable (host declare_queryable + reply)
@@ -154,6 +157,9 @@
           "alchemy/dev/room/*/*/frame/cell/*",
           // x00c7 Avatar sync LOD: explicit lod frames (do NOT widen to frame/**)
           "alchemy/dev/room/*/*/frame/lod/*",
+          // s-1205 cell-mainline visual overrides + per-slot grab correction (host put only)
+          "alchemy/dev/room/*/*/visual_overrides",
+          "alchemy/dev/room/*/*/grab_correct/*",
           "alchemy/dev/room/*/*/presence",
           "alchemy/dev/room/*/*/snapshot",
           "alchemy/dev/room/*/*/sim_state",
@@ -192,6 +198,9 @@
           "alchemy/dev/room/*/*/frame/cell/*",
           // x00c7 Avatar sync LOD: explicit lod frames (do NOT widen to frame/**)
           "alchemy/dev/room/*/*/frame/lod/*",
+          // s-1205 cell-mainline visual overrides + per-slot grab correction (host put only)
+          "alchemy/dev/room/*/*/visual_overrides",
+          "alchemy/dev/room/*/*/grab_correct/*",
           "alchemy/dev/room/*/*/presence",
           "alchemy/dev/room/*/*/snapshot",
           "alchemy/dev/room/*/*/edit",
@@ -212,6 +221,9 @@
           "alchemy/dev/room/*/*/frame/cell/*",
           // x00c7 Avatar sync LOD: explicit lod frames (do NOT widen to frame/**)
           "alchemy/dev/room/*/*/frame/lod/*",
+          // s-1205 cell-mainline visual overrides + per-slot grab correction (host put only)
+          "alchemy/dev/room/*/*/visual_overrides",
+          "alchemy/dev/room/*/*/grab_correct/*",
           "alchemy/dev/room/*/*/presence",
           "alchemy/dev/room/*/*/snapshot",
           "alchemy/dev/room/*/*/edit",

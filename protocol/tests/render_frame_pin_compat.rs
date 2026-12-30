@@ -43,8 +43,8 @@ fn read_frame_delta_hex(name: &str) -> Vec<u8> {
 
 #[test]
 fn pin_bumped_and_previous_rejected_by_entry_predicate() {
-    assert_eq!(PROTOCOL_PIN, "alchemy-protocol/0.30.0-s899");
-    assert_eq!(PREVIOUS_PROTOCOL_PIN, "alchemy-protocol/0.29.0-s24");
+    assert_eq!(PROTOCOL_PIN, "alchemy-protocol/0.31.0-s1205");
+    assert_eq!(PREVIOUS_PROTOCOL_PIN, "alchemy-protocol/0.30.0-s899");
     assert_ne!(PROTOCOL_PIN, PREVIOUS_PROTOCOL_PIN);
     assert!(protocol_pin_matches(PROTOCOL_PIN));
     // Same predicate as alchemy_client_trust::gate_manifest_identity / gate_presence_pin.

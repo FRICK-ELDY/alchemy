@@ -47,6 +47,46 @@ message VolatileVisualOverride {
   float v2 = 5;
 }
 
+// s-1205: Room-scoped latest visual-override table for cell-mainline subscribers.
+// Published on `…/visual_overrides` (`AeadKind::VisualOverrides`). Full replace, not a delta.
+// Included in `host_sig`. Cell / lod `FrameDelta` keep these fields empty.
+message VisualOverridesState {
+  uint64 tick = 1;
+  uint64 host_time_ms = 2;
+  uint64 sim_tick = 3;
+  repeated VolatileVisualOverride visual_overrides = 4;
+  // Room-wide per-slot acks so stationary ack changes still reach cell subscribers.
+  repeated uint64 acked_intent_seq = 5;
+  bytes host_sig = 6;
+}
+
+// s-1205: per-slot grab-correction sample on `…/grab_correct/{slot}` (`AeadKind::GrabCorrect`).
+// One message carries the same-tick ack, target id, pose, and holder so cell arrival order
+// cannot split those fields. `exists=false` means the Intent target is gone.
+message GrabCorrect {
+  uint32 slot = 1;
+  uint64 tick = 2;
+  uint64 acked_intent_seq = 3;
+  uint32 entity_id = 4;
+  bool exists = 5;
+  uint32 holder = 6;
+  double x = 7;
+  double y = 8;
+  double z = 9;
+  double qx = 10;
+  double qy = 11;
+  double qz = 12;
+  double qw = 13;
+  double sx = 14;
+  double sy = 15;
+  double sz = 16;
+  float r = 17;
+  float g = 18;
+  float b = 19;
+  float a = 20;
+  bytes host_sig = 21;
+}
+
 message SceneSnapshot {
   uint64 host_epoch = 1;
   uint64 room_seq = 2;

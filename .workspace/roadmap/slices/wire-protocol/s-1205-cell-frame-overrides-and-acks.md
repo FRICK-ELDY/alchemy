@@ -1,7 +1,7 @@
 ---
 id: s-1205
 slug: cell-frame-overrides-and-acks
-status: planned
+status: done
 area: [protocol, host, client, relay]
 surface: [desktop, vr]
 depends_on: [x00c5]
@@ -46,16 +46,16 @@ depends_on: [x00c5]
 
 ## 完了条件
 
-- [ ] セル配信だけで上書きと ack がクライアントに反映される統合テストがある
-- [ ] snapshot からの復元で上書き状態が戻るテストがある
-- [ ] 上書きの解除がクライアントに伝わる
-- [ ] 物体が静止している間の上書きと ack の変化が届き、複数セルの購読中も上書きが消えないテストがある
-- [ ] 複数セルのフレームがどの順で届いても、掴み補正が同じ tick の ack・ポーズ・`holder` で行われるテストがある
-- [ ] host が掴みを拒否した場合と、対象物体が消えた場合に、掴み補正が正しく働くテストがある
-- [ ] 専用キーへの発行を host だけに許可する ACL がある
-- [ ] `PROTOCOL_PIN` を更新する
-- [ ] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[08_relay.md](../../../0_doc/architecture/current/08_relay.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[protocol.md](../../../0_doc/architecture/protocol.md)・[relay-server.md](../../../0_doc/architecture/relay-server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
-- [ ] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] セル配信だけで上書きと ack がクライアントに反映される統合テストがある
+- [x] snapshot からの復元で上書き状態が戻るテストがある
+- [x] 上書きの解除がクライアントに伝わる
+- [x] 物体が静止している間の上書きと ack の変化が届き、複数セルの購読中も上書きが消えないテストがある
+- [x] 複数セルのフレームがどの順で届いても、掴み補正が同じ tick の ack・ポーズ・`holder` で行われるテストがある
+- [x] host が掴みを拒否した場合と、対象物体が消えた場合に、掴み補正が正しく働くテストがある
+- [x] 専用キーへの発行を host だけに許可する ACL がある
+- [x] `PROTOCOL_PIN` を更新する
+- [x] [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[08_relay.md](../../../0_doc/architecture/current/08_relay.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[protocol.md](../../../0_doc/architecture/protocol.md)・[relay-server.md](../../../0_doc/architecture/relay-server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
+- [x] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

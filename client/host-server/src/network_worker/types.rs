@@ -78,6 +78,19 @@ pub struct FrameSample {
     pub scene_rev: u64,
     /// Dual-AST Ring 2 volatile visual overrides (S24): light intensity & material emissive.
     pub visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
+    /// Per-slot grab-correction samples for cell-mainline reconcile (s-1205).
+    pub grab_corrects: Vec<GrabCorrectSample>,
+}
+
+/// Host-side grab-correction sample (not a wire type; sealed as `GrabCorrect`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrabCorrectSample {
+    pub slot: u8,
+    pub acked_intent_seq: u64,
+    pub entity_id: u32,
+    pub exists: bool,
+    pub holder: u32,
+    pub pose: Pose,
 }
 
 /// Counters shared with the physics 1s log.

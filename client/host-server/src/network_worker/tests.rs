@@ -637,6 +637,62 @@ fn wan_acl_lists_explicit_frame_cell_keys() {
     }
 }
 
+/// s-1205: WAN ACL must allow dedicated override / grab keys on host put + guest sub/egress
+/// paths, and must not grant guest put ingress.
+#[test]
+fn wan_acl_lists_explicit_visual_overrides_and_grab_correct_keys() {
+    let roots = [
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../relay-server/config.wan.json5"
+        ),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../relay-server/config.wan.e2e.json5"
+        ),
+    ];
+    let ov = "\"alchemy/dev/room/*/*/visual_overrides\"";
+    let grab = "\"alchemy/dev/room/*/*/grab_correct/*\"";
+    let required_rules = [
+        "host-put-sim",
+        "host-egress-declare",
+        "guest-sub-sim",
+        "guest-egress-sim",
+    ];
+    for path in roots {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            code.matches(ov).count(),
+            required_rules.len(),
+            "{path}: expected {} `{ov}` rows",
+            required_rules.len()
+        );
+        assert_eq!(
+            code.matches(grab).count(),
+            required_rules.len(),
+            "{path}: expected {} `{grab}` rows",
+            required_rules.len()
+        );
+        for rule in required_rules {
+            assert!(text.contains(rule), "{path}: missing ACL rule id {rule}");
+        }
+        let guest_put = code
+            .split("id: \"guest-put-input\"")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{path}: missing guest-put-input"));
+        let guest_put = guest_put.split("id:").next().unwrap_or(guest_put);
+        assert!(
+            !guest_put.contains("visual_overrides") && !guest_put.contains("grab_correct"),
+            "{path}: guest-put-input must not grant dedicated aux keys"
+        );
+    }
+}
+
 /// s-942: WAN ACL must allow `…/edit_log` on host queryable/egress-query and guest query/reply
 /// paths, without granting guest `put` ingress in `guest-put-input` or widening other rules.
 #[test]
@@ -791,6 +847,7 @@ fn submit_frame_coalesces_latest_poses() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     assert!(hub.submit_frame(FrameSample {
         poses: b_poses,
@@ -805,6 +862,7 @@ fn submit_frame_coalesces_latest_poses() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     let mut g = hub.pending.lock().unwrap();
     let f = g.frame.take().unwrap();
@@ -840,6 +898,7 @@ fn coalesce_dirty_authored_unions_poses_and_or_masks() {
         dirty_inflight_mask: Some(mask_a),
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let next = FrameSample {
         poses: scratch_one(
@@ -861,6 +920,7 @@ fn coalesce_dirty_authored_unions_poses_and_or_masks() {
         dirty_inflight_mask: Some(mask_b),
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let merged = coalesce_frame(prev, next, &pool);
     assert!(merged.dirty_authored);
@@ -896,6 +956,7 @@ fn coalesce_dirty_same_entity_lww_next_wins() {
         dirty_inflight_mask: Some(vec![1u64 << 0]),
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let next = FrameSample {
         poses: scratch_one(
@@ -917,6 +978,7 @@ fn coalesce_dirty_same_entity_lww_next_wins() {
         dirty_inflight_mask: Some(vec![1u64 << 1]),
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let merged = coalesce_frame(prev, next, &pool);
     assert_eq!(merged.poses.len(), 1);
@@ -942,6 +1004,7 @@ fn coalesce_dirty_into_full_keeps_prev_inflight_mask() {
         dirty_inflight_mask: Some(mask),
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let next = FrameSample {
         poses: scratch_one(
@@ -963,6 +1026,7 @@ fn coalesce_dirty_into_full_keeps_prev_inflight_mask() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let merged = coalesce_frame(prev, next, &pool);
     assert!(!merged.dirty_authored);
@@ -995,6 +1059,7 @@ fn coalesce_unions_removes_across_mid_net_and_net_tick() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let net = FrameSample {
         poses: scratch_one(
@@ -1016,6 +1081,7 @@ fn coalesce_unions_removes_across_mid_net_and_net_tick() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(mid, net, &pool);
     assert_eq!(m.removes, vec![3, 5, 7]);
@@ -1048,6 +1114,7 @@ fn coalesce_net_then_removes_only_keeps_poses_and_unions_removes() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let mid = FrameSample {
         poses: vec![],
@@ -1062,6 +1129,7 @@ fn coalesce_net_then_removes_only_keeps_poses_and_unions_removes() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(net, mid, &pool);
     assert!(!m.removes_only);
@@ -1088,6 +1156,10 @@ fn gated_defer_preserves_removes_and_catchup_for_next_allowed() {
         deferred_catchup: false,
         last_visual_overrides: Vec::new(),
         frame_scratch: Default::default(),
+        last_dedicated_overrides: Vec::new(),
+        last_dedicated_acks: Vec::new(),
+        last_overrides_put_at: None,
+        overrides_put_pending: false,
     };
     state.defer_until_allowed(vec![3, 5], true);
     let mut removes = vec![7];
@@ -1138,6 +1210,7 @@ fn coalesce_two_removes_only_keeps_union() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let b = FrameSample {
         poses: vec![],
@@ -1152,6 +1225,7 @@ fn coalesce_two_removes_only_keeps_union() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(a, b, &pool);
     assert!(m.removes_only);
@@ -1183,6 +1257,7 @@ fn coalesce_keeps_resume_catchup_sticky() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let later = FrameSample {
         poses: scratch_one(
@@ -1205,6 +1280,7 @@ fn coalesce_keeps_resume_catchup_sticky() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(catchup, later, &pool);
     assert!(
@@ -1237,6 +1313,7 @@ fn submit_frame_coalesce_recycles_discarded_pose_scratch() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     // One scratch still pending; free list keeps the other startup scratches (POOLED-1).
     assert_eq!(hub.pose_pool.free_len(), POSE_SCRATCH_POOLED - 1);
@@ -1262,6 +1339,7 @@ fn submit_frame_coalesce_recycles_discarded_pose_scratch() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     // Coalesce released `a` into free; pending still holds `b` → free_len == POOLED-1.
     assert_eq!(hub.pose_pool.free_len(), POSE_SCRATCH_POOLED - 1);
@@ -1341,6 +1419,7 @@ fn mid_net_removes_only_does_not_touch_pose_pool() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     assert_eq!(hub.pose_pool.free_len(), before);
     let mut g = hub.pending.lock().unwrap();
@@ -1370,6 +1449,7 @@ fn submit_frame_coalesce_preserves_removes_and_catchup() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     let mut poses = hub.acquire_poses();
     poses.push((
@@ -1392,6 +1472,7 @@ fn submit_frame_coalesce_preserves_removes_and_catchup() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     }));
     let mut g = hub.pending.lock().unwrap();
     let f = g.frame.take().unwrap();
@@ -1455,6 +1536,7 @@ fn coalesce_removes_only_keeps_prev_acked_even_if_next_nonempty() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let mid = FrameSample {
         poses: vec![],
@@ -1470,6 +1552,7 @@ fn coalesce_removes_only_keeps_prev_acked_even_if_next_nonempty() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(net, mid, &pool);
     assert_eq!(m.sim_tick, 40, "sim_tick stays with prior pose sample");
@@ -1498,6 +1581,7 @@ fn coalesce_net_tick_takes_next_acked_and_sim_tick() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let b = FrameSample {
         poses: scratch_one(
@@ -1519,10 +1603,36 @@ fn coalesce_net_tick_takes_next_acked_and_sim_tick() {
         dirty_inflight_mask: None,
         scene_rev: 0,
         visual_overrides: vec![],
+        grab_corrects: vec![],
     };
     let m = coalesce_frame(a, b, &pool);
     assert_eq!(m.sim_tick, 12);
     assert_eq!(m.acked_intent_seq, vec![9]);
     assert!((m.poses[0].1.x - 2.0).abs() < f64::EPSILON);
     pool.release(m.poses);
+}
+
+/// s-1205: first override put sends; unchanged skips; in-window change defers; later send uses latest.
+#[test]
+fn visual_overrides_put_decision_rate_caps_and_carries_pending() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    assert_eq!(
+        visual_overrides_put_decision(false, false, None, t0),
+        VisualOverridesPutDecision::Send
+    );
+    let t1 = t0 + Duration::from_millis(10);
+    assert_eq!(
+        visual_overrides_put_decision(false, false, Some(t0), t1),
+        VisualOverridesPutDecision::Skip
+    );
+    assert_eq!(
+        visual_overrides_put_decision(true, false, Some(t0), t1),
+        VisualOverridesPutDecision::Defer
+    );
+    let t2 = t0 + Duration::from_millis(33);
+    assert_eq!(
+        visual_overrides_put_decision(false, true, Some(t0), t2),
+        VisualOverridesPutDecision::Send
+    );
 }
