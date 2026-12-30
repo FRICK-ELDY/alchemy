@@ -380,6 +380,18 @@ fn key_helpers() {
     );
     assert_eq!(input_key("local", cap), INPUT_KEY_LOCAL);
     assert_eq!(scrub_key("local", cap), SCRUB_KEY_LOCAL);
+    assert_eq!(
+        visual_overrides_key("local", cap),
+        VISUAL_OVERRIDES_KEY_LOCAL
+    );
+    assert_eq!(
+        grab_correct_key("local", cap, 0),
+        GRAB_CORRECT_KEY_LOCAL_SLOT0
+    );
+    assert_eq!(
+        grab_correct_wildcard_key("local", cap),
+        format!("alchemy/dev/room/local/{cap}/grab_correct/*")
+    );
     assert_eq!(manifest_key("local", cap), MANIFEST_KEY_LOCAL);
     assert_eq!(host_control_key("local", cap), HOST_CONTROL_KEY_LOCAL);
     assert_eq!(inventory_spawn_key("local", cap), INVENTORY_SPAWN_KEY_LOCAL);
@@ -715,4 +727,61 @@ fn decide_cell_frame_tick_merges_partial_cell() {
         decide_cell_frame_tick(Some(10), 12, FRAME_TICK_GAP_RESYNC, false),
         FrameTickDecision::ResyncSnapshot
     );
+}
+
+#[test]
+fn visual_overrides_and_grab_correct_sign_roundtrip() {
+    use crate::wire_crypto::{
+        generate_signing_key, public_key_bytes, sign_grab_correct, sign_visual_overrides,
+        verify_grab_correct, verify_visual_overrides,
+    };
+
+    let key = generate_signing_key();
+    let host_pub = public_key_bytes(&key);
+    let mut ov = VisualOverridesState {
+        tick: 4,
+        host_time_ms: 10,
+        sim_tick: 8,
+        visual_overrides: vec![VolatileVisualOverride {
+            component_id: 7,
+            kind: 1,
+            v0: 0.5,
+            v1: 0.0,
+            v2: 0.0,
+        }],
+        acked_intent_seq: vec![3, 0],
+        host_sig: vec![],
+    };
+    sign_visual_overrides(&key, &mut ov);
+    verify_visual_overrides(&host_pub, &ov).unwrap_or_else(|e| panic!("overrides verify: {e}"));
+    ov.visual_overrides.clear();
+    assert!(verify_visual_overrides(&host_pub, &ov).is_err());
+
+    let mut grab = GrabCorrect {
+        slot: 0,
+        tick: 8,
+        acked_intent_seq: 3,
+        entity_id: 11,
+        exists: true,
+        holder: entity_holder_from_slot(0),
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+        qx: 0.0,
+        qy: 0.0,
+        qz: 0.0,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+        host_sig: vec![],
+    };
+    sign_grab_correct(&key, &mut grab);
+    verify_grab_correct(&host_pub, &grab).unwrap_or_else(|e| panic!("grab verify: {e}"));
+    grab.exists = false;
+    assert!(verify_grab_correct(&host_pub, &grab).is_err());
 }

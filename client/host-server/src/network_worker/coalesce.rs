@@ -106,6 +106,11 @@ pub fn coalesce_frame(prev: FrameSample, next: FrameSample, pool: &PoseScratchPo
             } else {
                 next.visual_overrides
             },
+            grab_corrects: if next.grab_corrects.is_empty() {
+                prev.grab_corrects
+            } else {
+                next.grab_corrects
+            },
         };
     }
 
@@ -126,6 +131,7 @@ pub fn coalesce_frame(prev: FrameSample, next: FrameSample, pool: &PoseScratchPo
             dirty_inflight_mask,
             scene_rev: prev.scene_rev.max(next.scene_rev),
             visual_overrides: next.visual_overrides,
+            grab_corrects: next.grab_corrects,
         };
     }
 
@@ -145,6 +151,7 @@ pub fn coalesce_frame(prev: FrameSample, next: FrameSample, pool: &PoseScratchPo
         dirty_inflight_mask,
         scene_rev: prev.scene_rev.max(next.scene_rev),
         visual_overrides: next.visual_overrides,
+        grab_corrects: next.grab_corrects,
     }
 }
 

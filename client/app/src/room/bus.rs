@@ -15,7 +15,10 @@ use zenoh::Wait;
 
 use crate::bus::audio::spawn_audio_bus;
 use crate::bus::edit::spawn_edit_commit_subscriber;
-use crate::bus::frame::{spawn_cell_interest_subscriber, spawn_frame_subscriber};
+use crate::bus::frame::{
+    spawn_cell_interest_subscriber, spawn_frame_subscriber, spawn_grab_correct_subscriber,
+    spawn_visual_overrides_subscriber,
+};
 use crate::bus::input::spawn_input_publisher;
 use crate::bus::liveliness::declare_room_alive;
 use crate::bus::manifest::spawn_manifest_subscriber;
@@ -114,6 +117,18 @@ pub(crate) fn ensure_room_bus(
         match frame_subscribe_mode(room_frame_sub_enabled()) {
             FrameSubscribeMode::CellMainline => {
                 spawn_cell_interest_subscriber(
+                    session.clone(),
+                    room_id.as_ref().to_owned(),
+                    wire_cap.to_string(),
+                    Arc::clone(shared),
+                )?;
+                spawn_visual_overrides_subscriber(
+                    session.clone(),
+                    room_id.as_ref().to_owned(),
+                    wire_cap.to_string(),
+                    Arc::clone(shared),
+                )?;
+                spawn_grab_correct_subscriber(
                     session.clone(),
                     room_id.as_ref().to_owned(),
                     wire_cap.to_string(),

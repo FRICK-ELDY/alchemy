@@ -58,6 +58,10 @@ pub enum AeadKind {
     /// ~1 s sender-signed voice checkpoint on the same `…/audio/{sender_sub}` key (x0149).
     /// Separate AAD kind so frames and checkpoints are not interchangeable.
     AudioCheckpoint,
+    /// Room-scoped visual override table on `…/visual_overrides` (s-1205); host-signed prost.
+    VisualOverrides,
+    /// Per-slot grab-correction sample on `…/grab_correct/{slot}` (s-1205); host-signed prost.
+    GrabCorrect,
 }
 
 impl AeadKind {
@@ -77,6 +81,8 @@ impl AeadKind {
             Self::InspectorScrub => "inspector_scrub",
             Self::Audio => "audio",
             Self::AudioCheckpoint => "audio_checkpoint",
+            Self::VisualOverrides => "vis_overrides",
+            Self::GrabCorrect => "grab_correct",
         }
     }
 
@@ -84,14 +90,17 @@ impl AeadKind {
     pub const fn wire_class(self) -> WireClass {
         match self {
             Self::Manifest => WireClass::Manifest,
-            Self::Frame | Self::Snapshot | Self::EditLog => WireClass::Frame,
+            Self::Frame | Self::Snapshot | Self::EditLog | Self::VisualOverrides => {
+                WireClass::Frame
+            }
             Self::Presence => WireClass::Presence,
             Self::Input
             | Self::InventorySpawn
             | Self::InventoryDespawn
             | Self::EditProposal
             | Self::EditCommit
-            | Self::InspectorScrub => WireClass::Input,
+            | Self::InspectorScrub
+            | Self::GrabCorrect => WireClass::Input,
             Self::SimState => WireClass::SimState,
             Self::Audio => WireClass::Audio,
             Self::AudioCheckpoint => WireClass::AudioCheckpoint,

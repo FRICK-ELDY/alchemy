@@ -136,6 +136,8 @@ pub enum DecodeLimitError {
         value: u64,
         max: u64,
     },
+    /// Pose / quat field is NaN, Inf, or a degenerate quaternion (s-1205 grab_correct).
+    NonFinite { field: &'static str },
 }
 
 impl std::fmt::Display for DecodeLimitError {
@@ -164,6 +166,7 @@ impl std::fmt::Display for DecodeLimitError {
             Self::ValueOutOfRange { field, value, max } => {
                 write!(f, "{field} out of range: {value} > {max}")
             }
+            Self::NonFinite { field } => write!(f, "{field} is not finite"),
         }
     }
 }

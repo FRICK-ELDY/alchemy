@@ -40,16 +40,22 @@
 //!   lod `try_recv` drain batches world applies then **one** pose ingest per drain;
 //!   same-tick LodCell samples merge like x00c3 (cross-LodCell upsert guard; within-frame
 //!   upsert∩remove → remove wins); drain sorts frames by ascending `tick` before merge
+//! - **s-1205**: cell mainline also subscribes Room `…/visual_overrides` and local
+//!   `…/grab_correct/{slot}`. Cell `FrameDelta` apply does not replace overrides / acks
+//!   or run grab reconcile; grab correction uses the dedicated sample only. Stale aux /
+//!   snapshot ticks do not roll back a newer dedicated apply.
 //!
 //! Non-guarantees: retransmission of missed deltas, reliable-delivery ACK channel, Manifest trust
 //! (see `bus::manifest`; `host_pub` is read, not established here); host dual-publish stop;
 //! Presence-unset follow; keyframe-interval-sub soft-put recovery (host ≤1Hz; Room frame not
 //! subscribed to backfill); AOI-exterior continuous visibility; Moore `|` union delivery;
-//! `FRAME_TICK_GAP_RESYNC` relaxation; lod snapshot; avatar mesh / bones on lod
+//! `FRAME_TICK_GAP_RESYNC` relaxation; lod snapshot; avatar mesh / bones on lod.
+//!
 //! Hot-path note: receive budget is Moore-bounded (≤27 cell + ≤27 lod keys). Snapshot / gap /
 //! enter authority remains Room `…/snapshot`.
 
 mod apply;
+mod cell_aux;
 mod lod;
 mod sample_gate;
 mod snapshot;
@@ -58,5 +64,6 @@ mod subscription;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cell_aux::{spawn_grab_correct_subscriber, spawn_visual_overrides_subscriber};
 pub(crate) use snapshot::fetch_snapshot;
 pub(crate) use subscriber::{spawn_cell_interest_subscriber, spawn_frame_subscriber};

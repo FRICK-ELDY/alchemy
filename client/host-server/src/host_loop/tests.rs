@@ -1168,3 +1168,46 @@ fn s789_host_loop_logic_driver_updates_rigid_body_gravity_scale_next_tick() {
         "Logic-driven GravityScale=-2.0 must lift Box 10: before={y_before}, after={y_after}"
     );
 }
+
+/// s-1205: grab-correct samples follow Intent target; rejected grabs still carry pose;
+/// missing objects set `exists=false`.
+#[test]
+fn fill_grab_corrects_includes_reject_and_missing_targets() {
+    let mut host = test_loop(true);
+    let slot_count = host.physics_for_test().user_root_slot_count();
+    let box_id = host
+        .physics_for_test()
+        .boxes
+        .entity_ids
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("demo scene needs a box"));
+    let mut occupied = vec![None; slot_count];
+    occupied[0] = Some("alice".into());
+    {
+        let mut presence = host
+            .presence_for_test()
+            .lock()
+            .unwrap_or_else(|e| panic!("presence lock: {e}"));
+        presence.by_slot[0].grab = true;
+        presence.by_slot[0].grab_entity_id = box_id;
+        presence.by_slot[0].applied_intent_seq = 4;
+    }
+    let held = host.fill_grab_corrects(&occupied, slot_count);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].entity_id, box_id);
+    assert!(held[0].exists);
+    assert_eq!(held[0].acked_intent_seq, 4);
+
+    {
+        let mut presence = host
+            .presence_for_test()
+            .lock()
+            .unwrap_or_else(|e| panic!("presence lock: {e}"));
+        presence.by_slot[0].grab_entity_id = 9_999;
+    }
+    let missing = host.fill_grab_corrects(&occupied, slot_count);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].entity_id, 9_999);
+    assert!(!missing[0].exists);
+}

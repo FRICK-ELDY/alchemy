@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use super::reconcile::{
     apply_pending_local_reconcile_action, drain_grab_release_commits_except_in,
     entity_holder_for_user_root, queue_grab_release_commit_into, reconcile_held_step,
-    resolve_local_acked_intent_seq,
+    resolve_local_acked_intent_seq, PendingLocalReconcileAction,
 };
 
 use super::state::SharedState;
@@ -162,6 +162,16 @@ impl SharedState {
         }
     }
 
+    /// Raise the grab-correct tick watermark after snapshot / Room aux apply (s-1205).
+    pub fn note_grab_correct_watermark(&self, tick: u64) {
+        if let Ok(mut owned) = self.owned_prediction.lock() {
+            owned.last_grab_correct_tick = Some(match owned.last_grab_correct_tick {
+                Some(prev) => prev.max(tick),
+                None => tick,
+            });
+        }
+    }
+
     /// Record the first published Grab `InputEvent.intent_seq` for the active hold (#565).
     /// Lock-free early return when no local Grab is active.
     pub fn note_grab_intent_seq(&self, entity_id: u32, intent_seq: u64) {
@@ -201,6 +211,12 @@ impl SharedState {
             let Ok(mut owned) = self.owned_prediction.lock() else {
                 return;
             };
+            if let Some(tick) = frame_tick {
+                owned.last_grab_correct_tick = Some(match owned.last_grab_correct_tick {
+                    Some(prev) => prev.max(tick),
+                    None => tick,
+                });
+            }
             let act = reconcile_held_step(
                 &mut owned,
                 authority,
@@ -213,6 +229,76 @@ impl SharedState {
                 self.has_held_grab.store(false, Ordering::Release);
             }
             act
+        };
+        apply_pending_local_reconcile_action(&self.pending_local, action);
+    }
+
+    /// Apply one verified local-slot `GrabCorrect` under a single `owned_prediction` lock (s-1205).
+    ///
+    /// Tick / ack gates, watermark update, and pose/holder reconcile cannot interleave with
+    /// snapshot apply on another thread.
+    pub(crate) fn apply_local_grab_correct(&self, sample: &alchemy_protocol::GrabCorrect) {
+        let action = {
+            let Ok(mut owned) = self.owned_prediction.lock() else {
+                return;
+            };
+            if owned
+                .last_grab_correct_tick
+                .is_some_and(|prev| sample.tick < prev)
+            {
+                return;
+            }
+            let holding = owned.held_entity.is_some();
+            if holding && !owned.grab_correct_ack_allows(sample.acked_intent_seq) {
+                return;
+            }
+            if holding && !sample.exists && owned.held_entity != Some(sample.entity_id) {
+                return;
+            }
+            self.last_acked_intent_seq
+                .store(sample.acked_intent_seq, Ordering::Release);
+            owned.last_grab_correct_tick = Some(sample.tick);
+            if !holding {
+                return;
+            }
+            if !sample.exists {
+                let id = owned.held_entity.unwrap_or(sample.entity_id);
+                owned.force_reject();
+                if owned.held_entity.is_none() {
+                    self.has_held_grab.store(false, Ordering::Release);
+                }
+                PendingLocalReconcileAction::Clear(id)
+            } else {
+                let pose = crate::sync::epoch_mirror::KinematicPose {
+                    x: sample.x as f32,
+                    y: sample.y as f32,
+                    z: sample.z as f32,
+                    qx: sample.qx as f32,
+                    qy: sample.qy as f32,
+                    qz: sample.qz as f32,
+                    qw: sample.qw as f32,
+                    sx: sample.sx as f32,
+                    sy: sample.sy as f32,
+                    sz: sample.sz as f32,
+                };
+                let mut poses = std::collections::HashMap::new();
+                poses.insert(sample.entity_id, pose);
+                let mut holders = std::collections::HashMap::new();
+                holders.insert(sample.entity_id, sample.holder);
+                let local_holder = self.local_entity_holder();
+                let act = reconcile_held_step(
+                    &mut owned,
+                    &poses,
+                    &holders,
+                    local_holder,
+                    Some(sample.tick),
+                    Some(sample.acked_intent_seq),
+                );
+                if owned.held_entity.is_none() {
+                    self.has_held_grab.store(false, Ordering::Release);
+                }
+                act
+            }
         };
         apply_pending_local_reconcile_action(&self.pending_local, action);
     }

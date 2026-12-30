@@ -2,7 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::network_worker::FrameSample;
+use crate::network_worker::{FrameSample, GrabCorrectSample, Pose};
+use crate::presence::lock_or_fatal;
 use crate::sim::PhysicsWorld;
 
 use super::super::gate_pose::{fill_wire_poses_from_sim, host_time_ms, PublishGateView};
@@ -37,6 +38,7 @@ impl HostLoop {
                     dirty_inflight_mask: None,
                     scene_rev: self.live_edit.lock().map(|g| g.tip).unwrap_or(0),
                     visual_overrides: vec![],
+                    grab_corrects: vec![],
                 })
             {
                 self.publish_stats
@@ -88,6 +90,7 @@ impl HostLoop {
             dirty_inflight_mask,
             scene_rev: live_tip,
             visual_overrides: self.logic_visual_overrides_scratch.clone(),
+            grab_corrects: self.fill_grab_corrects(occupied, slot_count),
         }) {
             self.publish_stats
                 .coalesce_frames
@@ -104,6 +107,83 @@ impl HostLoop {
         }
 
         self.maybe_log_physics_status(occupied, slot_count);
+    }
+
+    /// Build per-slot grab-correction samples for cell-mainline clients (s-1205).
+    ///
+    /// Target is the Intent's `grab_entity_id`. Rejected grabs still include that object's
+    /// pose / holder when it exists; missing objects set `exists = false`.
+    pub(in crate::host_loop) fn fill_grab_corrects(
+        &self,
+        occupied: &[Option<String>],
+        slot_count: usize,
+    ) -> Vec<GrabCorrectSample> {
+        let mut intents = Vec::new();
+        {
+            let presence = lock_or_fatal(&self.presence, "presence");
+            for (slot, occupied_sub) in occupied.iter().enumerate().take(slot_count) {
+                if occupied_sub.is_none() {
+                    continue;
+                }
+                let overlay = presence.by_slot[slot];
+                if overlay.grab && overlay.grab_entity_id != 0 {
+                    intents.push((slot, overlay.grab_entity_id, overlay.applied_intent_seq));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (slot, entity_id, acked_intent_seq) in intents {
+            let box_index = self
+                .physics
+                .boxes
+                .entity_ids
+                .iter()
+                .position(|&id| id == entity_id);
+            let (exists, pose, holder) = if let Some(index) = box_index {
+                let (t, q) = self.physics.box_pose(index);
+                let scale = self.physics.scale_for(entity_id);
+                let (r, g, b, a) = self.physics.color_for(entity_id);
+                let mut holder = alchemy_protocol::ENTITY_HOLDER_NONE;
+                for other in 0..slot_count {
+                    if self.physics.grab_entity_id(other) == Some(entity_id) {
+                        holder = alchemy_protocol::entity_holder_from_slot(other as u8);
+                        break;
+                    }
+                }
+                (
+                    true,
+                    Pose {
+                        x: f64::from(t.0),
+                        y: f64::from(t.1),
+                        z: f64::from(t.2),
+                        qx: f64::from(q[0]),
+                        qy: f64::from(q[1]),
+                        qz: f64::from(q[2]),
+                        qw: f64::from(q[3]),
+                        sx: f64::from(scale[0]),
+                        sy: f64::from(scale[1]),
+                        sz: f64::from(scale[2]),
+                        r,
+                        g,
+                        b,
+                        a,
+                        holder,
+                    },
+                    holder,
+                )
+            } else {
+                (false, Pose::default(), alchemy_protocol::ENTITY_HOLDER_NONE)
+            };
+            out.push(GrabCorrectSample {
+                slot: slot as u8,
+                acked_intent_seq,
+                entity_id,
+                exists,
+                holder,
+                pose,
+            });
+        }
+        out
     }
 
     fn maybe_log_physics_status(&mut self, occupied: &[Option<String>], slot_count: usize) {

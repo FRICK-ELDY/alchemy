@@ -1182,15 +1182,12 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
         apply_frame_delta(&shared, &d10, false),
         ApplyFrameOutcome::Applied
     );
-    assert_eq!(
-        shared
-            .volatile_visual_overrides
-            .snapshot()
-            .light_intensity
-            .get(&101)
-            .copied(),
-        Some(0.5)
-    );
+    // Cell mainline must not apply FrameDelta visual_overrides (s-1205 dedicated key).
+    assert!(!shared
+        .volatile_visual_overrides
+        .snapshot()
+        .light_intensity
+        .contains_key(&101));
 
     // Tick 10 (cell same-tick merge): remove 102 (guarded by same-tick upsert) + upsert 103
     let e3 = sample_entity(103, 3.0);
@@ -1280,4 +1277,588 @@ fn flatbuffers_frame_delta_room_and_cell_apply_roundtrip() {
         ApplyFrameOutcome::NeedResync
     );
     assert!(shared.world.read().pose(104).is_none());
+}
+
+#[test]
+fn cell_mainline_dedicated_keys_deliver_overrides_acks_and_grab() {
+    use super::apply::{
+        apply_frame_delta, apply_verified_frame, ApplyFrameOpts, ApplyFrameOutcome,
+        VerifiedFrameMeta, WireEntityPose,
+    };
+    use super::cell_aux::{apply_grab_correct, apply_visual_overrides_state};
+    use crate::scene::SharedState;
+    use crate::sync::owned_prediction::PredictionPose;
+    use alchemy_protocol::frame_delta::{
+        encode_signed_frame_delta_into, entity_to_pose, verify_and_decode_frame_delta,
+        visual_override_from_proto, FlatBufferBuilder, FrameDeltaInput,
+    };
+    use alchemy_protocol::wire_crypto::{public_key_bytes, SigningKey};
+    use alchemy_protocol::{
+        entity_holder_from_slot, GrabCorrect, VisualOverridesState, VolatileVisualOverride,
+        ENTITY_HOLDER_NONE, USER_ROOT_ENTITY_FIRST,
+    };
+    use std::sync::atomic::Ordering;
+
+    let key = SigningKey::from_bytes(&[0x77; 32]);
+    let host_pub = public_key_bytes(&key);
+    let shared = SharedState::new_for_test();
+    shared.set_local_user_root(USER_ROOT_ENTITY_FIRST);
+    let mut builder = FlatBufferBuilder::with_capacity(512);
+    let mut plain = Vec::with_capacity(512);
+
+    apply_visual_overrides_state(
+        &shared,
+        &VisualOverridesState {
+            tick: 1,
+            host_time_ms: 10,
+            sim_tick: 2,
+            visual_overrides: vec![VolatileVisualOverride {
+                component_id: 101,
+                kind: 1,
+                v0: 0.5,
+                v1: 0.0,
+                v2: 0.0,
+            }],
+            acked_intent_seq: vec![9],
+            host_sig: vec![],
+        },
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&101)
+            .copied(),
+        Some(0.5)
+    );
+    assert_eq!(shared.last_acked_intent_seq.load(Ordering::Acquire), 9);
+
+    let e1 = sample_entity(101, 1.0);
+    let upserts = [entity_to_pose(&e1)];
+    let ov_cell = [visual_override_from_proto(&VolatileVisualOverride {
+        component_id: 101,
+        kind: 1,
+        v0: 0.1,
+        v1: 0.0,
+        v2: 0.0,
+    })];
+    let cell_a = FrameDeltaInput {
+        tick: 2,
+        upserts: &upserts,
+        visual_overrides: &ov_cell,
+        acked_intent_seq: &[],
+        ..Default::default()
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &cell_a, &mut plain)
+        .unwrap_or_else(|e| panic!("encode cell_a: {e}"));
+    let d_a = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode cell_a: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d_a, false),
+        ApplyFrameOutcome::Applied
+    );
+    let cell_b = FrameDeltaInput {
+        tick: 2,
+        upserts: &[],
+        visual_overrides: &[],
+        acked_intent_seq: &[],
+        ..Default::default()
+    };
+    encode_signed_frame_delta_into(&key, &mut builder, &cell_b, &mut plain)
+        .unwrap_or_else(|e| panic!("encode cell_b: {e}"));
+    let d_b = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode cell_b: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d_b, false),
+        ApplyFrameOutcome::Applied
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&101)
+            .copied(),
+        Some(0.5)
+    );
+    assert_eq!(shared.last_acked_intent_seq.load(Ordering::Acquire), 9);
+
+    apply_visual_overrides_state(
+        &shared,
+        &VisualOverridesState {
+            tick: 3,
+            host_time_ms: 20,
+            sim_tick: 6,
+            visual_overrides: vec![],
+            acked_intent_seq: vec![11],
+            host_sig: vec![],
+        },
+    );
+    assert!(shared
+        .volatile_visual_overrides
+        .snapshot()
+        .light_intensity
+        .is_empty());
+    assert_eq!(shared.last_acked_intent_seq.load(Ordering::Acquire), 11);
+
+    let snap_ov = [crate::scene::VisualOverrideEntry {
+        component_id: 202,
+        kind: 1,
+        v0: 0.8,
+        v1: 0.0,
+        v2: 0.0,
+    }];
+    let snap_pose = WireEntityPose {
+        id: 101,
+        holder: ENTITY_HOLDER_NONE,
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+        qx: 0.0,
+        qy: 0.0,
+        qz: 0.0,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    assert_eq!(
+        apply_verified_frame(
+            &shared,
+            VerifiedFrameMeta {
+                tick: 3,
+                host_time_ms: 20,
+                scene_rev: 0,
+            },
+            [snap_pose],
+            std::iter::empty::<u32>(),
+            [11u64],
+            snap_ov,
+            ApplyFrameOpts {
+                replace_entities: true,
+                from_room: true,
+                interest_near: None,
+                interest_lod: None,
+            },
+        ),
+        ApplyFrameOutcome::Applied
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&202)
+            .copied(),
+        Some(0.8)
+    );
+
+    let pred = PredictionPose::xyz_quat(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert!(shared.begin_held_grab(101, pred));
+    shared.note_grab_intent_seq(101, 1);
+    let sample = GrabCorrect {
+        slot: 0,
+        tick: 4,
+        acked_intent_seq: 1,
+        entity_id: 101,
+        exists: true,
+        holder: entity_holder_from_slot(0),
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+        qx: 0.0,
+        qy: 0.0,
+        qz: 0.0,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+        host_sig: vec![],
+    };
+    // Cell frames in either order must not reject; grab_correct carries tick/ack/pose/holder.
+    encode_signed_frame_delta_into(
+        &key,
+        &mut builder,
+        &FrameDeltaInput {
+            tick: 4,
+            upserts: &[],
+            ..Default::default()
+        },
+        &mut plain,
+    )
+    .unwrap_or_else(|e| panic!("encode empty cell: {e}"));
+    let d_empty = verify_and_decode_frame_delta(&host_pub, &plain)
+        .unwrap_or_else(|e| panic!("decode empty cell: {e}"));
+    assert_eq!(
+        apply_frame_delta(&shared, &d_empty, false),
+        ApplyFrameOutcome::Applied
+    );
+    apply_grab_correct(&shared, &sample);
+    assert!(shared.has_held_grab());
+    assert_eq!(shared.last_acked_intent_seq.load(Ordering::Acquire), 1);
+
+    apply_grab_correct(&shared, &sample);
+    assert_eq!(
+        apply_frame_delta(&shared, &d_empty, false),
+        ApplyFrameOutcome::Applied
+    );
+    assert!(shared.has_held_grab());
+
+    let rejected = GrabCorrect {
+        holder: entity_holder_from_slot(1),
+        tick: 5,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &rejected);
+    assert!(!shared.has_held_grab());
+    {
+        let mut owned = shared
+            .owned_prediction
+            .lock()
+            .unwrap_or_else(|e| panic!("owned_prediction lock: {e}"));
+        let _ = owned.take_grab_rejected();
+    }
+
+    assert!(shared.begin_held_grab(101, pred));
+    shared.note_grab_intent_seq(101, 2);
+    let missing = GrabCorrect {
+        exists: false,
+        tick: 6,
+        acked_intent_seq: 2,
+        holder: ENTITY_HOLDER_NONE,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &missing);
+    assert!(!shared.has_held_grab());
+    assert!(!shared.pending_local.any_pending());
+    {
+        let mut owned = shared
+            .owned_prediction
+            .lock()
+            .unwrap_or_else(|e| panic!("owned_prediction lock: {e}"));
+        let _ = owned.take_grab_rejected();
+    }
+
+    apply_visual_overrides_state(
+        &shared,
+        &VisualOverridesState {
+            tick: 8,
+            host_time_ms: 40,
+            sim_tick: 16,
+            visual_overrides: vec![VolatileVisualOverride {
+                component_id: 303,
+                kind: 1,
+                v0: 0.3,
+                v1: 0.0,
+                v2: 0.0,
+            }],
+            acked_intent_seq: vec![12],
+            host_sig: vec![],
+        },
+    );
+    apply_visual_overrides_state(
+        &shared,
+        &VisualOverridesState {
+            tick: 7,
+            host_time_ms: 30,
+            sim_tick: 14,
+            visual_overrides: vec![],
+            acked_intent_seq: vec![1],
+            host_sig: vec![],
+        },
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&303)
+            .copied(),
+        Some(0.3)
+    );
+    assert_eq!(
+        apply_verified_frame(
+            &shared,
+            VerifiedFrameMeta {
+                tick: 6,
+                host_time_ms: 20,
+                scene_rev: 0,
+            },
+            [snap_pose],
+            std::iter::empty::<u32>(),
+            [11u64],
+            snap_ov,
+            ApplyFrameOpts {
+                replace_entities: true,
+                from_room: true,
+                interest_near: None,
+                interest_lod: None,
+            },
+        ),
+        ApplyFrameOutcome::Applied
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&303)
+            .copied(),
+        Some(0.3)
+    );
+
+    assert!(shared.begin_held_grab(101, pred));
+    shared.note_grab_intent_seq(101, 3);
+    let yaw180 = GrabCorrect {
+        tick: 9,
+        acked_intent_seq: 3,
+        qw: 0.0,
+        qx: 0.0,
+        qy: 1.0,
+        qz: 0.0,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &yaw180);
+    assert!(shared.has_held_grab());
+    let stale_missing = GrabCorrect {
+        exists: false,
+        tick: 8,
+        entity_id: 999,
+        acked_intent_seq: 99,
+        holder: ENTITY_HOLDER_NONE,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &stale_missing);
+    assert!(shared.has_held_grab());
+    let other_missing = GrabCorrect {
+        exists: false,
+        tick: 10,
+        entity_id: 999,
+        acked_intent_seq: 3,
+        holder: ENTITY_HOLDER_NONE,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &other_missing);
+    assert!(shared.has_held_grab());
+    let before_ack = shared.last_acked_intent_seq.load(Ordering::Acquire);
+    let nan_pose = GrabCorrect {
+        tick: 11,
+        acked_intent_seq: 50,
+        x: f64::NAN,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &nan_pose);
+    assert_eq!(
+        shared.last_acked_intent_seq.load(Ordering::Acquire),
+        before_ack
+    );
+    assert!(shared.has_held_grab());
+
+    // Snapshot grab reconcile must raise the grab_correct watermark so a delayed
+    // older sample cannot rewind pose / holder after resync.
+    let mut held_snap = snap_pose;
+    held_snap.holder = entity_holder_from_slot(0);
+    assert_eq!(
+        apply_verified_frame(
+            &shared,
+            VerifiedFrameMeta {
+                tick: 12,
+                host_time_ms: 50,
+                scene_rev: 0,
+            },
+            [held_snap],
+            std::iter::empty::<u32>(),
+            [3u64],
+            snap_ov,
+            ApplyFrameOpts {
+                replace_entities: true,
+                from_room: true,
+                interest_near: None,
+                interest_lod: None,
+            },
+        ),
+        ApplyFrameOutcome::Applied
+    );
+    let delayed_missing = GrabCorrect {
+        exists: false,
+        tick: 11,
+        acked_intent_seq: 3,
+        holder: ENTITY_HOLDER_NONE,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &delayed_missing);
+    assert!(shared.has_held_grab());
+
+    // Dedicated override tick can lead snapshot; snapshot grab reconcile must still run.
+    apply_visual_overrides_state(
+        &shared,
+        &VisualOverridesState {
+            tick: 20,
+            host_time_ms: 80,
+            sim_tick: 40,
+            visual_overrides: vec![VolatileVisualOverride {
+                component_id: 404,
+                kind: 1,
+                v0: 0.4,
+                v1: 0.0,
+                v2: 0.0,
+            }],
+            acked_intent_seq: vec![3],
+            host_sig: vec![],
+        },
+    );
+    assert_eq!(
+        apply_verified_frame(
+            &shared,
+            VerifiedFrameMeta {
+                tick: 13,
+                host_time_ms: 55,
+                scene_rev: 0,
+            },
+            [held_snap],
+            std::iter::empty::<u32>(),
+            [3u64],
+            snap_ov,
+            ApplyFrameOpts {
+                replace_entities: true,
+                from_room: true,
+                interest_near: None,
+                interest_lod: None,
+            },
+        ),
+        ApplyFrameOutcome::Applied
+    );
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&404)
+            .copied(),
+        Some(0.4)
+    );
+    let delayed_after_lead = GrabCorrect {
+        exists: false,
+        tick: 12,
+        acked_intent_seq: 3,
+        holder: ENTITY_HOLDER_NONE,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &delayed_after_lead);
+    assert!(shared.has_held_grab());
+
+    shared.last_intent_seq.store(3, Ordering::Release);
+    shared.clear_held_grab_prediction();
+    assert!(shared.begin_held_grab(101, pred));
+    let stale_regrab = GrabCorrect {
+        tick: 12,
+        acked_intent_seq: 3,
+        ..sample.clone()
+    };
+    apply_grab_correct(&shared, &stale_regrab);
+    assert!(shared.has_held_grab());
+}
+
+#[test]
+fn dedicated_keys_verify_host_sig_then_apply() {
+    use super::cell_aux::{apply_grab_correct, apply_visual_overrides_state};
+    use crate::scene::SharedState;
+    use crate::sync::owned_prediction::PredictionPose;
+    use alchemy_protocol::wire_crypto::{
+        public_key_bytes, sign_grab_correct, sign_visual_overrides, verify_grab_correct,
+        verify_visual_overrides, SigningKey,
+    };
+    use alchemy_protocol::{
+        entity_holder_from_slot, GrabCorrect, VisualOverridesState, VolatileVisualOverride,
+        USER_ROOT_ENTITY_FIRST,
+    };
+    use prost::Message;
+    use std::sync::atomic::Ordering;
+
+    let key = SigningKey::from_bytes(&[0x77; 32]);
+    let host_pub = public_key_bytes(&key);
+    let shared = SharedState::new_for_test();
+    shared.set_local_user_root(USER_ROOT_ENTITY_FIRST);
+
+    let mut ov = VisualOverridesState {
+        tick: 1,
+        host_time_ms: 10,
+        sim_tick: 2,
+        visual_overrides: vec![VolatileVisualOverride {
+            component_id: 101,
+            kind: 1,
+            v0: 0.5,
+            v1: 0.0,
+            v2: 0.0,
+        }],
+        acked_intent_seq: vec![9],
+        host_sig: vec![],
+    };
+    sign_visual_overrides(&key, &mut ov);
+    let ov_plain = ov.encode_to_vec();
+    let ov_decoded = VisualOverridesState::decode(ov_plain.as_slice())
+        .unwrap_or_else(|e| panic!("decode overrides: {e}"));
+    verify_visual_overrides(&host_pub, &ov_decoded)
+        .unwrap_or_else(|e| panic!("verify overrides: {e}"));
+    apply_visual_overrides_state(&shared, &ov_decoded);
+    assert_eq!(
+        shared
+            .volatile_visual_overrides
+            .snapshot()
+            .light_intensity
+            .get(&101)
+            .copied(),
+        Some(0.5)
+    );
+    assert_eq!(shared.last_acked_intent_seq.load(Ordering::Acquire), 9);
+
+    let pred = PredictionPose::xyz_quat(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert!(shared.begin_held_grab(101, pred));
+    shared.note_grab_intent_seq(101, 1);
+    let mut grab = GrabCorrect {
+        slot: 0,
+        tick: 2,
+        acked_intent_seq: 1,
+        entity_id: 101,
+        exists: true,
+        holder: entity_holder_from_slot(0),
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+        qx: 0.0,
+        qy: 0.0,
+        qz: 0.0,
+        qw: 1.0,
+        sx: 1.0,
+        sy: 1.0,
+        sz: 1.0,
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+        host_sig: vec![],
+    };
+    sign_grab_correct(&key, &mut grab);
+    let grab_plain = grab.encode_to_vec();
+    let grab_decoded =
+        GrabCorrect::decode(grab_plain.as_slice()).unwrap_or_else(|e| panic!("decode grab: {e}"));
+    verify_grab_correct(&host_pub, &grab_decoded).unwrap_or_else(|e| panic!("verify grab: {e}"));
+    apply_grab_correct(&shared, &grab_decoded);
+    assert!(shared.has_held_grab());
+    grab_decoded_tamper_fails(&host_pub, grab_decoded);
+}
+
+fn grab_decoded_tamper_fails(host_pub: &[u8], mut sample: alchemy_protocol::GrabCorrect) {
+    use alchemy_protocol::wire_crypto::verify_grab_correct;
+    sample.x = 9.0;
+    assert!(verify_grab_correct(host_pub, &sample).is_err());
 }

@@ -24,13 +24,15 @@
 ///        cut over from Protobuf `RenderFrame` to FlatBuffers `FrameDelta` with domain-separated
 ///        outer Ed25519 envelope (`[host_sig(64B) || "ALCHFD01" || fb_payload]`); `…/snapshot`
 ///        stays Protobuf `RenderFrame`.
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.30.0-s899";
+/// s-1205: cell-mainline delivery of visual overrides and grab acks via dedicated keys
+///         `…/visual_overrides` (`AeadKind::VisualOverrides`) and `…/grab_correct/{slot}`
+///         (`AeadKind::GrabCorrect`). Cell / lod FrameDelta still omit those fields.
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.31.0-s1205";
 
-/// Pin string that remained after S24 added `visual_overrides` until s-899 cut over 30Hz
-/// `…/frame*` deltas to FlatBuffers [`PROTOCOL_PIN`] (`0.30.0-s899`). Compat tests assert
+/// Pin string of the s-899 FlatBuffers `…/frame*` cutover. Compat tests assert
 /// [`protocol_pin_matches`] rejects it — the same predicate used by Manifest/Presence entry
 /// gates (`alchemy-client-trust`).
-pub const PREVIOUS_PROTOCOL_PIN: &str = "alchemy-protocol/0.29.0-s24";
+pub const PREVIOUS_PROTOCOL_PIN: &str = "alchemy-protocol/0.30.0-s899";
 
 /// True when wire `protocol_pin` matches this crate's [`PROTOCOL_PIN`].
 pub fn protocol_pin_matches(pin: &str) -> bool {

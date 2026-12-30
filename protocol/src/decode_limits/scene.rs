@@ -2,8 +2,8 @@ use prost::Message;
 
 use crate::wire_crypto::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use crate::{
-    InputEvent, InspectorPosScrub, PresenceState, RenderFrame, SceneManifest, SimState,
-    ROOM_ID_MAX_BYTES, USER_ROOT_SLOTS_MAX,
+    GrabCorrect, InputEvent, InspectorPosScrub, PresenceState, RenderFrame, SceneManifest,
+    SimState, VisualOverridesState, ROOM_ID_MAX_BYTES, USER_ROOT_SLOTS_MAX,
 };
 
 use super::ceilings::{
@@ -262,6 +262,67 @@ pub fn check_inspector_pos_scrub(scrub: &InspectorPosScrub) -> Result<(), Decode
     Ok(())
 }
 
+/// Post-decode visual-override table ceilings (s-1205).
+pub fn check_visual_overrides_state(state: &VisualOverridesState) -> Result<(), DecodeLimitError> {
+    check_count(
+        "visual_overrides",
+        state.visual_overrides.len(),
+        MAX_VISUAL_OVERRIDES,
+    )?;
+    check_count(
+        "acked_intent_seq",
+        state.acked_intent_seq.len(),
+        USER_ROOT_SLOTS_MAX,
+    )?;
+    check_bytes("host_sig", &state.host_sig, SIGNATURE_LENGTH)?;
+    Ok(())
+}
+
+/// Post-decode grab-correction ceilings (s-1205).
+pub fn check_grab_correct(sample: &GrabCorrect) -> Result<(), DecodeLimitError> {
+    let holder_max = USER_ROOT_SLOTS_MAX as u64;
+    if u64::from(sample.slot) >= holder_max {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "grab_correct.slot",
+            value: u64::from(sample.slot),
+            max: holder_max.saturating_sub(1),
+        });
+    }
+    if u64::from(sample.holder) > holder_max {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "grab_correct.holder",
+            value: u64::from(sample.holder),
+            max: holder_max,
+        });
+    }
+    check_bytes("host_sig", &sample.host_sig, SIGNATURE_LENGTH)?;
+    // Missing objects publish a default pose; only `exists=true` carries a usable TRS.
+    if sample.exists && !grab_correct_pose_finite(sample) {
+        return Err(DecodeLimitError::NonFinite {
+            field: "grab_correct.pose",
+        });
+    }
+    Ok(())
+}
+
+fn grab_correct_pose_finite(sample: &GrabCorrect) -> bool {
+    let finite = [
+        sample.x, sample.y, sample.z, sample.qx, sample.qy, sample.qz, sample.qw, sample.sx,
+        sample.sy, sample.sz,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+        && sample.r.is_finite()
+        && sample.g.is_finite()
+        && sample.b.is_finite()
+        && sample.a.is_finite();
+    let n2 = sample.qx * sample.qx
+        + sample.qy * sample.qy
+        + sample.qz * sample.qz
+        + sample.qw * sample.qw;
+    finite && n2.is_finite() && n2 > 1e-24
+}
+
 /// Payload byte gate → decode → post-decode count check (wiring / regression / fuzz).
 pub fn decode_frame_checked(payload: &[u8]) -> Result<RenderFrame, CheckedDecodeError> {
     check_payload_bytes(WireClass::Frame, payload.len()).map_err(CheckedDecodeError::Limit)?;
@@ -300,4 +361,22 @@ pub fn decode_sim_state_checked(payload: &[u8]) -> Result<SimState, CheckedDecod
     let state = SimState::decode(payload).map_err(CheckedDecodeError::Decode)?;
     check_sim_state(&state).map_err(CheckedDecodeError::Limit)?;
     Ok(state)
+}
+
+/// Decode + post-check visual-override state after payload byte gate (s-1205).
+pub fn decode_visual_overrides_checked(
+    payload: &[u8],
+) -> Result<VisualOverridesState, CheckedDecodeError> {
+    check_payload_bytes(WireClass::Frame, payload.len()).map_err(CheckedDecodeError::Limit)?;
+    let state = VisualOverridesState::decode(payload).map_err(CheckedDecodeError::Decode)?;
+    check_visual_overrides_state(&state).map_err(CheckedDecodeError::Limit)?;
+    Ok(state)
+}
+
+/// Decode + post-check grab-correction sample after payload byte gate (s-1205).
+pub fn decode_grab_correct_checked(payload: &[u8]) -> Result<GrabCorrect, CheckedDecodeError> {
+    check_payload_bytes(WireClass::Input, payload.len()).map_err(CheckedDecodeError::Limit)?;
+    let sample = GrabCorrect::decode(payload).map_err(CheckedDecodeError::Decode)?;
+    check_grab_correct(&sample).map_err(CheckedDecodeError::Limit)?;
+    Ok(sample)
 }

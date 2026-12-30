@@ -30,6 +30,14 @@ pub const INPUT_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap0000000
 /// Default Zenoh key for local Inspector POS volatile scrub (x012a).
 pub const SCRUB_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/scrub";
 
+/// Default Zenoh key for local Room-scoped visual overrides (s-1205).
+pub const VISUAL_OVERRIDES_KEY_LOCAL: &str =
+    "alchemy/dev/room/local/localdevwirecap00000001/visual_overrides";
+
+/// Default Zenoh key for local slot-0 grab correction (s-1205).
+pub const GRAB_CORRECT_KEY_LOCAL_SLOT0: &str =
+    "alchemy/dev/room/local/localdevwirecap00000001/grab_correct/0";
+
 /// Default Zenoh key for local room scene manifest (low-frequency blob refs).
 pub const MANIFEST_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/manifest";
 
@@ -184,6 +192,21 @@ pub fn input_key(room_id: &str, wire_cap: &str) -> String {
 /// Build Inspector POS volatile scrub key (x012a; caller should validate room/wire_cap).
 pub fn scrub_key(room_id: &str, wire_cap: &str) -> String {
     format!("{}/scrub", room_prefix(room_id, wire_cap))
+}
+
+/// Room-scoped visual override table (s-1205). Host put only; full replace on change.
+pub fn visual_overrides_key(room_id: &str, wire_cap: &str) -> String {
+    format!("{}/visual_overrides", room_prefix(room_id, wire_cap))
+}
+
+/// Per-slot grab-correction key (s-1205). `slot` is the user_root slot index.
+pub fn grab_correct_key(room_id: &str, wire_cap: &str, slot: u8) -> String {
+    format!("{}/grab_correct/{slot}", room_prefix(room_id, wire_cap))
+}
+
+/// ACL-aligned `…/grab_correct/*` keyexpr (s-1205).
+pub fn grab_correct_wildcard_key(room_id: &str, wire_cap: &str) -> String {
+    format!("{}/grab_correct/*", room_prefix(room_id, wire_cap))
 }
 
 /// Build a manifest key (caller should [`super::validate_room_id`] + [`super::validate_wire_cap`]).

@@ -9,7 +9,7 @@ host-server/src/
 ├── main.rs · host_loop/（tick · edit_apply · gate_pose）· host_ipc.rs · host_control.rs
 ├── room_token/          # JWT / JWKS / PoP / seal
 ├── network_worker/      # Zenoh 配信
-│   └── publish/         # room · cell · lod
+│   └── publish/         # room · cell · lod · dedicated
 ├── sim/                 # epoch/ · wire_dirty · wire_map · triggers · grab · resume/ · lifecycle/ · projection · query
 ├── live_edit/ · edit/   # 12種 EditOp（acl/ · ops/ · batch · prefab · save）· RBAC · SoftLease · edit_log（commit_log · leases · snapshot · ops/ · mirrors/ · transport）
 ├── inventory_* · kick_evict …
@@ -35,7 +35,7 @@ flowchart TB
 
     subgraph net["network_worker/"]
         coord["coordinator · coalesce"]
-        pub_["publish/ room · cell · lod"]
+        pub_["publish/ room · cell · lod · dedicated"]
     end
 
     subgraph simLayer["シミュレーション"]
@@ -95,10 +95,16 @@ flowchart TB
     room["room/ — Room 主系列 frame"]
     cell["cell.rs — Spatial Interest（opt-in）"]
     lod["lod.rs"]
+    dedicated["dedicated.rs — visual_overrides / grab_correct"]
 
-    mod --> room & cell & lod
+    mod --> room & cell & lod & dedicated
     room & cell & lod -->|"FrameDelta (FlatBuffers AEAD · s-899)<br/>Snapshot (Protobuf RenderFrame)"| protocol["alchemy-protocol"]
+    dedicated -->|"VisualOverridesState / GrabCorrect (s-1205)"| protocol
 ```
+
+| 箱 | 保証 | 非保証 |
+|:---|:---|:---|
+| `publish/dedicated.rs` | publish 許可の net sample 後、`…/visual_overrides` は変化時に全件置換（最短 33ms、省いた変化は次送信で最新）。静止中も上書きと ack が届く。掴み Intent 中のスロットへ `…/grab_correct/{slot}` を同一 tick の ack / 対象 pose / holder で soft-put。署名と Room AEAD を維持 | put 到達；送信頻度下限；lod 同梱 |
 
 ---
 

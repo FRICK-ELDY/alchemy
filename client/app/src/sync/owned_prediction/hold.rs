@@ -53,6 +53,8 @@ pub struct OwnedPrediction {
     /// Last `frame_tick` that incremented `stale_ack_frames` (kept separate from
     /// `last_reconciled_tick` so a same-tick Cell→Room arrival still advances Room reconcile · #565).
     pub(super) last_stale_ack_tick: Option<u64>,
+    /// Last applied `…/grab_correct/{slot}` tick (s-1205 stale drop).
+    pub last_grab_correct_tick: Option<u64>,
     pub reject_grace_frames: u32,
     /// Set when reconcile Snaps due to reject; Desktop clears local `held_grab`.
     grab_rejected: bool,
@@ -81,6 +83,7 @@ impl OwnedPrediction {
             held_grab_seq_confirmed: false,
             stale_ack_frames: 0,
             last_stale_ack_tick: None,
+            last_grab_correct_tick: None,
             reject_grace_frames: DEFAULT_REJECT_GRACE_FRAMES,
             grab_rejected: false,
             keep_threshold_m: DEFAULT_KEEP_THRESHOLD_M,
@@ -126,6 +129,15 @@ impl OwnedPrediction {
         self.released_scale = None;
     }
 
+    /// True when a grab-correct ack may affect the current hold (#565 / s-1205).
+    #[must_use]
+    pub fn grab_correct_ack_allows(&self, acked_intent_seq: u64) -> bool {
+        match self.held_grab_min_seq {
+            Some(min_seq) => self.held_grab_seq_confirmed && acked_intent_seq >= min_seq,
+            None => true,
+        }
+    }
+
     /// Whether the host has confirmed our ownership of `entity_id` (#565).
     pub fn is_host_confirmed_for(&self, entity_id: u32) -> bool {
         self.held_entity == Some(entity_id) && self.held_host_confirmed && !self.grab_rejected
@@ -137,6 +149,7 @@ impl OwnedPrediction {
         self.held_grab_seq_confirmed = false;
         self.stale_ack_frames = 0;
         self.last_stale_ack_tick = None;
+        self.last_grab_correct_tick = None;
     }
 
     /// Begin a new local hold (Desktop Grab start).
@@ -170,6 +183,9 @@ impl OwnedPrediction {
         self.held_grab_seq_confirmed = false;
         self.stale_ack_frames = 0;
         self.last_stale_ack_tick = None;
+        // Drop the previous hold's grab_correct watermark so a same-tick re-grab
+        // cannot reuse that sample; stale acks are still gated by `held_grab_min_seq`.
+        self.last_grab_correct_tick = None;
         true
     }
 

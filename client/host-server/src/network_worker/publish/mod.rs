@@ -19,6 +19,7 @@
 //! [`plan_cell_roster_diff`]).
 
 mod cell;
+mod dedicated;
 mod lod;
 pub(super) mod room;
 
@@ -37,6 +38,9 @@ pub use room::catchup_after_publish_gate;
 pub(super) use cell::CellPublisherCache;
 #[cfg(test)]
 pub(super) use cell::{apply_last_wire_cell, bucket_upserts_by_cell, collect_keyframe_entities};
+pub(super) use dedicated::AuxPublisherCache;
+#[cfg(test)]
+pub(super) use dedicated::{visual_overrides_put_decision, VisualOverridesPutDecision};
 pub(super) use lod::LodPublisherCache;
 
 use super::PublishStats;
@@ -150,8 +154,9 @@ pub(super) struct SoftPutCtx<'a> {
 }
 
 impl SoftPutCtx<'_> {
-    /// Sign + encode + soft-seal a cell / lod FlatBuffers `FrameDelta` (`acked_intent_seq` stays
-    /// Room-only) into reusable `scratch`. `None` on encode/AEAD failure.
+    /// Sign + encode + soft-seal a cell / lod FlatBuffers `FrameDelta` (`acked_intent_seq` and
+    /// `visual_overrides` stay empty; s-1205 dedicated keys carry them) into reusable `scratch`.
+    /// `None` on encode/AEAD failure.
     fn seal_frame_into<'a>(
         &self,
         upserts: &[Entity],
@@ -207,7 +212,7 @@ pub(in crate::network_worker) fn lru_evicts_before_insert(current_len: usize, ca
 }
 
 /// Soft put for Spatial Interest cell frame (x00be/x00c0). Does not exit the process.
-fn put_soft(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: &[u8]) -> bool {
+pub(super) fn put_soft(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: &[u8]) -> bool {
     if let Err(e) = pub_.put(bytes).wait() {
         log::warn!("{label} soft-put failed (Room path kept): {e}");
         return false;

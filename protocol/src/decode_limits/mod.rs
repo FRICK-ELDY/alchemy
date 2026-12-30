@@ -43,7 +43,8 @@ pub use ceilings::{
     MAX_VOICE_REPORT_STREAMS,
 };
 pub use scene::{
-    check_frame, check_input, check_inspector_pos_scrub, check_manifest, check_presence,
-    check_sim_state, decode_frame_checked, decode_input_checked, decode_manifest_checked,
-    decode_presence_checked, decode_sim_state_checked,
+    check_frame, check_grab_correct, check_input, check_inspector_pos_scrub, check_manifest,
+    check_presence, check_sim_state, check_visual_overrides_state, decode_frame_checked,
+    decode_grab_correct_checked, decode_input_checked, decode_manifest_checked,
+    decode_presence_checked, decode_sim_state_checked, decode_visual_overrides_checked,
 };
