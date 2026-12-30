@@ -8,7 +8,8 @@
 //! - Skips Outline draw calls completely when `outline_width <= 0.0` and co-editing presence
 //!   is inactive (`draw.draw_outline == false`).
 //!
-//! Non-guarantees: Epoch compute sync (callers must run `sync_epoch_gpu` once per frame first).
+//! Non-guarantees: Epoch / material / light / Dual-AST sync (callers must run
+//! [`SceneGpu::sync_frame_start`] once per frame first).
 
 use glam::{Mat4, Vec3};
 
@@ -21,8 +22,9 @@ impl SceneGpu {
     /// Render the world into `color_view` / `depth_view`.
     ///
     /// # Precondition
-    /// - Call [`Self::sync_epoch_gpu`] once per displayed frame before [`Self::draw_world`]
-    ///   (Desktop once; XR once before the eye loop) to freeze `draw_cache` / `epoch_buffers`.
+    /// - Call [`Self::sync_frame_start`] once per displayed frame before [`Self::draw_world`]
+    ///   (Desktop once; XR once before the eye loop) to freeze `draw_cache` / `epoch_buffers`
+    ///   and apply material / light / Dual-AST state.
     /// - Call at most once per `queue.submit` (XR stereo submits each eye separately), as
     ///   `draw_uniforms`, `mirror.draw_uniforms`, and `MirrorRtt` are overwritten per call.
     #[allow(clippy::too_many_arguments)] // render pass bundling; highlight is Desktop-only pad

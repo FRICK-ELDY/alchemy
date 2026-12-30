@@ -378,7 +378,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             &ctrl_roots,
         );
 
-        let _ = bridge.device().poll(wgpu::Maintain::Wait);
+        // Same wgpu/Vulkan queue as the OpenXR session: `render_stereo_frame` has already
+        // submitted this frame's command buffers. `XR_KHR_vulkan_enable2` requires those
+        // submits before `xrReleaseSwapchainImage`; a CPU idle poll is unnecessary (s-1215).
         release.release()?;
 
         let rect = xr::Rect2Di {

@@ -101,6 +101,12 @@ pub struct SceneGpu {
     pub(super) next_glb_tex_id: u64,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     pub(super) frame_lights_gpu: crate::lighting::FrameLightsGpu,
+    /// Last packed punctual count (s-1215 headless GPU tests).
+    #[cfg(all(test, feature = "headless-gpu-tests"))]
+    pub(super) last_packed_punctual_count: usize,
+    /// Last packed directional color/intensity (s-1215 headless GPU tests).
+    #[cfg(all(test, feature = "headless-gpu-tests"))]
+    pub(super) last_packed_dir_color: [f32; 4],
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     pub(super) epoch_entity_pack: HashMap<u32, u32>,
     /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10 / S23).
@@ -420,6 +426,10 @@ impl SceneGpu {
             dual_ast_bindings: HashMap::new(),
             next_glb_tex_id,
             frame_lights_gpu,
+            #[cfg(all(test, feature = "headless-gpu-tests"))]
+            last_packed_punctual_count: 0,
+            #[cfg(all(test, feature = "headless-gpu-tests"))]
+            last_packed_dir_color: [0.0; 4],
             epoch_entity_pack: HashMap::new(),
             coedit_presence_buf: HashMap::new(),
             avatar_rig_pool: crate::scene::avatar_rig::AvatarRigPool::new(),
@@ -437,5 +447,23 @@ impl SceneGpu {
             last_avatar_sync_key: (u64::MAX, u64::MAX, crate::scene::LOCAL_USER_ROOT_UNSET),
             mirror,
         })
+    }
+}
+
+#[cfg(all(test, feature = "headless-gpu-tests"))]
+impl SceneGpu {
+    /// Material table CPU snapshot after the last frame-start sync (s-1215 tests).
+    pub(crate) fn test_material_cpu(&self) -> &crate::material::MaterialTableCpu {
+        &self.material_table.cpu
+    }
+
+    /// Punctual light count packed on the last material/light sync (s-1215 tests).
+    pub(crate) fn test_last_packed_punctual_count(&self) -> usize {
+        self.last_packed_punctual_count
+    }
+
+    /// Directional light color/intensity packed on the last material/light sync (s-1215 tests).
+    pub(crate) fn test_last_packed_dir_color(&self) -> [f32; 4] {
+        self.last_packed_dir_color
     }
 }
