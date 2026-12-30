@@ -36,6 +36,8 @@ fn make_token_is_hex32() {
     let t = make_token();
     assert_eq!(t.len(), 32);
     assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
+    let u = make_token();
+    assert_ne!(t, u);
 }
 
 #[test]
@@ -97,6 +99,27 @@ fn exit_latch_blocks_ensure_even_after_cancel_would_clear() {
     assert!(
         err.to_string().contains("exit latched"),
         "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn parent_broker_missing_expires_clears_reserved() {
+    if prefers_durable_auth(
+        std::env::var("AUTH_USER").ok().as_deref(),
+        std::env::var("AUTH_PASSWORD").ok().as_deref(),
+        std::env::var("ALCHEMY_AUTH_TOKEN").ok().as_deref(),
+    ) {
+        return;
+    }
+    let s = HostSupervisor::default();
+    let err = match s.ensure_running_for_room("local", Some("hdr.payload.sig"), None) {
+        Err(err) => err,
+        Ok(()) => panic!("ParentBroker spawn requires expires_in"),
+    };
+    assert!(err.to_string().contains("expires_in"), "{err:#}");
+    assert!(
+        !s.owns_local_host(),
+        "failed ParentBroker gate must not leave Reserved/Starting"
     );
 }
 
@@ -191,5 +214,174 @@ fn pdeathsig_child_survives_ephemeral_caller_thread() {
         Some(status) => panic!(
             "child exited after ephemeral caller ended ({status}); PDEATHSIG must track the helper thread (#425)"
         ),
+    }
+}
+
+fn pipe_pair() -> (
+    std::io::PipeReader,
+    std::io::PipeWriter,
+    std::io::PipeReader,
+    std::io::PipeWriter,
+) {
+    let (parent_read, child_write) = match std::io::pipe() {
+        Ok(pair) => pair,
+        Err(err) => panic!("child stdout pipe: {err}"),
+    };
+    let (child_read, parent_write) = match std::io::pipe() {
+        Ok(pair) => pair,
+        Err(err) => panic!("child stdin pipe: {err}"),
+    };
+    (parent_read, parent_write, child_read, child_write)
+}
+
+#[test]
+fn pipe_bootstrap_ready_auth_push_kick_and_shutdown() {
+    use alchemy_protocol::host_ipc::{parse_bootstrap, read_ipc_line, PIPE_READY_LINE};
+    use std::io::{BufReader, Write};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let (parent_read, parent_write, child_read, mut child_write) = pipe_pair();
+    let host = match std::thread::Builder::new()
+        .name("pipe-host-stub".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(child_read);
+            let boot = match read_ipc_line(&mut reader) {
+                Ok(Some(line)) => line,
+                other => panic!("bootstrap: {other:?}"),
+            };
+            let parsed = match parse_bootstrap(&boot) {
+                Some(p) => p,
+                None => panic!("malformed bootstrap"),
+            };
+            assert_eq!(parsed.ipc_token, "tok");
+            if let Err(err) = writeln!(child_write, "{PIPE_READY_LINE}") {
+                panic!("READY: {err}");
+            }
+            if let Err(err) = child_write.flush() {
+                panic!("flush READY: {err}");
+            }
+            loop {
+                let line = match read_ipc_line(&mut reader) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break,
+                    Err(err) => panic!("host read: {err}"),
+                };
+                if line.starts_with("SHUTDOWN ") {
+                    break;
+                }
+                if line.starts_with("AUTH_PUSH ") || line.starts_with("KICK_EVICT ") {
+                    if let Err(err) = child_write.write_all(b"OK\n") {
+                        panic!("OK: {err}");
+                    }
+                    if let Err(err) = child_write.flush() {
+                        panic!("flush OK: {err}");
+                    }
+                }
+            }
+        }) {
+        Ok(h) => h,
+        Err(err) => panic!("spawn stub: {err}"),
+    };
+
+    let ipc = super::pipe::HostPipeIpc::start_io(parent_write, parent_read, Duration::from_secs(1));
+    match ipc.write_bootstrap("tok", Some((600, "hdr.payload.sig"))) {
+        Ok(()) => {}
+        Err(err) => panic!("bootstrap write: {err:#}"),
+    }
+    let cancel = AtomicBool::new(false);
+    match ipc.wait_ready(&cancel, || Ok(None)) {
+        Ok(()) => {}
+        Err(err) => panic!("READY: {err:#}"),
+    }
+    match ipc.request_auth_push("tok", 600, "hdr.payload.sig") {
+        Ok(()) => {}
+        Err(err) => panic!("AUTH_PUSH: {err:#}"),
+    }
+    match ipc.request_kick_evict("tok", "carol") {
+        Ok(()) => {}
+        Err(err) => panic!("KICK_EVICT: {err:#}"),
+    }
+    match ipc.request_shutdown("tok") {
+        Ok(()) => {}
+        Err(err) => panic!("SHUTDOWN: {err:#}"),
+    }
+    match host.join() {
+        Ok(()) => {}
+        Err(_) => panic!("host stub panicked"),
+    }
+}
+
+#[test]
+fn pipe_reply_timeout_refuses_later_ok() {
+    use alchemy_protocol::host_ipc::{parse_bootstrap, read_ipc_line, PIPE_READY_LINE};
+    use std::io::{BufReader, Write};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let (parent_read, parent_write, child_read, mut child_write) = pipe_pair();
+    let host = match std::thread::Builder::new()
+        .name("pipe-late-ok".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(child_read);
+            let boot = match read_ipc_line(&mut reader) {
+                Ok(Some(line)) => line,
+                other => panic!("bootstrap: {other:?}"),
+            };
+            if parse_bootstrap(&boot).is_none() {
+                panic!("malformed bootstrap");
+            }
+            if let Err(err) = writeln!(child_write, "{PIPE_READY_LINE}") {
+                panic!("READY: {err}");
+            }
+            if let Err(err) = child_write.flush() {
+                panic!("flush READY: {err}");
+            }
+            let _first = match read_ipc_line(&mut reader) {
+                Ok(Some(line)) => line,
+                other => panic!("first cmd: {other:?}"),
+            };
+            std::thread::sleep(Duration::from_millis(250));
+            if let Err(err) = child_write.write_all(b"OK\n") {
+                panic!("late OK: {err}");
+            }
+            if let Err(err) = child_write.flush() {
+                panic!("flush late OK: {err}");
+            }
+            // Keep the pipe open so the parent can attempt a second RPC.
+            std::thread::sleep(Duration::from_millis(400));
+        }) {
+        Ok(h) => h,
+        Err(err) => panic!("spawn stub: {err}"),
+    };
+
+    let ipc =
+        super::pipe::HostPipeIpc::start_io(parent_write, parent_read, Duration::from_millis(80));
+    match ipc.write_bootstrap("tok", None) {
+        Ok(()) => {}
+        Err(err) => panic!("bootstrap write: {err:#}"),
+    }
+    let cancel = AtomicBool::new(false);
+    match ipc.wait_ready(&cancel, || Ok(None)) {
+        Ok(()) => {}
+        Err(err) => panic!("READY: {err:#}"),
+    }
+    let first = ipc.request_auth_push("tok", 600, "hdr.payload.sig");
+    match first {
+        Err(err) => assert!(err.to_string().contains("timed out"), "{err:#}"),
+        Ok(()) => panic!("first AUTH_PUSH should time out"),
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let second = ipc.request_kick_evict("tok", "carol");
+    match second {
+        Err(err) => assert!(
+            err.to_string().contains("desynchronized"),
+            "late OK must not satisfy the next RPC: {err:#}"
+        ),
+        Ok(()) => panic!("second RPC must not consume a late OK"),
+    }
+    match host.join() {
+        Ok(()) => {}
+        Err(_) => panic!("late-ok stub panicked"),
     }
 }

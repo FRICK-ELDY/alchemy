@@ -164,5 +164,5 @@ flowchart LR
 | `api/auth/{client,session,affiliation}.rs` / `api/refresh_vault.rs` | `auth-server`（`/api/v1/auth/me` 所属取得含む） |
 | `api/assets_fetch/`（`external.rs` 含む） / `api/equipped_avatar.rs` / `avatar_wear/` / `inventory/` / `vcs/` / `place_read.rs` | 自 `assets-server`（Spatial VCS promote/negotiate/push・s-1105、`profile/equipped_avatar`・s-1155 含む）・承認済み外部 `assets-server`（Bearer 非送出・s-1116）・`world-server` place_read |
 | `api/world/` / `api/world_token.rs` / `api/federation.rs` / `room/` | `world-server`（展示カタログ・外部 Assets authority 許可リスト含む・s-1115/s-1116） |
-| `host_supervisor/` | 子 `host-server` |
+| `host_supervisor/` | 子 `host-server`（spawn・パイプ IPC・Job Object / PDEATHSIG） |
 | `bus/*` | Zenoh（`relay-server`）via `zenoh-connect` |

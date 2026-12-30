@@ -92,8 +92,7 @@ fn session_enter_overlay_shows_progress_cancel_and_logs() {
     ui.state.canvas_h = 540.0;
     ui.state.begin_session_enter("Starting local host...");
     ui.state.set_session_enter_progress(0.40);
-    ui.state
-        .push_session_enter_log("Spawning host-server (cargo run can take a while)");
+    ui.state.push_session_enter_log("Spawning host-server");
     ui.rebuild();
     assert!(ui.state.session_shell_active());
     assert!(chrome_has_hit(&ui, WidgetId::SessionEnterCancel));

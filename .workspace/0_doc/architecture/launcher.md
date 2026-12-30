@@ -14,10 +14,10 @@
 |:---|:---|
 | 常時 host+client 同時起動 | **廃止** — Steam/起動は **client のみ** |
 | Exit Client only | **廃止** |
-| discovery LOOKUP / gen++（x0072） | **廃止** — 親 client が IPC addr を保持 |
+| discovery LOOKUP / gen++（x0072） | **廃止** — supervised は親子パイプ IPC（親は TCP `ipc=` アドレスを持たない） |
 | host crash backoff 再起動 | **廃止** — ローカルは fail→Handover stub/部屋終了。常時部屋は cloud headless |
-| localhost IPC SHUTDOWN + token | **client `HostSupervisor`** + `protocol` `host_ipc` |
-| ready ファイル `ipc=` | **維持**（host が `127.0.0.1:0` bind） |
+| 親子 pipe IPC SHUTDOWN + token | **client `HostSupervisor`** + `protocol` `host_ipc` |
+| ready | supervised はパイプ `READY`。standalone スモークは `ALCHEMY_HOST_READY_FILE` を維持 |
 | 道連れ終了 | Windows Job Object / Linux `PR_SET_PDEATHSIG`（fork は process-lifetime helper スレッド；#425） |
 | 配布 `Start.cmd` → launcher | **client.exe 直起動**（`ALCHEMY_HOST_BIN` で同梱 host） |
 
@@ -34,4 +34,4 @@ Windows テスター ZIP: [windows-tester-zip.md](../manual/windows-tester-zip.m
 
 ## 偽 Zenoh `host_control` との関係
 
-[trust-boundary.md](trust-boundary.md)。supervisor 経路は localhost IPC。Zenoh `host_control` は opt-in のまま。
+[trust-boundary.md](trust-boundary.md)。supervisor 経路は親子 pipe IPC。Zenoh `host_control` は opt-in のまま。

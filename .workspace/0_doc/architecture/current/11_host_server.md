@@ -6,7 +6,7 @@
 
 ```
 host-server/src/
-├── main.rs · host_loop/（tick · edit_apply · gate_pose）· host_ipc.rs · host_control.rs
+├── main.rs · host_loop/（tick · edit_apply · gate_pose）· host_ipc/ · host_control.rs
 ├── room_token/          # JWT / JWKS / PoP / seal
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod · dedicated
@@ -25,7 +25,7 @@ host-server/src/
 flowchart TB
     main["main.rs"]
     loop["host_loop/<br/>tick · edit_apply · gate_pose"]
-    ipc["host_ipc.rs<br/>親 client 制御"]
+    ipc["host_ipc/<br/>親 client 制御"]
 
     subgraph authN["room_token/"]
         verify["verify · jwks · http · http_pop_client"]
@@ -125,7 +125,7 @@ flowchart TB
 
 | 経路 | モジュール |
 |:---|:---|
-| spawn / ready `ipc=` | `main` + 親 `host_supervisor` |
-| loopback IPC | `host_ipc` ↔ protocol `host_ipc` |
+| spawn / pipe `READY` | `main` + 親 `host_supervisor` |
+| 親子 pipe IPC（supervised） / loopback TCP IPC（standalone） | `host_ipc` ↔ protocol `host_ipc` |
 | 制御プレーン JSON | `host_control` · inventory_* · kick |
 | Zenoh データ面 | `network_worker`（親の `bus` と対向） |

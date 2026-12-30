@@ -42,7 +42,7 @@ flowchart TB
     world -.->|"⑫′ S2S 展示カタログ定期取得<br/>(FederationS2S s-1115)"| worldExt
     assetsExt -.->|"⑫″ 連合 JWKS / place_hashes<br/>(BoundedGet s-1116)"| world
 
-    client -->|"⑬ spawn / loopback IPC"| host
+    client -->|"⑬ spawn / pipe IPC"| host
     client <-->|"⑭ Zenoh Session<br/>(zenoh-connect)"| zenohd
     host <-->|"⑮ Zenoh Publish/Sub"| zenohd
     world <-->|"⑯ zenohex アダプタ"| zenohd
@@ -120,8 +120,8 @@ flowchart LR
     host["client/host-server"]
     protoIpc["protocol<br/>host_ipc フレーミング"]
 
-    app -->|"オンデマンド spawn<br/>ready 行の ipc="| host
-    app <-->|"loopback IPC<br/>SHUTDOWN / control"| host
+    app -->|"オンデマンド spawn<br/>pipe READY"| host
+    app <-->|"親子 pipe IPC<br/>SHUTDOWN / AUTH_PUSH / KICK_EVICT"| host
     protoIpc -.-> app & host
 ```
 

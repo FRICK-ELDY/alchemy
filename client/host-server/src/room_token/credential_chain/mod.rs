@@ -21,8 +21,9 @@ mod tests;
 
 pub use attestation::fetch_host_attestation;
 pub use auth_session::{
-    body_is_invalid_auth_token, default_auth_url, fetch_auth_session, is_invalid_auth_token_error,
-    refresh_auth_session, AuthCredentialSource, AuthRejectedError, HostAuthSession,
+    body_is_invalid_auth_token, default_auth_url, fetch_auth_session,
+    fetch_auth_session_with_pipe_broker, is_invalid_auth_token_error, refresh_auth_session,
+    AuthCredentialSource, AuthRejectedError, HostAuthSession,
 };
 pub use chain::{
     plan_credential_refresh, CredentialRefreshPlan, CredentialSoftDeadlines, HostCredentialChain,

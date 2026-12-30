@@ -44,15 +44,27 @@ struct AuthSessionJson {
     expires_in: u64,
 }
 
-/// Login to auth-server (or use `ALCHEMY_AUTH_TOKEN` / ParentBroker env).
+/// Login to auth-server (or use `ALCHEMY_AUTH_TOKEN` / ParentBroker env / pipe JWT).
 ///
-/// Release (x001e): requires `ALCHEMY_AUTH_TOKEN` or both `AUTH_USER` + `AUTH_PASSWORD`.
+/// Release (x001e): requires `ALCHEMY_AUTH_TOKEN` or both `AUTH_USER` + `AUTH_PASSWORD`,
+/// unless HostSupervisor delivered a ParentBroker JWT on the supervised pipe (s-1224).
 /// Debug: may fall back to seed `alice` / `Password1` when env is unset.
 ///
 /// `ALCHEMY_AUTH_TOKEN` without `ALCHEMY_AUTH_BROKER=1`: long-lived (`expires_in=0`).
 /// With broker env (x009f): ParentBroker + `ALCHEMY_AUTH_EXPIRES_IN` remaining TTL.
 /// Prefer `AUTH_USER`/`AUTH_PASSWORD` (+ `remember_me` refresh) for headless hosts.
 pub fn fetch_auth_session(auth_url: &str) -> Result<HostAuthSession> {
+    fetch_auth_session_with_pipe_broker(auth_url, None)
+}
+
+/// Same as [`fetch_auth_session`], plus an optional ParentBroker JWT from the supervised pipe.
+///
+/// Durable `AUTH_USER` / env `ALCHEMY_AUTH_TOKEN` still win (parent does not send a pipe JWT
+/// on that path). The pipe JWT is never written into process env.
+pub fn fetch_auth_session_with_pipe_broker(
+    auth_url: &str,
+    pipe_broker: Option<&alchemy_protocol::host_ipc::ParentBrokerBootstrap>,
+) -> Result<HostAuthSession> {
     if let Ok(token) = std::env::var("ALCHEMY_AUTH_TOKEN") {
         if !token.is_empty() {
             if parent_broker_env_enabled() {
@@ -75,6 +87,26 @@ pub fn fetch_auth_session(auth_url: &str) -> Result<HostAuthSession> {
                 refresh_token: None,
                 expires_in: 0,
                 source: AuthCredentialSource::StaticEnv,
+            });
+        }
+    }
+
+    let durable_user = std::env::var("AUTH_USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if durable_user.is_none() {
+        if let Some(broker) = pipe_broker {
+            if broker.expires_in == 0 || broker.access_jwt.trim().is_empty() {
+                return Err(anyhow!(
+                    "supervised ParentBroker JWT requires expires_in ≥ 1 and a non-empty token"
+                ));
+            }
+            return Ok(HostAuthSession {
+                access_token: broker.access_jwt.clone(),
+                refresh_token: None,
+                expires_in: broker.expires_in,
+                source: AuthCredentialSource::ParentBroker,
             });
         }
     }

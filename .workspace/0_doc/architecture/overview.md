@@ -193,7 +193,7 @@ flowchart TB
 
             ClientBootAndOSC["① 起動・VR自動判定・OSC 受信 (app / window / xr / input)<br/>・Steam/直起動は client のみ（全員 Client Only）。host-server はまだ起動しない<br/>・Win/Linux で OpenXR あり ➔ VR / なし・macOS ➔ Desktop<br/>・OSC over UDP (rosc) ➔ is_finite() ➔ Protobuf ➔ Zenoh"]:::local
 
-            HostSupervisor["①b HostSupervisor（薄い保証単位）<br/>・Join: host 未起動 / ソロ・ホスト開始: 子プロセスとして host-server をオンデマンド spawn<br/>・ready の ipc= で loopback IPC / Job Object(Win)・PDEATHSIG(Linux) でクラッシュ道連れ<br/>・終了: Handover stub → IPC SHUTDOWN（失敗時は部屋終了）。Exit Client only は廃止"]:::launcher
+            HostSupervisor["①b HostSupervisor（薄い保証単位）<br/>・Join: host 未起動 / ソロ・ホスト開始: 子プロセスとして host-server をオンデマンド spawn<br/>・pipe READY で親子 IPC / Job Object(Win)・PDEATHSIG(Linux) でクラッシュ道連れ<br/>・終了: Handover stub → IPC SHUTDOWN（失敗時は部屋終了）。Exit Client only は廃止"]:::launcher
 
             ClientMenuUI["② 空間メニューパネル (system_ui)<br/>・World / Inventory / Git / Shop。ホスト引き受けトグル・貸し出しホスト / 公認リレー選択"]:::vcs
 
