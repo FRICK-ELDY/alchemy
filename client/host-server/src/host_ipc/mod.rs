@@ -22,28 +22,16 @@ use crate::kick_evict::KickEvictHandles;
 use anyhow::Result;
 use host_server::room_token::AuthBrokerInbox;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
-static BOUND_ADDR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 pub(super) fn shutdown_flag() -> &'static AtomicBool {
     &SHUTDOWN_REQUESTED
 }
 
-pub(super) fn bound_slot() -> &'static Mutex<Option<String>> {
-    BOUND_ADDR.get_or_init(|| Mutex::new(None))
-}
-
 /// True after an authenticated IPC SHUTDOWN (main should break and return Ok).
 pub fn shutdown_requested() -> bool {
     SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
-}
-
-/// Bound `127.0.0.1:port` after TCP [`spawn_listener`], if standalone IPC is enabled.
-#[allow(dead_code)]
-pub fn bound_addr() -> Option<String> {
-    bound_slot().lock().ok().and_then(|g| g.clone())
 }
 
 /// Start pipe IPC when `pipe_token` is `Some`; otherwise standalone TCP / ready-file.

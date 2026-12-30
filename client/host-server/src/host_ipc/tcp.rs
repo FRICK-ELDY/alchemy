@@ -1,7 +1,7 @@
 //! Standalone localhost TCP IPC listener (`ALCHEMY_HOST_IPC_TOKEN`).
 
 use super::handle::{handle_line, ClientResult};
-use super::{bound_slot, shutdown_flag, write_ready_file_if_configured};
+use super::{shutdown_flag, write_ready_file_if_configured};
 use crate::kick_evict::KickEvictHandles;
 use alchemy_protocol::host_ipc::ENV_TOKEN;
 use anyhow::{Context, Result};
@@ -32,10 +32,6 @@ pub(super) fn spawn_tcp_listener(
         .local_addr()
         .context("host IPC local_addr")?
         .to_string();
-    {
-        let mut slot = bound_slot().lock().expect("BOUND_ADDR mutex");
-        *slot = Some(bound.clone());
-    }
     log::info!("host IPC listening on {bound}");
 
     write_ready_file_if_configured(Some(&bound));
