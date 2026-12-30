@@ -32,7 +32,7 @@
 //!   rebind GC skips the new pub). JWKS hard stale on Room Token verify
 //! - Zenoh keys from `ROOM_ID` via protocol `*_key` helpers (x0017)
 //! - Slice E / x001e: Zenoh `host_control` off by default; `ALCHEMY_HOST_CONTROL=1` to enable
-//! - x0032 / x009f: localhost IPC shutdown + parent AUTH_PUSH when `ALCHEMY_HOST_IPC_*` set
+//! - x0032 / x009f / s-1224: supervised pipe IPC (or standalone localhost TCP) shutdown + AUTH_PUSH
 //!
 //! Non-guarantees:
 //! - Steal / rotation follow / Dual-AST Kernel / polished Walk / verifier
@@ -116,6 +116,12 @@ fn open_zenoh() -> Result<zenoh::Session> {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    let supervised = if host_ipc::pipe_mode_enabled() {
+        Some(host_ipc::read_supervised_bootstrap().context("supervised pipe bootstrap")?)
+    } else {
+        None
+    };
+
     let world_url = std::env::var("WORLD_URL").unwrap_or_else(|_| DEFAULT_WORLD_URL.to_string());
     let room_id_raw = std::env::var("ROOM_ID").unwrap_or_else(|_| DEFAULT_ROOM_ID.to_string());
     let room_id = validate_room_id(&room_id_raw)
@@ -139,12 +145,13 @@ fn main() -> Result<()> {
     verifier.set_metrics(Arc::clone(&host_metrics));
     verifier.refresh_jwks().context("initial JWKS fetch")?;
     verifier.spawn_background_refresh();
-    let creds = HostCredentialChain::bootstrap(
+    let creds = HostCredentialChain::bootstrap_with_pipe_broker(
         &auth_url,
         &world_url,
         &room_id,
         &host_pub,
         verifier.as_ref(),
+        supervised.as_ref().and_then(|s| s.broker.as_ref()),
     )
     .map_err(|e| {
         let e = e.context("bootstrap auth → host Room Token → HostAttestation");
@@ -276,8 +283,12 @@ fn main() -> Result<()> {
     )?;
     host_control::spawn_listener(session.clone(), &room_id, &wire_cap)?;
     let auth_broker = AuthBrokerInbox::new();
-    host_ipc::spawn_listener(auth_broker.clone(), kick_handles.clone())
-        .context("host IPC listener")?;
+    host_ipc::spawn_listener(
+        auth_broker.clone(),
+        kick_handles.clone(),
+        supervised.as_ref().map(|s| s.ipc_token.clone()),
+    )
+    .context("host IPC listener")?;
     let http_auth: SharedHostHttpAuth = creds.http_auth.clone();
     let (spawn_tx, spawn_inbox) = inventory_spawn::SpawnInbox::pair();
     let (despawn_tx, despawn_inbox) = inventory_despawn::DespawnInbox::pair();

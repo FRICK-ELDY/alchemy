@@ -94,7 +94,7 @@ flowchart TB
 | `…/edit` | 偽 tip / overlay・spawn 状態・Save UI；鍵漏洩時の ciphertext 注入・DoS | **WAN ACL:** guest の `…/edit` put ingress 可（Proposal/Commit をキー族で区別しない）。**host:** `EditProposal` のみ受理（開封前封筒上限 Input 級 32 KiB + Room AEAD kind + session Ed25519 + Dual-auth［Privileged＝host sub または `owner_sub`、CoEditor＝`role=editor` または `co_editor_subs`］+ 単調 `control_seq` + SharedControlRate 8/10s）+ 保護ロック（`SCENE_FLAG_LOCKED`）+ サブツリー ACL（`EDIT_SCOPE_OWNER_SUB`）+ SoftLease；正当な `EditCommit` 公開者は host（`op_chain_hash` / `host_epoch`）；Spawn は SpawnTicket・Save は world HTTP；reject 時 tip **非巻戻し**。**`…/edit_log`:** 増分 catchup（リング ≤256・範囲外は `snapshot_required`）。**client:** 改ざん `EditCommit` は AEAD kind + `host_sig` で discard；catchup は署名・連続性・`op_chain_hash` 照合。op 別表は下節 | put 到達＝accept；ACL による Commit 種別拒否；apply 失敗後の `control_seq` 進行；**world 発行 `editor` role / `co_editor_subs` の本番付与**（経路は実装済み・付与は未配線）；router QoS；overlay クラッシュ永続 |
 | `…/edit_log` | 偽 catchup・旧 tip 植え付け | **WAN ACL:** `config.wan*.json5` が `…/snapshot` と同型の最小権限（host `declare_queryable` / `reply`・Router→host `query`・guest `query` / `reply`；guest `put` ingress は deny）で `…/edit_log` を明示許可し、WAN E2E（`trust-probe`）で欠落→増分 catchup 収束と guest `put` 拒否を固定。**Room 鍵 AEAD**（`AeadKind::EditLog`）+ host queryable；要求 ≤256B；credential hard expiry 後は `reply_err`；各 `EditCommit` が単独 `host_sig` + `op_chain_hash`；リング ≤256・応答バイト超過は `snapshot_required`；client は連続 `scene_rev` と tip hash を検証 | 連続 query レート；リング外の履歴；world 永続の op ログ；`wire_cap` 秘匿 |
 | `…/sim_state` | 計画 handover 時の偽 full physics / SceneStore / Dual-AST 植え付け | **WAN:** host のみ（guest put/sub deny）；queryable + Room AEAD `SimState`（`scene_snapshot` / `dual_ast_states`）；**1 MiB** + decode_limits；`protocol_pin` / `room_id` / `host_sig`；`PlannedHandoverBundle` quarantine（finite・Dual-AST 状態）；交代時は `ALCHEMY_EXPECTED_OP_CHAIN_HASH`（env 受信）を照合（tip 進行時は Planned/Crash とも必須）；Planned で `scene_snapshot` 欠落は起動停止；CrashPromote は `select_best_crash_scene_candidate` 経由で昇格；client 未購読 | 連続 query レート；world HTTP 永続と HostSupervisor による env 注入の本番結線；生存ピア複数候補の収集；crash 完全復元・`drot`；鍵漏洩下の秘匿；旧 `host_pub` 自動調達 |
-| `…/host_control` | 遠隔プロセス停止 | **既定オフ**。ローカル停止は client `HostSupervisor` の localhost IPC | WAN 上の無認証 Zenoh control |
+| `…/host_control` | 遠隔プロセス停止 | **既定オフ**。ローカル停止は client `HostSupervisor` の親子 pipe IPC | WAN 上の無認証 Zenoh control |
 
 キー式の一覧は [relay-server.md](relay-server.md) の MVP 表および protocol の `*_key` ヘルパ。
 
@@ -154,7 +154,7 @@ flowchart TB
 | 経路 | 脅威 | 防御 |
 |:---|:---|:---|
 | Zenoh `host_control` | WAN peer が shutdown を送る | 既定購読しない（`ALCHEMY_HOST_CONTROL` opt-in） |
-| client `HostSupervisor` → host | ローカルのみ graceful stop；UI host の access JWT 失効 | TCP `127.0.0.1` + ワンタイムトークン + **AUTH_PUSH** で親が短命 access JWT を再供給（`refresh_token` は子に渡さない；IPC `OK`＝inbox 受理、適用は ParentBroker のみ；親は durable 子へ push しない）。親 remember-me refresh は OS vault（prefs は key id のみ；不能時 session-only） |
+| client `HostSupervisor` → host | ローカルのみ graceful stop；UI host の access JWT 失効；環境変数・一時ファイルへの資格情報残留 | 親子 stdin/stdout パイプ + `OsRng` ワンタイムトークン。JWT と IPC 秘密はパイプの `BOOTSTRAP` で渡し、起動完了はパイプ `READY`。実行中の **AUTH_PUSH** / `SHUTDOWN` / `KICK_EVICT` も同じパイプ（`refresh_token` は子に渡さない；IPC `OK`＝inbox 受理、適用は ParentBroker のみ；親は durable 子へ push しない）。単独起動 host の `ALCHEMY_AUTH_TOKEN` とスモーク用 `ALCHEMY_HOST_READY_FILE` は残す。親 remember-me refresh は OS vault（prefs は key id のみ；不能時 session-only） |
 | client Exit → host | ホスト中に部屋を落とす | **終了前 Handover stub**（失敗→部屋終了）。異常終了は Job Object / PDEATHSIG 道連れ + world 死活で別ホスト昇格。Exit Client only（host 維持）は**廃止** |
 | `GET /metrics`（host/client/assets） | 公網・Tunnel 経由の運用スクレイプ | **専用 loopback bind**（`ALCHEMY_METRICS_ADDR` / `ASSETS_METRICS_ADDR`）。公開 API ポートに載せない（Tunnel→127.0.0.1 で peer が loopback に見える経路を避ける） |
 | 任意起動 `ai-server`（Optional Profile・s-999 / s-1002） | 標準構成への AI 混入・巨大／壊れたフレームによるメモリ枯渇・同時実行によるキュー詰まり・障害後の二重応答／子残留・ログへの識別子漏洩 | 標準構成（`auth`/`world`/`assets`/`client`/`relay`）から完全分離（未起動・未接続・依存なし）。親子専用 stdin/stdout のみ（公開ポート・分散 Erlang なし、stdout はフレーム専用・診断ログは stderr 固定）。4 バイト長さヘッダで確保前に `1..=16_384` B（16 KiB）を検査し、0・上限超過・途中 EOF は境界復元不能として接続クローズ＋子ワーカー回収。`version=1`・`kind∈{explain,propose_box_row,cancel}`・許可フィールドのみ受理（未知版／操作／フィールドは拒否）。同時実行 1 件・待ち行列なし（処理中の追加 `explain`/`propose_box_row` は `busy` 拒否、`cancel` は処理中も受付）。`restart: :temporary`＋`Task.Supervisor` で自動再送なし・取消／期限超過／異常終了／親 EOF で確実にワーカー回収し二重応答を防止。ログは結果区分・所要時間・件数のみで要求本文・応答本文・`request_id` を出力しない。**非保証**: 実モデル推論品質、対話永続化、クライアント UI、実ルーム接続、ワールド編集権限（Mock を実モデルとして公開しない） |
@@ -172,7 +172,7 @@ flowchart TB
 | x002d / x004f / x006b / x006c | assets Quota 原子更新 / BlobGrant 台帳 / PlaceRead |
 | x0030 | shared-sim（分類の単一正本；信頼境界の変更なし） |
 | x0031 | Trust boundary 正本初版（脅威モデル / 防御責任） |
-| x0032 | localhost IPC（旧 launcher；現行は client HostSupervisor） |
+| x0032 / s-1224 | 親子 pipe IPC（旧 launcher の localhost TCP；現行は client HostSupervisor） |
 | x0034–x0036 | world visibility ACL・owner 権限系 |
 | x0038 | Manifest / Presence 検証失敗は discard（leave しない） |
 | x0039 | canonical ManifestSeal（署名 oracle 廃止） |

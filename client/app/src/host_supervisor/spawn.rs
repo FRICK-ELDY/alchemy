@@ -1,71 +1,81 @@
-//! Host binary discovery, dev warm build, OS process spawn (Linux `PR_SET_PDEATHSIG`), and ready-file polling.
+//! Host binary discovery, dev warm build, and OS process spawn (Linux `PR_SET_PDEATHSIG`).
 
-use alchemy_protocol::host_ipc::{self, ENV_AUTH_BROKER, ENV_AUTH_EXPIRES_IN, ENV_TOKEN};
+use alchemy_protocol::host_ipc::{self, ENV_AUTH_BROKER, ENV_AUTH_EXPIRES_IN, ENV_PIPE, ENV_TOKEN};
 use anyhow::{bail, Context, Result};
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use super::auth_ipc::parent_env_prefers_durable_auth;
 
-const READY_TIMEOUT: Duration = Duration::from_secs(180);
+/// Spawned supervised host plus the parent ends of the IPC pipes.
+pub(super) struct SpawnedHost {
+    pub child: Child,
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+}
 
 pub(super) fn spawn_host(
-    ipc_token: &str,
-    ready_path: &Path,
     room_id: &str,
     auth_access_token: Option<&str>,
     auth_expires_in: Option<u64>,
-) -> Result<Child> {
-    let mut cmd = host_command();
-    cmd.env(ENV_TOKEN, ipc_token)
-        .env("ALCHEMY_HOST_READY_FILE", ready_path)
+) -> Result<SpawnedHost> {
+    let mut cmd = host_command()?;
+    cmd.env(ENV_PIPE, "1")
         .env("ROOM_ID", room_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    // Durable AUTH_* / existing ALCHEMY_AUTH_TOKEN win; UI access JWT is last resort only.
+    cmd.env_remove(ENV_TOKEN);
+    cmd.env_remove("ALCHEMY_HOST_READY_FILE");
+    cmd.env_remove(ENV_AUTH_BROKER);
+    cmd.env_remove(ENV_AUTH_EXPIRES_IN);
+    // Durable AUTH_* / existing ALCHEMY_AUTH_TOKEN win; UI access JWT goes on the pipe only.
     let ui_tok = auth_access_token.map(str::trim).filter(|s| !s.is_empty());
     if parent_env_prefers_durable_auth() {
         if ui_tok.is_some() {
             log::info!(
-                "host spawn: skipping UI access JWT inject (parent AUTH_USER and/or ALCHEMY_AUTH_TOKEN set)"
+                "host spawn: skipping UI access JWT pipe handoff (parent AUTH_USER and/or ALCHEMY_AUTH_TOKEN set)"
             );
         }
-        cmd.env_remove(ENV_AUTH_BROKER);
-        cmd.env_remove(ENV_AUTH_EXPIRES_IN);
-    } else if let Some(tok) = ui_tok {
-        // Inject and post-ready AUTH_PUSH share the same prerequisite: expires_in ≥ 1.
-        // Never invent TTL=1 — that hard-expires the child ~immediately without a push.
-        let Some(expires_in) = auth_expires_in.filter(|&e| e >= 1) else {
-            bail!(
-                "UI access JWT handoff requires expires_in ≥ 1 (got {:?}); refuse ParentBroker spawn",
-                auth_expires_in
+    } else {
+        // Supervised child must not inherit a leftover UI / broker token from parent env.
+        cmd.env_remove("ALCHEMY_AUTH_TOKEN");
+        if ui_tok.is_some() {
+            let Some(expires_in) = auth_expires_in.filter(|&e| e >= 1) else {
+                bail!(
+                    "UI access JWT handoff requires expires_in ≥ 1 (got {:?}); refuse ParentBroker spawn",
+                    auth_expires_in
+                );
+            };
+            log::info!(
+                "host spawn: ParentBroker JWT will be sent on the supervised pipe (expires_in={expires_in}s; refresh stays on parent)"
             );
-        };
-        cmd.env("ALCHEMY_AUTH_TOKEN", tok);
-        cmd.env(ENV_AUTH_BROKER, "1");
-        cmd.env(ENV_AUTH_EXPIRES_IN, expires_in.to_string());
-        log::info!(
-            "host spawn: injecting UI access JWT as ParentBroker (expires_in={expires_in}s; refresh stays on parent)"
-        );
+        }
     }
     cmd.env_remove(alchemy_protocol::host_ipc::ENV_ADDR);
     cmd.env_remove("ALCHEMY_HOST_CONTROL");
     cmd.env_remove(alchemy_protocol::host_ipc::ENV_DISCOVERY_ADDR);
 
     #[cfg(target_os = "linux")]
-    {
-        spawn_linux_with_pdeathsig(cmd)
-    }
+    let mut child = spawn_linux_with_pdeathsig(cmd)?;
 
     #[cfg(not(target_os = "linux"))]
-    {
-        cmd.spawn().context("spawn host process")
-    }
+    let mut child = cmd.spawn().context("spawn host process")?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("supervised host stdin pipe missing"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("supervised host stdout pipe missing"))?;
+    Ok(SpawnedHost {
+        child,
+        stdin,
+        stdout,
+    })
 }
 
 /// Linux: set `PR_SET_PDEATHSIG` and `Command::spawn` on a process-lifetime thread.
@@ -273,15 +283,15 @@ fn warm_dev_host_bin() -> Result<()> {
     Ok(())
 }
 
-fn host_command() -> Command {
+fn host_command() -> Result<Command> {
     if let Some(bin) = env_host_bin() {
-        return Command::new(bin);
+        return Ok(Command::new(bin));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = sibling_host_bin(dir);
             if sibling.is_file() {
-                return Command::new(sibling);
+                return Ok(Command::new(sibling));
             }
             if is_cargo_artifact_dir(dir) {
                 // Prefer warm thread; still build here if Enter races warm or warm failed.
@@ -292,7 +302,7 @@ fn host_command() -> Command {
                 match ensure_dev_host_bin_present(dir) {
                     Ok(()) => {
                         if sibling.is_file() {
-                            return Command::new(sibling);
+                            return Ok(Command::new(sibling));
                         }
                         log::error!(
                             "cargo build -p host-server ok but {} missing",
@@ -304,18 +314,9 @@ fn host_command() -> Command {
             }
         }
     }
-    log::warn!(
-        "spawning host via `cargo run` — crash 道連れ (Job/PDEATHSIG) attaches to cargo, not host-server; set ALCHEMY_HOST_BIN for full guarantee"
-    );
-    let client_dir = resolve_client_dir();
-    let mut cmd = Command::new("cargo");
-    cmd.arg("run")
-        .arg("-p")
-        .arg("host-server")
-        .arg("--manifest-path")
-        .arg(client_dir.join("Cargo.toml"))
-        .current_dir(&client_dir);
-    cmd
+    bail!(
+        "supervised host requires a host-server binary for pipe IPC; set ALCHEMY_HOST_BIN or build the sibling exe (cargo run cannot carry the pipes)"
+    )
 }
 
 fn resolve_client_dir() -> PathBuf {
@@ -328,7 +329,7 @@ fn resolve_client_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Error text for a host process that exited before writing its ready file.
+/// Error text for a host process that exited before announcing pipe `READY`.
 ///
 /// Exit code [`host_ipc::EXIT_TOS_RECONSENT_REQUIRED`] (x014a: world refused the host Room Token
 /// for a stale Terms version) is surfaced with the world error code intact so the UI can open the
@@ -341,39 +342,4 @@ pub(super) fn host_exit_message(status: std::process::ExitStatus) -> String {
         );
     }
     format!("host exited before ready ({status})")
-}
-
-pub(super) fn wait_ready_polling(
-    ready_path: &Path,
-    cancel: &AtomicBool,
-    mut try_wait_host: impl FnMut() -> Result<Option<std::process::ExitStatus>>,
-) -> Result<String> {
-    let start = Instant::now();
-    while start.elapsed() < READY_TIMEOUT {
-        if cancel.load(Ordering::SeqCst) {
-            bail!("shutdown requested while waiting for host ready");
-        }
-        if ready_path.is_file() {
-            let body = fs::read_to_string(ready_path).context("read ready file")?;
-            let Some(addr) = host_ipc::parse_ready_ipc_addr(&body) else {
-                std::thread::sleep(Duration::from_millis(50));
-                if start.elapsed() > Duration::from_secs(5) {
-                    bail!("ready file missing ipc= line (host IPC not bound?)");
-                }
-                continue;
-            };
-            if !host_ipc::is_loopback_addr(&addr) {
-                bail!("ready ipc addr not loopback: {addr}");
-            }
-            return Ok(addr);
-        }
-        match try_wait_host()? {
-            Some(status) => bail!("{}", host_exit_message(status)),
-            None => std::thread::sleep(Duration::from_millis(200)),
-        }
-    }
-    bail!(
-        "timed out waiting for ALCHEMY_HOST_READY_FILE ({})",
-        ready_path.display()
-    )
 }

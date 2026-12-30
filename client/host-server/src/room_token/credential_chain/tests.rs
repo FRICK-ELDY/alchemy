@@ -554,6 +554,31 @@ fn fetch_host_token_for_refresh_fails_if_still_404_after_recreate() {
 }
 
 #[test]
+fn pipe_broker_jwt_becomes_parent_broker_without_env_token() {
+    if std::env::var("ALCHEMY_AUTH_TOKEN")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+        || std::env::var("AUTH_USER")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return;
+    }
+    let broker = alchemy_protocol::host_ipc::ParentBrokerBootstrap {
+        expires_in: 600,
+        access_jwt: "hdr.payload.sig".into(),
+    };
+    let sess = match fetch_auth_session_with_pipe_broker("http://127.0.0.1:1", Some(&broker)) {
+        Ok(sess) => sess,
+        Err(err) => panic!("pipe ParentBroker JWT: {err:#}"),
+    };
+    assert_eq!(sess.source, AuthCredentialSource::ParentBroker);
+    assert_eq!(sess.expires_in, 600);
+    assert_eq!(sess.access_token, "hdr.payload.sig");
+    assert!(sess.refresh_token.is_none());
+}
+
+#[test]
 fn fetch_host_token_bootstrap_creates_room_before_token() {
     let (url, handle) = spawn_mock_world(vec![
         ("201 Created", r#"{"room_id":"r1"}"#.to_string()),

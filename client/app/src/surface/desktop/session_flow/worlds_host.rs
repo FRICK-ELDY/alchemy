@@ -375,7 +375,7 @@ pub(super) fn start_worlds_host(
                     epoch,
                     0.40,
                     "Starting local host…",
-                    "Spawning host-server (cargo run can take a while)",
+                    "Spawning host-server",
                 );
                 match shared_job.host_supervisor.ensure_running_for_room(
                     room_id.as_ref(),

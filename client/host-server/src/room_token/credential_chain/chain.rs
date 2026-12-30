@@ -9,8 +9,8 @@ use super::super::timing::{
 use super::super::verify::RoomTokenVerifier;
 use super::attestation::fetch_host_attestation;
 use super::auth_session::{
-    fetch_auth_session, is_invalid_auth_token_error, refresh_auth_session, AuthCredentialSource,
-    HostAuthSession,
+    fetch_auth_session, fetch_auth_session_with_pipe_broker, is_invalid_auth_token_error,
+    refresh_auth_session, AuthCredentialSource, HostAuthSession,
 };
 use super::host_token::{fetch_host_token, fetch_host_token_for_refresh, SharedHostHttpAuth};
 use anyhow::{anyhow, Context, Result};
@@ -119,7 +119,20 @@ impl HostCredentialChain {
         host_pub: &[u8],
         verifier: &RoomTokenVerifier,
     ) -> Result<Self> {
-        let auth = fetch_auth_session(auth_url).context("fetch auth session")?;
+        Self::bootstrap_with_pipe_broker(auth_url, world_url, room_id, host_pub, verifier, None)
+    }
+
+    /// Like [`Self::bootstrap`], using a ParentBroker JWT delivered on the supervised pipe.
+    pub fn bootstrap_with_pipe_broker(
+        auth_url: &str,
+        world_url: &str,
+        room_id: &str,
+        host_pub: &[u8],
+        verifier: &RoomTokenVerifier,
+        pipe_broker: Option<&alchemy_protocol::host_ipc::ParentBrokerBootstrap>,
+    ) -> Result<Self> {
+        let auth = fetch_auth_session_with_pipe_broker(auth_url, pipe_broker)
+            .context("fetch auth session")?;
         // ParentBroker: parent owns soft refresh via AUTH_PUSH; host only tracks hard expiry.
         let (auth_refresh_at, auth_refresh_wall_at) = match auth.source {
             AuthCredentialSource::ParentBroker => (None, None),

@@ -1,15 +1,15 @@
-//! Loopback IPC operations (`AUTH_PUSH`, `KICK_EVICT`) and ParentBroker durable-auth gating.
+//! Pipe IPC operations (`AUTH_PUSH`, `KICK_EVICT`) and ParentBroker durable-auth gating.
 
 use alchemy_protocol::host_ipc;
 use anyhow::{bail, Context, Result};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::supervisor::{HostSupervisor, Phase};
 
 impl HostSupervisor {
     /// Push a fresh access JWT to a Running supervised host (x009f ParentBroker).
     ///
-    /// No-op when Idle / not broker path / missing loopback IPC. Failures are returned
+    /// No-op when Idle / not broker path / missing pipe IPC. Failures are returned
     /// so callers can retry or surface status without killing the host.
     pub fn push_access_token(&self, access_token: &str, expires_in: u64) -> Result<()> {
         let token = access_token.trim();
@@ -22,22 +22,17 @@ impl HostSupervisor {
         if parent_env_prefers_durable_auth() {
             return Ok(());
         }
-        let (ipc_addr, ipc_token) = {
+        let (pipe, ipc_token) = {
             let mut g = self.state.lock().expect("host_supervisor state");
             g.refresh_exited();
             match &g.phase {
                 Phase::Running {
-                    ipc_addr,
-                    ipc_token,
-                    ..
-                } => (ipc_addr.clone(), ipc_token.clone()),
+                    pipe, ipc_token, ..
+                } => (std::sync::Arc::clone(pipe), ipc_token.clone()),
                 _ => return Ok(()),
             }
         };
-        if !host_ipc::is_loopback_addr(&ipc_addr) {
-            bail!("host IPC addr not loopback: {ipc_addr}");
-        }
-        host_ipc::request_auth_push(&ipc_addr, &ipc_token, expires_in, token)
+        pipe.request_auth_push(&ipc_token, expires_in, token)
             .context("AUTH_PUSH to host")?;
         log::info!("host supervisor: AUTH_PUSH ok (expires_in={expires_in}s)");
         Ok(())
@@ -45,7 +40,7 @@ impl HostSupervisor {
 
     /// After owner kick HTTP success: ask the local host to reclaim Presence and sync keys (#405).
     ///
-    /// No-op when Idle / missing loopback IPC. Failures are logged by callers; world deny+rotate
+    /// No-op when Idle / missing pipe IPC. Failures are logged by callers; world deny+rotate
     /// still holds — host epoch probe (~3s) is the fallback for API-only kicks.
     pub fn request_kick_evict(&self, sub: &str) -> Result<()> {
         let sub = sub.trim();
@@ -55,22 +50,18 @@ impl HostSupervisor {
         if sub.contains(char::is_whitespace) {
             bail!("kick sub must not contain whitespace");
         }
-        let (ipc_addr, ipc_token) = {
+        let (pipe, ipc_token) = {
             let mut g = self.state.lock().expect("host_supervisor state");
             g.refresh_exited();
             match &g.phase {
                 Phase::Running {
-                    ipc_addr,
-                    ipc_token,
-                    ..
-                } => (ipc_addr.clone(), ipc_token.clone()),
+                    pipe, ipc_token, ..
+                } => (std::sync::Arc::clone(pipe), ipc_token.clone()),
                 _ => return Ok(()),
             }
         };
-        if !host_ipc::is_loopback_addr(&ipc_addr) {
-            bail!("host IPC addr not loopback: {ipc_addr}");
-        }
-        host_ipc::request_kick_evict(&ipc_addr, &ipc_token, sub).context("KICK_EVICT to host")?;
+        pipe.request_kick_evict(&ipc_token, sub)
+            .context("KICK_EVICT to host")?;
         log::info!("host supervisor: KICK_EVICT ok sub={sub}");
         Ok(())
     }
@@ -122,18 +113,7 @@ impl HostSupervisor {
 }
 
 pub(super) fn make_token() -> String {
-    // Local IPC secret only. blake3 mixes pid / time / thread / stack address.
-    // Cryptographic `getrandom` can replace this once a direct dependency is approved.
-    let anchor = 0u8;
-    let mix = format!(
-        "alchemy-host-ipc-{}-{:?}-{:?}-{:p}",
-        std::process::id(),
-        Instant::now(),
-        std::thread::current().id(),
-        &anchor as *const u8
-    );
-    let hex = blake3::hash(mix.as_bytes()).to_hex();
-    hex[..32].to_string()
+    host_ipc::make_ipc_token()
 }
 
 /// Same-room Running: push when UI handoff has token+TTL; refuse token without TTL

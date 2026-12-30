@@ -85,7 +85,7 @@ flowchart LR
     host["host-server/<br/>物理 · Zenoh publish"]
     sim["shared-sim/<br/>(両バイナリに静的リンク)"]
 
-    app -->|"HostSupervisor spawn<br/>+ loopback IPC"| host
+    app -->|"HostSupervisor spawn<br/>+ pipe IPC"| host
     app -.-> sim
     host -.-> sim
 ```

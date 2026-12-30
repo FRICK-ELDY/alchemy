@@ -1,7 +1,7 @@
 ---
 id: s-1224
 slug: host-supervisor-pipe-ipc
-status: planned
+status: done
 area: [client, host, protocol]
 surface: [desktop, vr]
 ---
@@ -35,20 +35,20 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] 乱数用の直接依存を追加する場合は、着手前に人承認を記録する
-- [ ] IPC の秘密が `OsRng` などの暗号論的乱数から作られる
-- [ ] HostSupervisor 経由の起動で JWT と IPC の秘密を環境変数で渡さない
-- [ ] HostSupervisor 経由の起動で起動完了の通知に一時ファイルを使わない
-- [ ] `SHUTDOWN`・`AUTH_PUSH`・`KICK_EVICT` がパイプ経由で動く
-- [ ] 既存の HostSupervisor テストと compose スモークが緑
-- [ ] [02_runtime_flows.md](../../../0_doc/architecture/current/02_runtime_flows.md)・[07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
-- [ ] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] 乱数用の直接依存を追加する場合は、着手前に人承認を記録する（protocol 既存の `rand`/`OsRng` を使用。新規直接依存なし）
+- [x] IPC の秘密が `OsRng` などの暗号論的乱数から作られる
+- [x] HostSupervisor 経由の起動で JWT と IPC の秘密を環境変数で渡さない
+- [x] HostSupervisor 経由の起動で起動完了の通知に一時ファイルを使わない
+- [x] `SHUTDOWN`・`AUTH_PUSH`・`KICK_EVICT` がパイプ経由で動く
+- [x] 既存の HostSupervisor テストと compose スモークが緑
+- [x] [02_runtime_flows.md](../../../0_doc/architecture/current/02_runtime_flows.md)・[07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[trust-boundary.md](../../../0_doc/architecture/trust-boundary.md) をコードと同じ PR で更新する
+- [x] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 
 - `client/app/src/host_supervisor/`
-- `protocol/src/host_ipc.rs`
-- `client/host-server/src/host_ipc.rs`
+- `protocol/src/host_ipc/`
+- `client/host-server/src/host_ipc/`
 - `client/host-server/src/main.rs`
 
 ← [親計画](../../memo/tech-fit-hardening-plan.md) · [目次](../../README.md)
