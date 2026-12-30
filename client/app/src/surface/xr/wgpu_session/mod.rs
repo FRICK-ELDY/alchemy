@@ -1,6 +1,7 @@
 //! OpenXR session via wgpu: SceneGpu dual-eye + overlays（x0051/x0052 既定経路）.
 //!
-//! Guarantees: acquire → SceneGpu×2 + overlays → release → project;
+//! Guarantees: acquire → SceneGpu frame-start sync (material/light/Dual-AST) + dual-eye + overlays
+//! → release without CPU GPU-idle wait → project;
 //! drop 順: `render_models.clear` → aim/view/stage Spaces → overlays →
 //! **spatial_lens_gpu** → scene/depth → swapchain/textures → frame_stream/wait →
 //! session → bridge（wgpu 利用者が bridge/VkDevice より先; EXT/Space は session より先）;

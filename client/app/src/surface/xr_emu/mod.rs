@@ -29,7 +29,7 @@ use glam::Mat4;
 use crate::dual_editor::{DualEditorRenderer, PoseSource};
 use crate::mesh::CpuMesh;
 use crate::scene::{SceneGpu, SharedState};
-use crate::spatial_lens::SpatialLensGpu;
+use crate::spatial_lens::{FrameViewPair, SpatialLensGpu};
 use crate::surface::hotswitch::{HotswitchConfig, HotswitchController};
 use crate::surface::xr::backend::XrBackend;
 use crate::surface::xr::core::XrFrameCore;
@@ -245,6 +245,10 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
             scene.apply_world_mesh_state(&next);
         }
 
+        let scene_snap = shared.scene_store.load();
+        let display_snap = shared.epoch.display_frame_snapshot();
+        let frame_pair = FrameViewPair::new(display_snap.clone(), scene_snap.clone());
+
         {
             let mut encoder =
                 offer
@@ -252,7 +256,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("emu-epoch-sync"),
                     });
-            scene.sync_epoch_gpu(&mut encoder);
+            scene.sync_frame_start(&mut encoder, &frame_pair);
             offer.queue.submit(Some(encoder.finish()));
         }
 
@@ -286,8 +290,6 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
         {
-            let scene_snap = shared.scene_store.load();
-            let display_snap = shared.epoch.display_frame_snapshot();
             dual_editor.sync_and_upload_with_interaction(
                 &offer.device,
                 &offer.queue,

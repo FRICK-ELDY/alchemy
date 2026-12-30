@@ -1,7 +1,7 @@
 //! Shared scene GPU pipelines, dynamic uniform pool, frame synchronization, and world draw pass.
 //!
-//! Guarantees: single dynamic-offset uniform pool per pass and Epoch Prev/Curr GPU interpolation
-//! before `draw_world`.
+//! Guarantees: single dynamic-offset uniform pool per pass, Epoch Prev/Curr GPU interpolation,
+//! and material / light / Dual-AST frame-start sync (`SceneGpu::sync_frame_start`) before `draw_world`.
 //! Non-guarantees: swapchain lifecycle or XR compositor ownership (caller-supplied views).
 
 mod draw_pass;

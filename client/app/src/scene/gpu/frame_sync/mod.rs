@@ -1,8 +1,13 @@
 //! Per-frame GPU synchronization: world mesh state upload, Epoch compute dispatch, and material/light updates.
 //!
 //! Guarantees: single-shot per-frame pose snapshot into `draw_cache` before `draw_world`,
-//! idempotent multi-GLB world mesh upsert, and `queue.write_buffer`-only material/light updates.
+//! idempotent multi-GLB world mesh upsert, `queue.write_buffer`-only material/light updates,
+//! and [`SceneGpu::sync_frame_start`] as the shared Desktop / OpenXR / XR emulator frame-start path
+//! (Epoch + material + light + Dual-AST).
 //! Non-guarantees: render pass command encoding (`draw_pass`) or swapchain submission.
+
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -402,6 +407,21 @@ impl SceneGpu {
         }
     }
 
+    /// Once-per-frame GPU sync shared by Desktop, OpenXR, and the XR emulator (s-1215).
+    ///
+    /// Dispatches Epoch interpolate into `encoder`, then applies material / light / Dual-AST
+    /// state from the frozen [`crate::spatial_lens::FrameViewPair`]. Call before
+    /// [`Self::draw_world`]. XR still submits Epoch separately from each eye (stereo
+    /// `draw_world` must not share a submit).
+    pub fn sync_frame_start(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &crate::spatial_lens::FrameViewPair,
+    ) {
+        self.sync_epoch_gpu(encoder);
+        self.apply_frame_material_light(frame);
+    }
+
     /// Apply Per-Entity Material / Light parameters from the frozen per-frame [`FrameViewPair`]
     /// to GPU buffers (S7 / S18).
     ///
@@ -462,6 +482,11 @@ impl SceneGpu {
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
         lights.pack_from_frame_with_overrides(frame, light_ov);
         self.frame_lights_gpu.upload(&self.queue, &lights);
+        #[cfg(all(test, feature = "headless-gpu-tests"))]
+        {
+            self.last_packed_punctual_count = lights.punctual_count();
+            self.last_packed_dir_color = lights.world().dir_color_intensity;
+        }
 
         self.sync_dual_ast_gpu_state();
     }
