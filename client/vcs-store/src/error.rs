@@ -19,6 +19,10 @@ pub enum VcsStoreError {
     },
     MissingConfig(&'static str),
     InvalidHash(String),
+    /// Negotiate listed a hash that was not in the request set (s-1204).
+    UnexpectedNegotiateHash {
+        hash: String,
+    },
     EmptyHead,
     TooManyHashes {
         count: usize,
@@ -67,6 +71,9 @@ impl fmt::Display for VcsStoreError {
             Self::MissingBlob { blake3 } => write!(f, "missing blob {blake3}"),
             Self::MissingConfig(k) => write!(f, "missing config {k}"),
             Self::InvalidHash(h) => write!(f, "invalid hash {h}"),
+            Self::UnexpectedNegotiateHash { hash } => {
+                write!(f, "negotiate returned unrequested hash {hash}")
+            }
             Self::EmptyHead => write!(f, "empty HEAD"),
             Self::TooManyHashes { count } => write!(f, "too many object hashes ({count})"),
             Self::InvalidBranch(name) => write!(f, "invalid branch name {name:?}"),

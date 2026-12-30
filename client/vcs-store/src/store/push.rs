@@ -2,6 +2,7 @@
 
 use alchemy_protocol::vcs_object::{self, hash_to_hex, ObjectKind};
 
+use super::local::{blake3_hex_of, normalize_cas_hash};
 use super::Store;
 use crate::error::VcsStoreError;
 use crate::remote::{NegotiateRequest, PushObject, PushRequest, PushResult, Remote};
@@ -34,13 +35,24 @@ impl Store {
                 ref_name: branch.clone(),
                 old_commit_hash: old_commit_hash.clone(),
                 new_commit_hash: tip.clone(),
-                object_hashes,
+                object_hashes: object_hashes.clone(),
                 blob_blake3s: blob_blake3s.clone(),
             },
         )?;
 
-        for blake3 in &neg.missing_blob_blake3s {
+        let missing_blobs = validate_negotiate_subset(&neg.missing_blob_blake3s, &blob_blake3s)?;
+        let missing_objects =
+            validate_negotiate_subset(&neg.missing_object_hashes, &object_hashes)?;
+
+        for blake3 in &missing_blobs {
             let bytes = self.get_blob(blake3)?;
+            let actual = blake3_hex_of(&bytes);
+            if actual != *blake3 {
+                return Err(VcsStoreError::HashMismatch {
+                    expected: blake3.clone(),
+                    actual,
+                });
+            }
             let returned = remote.upload_blob(token, &bytes)?;
             if !returned.eq_ignore_ascii_case(blake3) {
                 return Err(VcsStoreError::HashMismatch {
@@ -50,23 +62,28 @@ impl Store {
             }
         }
 
-        let missing: std::collections::HashSet<String> = neg
-            .missing_object_hashes
-            .iter()
-            .map(|h| h.to_ascii_lowercase())
-            .collect();
+        let missing: std::collections::HashSet<String> = missing_objects.into_iter().collect();
 
-        let push_objects: Vec<PushObject> = objects
-            .into_iter()
-            .filter(|(hash, _)| missing.contains(&hash.to_ascii_lowercase()))
-            .map(|(hash_hex, bytes)| PushObject {
+        let mut push_objects = Vec::new();
+        for (hash_hex, bytes) in objects {
+            if !missing.contains(&hash_hex) {
+                continue;
+            }
+            let actual = hash_to_hex(&vcs_object::object_id(&bytes));
+            if actual != hash_hex {
+                return Err(VcsStoreError::HashMismatch {
+                    expected: hash_hex,
+                    actual,
+                });
+            }
+            push_objects.push(PushObject {
                 hash_hex,
                 bytes_b64: {
                     use base64::{engine::general_purpose::STANDARD, Engine};
                     STANDARD.encode(&bytes)
                 },
-            })
-            .collect();
+            });
+        }
 
         let result = remote.push(
             token,
@@ -120,8 +137,15 @@ impl Store {
                 continue;
             }
             let bytes = self.get_object(&hash)?;
+            let actual = hash_to_hex(&vcs_object::object_id(&bytes));
+            if actual != hash {
+                return Err(VcsStoreError::HashMismatch {
+                    expected: hash,
+                    actual,
+                });
+            }
             let summary = vcs_object::verify(&bytes)?;
-            objects.push((hash.clone(), bytes));
+            objects.push((actual, bytes));
             if objects.len() > MAX_OBJECT_HASHES {
                 return Err(VcsStoreError::TooManyHashes {
                     count: objects.len(),
@@ -155,4 +179,22 @@ impl Store {
         }
         Ok((objects, blobs))
     }
+}
+
+/// Reject negotiate hashes that are not 64-hex or not in the requested set.
+fn validate_negotiate_subset(
+    reported: &[String],
+    requested: &[String],
+) -> Result<Vec<String>, VcsStoreError> {
+    let requested: std::collections::HashSet<String> =
+        requested.iter().map(|h| h.to_ascii_lowercase()).collect();
+    let mut accepted = Vec::with_capacity(reported.len());
+    for hash in reported {
+        let lower = normalize_cas_hash(hash)?;
+        if !requested.contains(&lower) {
+            return Err(VcsStoreError::UnexpectedNegotiateHash { hash: lower });
+        }
+        accepted.push(lower);
+    }
+    Ok(accepted)
 }

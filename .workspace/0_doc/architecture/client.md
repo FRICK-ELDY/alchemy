@@ -18,7 +18,7 @@
 | `client/app/src/surface/desktop/` | Desktop 実行器: `session_flow` / `inventory_flow` / `hotswitch_flow` + `job` + 葉 `support`；`mod.rs` は winit・入力・薄い `UiAction` ディスパッチ |
 | `client/app/assets/icons/` | Material Icons（静的同梱） |
 | `client/host-server` | オンデマンド子プロセスの計算ホスト（AVBD 既定の剛体ソルバー＋XPBD 互換・user_root loco・Dual-AST Kernel） |
-| `client/vcs-store` | Spatial VCS ローカル CAS + `HttpRemote`（`redirects(0)`・connect/read/write timeout・`repo_id`/`node_id` パスセグメント検証；`client/app` へ workspace 結線済み・s-1105） |
+| `client/vcs-store` | Spatial VCS ローカル CAS + `HttpRemote`（`redirects(0)`・connect/read/write timeout・`repo_id`/`node_id` パスセグメント検証；`client/app` へ workspace 結線済み・s-1105）。**s-1204:** CAS パスは 64 桁 16 進だけを受け付け、書き込みは一時ファイルからの rename で公開する。push は negotiate 応答のうち要求集合に無いハッシュを拒否し、blob / VCS オブジェクトはアップロード前に内容ハッシュを再照合する |
 | `client/pool` | **s-1092:** 内部クレート `alchemy-pool`。`unsafe` をこのクレートに閉じ、公開 API は安全。`client-core` / `web-guest` 非依存。**s-1093:** `client/app` の `MaterialTableCpu` Dual-AST CPU スロットが `SlotPool`（`alloc_reused` / `remove_recycle`）を消費。**s-1094:** `client/app` の `scene/shared_state/` が高頻度ポーズ／ホルダー／volatile override を `ConcurrentSlab` で読む |
 | `client/app/src/host_supervisor.rs` | 親 client からの spawn / ready / IPC shutdown / Job Object |
 | `client/fixtures/` | Coin_PolygonalMind GLB（CC0） |
@@ -143,6 +143,7 @@
 | s-1093 | `MaterialTableCpu` の Dual-AST `DualAstShaderEntry` / `DualAstMaterialInstance` を `alchemy-pool::SlotPool` で世代付きリサイクル。削除・再抽出・ルーム切替後の旧ハンドルは fail-closed。待機／失敗時の PBS / 1×1 フォールバックは維持 |
 | s-1095 | `client/app/src/headless_gpu_tests/`（`headless-gpu-tests` feature 専用）のウィンドウ非依存 `wgpu` オフスクリーン描画＋ピクセル読み戻し回帰テスト（`shader_toon.wgsl`・Dual-AST 生成 WGSL・`gateway_scene`・`SpatialLensGpu` / `OutlinedArc` の 4 系統）と Linux CI（Mesa Lavapipe 必須ゲート／`google/vrooom` ICD 任意比較ジョブ） |
 | s-1105 | `client/vcs-store` の `client/app` 結線（`HttpRemote` `redirects(0)`・timeout・`repo_id` 検証、`client/app/src/vcs/` の `(operator_id, account_sub)` 隔離・`subtree_v2` → `TreeChildSpec` 決定論的変換・`AssetsOperatorGate`＋世代フェンス非同期昇格／Commit／Push・Inventory 詳細 UI + XR peer 委譲） |
+| s-1204 | `client/vcs-store` の CAS ハッシュ検証（64 桁 16 進のみ）・原子的 CAS 書き込み・negotiate 応答の要求集合照合・アップロード前の blob / オブジェクト内容ハッシュ再照合 |
 
 ## 関連
 
