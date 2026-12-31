@@ -22,22 +22,33 @@ pub fn request_handover_stub() {
 ///
 /// Interior mutex is held only for short state transitions. Ready-wait runs unlocked so
 /// [`Self::shutdown_graceful`] can set [`Self::cancel_spawn`] and reclaim the child.
-#[derive(Default)]
 pub struct HostSupervisor {
     /// Aborts an in-flight Reserved/Starting start (and reclaim). Cleared on a fresh Idle
     /// claim so a failed Start can retry. Exit stickiness lives in [`Self::exit_latched`]
     /// (this flag alone is not sticky — Exit always sets both).
-    cancel_spawn: AtomicBool,
+    pub(super) cancel_spawn: AtomicBool,
     /// Set by [`Self::latch_exit_and_shutdown`] only. Never cleared — blocks later ensure.
     exit_latched: AtomicBool,
     pub(super) state: Mutex<SupervisorState>,
+    pub(super) shutdown_gate: Arc<super::shutdown::ShutdownGate>,
+}
+
+impl Default for HostSupervisor {
+    fn default() -> Self {
+        Self {
+            cancel_spawn: AtomicBool::new(false),
+            exit_latched: AtomicBool::new(false),
+            state: Mutex::new(SupervisorState::default()),
+            shutdown_gate: Arc::new(super::shutdown::ShutdownGate::default()),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct SupervisorState {
     pub(super) phase: Phase,
     /// Room the running / in-flight host was spawned for (x007c retarget).
-    active_room_id: Option<String>,
+    pub(super) active_room_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -122,10 +133,15 @@ impl HostSupervisor {
         if self.exit_latched.load(Ordering::SeqCst) {
             bail!("client exit latched — not starting host");
         }
-
         let mut retarget = false;
         {
-            let mut g = self.state.lock().expect("host_supervisor state");
+            let mut g = loop {
+                self.shutdown_gate.wait();
+                let g = self.state.lock().expect("host_supervisor state");
+                if self.shutdown_gate.outstanding() == 0 {
+                    break g;
+                }
+            };
             g.refresh_exited();
             match &g.phase {
                 Phase::Running { .. } if g.active_room_id.as_deref() == Some(room_id) => {
@@ -162,6 +178,9 @@ impl HostSupervisor {
                 Phase::Idle => {
                     if self.exit_latched.load(Ordering::SeqCst) {
                         bail!("client exit latched — not starting host");
+                    }
+                    if self.shutdown_gate.outstanding() > 0 {
+                        bail!("local host-server shutdown still in progress");
                     }
                     self.cancel_spawn.store(false, Ordering::SeqCst);
                     g.active_room_id = Some(room_id.to_string());
@@ -303,49 +322,20 @@ impl HostSupervisor {
     /// Client Exit: sticky latch + cancel + stop. Later [`Self::ensure_running`] will refuse.
     pub fn latch_exit_and_shutdown(&self) {
         self.exit_latched.store(true, Ordering::SeqCst);
-        self.shutdown_graceful();
+        self.shutdown_graceful_async();
     }
 
     /// Always sets cancel first (so Reserved/Starting abort), then stops any owned child.
     /// Does **not** set [`Self::exit_latched`] — failed Start may retry ensure afterward.
     /// IPC wait runs **outside** the state mutex.
     pub fn shutdown_graceful(&self) {
-        self.cancel_spawn.store(true, Ordering::SeqCst);
-        let taken = {
-            let mut g = self.state.lock().expect("host_supervisor state");
-            g.active_room_id = None;
-            std::mem::replace(&mut g.phase, Phase::Idle)
-        };
-        match taken {
-            Phase::Idle | Phase::Reserved => {}
-            Phase::Starting {
-                mut child,
-                #[cfg(windows)]
-                job,
-                ..
-            } => {
-                log::info!("host supervisor: cancelling in-flight start");
-                let _ = child.kill();
-                let _ = child.wait();
-                #[cfg(windows)]
-                drop(job);
-            }
-            Phase::Running {
-                mut child,
-                ipc_token,
-                pipe,
-                #[cfg(windows)]
-                job,
-            } => {
-                match pipe.request_shutdown(&ipc_token) {
-                    Ok(()) => log::info!("host supervisor: pipe IPC shutdown"),
-                    Err(err) => log::warn!("host supervisor: pipe IPC shutdown failed: {err}"),
-                }
-                wait_child_exit(&mut child, Duration::from_secs(10));
-                #[cfg(windows)]
-                drop(job);
-            }
-        }
+        super::shutdown::shutdown_graceful(self);
+    }
+
+    /// Same wait as [`Self::shutdown_graceful`], but the ≤10s child wait runs off the caller
+    /// thread (s-1217). Later [`Self::ensure_running_for_room`] waits until it finishes.
+    pub fn shutdown_graceful_async(&self) {
+        super::shutdown::shutdown_graceful_async(self);
     }
 }
 
@@ -353,6 +343,7 @@ impl Drop for HostSupervisor {
     fn drop(&mut self) {
         self.exit_latched.store(true, Ordering::SeqCst);
         self.cancel_spawn.store(true, Ordering::SeqCst);
+        self.shutdown_gate.wait();
         if let Ok(mut g) = self.state.lock() {
             g.force_kill_clear();
         }
@@ -431,7 +422,7 @@ fn kill_child(mut child: Child) {
     let _ = child.wait();
 }
 
-fn wait_child_exit(child: &mut Child, budget: Duration) {
+pub(super) fn wait_child_exit(child: &mut Child, budget: Duration) {
     let deadline = Instant::now() + budget;
     loop {
         match child.try_wait() {

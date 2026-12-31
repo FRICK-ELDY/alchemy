@@ -7,7 +7,8 @@
 //! - Linux: `PR_SET_PDEATHSIG` on the spawned process image, forked from a
 //!   **process-lifetime** helper thread (PDEATHSIG tracks the forking *thread*,
 //!   not the process — ephemeral `auth-http` callers must not fork; see #425)
-//! - Graceful stop: pipe IPC `SHUTDOWN` then wait (exit 0)
+//! - Graceful stop: pipe IPC `SHUTDOWN` then wait (exit 0). UI-facing
+//!   [`HostSupervisor::shutdown_graceful_async`] runs that wait off the caller (s-1217)
 //! - `ensure_running` does **not** hold the state mutex across ready-wait; Exit can cancel
 //! - [`HostSupervisor::latch_exit_and_shutdown`] sticks an exit latch that `ensure_running` never clears
 //!   (so Exit during Start's HTTP phase cannot be undone by a later ensure clearing cancel)
@@ -38,6 +39,7 @@
 
 mod auth_ipc;
 mod pipe;
+mod shutdown;
 mod spawn;
 mod supervisor;
 #[cfg(test)]

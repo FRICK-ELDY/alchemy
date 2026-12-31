@@ -88,6 +88,30 @@ fn idle_shutdown_is_noop() {
 }
 
 #[test]
+fn idle_async_shutdown_is_noop_and_does_not_latch() {
+    let s = HostSupervisor::default();
+    s.shutdown_graceful_async();
+    s.shutdown_graceful();
+    assert!(!s.is_running());
+    assert!(!s.owns_local_host());
+    assert!(!s.is_exit_latched());
+}
+
+#[test]
+fn idle_shutdown_clears_outstanding_gate() {
+    let s = HostSupervisor::default();
+    s.shutdown_graceful_async();
+    s.shutdown_graceful();
+    assert_eq!(s.shutdown_gate.outstanding(), 0);
+    let started = std::time::Instant::now();
+    s.shutdown_gate.wait();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "idle shutdown gate wait must return immediately"
+    );
+}
+
+#[test]
 fn exit_latch_blocks_ensure_even_after_cancel_would_clear() {
     let s = HostSupervisor::default();
     // Simulate Exit during Start HTTP (before ensure): latch then a later ensure.

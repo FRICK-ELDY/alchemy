@@ -1,14 +1,14 @@
 //! Deferred room-bus bind scheduling and Start/Join outcome application.
 //!
-//! Guarantees: paints one "Binding room bus…" frame before invoking `bind_room_after_join`,
-//! rolls back local host / session shell on bind failure, and surfaces 409/ToS join errors.
+//! Guarantees: paints one "Binding room bus…" frame before the session worker runs
+//! `bind_room_after_join`, rolls back local host / session shell on bind failure, and
+//! surfaces 409/ToS join errors. The UI thread applies the worker result only.
 //! Non-guarantees: HTTP room creation or Zenoh subscriber internals.
 
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::api::world;
-use crate::bind_room_after_join;
 use crate::scene::SharedState;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
@@ -44,6 +44,21 @@ pub(in crate::surface::desktop) struct PendingRoomBind {
     success: PendingBindSuccess,
 }
 
+#[cfg(test)]
+impl PendingRoomBind {
+    pub(super) fn join_ok_for_test() -> Self {
+        Self {
+            stop_host_on_fail: false,
+            success: PendingBindSuccess::Join {
+                ok_status: "joined".into(),
+                ok_log: "joined".into(),
+                can_host_rescue: false,
+                enter_log_detail: "joined".into(),
+            },
+        }
+    }
+}
+
 /// Mut refs for deferred bind scheduling (keeps `handle_ui_action` under clippy arity).
 pub(in crate::surface::desktop) struct RoomBindDefer<'a> {
     pub(in crate::surface::desktop) pending: &'a mut Option<PendingRoomBind>,
@@ -76,14 +91,15 @@ fn schedule_binding_room_bus(
     *painted = false;
 }
 
+/// Apply a session-worker bind outcome on the UI thread (no Zenoh / JWKS wait).
 pub(in crate::surface::desktop) fn complete_pending_room_bind(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
-    zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     pending: PendingRoomBind,
+    bind: Result<(), String>,
 ) {
-    match bind_room_after_join(shared, zenoh) {
+    match bind {
         Ok(()) => {
             let room_id = shared.get_room_id();
             let owner_sub = catalog_owner_sub_for_room(ui, room_id.as_ref());
@@ -177,8 +193,8 @@ pub(in crate::surface::desktop) fn complete_pending_room_bind(
                 stop_supervised_host(shared);
             }
             clear_worlds_session_shell(ui);
-            ui.state.connection.home_status = format!("Joined but room bus failed: {err:#}");
-            log::warn!("room bus after join/start failed: {err:#}");
+            ui.state.connection.home_status = format!("Joined but room bus failed: {err}");
+            log::warn!("room bus after join/start failed: {err}");
             // #434: session aborted — drop stale catalog rows via fresh GET.
             clear_worlds_catalog(ui, shared);
             start_worlds_catalog_refresh(ui, shared, auth_job);

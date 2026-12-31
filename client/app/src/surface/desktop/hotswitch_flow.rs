@@ -11,7 +11,6 @@
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
-use crate::leave_room;
 use crate::prefs;
 use crate::scene::SharedState;
 use crate::surface::hotswitch::DesktopRole;
@@ -20,10 +19,9 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
     apply_operator_endpoints, auth_login, auth_register, clear_operator_runtime_caches,
-    exit_stop_supervised_host, maybe_handover_before_leave, retry_connection_probe, start_session,
-    worlds_host_rescue, worlds_leave, worlds_rejoin, RoomBindDefer,
+    exit_stop_supervised_host, retry_connection_probe, start_session, worlds_host_rescue,
+    worlds_leave, worlds_rejoin, RoomBindDefer,
 };
-use super::support::stop_supervised_host;
 
 /// Mirror the presentation gate's hotswitch state into Dash. Returns true when the
 /// visible hotswitch view changed (caller rebuilds while the dash is open).
@@ -67,9 +65,12 @@ pub(super) fn poll_presentation_requests(
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     mut room_bind: RoomBindDefer<'_>,
+    session: &mut super::session_flow::SessionAsync,
 ) {
     if shared.presentation.take_reset_operator_mismatch_requested() {
-        super::session_flow::reset_operator_mismatch(ui, shared, zenoh, auth_job, room_bind);
+        super::session_flow::reset_operator_mismatch(
+            ui, shared, zenoh, auth_job, room_bind, session,
+        );
         log::info!("hotswitch: Desktop performed reset_operator_mismatch for XR");
         let _ = shared.presentation.take_leave_requested();
         let _ = shared.presentation.take_session_leave_requested();
@@ -84,16 +85,17 @@ pub(super) fn poll_presentation_requests(
             );
         }
         // Bump epoch before Leave so in-flight join cannot commit past this point.
+        if let Ok(mut gate) = shared.auth.lock() {
+            gate.refresh_token = None;
+            gate.access_deadline = None;
+            gate.access_hard_expire = None;
+        }
         discard_auth_job(ui, shared, auth_job);
         room_bind.clear();
-        if shared.host_supervisor.owns_local_host() {
-            maybe_handover_before_leave(shared);
+        if !session.kick_in_flight {
+            session.invalidate();
         }
-        leave_room(shared, zenoh);
-        stop_supervised_host(shared);
-        if let Ok(mut gate) = shared.auth.lock() {
-            gate.clear_session();
-        }
+        super::session_flow::queue_logout_leave(shared, zenoh, session);
         clear_operator_runtime_caches(ui, shared);
         let key = prefs::operator::clear_session_rmw();
         prefs::operator::delete_refresh_vault_key(key, &crate::api::refresh_vault::OsRefreshVault);
@@ -114,16 +116,17 @@ pub(super) fn poll_presentation_requests(
         let _ = shared.presentation.take_session_leave_requested();
         let _ = shared.presentation.take_rejoin_requested();
     } else if shared.presentation.take_session_leave_requested() {
-        worlds_leave(ui, shared, zenoh, auth_job, room_bind);
+        worlds_leave(ui, shared, zenoh, auth_job, room_bind, session);
         log::info!("hotswitch: Desktop performed worlds_leave for XR WorldsLeave");
         let _ = shared.presentation.take_rejoin_requested();
         return;
     } else if shared.presentation.take_rejoin_requested() {
-        worlds_rejoin(ui, shared, zenoh, auth_job, room_bind);
+        worlds_rejoin(ui, shared, zenoh, auth_job, room_bind, session);
         log::info!("hotswitch: Desktop performed worlds_rejoin for XR WorldsRejoin");
         return;
     }
     if shared.presentation.take_host_shutdown_requested() {
+        super::session_flow::teardown_session_for_exit(shared, zenoh, session);
         exit_stop_supervised_host(shared);
         log::info!("hotswitch: Desktop graceful host stop for XR Exit");
         shared.presentation.request_exit();
@@ -140,15 +143,19 @@ pub(super) fn poll_presentation_auth_requests(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut super::session_flow::SessionAsync,
 ) {
     // Pull before take: lock failure must leave the flag so the next Redraw retries.
     if shared.presentation.apply_operator_endpoints_requested() {
-        if !ui.force_pull_dash_form(&shared.dash) {
+        if session.busy_for_new_session_op() {
+            log::info!("hotswitch: defer ApplyOperatorEndpoints — session transition in flight");
+        } else if !ui.force_pull_dash_form(&shared.dash) {
             log::warn!("hotswitch: defer ApplyOperatorEndpoints — dash lock failed (flag kept)");
         } else if shared
             .presentation
             .take_apply_operator_endpoints_requested()
         {
+            session.invalidate();
             apply_operator_endpoints(ui, shared, zenoh);
             log::info!("hotswitch: Desktop applied operator endpoints for XR Step1");
         }
@@ -167,14 +174,14 @@ pub(super) fn poll_presentation_auth_requests(
         } else if shared.presentation.take_start_session_requested() {
             // Form pull covers create fields; chrome (server_operator) via prior XR push.
             let _ = ui.pull_dash_store(&shared.dash);
-            start_session(ui, shared, zenoh, auth_job);
+            start_session(ui, shared, zenoh, auth_job, session);
             log::info!("hotswitch: Desktop start_session for XR Create/Start");
         }
     }
     if shared.presentation.take_host_rescue_requested() {
         // Eligibility is Desktop-local; adopt peer chrome for server_operator if present.
         let _ = ui.pull_dash_store(&shared.dash);
-        worlds_host_rescue(ui, shared, zenoh, auth_job);
+        worlds_host_rescue(ui, shared, zenoh, auth_job, session);
         log::info!("hotswitch: Desktop worlds_host_rescue for XR Host Rescue");
     }
     if shared.presentation.take_auth_login_requested() {
@@ -192,7 +199,7 @@ pub(super) fn poll_presentation_auth_requests(
                 ui.state.connection.home_identifier = identifier;
                 ui.state.connection.home_password = password;
                 ui.state.connection.home_remember_me = remember;
-                auth_login(ui, shared, auth_job);
+                auth_login(ui, shared, auth_job, session);
                 log::info!("hotswitch: Desktop auth_login for XR");
             }
             other => {
@@ -227,7 +234,7 @@ pub(super) fn poll_presentation_auth_requests(
                 ui.state.connection.home_password = password;
                 ui.state.connection.home_remember_me = remember;
                 ui.state.connection.home_tos_agreed = tos_agreed;
-                auth_register(ui, shared, auth_job);
+                auth_register(ui, shared, auth_job, session);
                 log::info!("hotswitch: Desktop auth_register for XR");
             }
             other => {

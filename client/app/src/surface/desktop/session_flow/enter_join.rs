@@ -1,6 +1,6 @@
 //! Room create/start and guest join entry flows on the auth worker.
 //!
-//! Guarantees: gates on auth before calling `leave_room` + `set_room_id`, clamps room
+//! Guarantees: gates on auth before queueing Leave + `set_room_id`, clamps room
 //! `content_rating` to the token's age tier, opens the enter overlay, and runs visibility/host/
 //! Room Token HTTP on the worker thread.
 //! Non-guarantees: deferred room-bus binding (see `room_bind.rs`) or Worlds Host/Takeover.
@@ -9,12 +9,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use crate::api::world;
+use crate::join_room_with_access;
 use crate::room::install_host_inventory_token;
 use crate::scene::SharedState;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
-use crate::{join_room_with_access, leave_room};
 
+use super::logout::queue_leave_before_enter;
 use super::session_tick::clear_worlds_session_shell;
+use super::session_worker::{ResumeEnter, SessionAsync};
 use crate::surface::desktop::job::{
     arm_auth_job, send_enter_progress, spawn_auth_http, stop_host_if_job_current, AuthJobOutcome,
 };
@@ -68,6 +70,7 @@ pub(in crate::surface::desktop) fn start_session(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     if !ui.state.server_operator {
         ui.state.connection.home_status =
@@ -111,8 +114,18 @@ pub(in crate::surface::desktop) fn start_session(
         ui.rebuild();
         return;
     };
-    // Contract: Leave before set_room_id.
-    leave_room(shared, zenoh);
+    if !session.prepare_for_enter() {
+        ui.state.connection.home_status = "Leaving previous session…".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
+    // Contract: Leave before set_room_id. Zenoh close runs on the session worker.
+    if queue_leave_before_enter(shared, zenoh, session, ResumeEnter::Start) {
+        ui.state.connection.home_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
     clear_worlds_session_shell(ui);
     shared.set_room_id(Arc::<str>::from(room.as_str()));
     ui.state.room.home_room_id = room;
@@ -243,6 +256,7 @@ pub(in crate::surface::desktop) fn join_room(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     if auth_job.is_some() {
         ui.state.connection.home_status = "Auth busy…".into();
@@ -276,8 +290,18 @@ pub(in crate::surface::desktop) fn join_room(
     let can_host_rescue_on_ok = catalog_role == Some("owner");
     // Tip only when ownership is unknown (room missing from loaded catalog).
     let ownership_unknown = catalog_role.is_none();
-    // Contract: Leave before set_room_id.
-    leave_room(shared, zenoh);
+    if !session.prepare_for_enter() {
+        ui.state.connection.home_status = "Leaving previous session…".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
+    // Contract: Leave before set_room_id. Zenoh close runs on the session worker.
+    if queue_leave_before_enter(shared, zenoh, session, ResumeEnter::Join) {
+        ui.state.connection.home_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
     clear_worlds_session_shell(ui);
     shared.set_room_id(Arc::<str>::from(room.as_str()));
     ui.state.room.home_room_id = room;
@@ -331,6 +355,7 @@ pub(in crate::surface::desktop) fn worlds_join_guest(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     if auth_job.is_some() {
         ui.state.room.worlds_status = "Auth busy…".into();
@@ -361,7 +386,16 @@ pub(in crate::surface::desktop) fn worlds_join_guest(
         return;
     };
     let can_host_rescue_on_ok = role_hint == "owner";
-    leave_room(shared, zenoh);
+    if !session.prepare_for_enter() {
+        ui.state.room.worlds_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
+    if queue_leave_before_enter(shared, zenoh, session, ResumeEnter::WorldsJoin) {
+        ui.state.room.worlds_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
     ui.state.room.home_room_id = room_id;
     // Only set can_host_rescue after successful join (see AuthJobOutcome::JoinRoom).

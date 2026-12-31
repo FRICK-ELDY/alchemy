@@ -12,7 +12,8 @@ use crate::api::world;
 use crate::scene::SharedState;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi, HOST_CONNECTION_LOST_MSG};
 
-use super::worlds_host::{start_worlds_host, HostStartKind};
+use super::session_worker::SessionAsync;
+use super::worlds_host::{start_worlds_host, HostStart, HostStartKind};
 use crate::surface::desktop::inventory_flow::sync_room_save_ui;
 use crate::surface::desktop::job::AuthJobOutcome;
 
@@ -32,6 +33,7 @@ pub(in crate::surface::desktop) fn tick_worlds_session_ui(
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     waiting_session_job: &mut Option<Receiver<WaitingSessionSnapshot>>,
+    session: &mut SessionAsync,
 ) {
     let tick = shared.world.last_frame_tick();
     let now = std::time::Instant::now();
@@ -158,15 +160,19 @@ pub(in crate::surface::desktop) fn tick_worlds_session_ui(
     if session_dirty {
         dirty = true;
     }
-    if auto_nominated {
+    if auto_nominated && !session.leave_in_flight {
         let room_id = shared.get_room_id().to_string();
         start_worlds_host(
             ui,
             shared,
             zenoh,
             auth_job,
-            room_id,
-            HostStartKind::Nominated,
+            session,
+            HostStart {
+                room_id,
+                kind: HostStartKind::Nominated,
+                resume: super::session_worker::ResumeEnter::HostRescue,
+            },
         );
         dirty = true;
     }

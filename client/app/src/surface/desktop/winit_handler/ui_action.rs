@@ -74,9 +74,12 @@ impl App {
             &self.shared,
             &mut self.zenoh,
             &mut self.auth_job,
-            RoomBindDefer {
-                pending: &mut self.pending_room_bind,
-                painted: &mut self.room_bind_progress_painted,
+            SessionActionRefs {
+                room_bind: RoomBindDefer {
+                    pending: &mut self.pending_room_bind,
+                    painted: &mut self.room_bind_progress_painted,
+                },
+                session: &mut self.session_async,
             },
             event_loop,
         );
@@ -123,13 +126,18 @@ impl App {
     }
 }
 
+pub(in crate::surface::desktop) struct SessionActionRefs<'a> {
+    room_bind: RoomBindDefer<'a>,
+    session: &'a mut session_flow::SessionAsync,
+}
+
 pub(in crate::surface::desktop) fn handle_ui_action(
     action: UiAction,
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
-    room_bind: RoomBindDefer<'_>,
+    refs: SessionActionRefs<'_>,
     event_loop: &ActiveEventLoop,
 ) {
     match action {
@@ -187,32 +195,58 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             // signals XR so OpenXR teardown does not race companion Vulkan.
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
             shared.cancel_boot_restore();
+            session_flow::teardown_session_for_exit(shared, zenoh, refs.session);
             session_flow::exit_stop_supervised_host(shared);
-            crate::leave_room(shared, zenoh);
             crate::prefs::laser::flush_blocking();
             event_loop.exit();
         }
         UiAction::ApplyOperatorEndpoints => {
-            session_flow::apply_operator_endpoints(ui, shared, zenoh)
+            if refs.session.busy_for_new_session_op() {
+                ui.state.connection.home_status = "Leaving previous session…".into();
+                ui.mark_dash_form_dirty();
+                ui.rebuild();
+            } else {
+                refs.session.invalidate();
+                session_flow::apply_operator_endpoints(ui, shared, zenoh)
+            }
         }
         UiAction::RetryConnectionProbe => session_flow::retry_connection_probe(ui, shared),
-        UiAction::AuthLogin => session_flow::auth_login(ui, shared, auth_job),
-        UiAction::AuthRegister => session_flow::auth_register(ui, shared, auth_job),
-        UiAction::AuthLogout => session_flow::auth_logout(ui, shared, zenoh, auth_job, room_bind),
-        UiAction::ResetOperatorMismatch => {
-            session_flow::reset_operator_mismatch(ui, shared, zenoh, auth_job, room_bind)
+        UiAction::AuthLogin => session_flow::auth_login(ui, shared, auth_job, refs.session),
+        UiAction::AuthRegister => session_flow::auth_register(ui, shared, auth_job, refs.session),
+        UiAction::AuthLogout => {
+            session_flow::auth_logout(ui, shared, zenoh, auth_job, refs.room_bind, refs.session)
         }
-        UiAction::StartSession => session_flow::start_session(ui, shared, zenoh, auth_job),
-        UiAction::JoinRoom => session_flow::join_room(ui, shared, zenoh, auth_job),
+        UiAction::ResetOperatorMismatch => session_flow::reset_operator_mismatch(
+            ui,
+            shared,
+            zenoh,
+            auth_job,
+            refs.room_bind,
+            refs.session,
+        ),
+        UiAction::StartSession => {
+            session_flow::start_session(ui, shared, zenoh, auth_job, refs.session)
+        }
+        UiAction::JoinRoom => session_flow::join_room(ui, shared, zenoh, auth_job, refs.session),
         UiAction::WorldsRefresh => session_flow::start_worlds_catalog_refresh(ui, shared, auth_job),
         UiAction::TosReconsentAccept => tos_flow::accept(ui, shared, auth_job),
-        UiAction::WorldsJoinGuest => session_flow::worlds_join_guest(ui, shared, zenoh, auth_job),
-        UiAction::WorldsHostRoom => session_flow::worlds_host_room(ui, shared, zenoh, auth_job),
-        UiAction::WorldsHostRescue => session_flow::worlds_host_rescue(ui, shared, zenoh, auth_job),
-        UiAction::WorldsTakeover => session_flow::worlds_takeover(ui, shared, zenoh, auth_job),
-        UiAction::WorldsLeave => session_flow::worlds_leave(ui, shared, zenoh, auth_job, room_bind),
+        UiAction::WorldsJoinGuest => {
+            session_flow::worlds_join_guest(ui, shared, zenoh, auth_job, refs.session)
+        }
+        UiAction::WorldsHostRoom => {
+            session_flow::worlds_host_room(ui, shared, zenoh, auth_job, refs.session)
+        }
+        UiAction::WorldsHostRescue => {
+            session_flow::worlds_host_rescue(ui, shared, zenoh, auth_job, refs.session)
+        }
+        UiAction::WorldsTakeover => {
+            session_flow::worlds_takeover(ui, shared, zenoh, auth_job, refs.session)
+        }
+        UiAction::WorldsLeave => {
+            session_flow::worlds_leave(ui, shared, zenoh, auth_job, refs.room_bind, refs.session)
+        }
         UiAction::WorldsRejoin => {
-            session_flow::worlds_rejoin(ui, shared, zenoh, auth_job, room_bind)
+            session_flow::worlds_rejoin(ui, shared, zenoh, auth_job, refs.room_bind, refs.session)
         }
         UiAction::InventoryRefresh => inventory_flow::inventory_refresh(ui, shared),
         UiAction::InventoryTakeOut => {
@@ -233,7 +267,7 @@ pub(in crate::surface::desktop) fn handle_ui_action(
         UiAction::InventoryVcsCommit => inventory_flow::inventory_vcs_commit(ui, shared, auth_job),
         UiAction::InventoryVcsPush => inventory_flow::inventory_vcs_push(ui, shared, auth_job),
         UiAction::RoomSaveChanges => inventory_flow::room_save_changes(ui, shared, zenoh),
-        UiAction::RoomKick => session_flow::room_kick(ui, shared),
+        UiAction::RoomKick => session_flow::room_kick(ui, shared, refs.session),
         UiAction::Voice(op) => ui.apply_voice_op(shared, op),
         UiAction::Report(op) => {
             let _ = ui.apply_report_op(shared, op);
@@ -242,7 +276,7 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             // x0154: keep the explicit draft first; if nothing could be kept the user still
             // leaves (and can report without audio from the recent participants).
             let _ = ui.apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
-            session_flow::worlds_leave(ui, shared, zenoh, auth_job, room_bind);
+            session_flow::worlds_leave(ui, shared, zenoh, auth_job, refs.room_bind, refs.session);
         }
         #[cfg(feature = "ai-experimental")]
         UiAction::RoomAiToggleConsent

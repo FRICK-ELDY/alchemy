@@ -290,6 +290,7 @@ pub fn run(
         mesh_epoch: 0,
         pending_room_bind: None,
         room_bind_progress_painted: false,
+        session_async: session_flow::SessionAsync::start(),
         ime_allowed_latched: false,
         ime_cursor_area_latched: None,
         viewport: DesktopViewportController::new(),
