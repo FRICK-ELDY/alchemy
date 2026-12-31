@@ -149,15 +149,18 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
                 log::info!("window close: handover stub + stop supervised host if any");
                 self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::Shutdown);
                 self.avatar_import.cancel();
                 #[cfg(feature = "ai-experimental")]
                 self.shutdown_ai_consent();
                 self.shared.cancel_boot_restore();
+                session_flow::teardown_session_for_exit(
+                    &self.shared,
+                    &mut self.zenoh,
+                    &mut self.session_async,
+                );
                 session_flow::exit_stop_supervised_host(&self.shared);
-                crate::leave_room(&self.shared, &mut self.zenoh);
                 crate::prefs::laser::flush_blocking();
                 event_loop.exit();
             }
@@ -270,15 +273,10 @@ impl ApplicationHandler for App {
         #[cfg(feature = "ai-experimental")]
         self.shutdown_ai_consent();
         self.shared.cancel_boot_restore();
-        // Companion teardown order (Windows STATUS_ACCESS_VIOLATION):
-        // Do not wait for XR while Desktop Vulkan is still alive. Drop Desktop
-        // GPU / HWND first; signal XR after; `run_xr_with_companion` joins the
-        // XR thread once `desktop::run` returns.
         if let Some(gpu) = self.gpu.as_ref() {
             let _ = gpu.scene.device.poll(wgpu::Maintain::Wait);
         }
         self.gpu = None;
-        // Idempotent: Dash Exit / window Close already `leave_room`; XR-driven exit may not.
         crate::close_zenoh(&mut self.zenoh);
         self.window = None;
         // XR may tear down only after companion Vulkan is gone.
@@ -287,10 +285,14 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // XR injects may arrive between redraws — keep OS IME fed (x0102).
         self.poll_ime_bridge();
         self.poll_presentation_requests();
         if self.shared.presentation.exit_requested() {
+            session_flow::teardown_session_for_exit(
+                &self.shared,
+                &mut self.zenoh,
+                &mut self.session_async,
+            );
             crate::prefs::laser::flush_blocking();
             event_loop.exit();
             return;
@@ -303,14 +305,10 @@ impl ApplicationHandler for App {
         self.sync_ime_allowed();
         self.drain_inventory_peer_actions(event_loop);
         self.drain_worlds_peer_actions(event_loop);
-        // After Join/Host ticket: bind only once "Binding room bus…" has painted.
+        self.poll_session_worker();
         self.poll_pending_room_bind();
         self.poll_mtls_reopen();
         self.apply_pending_world_mesh();
-        // Batch-end CursorMoved flush (Device already applied live). Mid-Redraw flush
-        // would allow CursorMoved → flush → DeviceEvent double-add (#327).
-        // Linux/WSL Confined may see ~1 poll-cycle look latency; intentional tradeoff.
-        // Emulator owns look while `!owns_input` — still flush into EmuInputState (x0121).
         #[cfg(feature = "xr-emulator")]
         let flush_look = self.owns_input() || self.forward_emu_input();
         #[cfg(not(feature = "xr-emulator"))]
@@ -318,7 +316,6 @@ impl ApplicationHandler for App {
         if flush_look {
             self.flush_pending_cursor_look();
         }
-        // x0048: re-apply sticky asset failure after Login/Start/Join settle (skips "…").
         if self
             .shared
             .overlay_asset_home_status(&mut self.ui.state.connection.home_status)
@@ -438,8 +435,45 @@ impl App {
         }
     }
 
-    /// Run deferred bind only after "Binding room bus…" has painted once.
+    /// Apply session-worker outcomes (bind / rejoin / kick / leave / reopen) on the UI thread.
+    pub(in crate::surface::desktop) fn poll_session_worker(&mut self) {
+        let effect = session_flow::poll_session_worker(
+            &mut self.ui,
+            &self.shared,
+            &mut self.zenoh,
+            &mut self.auth_job,
+            &mut self.session_async,
+            session_flow::RoomBindDefer {
+                pending: &mut self.pending_room_bind,
+                painted: &mut self.room_bind_progress_painted,
+            },
+        );
+        if effect.bind_finished {
+            if effect.bind_in_room {
+                self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::RoomLive);
+            } else {
+                self.apply_garden_handoff(
+                    crate::gateway_scene::GardenHandoffEvent::EnterCancelledOrFailed,
+                );
+            }
+            self.sync_garden_handoff();
+        }
+    }
+
+    /// Start deferred bind on the session worker after "Binding room bus…" has painted once.
     pub(in crate::surface::desktop) fn poll_pending_room_bind(&mut self) {
+        if self.session_async.drop_app_pending_bind || self.session_async.leave_in_flight {
+            self.session_async.drop_app_pending_bind = false;
+            self.pending_room_bind = None;
+            self.room_bind_progress_painted = false;
+            return;
+        }
+        if self.session_async.bind_in_flight
+            || self.session_async.reopen_in_flight
+            || self.session_async.rejoin_in_flight
+        {
+            return;
+        }
         let Some(pending) = self.pending_room_bind.take() else {
             return;
         };
@@ -448,20 +482,19 @@ impl App {
             return;
         }
         self.room_bind_progress_painted = false;
-        session_flow::complete_pending_room_bind(
-            &mut self.ui,
+        if let Some(pending) = session_flow::start_room_bind_on_worker(
             &self.shared,
             &mut self.zenoh,
-            &mut self.auth_job,
+            &mut self.session_async,
             pending,
-        );
-        if self.ui.state.room.worlds_in_room {
-            self.apply_garden_handoff(crate::gateway_scene::GardenHandoffEvent::RoomLive);
-        } else {
-            self.apply_garden_handoff(
-                crate::gateway_scene::GardenHandoffEvent::EnterCancelledOrFailed,
+        ) {
+            session_flow::complete_pending_room_bind(
+                &mut self.ui,
+                &self.shared,
+                &mut self.auth_job,
+                pending,
+                Err("session worker unavailable".into()),
             );
         }
-        self.sync_garden_handoff();
     }
 }

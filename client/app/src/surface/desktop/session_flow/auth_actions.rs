@@ -153,7 +153,14 @@ pub(in crate::surface::desktop) fn auth_login(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &super::session_worker::SessionAsync,
 ) {
+    if session.busy_for_new_session_op() {
+        ui.state.connection.home_status = "Signing out…".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
     if auth_job.is_some() {
         ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();
@@ -226,7 +233,14 @@ pub(in crate::surface::desktop) fn auth_register(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &super::session_worker::SessionAsync,
 ) {
+    if session.busy_for_new_session_op() {
+        ui.state.connection.home_status = "Signing out…".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
     if auth_job.is_some() {
         ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();

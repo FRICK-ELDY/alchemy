@@ -9,17 +9,26 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use crate::api::world;
+use crate::join_room_with_access;
 use crate::room::install_host_inventory_token;
 use crate::scene::SharedState;
 use crate::system_ui::SystemUi;
-use crate::{join_room_with_access, leave_room};
 
 use super::enter_join::begin_enter_ui;
+use super::logout::queue_leave_before_enter;
 use super::session_tick::clear_worlds_session_shell;
+use super::session_worker::{ResumeEnter, SessionAsync};
 use crate::surface::desktop::job::{
     arm_auth_job, send_enter_progress, spawn_auth_http, stop_host_if_job_current, AuthJobOutcome,
 };
 use crate::surface::desktop::support::stop_supervised_host;
+
+/// Packed Host start so the worker resume path stays under clippy's argument limit.
+pub(super) struct HostStart {
+    pub(super) room_id: String,
+    pub(super) kind: HostStartKind,
+    pub(super) resume: ResumeEnter,
+}
 
 /// How local host spawn claims compute-host authority (x0080).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +47,7 @@ pub(in crate::surface::desktop) fn worlds_host_room(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     if !ui.state.server_operator {
         ui.state.room.worlds_status = "Enable Server Operator in Settings to host".into();
@@ -63,7 +73,18 @@ pub(in crate::surface::desktop) fn worlds_host_room(
             return;
         }
     };
-    start_worlds_host(ui, shared, zenoh, auth_job, room_id, HostStartKind::Owner);
+    start_worlds_host(
+        ui,
+        shared,
+        zenoh,
+        auth_job,
+        session,
+        HostStart {
+            room_id,
+            kind: HostStartKind::Owner,
+            resume: ResumeEnter::WorldsHost,
+        },
+    );
 }
 
 /// Host Rescue for the joined room (owner, or nominated handover candidate).
@@ -72,6 +93,7 @@ pub(in crate::surface::desktop) fn worlds_host_rescue(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     // Ignore catalog selection — always the actually joined room.
     if !ui.state.server_operator {
@@ -95,7 +117,18 @@ pub(in crate::surface::desktop) fn worlds_host_rescue(
         ui.rebuild();
         return;
     }
-    start_worlds_host(ui, shared, zenoh, auth_job, room_id, kind);
+    start_worlds_host(
+        ui,
+        shared,
+        zenoh,
+        auth_job,
+        session,
+        HostStart {
+            room_id,
+            kind,
+            resume: ResumeEnter::HostRescue,
+        },
+    );
 }
 
 /// Take over a dormant room's compute host (x0080).
@@ -104,6 +137,7 @@ pub(in crate::surface::desktop) fn worlds_takeover(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+    session: &mut SessionAsync,
 ) {
     if !ui.state.server_operator {
         ui.state.room.worlds_status = "Enable Server Operator in Settings to take over host".into();
@@ -126,8 +160,12 @@ pub(in crate::surface::desktop) fn worlds_takeover(
         shared,
         zenoh,
         auth_job,
-        room_id,
-        HostStartKind::Takeover,
+        session,
+        HostStart {
+            room_id,
+            kind: HostStartKind::Takeover,
+            resume: ResumeEnter::Takeover,
+        },
     );
 }
 
@@ -199,9 +237,6 @@ pub(super) fn apply_host_authority_conflict(ui: &mut SystemUi, shared: &SharedSt
 
 /// Client Exit: sticky exit latch + stop (Start HTTP 中の Exit でも後続 ensure を拒否).
 pub(in crate::surface::desktop) fn exit_stop_supervised_host(shared: &SharedState) {
-    if shared.host_supervisor.owns_local_host() {
-        maybe_handover_before_leave(shared);
-    }
     shared.host_supervisor.latch_exit_and_shutdown();
 }
 
@@ -211,9 +246,14 @@ pub(super) fn start_worlds_host(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
-    room_id: String,
-    kind: HostStartKind,
+    session: &mut SessionAsync,
+    start: HostStart,
 ) {
+    let HostStart {
+        room_id,
+        kind,
+        resume,
+    } = start;
     if auth_job.is_some() {
         ui.state.room.worlds_status = "Auth busy…".into();
         ui.rebuild();
@@ -239,8 +279,17 @@ pub(super) fn start_worlds_host(
     // Host / Rescue / Takeover never intend to create a room; if the row is gone and the POST
     // creates it anyway, it is `all_ages` regardless of any stale picker state (x0148).
     let rating = crate::prefs::content_rating::ContentRating::AllAges;
+    if !session.prepare_for_enter() {
+        ui.state.room.worlds_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
     // MVP vs slice: leave → spawn → rejoin (not stay-joined rescue).
-    leave_room(shared, zenoh);
+    if queue_leave_before_enter(shared, zenoh, session, resume) {
+        ui.state.room.worlds_status = "Leaving previous session…".into();
+        ui.rebuild();
+        return;
+    }
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
     ui.state.room.home_room_id = room_id;
     clear_worlds_session_shell(ui);

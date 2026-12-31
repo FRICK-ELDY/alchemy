@@ -1,7 +1,7 @@
 ---
 id: s-1217
 slug: async-room-session-flow
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 ---
@@ -31,11 +31,11 @@ surface: [desktop, vr]
 
 ## 完了条件
 
-- [ ] `complete_pending_room_bind`・`worlds_rejoin`・`room_kick`・`shutdown_graceful` の待ちが UI スレッドで起きない
-- [ ] 接続中の取り消しで古い結果が適用されないテストがある
-- [ ] 再接続失敗時にバックオフするテストがある
-- [ ] [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md) をコードと同じ PR で更新する
-- [ ] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
+- [x] `complete_pending_room_bind`・`worlds_rejoin`・`room_kick`・`shutdown_graceful` の待ちが UI スレッドで起きない
+- [x] 接続中の取り消しで古い結果が適用されないテストがある
+- [x] 再接続失敗時にバックオフするテストがある
+- [x] [10_client_app.md](../../../0_doc/architecture/current/10_client_app.md) をコードと同じ PR で更新する
+- [x] 関連する `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

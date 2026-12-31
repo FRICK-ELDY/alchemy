@@ -100,12 +100,15 @@ impl App {
 
     /// Current local garden visibility flags (shared between rendering and input arbitration).
     pub(in crate::surface::desktop) fn garden_visibility_input(&self) -> GardenVisibilityInput {
-        let in_room = self.ui.state.room.worlds_in_room
-            || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined());
+        let in_room = !self.session_async.leave_in_flight
+            && (self.ui.state.room.worlds_in_room
+                || self.shared.auth.lock().ok().is_some_and(|g| g.is_joined()));
         GardenVisibilityInput {
             session_enter_active: self.ui.state.room.session_enter_active,
             in_room,
-            pending_room_bind: self.pending_room_bind.is_some(),
+            pending_room_bind: self.pending_room_bind.is_some()
+                || self.session_async.bind_in_flight
+                || self.session_async.rejoin_in_flight,
         }
     }
 

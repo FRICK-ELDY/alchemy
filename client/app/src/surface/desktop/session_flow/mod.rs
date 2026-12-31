@@ -2,10 +2,12 @@
 //!
 //! Guarantees: Sign in / Register / Logout, Start / Join, Worlds Join · Host · Rescue ·
 //! Takeover · Leave · Rejoin, the deferred room-bus bind (one painted "Binding…" frame
-//! before `bind_room_after_join`), the Waiting host-session poll and the per-frame
-//! Live / stall shell. HTTP runs on the auth worker (`super::job`); the UI thread only
-//! applies outcomes. Leave precedes `set_room_id`; Logout / Leave bump the auth epoch
-//! before touching Zenoh.
+//! before the session worker runs `bind_room_after_join`), the Waiting host-session poll
+//! and the per-frame Live / stall shell. Auth HTTP runs on `super::job`; room bind /
+//! rejoin / kick / leave teardown / mTLS reopen run on the dedicated `room-session`
+//! worker; the UI thread only applies generation-fenced outcomes (s-1217). Failed reopen
+//! retries with exponential backoff. Leave precedes `set_room_id`; Logout / Leave bump
+//! the auth epoch before touching Zenoh.
 //! Non-guarantee: host claim / lease / ACL authority stays on world / auth servers; this
 //! module only mirrors their results into `SystemUi`.
 
@@ -20,7 +22,10 @@ mod leave_rejoin;
 mod logout;
 mod resume;
 mod room_bind;
+mod session_gen;
+mod session_poll;
 mod session_tick;
+mod session_worker;
 #[cfg(test)]
 mod tests;
 mod worlds_catalog;
@@ -34,14 +39,18 @@ pub(super) use auth_poll::poll_auth_job;
 pub(super) use boot_restore::{cancel_boot_restore_for_manual_action, CHECKING_SIGN_IN_STATUS};
 pub(super) use enter_join::{join_room, start_session, worlds_join_guest};
 pub(super) use leave_rejoin::{
-    apply_operator_endpoints, poll_mtls_reopen, retry_connection_probe, room_kick, worlds_leave,
-    worlds_rejoin,
+    apply_operator_endpoints, retry_connection_probe, room_kick, worlds_leave, worlds_rejoin,
 };
-pub(super) use logout::{auth_logout, reproject_persisted_mismatch, reset_operator_mismatch};
+pub(super) use logout::{
+    auth_logout, queue_logout_leave, reproject_persisted_mismatch, reset_operator_mismatch,
+};
 pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
+pub(super) use session_poll::{
+    poll_mtls_reopen, poll_session_worker, start_room_bind_on_worker, teardown_session_for_exit,
+};
 pub(super) use session_tick::{tick_worlds_session_ui, WaitingSessionSnapshot};
+pub(super) use session_worker::SessionAsync;
 pub(super) use worlds_catalog::{apply_worlds_peer_request, start_worlds_catalog_refresh};
 pub(super) use worlds_host::{
-    exit_stop_supervised_host, maybe_handover_before_leave, worlds_host_rescue, worlds_host_room,
-    worlds_takeover,
+    exit_stop_supervised_host, worlds_host_rescue, worlds_host_room, worlds_takeover,
 };

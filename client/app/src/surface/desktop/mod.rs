@@ -77,7 +77,7 @@ use crate::system_ui::SystemUi;
 use gpu::DesktopGpu;
 use grab_laser::DesktopHeldGrab;
 use job::AuthJobOutcome;
-use session_flow::{PendingRoomBind, WaitingSessionSnapshot};
+use session_flow::{PendingRoomBind, SessionAsync, WaitingSessionSnapshot};
 
 /// Radians per pixel (fixed; Settings Facet deferred).
 const LOOK_SENSITIVITY: f32 = 0.0025;
@@ -178,6 +178,8 @@ struct App {
     pending_room_bind: Option<PendingRoomBind>,
     /// Set after "Binding…" has been drawn once; [`Self::poll_pending_room_bind`] then runs bind.
     room_bind_progress_painted: bool,
+    /// Dedicated room-session worker + generation fence (s-1217).
+    session_async: SessionAsync,
     /// Last `set_ime_allowed` value (avoid redundant winit calls · x00fa).
     ime_allowed_latched: bool,
     /// Last `set_ime_cursor_area` physical `(pos, size)` sent to winit (s-975).

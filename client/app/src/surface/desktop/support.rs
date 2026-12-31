@@ -8,8 +8,9 @@ use crate::scene::SharedState;
 use crate::system_ui::SystemUi;
 
 /// Even when Idle: sets cancel_spawn so an in-flight ensure_running aborts.
+/// The ≤10s child wait runs off the caller thread (s-1217); ensure waits for it.
 pub(super) fn stop_supervised_host(shared: &SharedState) {
-    shared.host_supervisor.shutdown_graceful();
+    shared.host_supervisor.shutdown_graceful_async();
 }
 
 /// Publish Drive list + status to the XR inventory mirror (no put-back correlation).

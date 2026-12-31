@@ -503,6 +503,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     // 5. Normal logout while halted must keep the OperatorMismatch banner visible on Step1.
     let mut pending = None;
     let mut painted = false;
+    let mut session = super::SessionAsync::start();
     auth_logout(
         &mut ui,
         &shared,
@@ -512,6 +513,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
             pending: &mut pending,
             painted: &mut painted,
         },
+        &mut session,
     );
     assert!(ui.state.connection.home_affiliation.is_operator_mismatch());
     assert!(ui.state.connection.home_logged_in_as.is_none());
@@ -526,6 +528,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
             pending: &mut pending,
             painted: &mut painted,
         },
+        &mut session,
     );
     assert!(!operator::load().is_auto_resend_blocked_for(&ep_a.auth_url));
     assert_eq!(
@@ -626,4 +629,174 @@ fn login_and_register_ok_clear_gateway_prefs_modal_state() {
         assert_eq!(ui.state.gateway_prefs_focus, None);
         assert_eq!(ui.state.gateway_prefs_return_focus, None);
     }
+}
+
+#[test]
+fn poll_applies_current_bind_and_discards_stale_bind_after_cancel() {
+    use super::room_bind::{PendingRoomBind, RoomBindDefer};
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+
+    session.pending_bind = Some(PendingRoomBind::join_ok_for_test());
+    session.bind_in_flight = true;
+    session.inject_outcome(SessionOutcome::Bind {
+        gen: session.gen,
+        zenoh: None,
+        result: Ok(()),
+    });
+    let effect = poll_session_worker(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        &mut session,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(effect.bind_finished);
+    assert!(ui.state.room.worlds_in_room);
+    assert!(!session.bind_in_flight);
+
+    ui.state.room.worlds_in_room = false;
+    let stale_gen = session.gen;
+    session.invalidate();
+    session.pending_bind = Some(PendingRoomBind::join_ok_for_test());
+    session.bind_in_flight = true;
+    session.inject_outcome(SessionOutcome::Bind {
+        gen: stale_gen,
+        zenoh: None,
+        result: Ok(()),
+    });
+    let stale = poll_session_worker(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        &mut session,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(!stale.bind_finished);
+    assert!(
+        !ui.state.room.worlds_in_room,
+        "cancelled bind must not revive the room session"
+    );
+    assert!(zenoh.is_none());
+}
+
+#[test]
+fn stale_bind_with_deferred_leave_queues_worker_leave() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+
+    session.bind_in_flight = true;
+    let stale_gen = session.gen;
+    session.invalidate();
+    session.defer_leave = true;
+    session.leave_in_flight = true;
+    session.inject_outcome(SessionOutcome::Bind {
+        gen: stale_gen,
+        zenoh: None,
+        result: Ok(()),
+    });
+    let _ = poll_session_worker(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        &mut session,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(!session.bind_in_flight);
+    assert!(!session.defer_leave);
+    assert!(
+        session.leave_in_flight,
+        "deferred Leave must be queued after the stale bind returns"
+    );
+
+    let start = Instant::now();
+    while session.leave_in_flight && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !session.leave_in_flight,
+        "queued Leave must finish on the session worker"
+    );
+    assert!(!ui.state.room.worlds_in_room);
+}
+
+#[test]
+fn worlds_leave_during_enter_leave_clears_resume() {
+    use super::leave_rejoin::worlds_leave;
+    use super::room_bind::RoomBindDefer;
+    use super::session_worker::{ResumeEnter, SessionAsync};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.leave_in_flight = true;
+    session.resume_enter = Some(ResumeEnter::Join);
+    ui.state.room.worlds_in_room = true;
+
+    worlds_leave(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+        &mut session,
+    );
+    assert_eq!(session.resume_enter, None);
+    assert!(session.leave_in_flight);
+    assert!(!ui.state.room.worlds_in_room);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::MainHub);
 }

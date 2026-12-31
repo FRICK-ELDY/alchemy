@@ -203,6 +203,7 @@ impl App {
                 pending: &mut self.pending_room_bind,
                 painted: &mut self.room_bind_progress_painted,
             },
+            &mut self.session_async,
         );
         self.sync_garden_handoff();
     }
@@ -214,6 +215,7 @@ impl App {
             &self.shared,
             &mut self.zenoh,
             &mut self.auth_job,
+            &mut self.session_async,
         );
         self.sync_garden_handoff();
     }
@@ -226,7 +228,12 @@ impl App {
 
     /// x0068: Token refresh installed new mTLS PEMs → reopen Zenoh while joined.
     pub(in crate::surface::desktop) fn poll_mtls_reopen(&mut self) {
-        session_flow::poll_mtls_reopen(&self.shared, &mut self.zenoh);
+        session_flow::poll_mtls_reopen(
+            &self.shared,
+            &mut self.zenoh,
+            &mut self.session_async,
+            self.pending_room_bind.is_some(),
+        );
     }
 
     /// XR Inventory ops queued on SharedState (x007f). Desktop owns HTTP/Zenoh.

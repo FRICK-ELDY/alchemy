@@ -103,6 +103,7 @@ impl App {
             &mut self.zenoh,
             &mut self.auth_job,
             &mut self.waiting_session_job,
+            &mut self.session_async,
         );
         self.on_input_ownership_edge();
         self.refresh_window_title();
@@ -118,6 +119,7 @@ impl App {
         self.poll_ime_bridge();
         self.drain_inventory_peer_actions(event_loop);
         self.drain_worlds_peer_actions(event_loop);
+        self.poll_session_worker();
         self.poll_mtls_reopen();
         // Freeze display α/PrevCurr and SceneStore once per frame (S7 single FrameViewPair).
         self.shared.begin_display_frame();
