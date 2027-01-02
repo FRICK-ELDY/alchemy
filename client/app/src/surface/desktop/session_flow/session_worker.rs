@@ -1,10 +1,11 @@
 //! Dedicated Desktop worker for room-session state transitions (s-1217).
 //!
-//! Guarantees: bind / rejoin join / kick / leave teardown / mTLS reopen run on one
-//! `room-session` thread; the UI only sends commands and polls outcomes tagged with a
-//! generation. Outcomes for a bumped generation are dropped by the poller. A stale
-//! bind/rejoin/reopen returns the worker-held Zenoh so Leave can handover then put
-//! Leave Intent in the original order.
+//! Guarantees: bind / rejoin join / kick / leave teardown / mTLS reopen / leftover Zenoh
+//! close run on one `room-session` thread; the UI only sends commands and polls outcomes
+//! tagged with a generation. Outcomes for a bumped generation are dropped by the poller.
+//! Kick in flight keeps generation so evict stays fenced. A stale bind/rejoin/reopen
+//! returns the worker-held Zenoh so Leave can handover then put Leave Intent in the
+//! original order.
 //! Non-guarantees: aborting an in-flight Zenoh open or HTTP call; those finish and are
 //! discarded.
 
@@ -62,6 +63,11 @@ pub(in crate::surface::desktop) enum SessionCmd {
         shared: Arc<SharedState>,
         zenoh: Option<zenoh::Session>,
     },
+    /// Drop a leftover Zenoh session off the UI thread (`close().wait()`).
+    CloseZenoh {
+        gen: u64,
+        zenoh: Option<zenoh::Session>,
+    },
 }
 
 /// After a worker Leave finishes, re-enter the room the user asked for.
@@ -100,6 +106,9 @@ pub(in crate::surface::desktop) enum SessionOutcome {
         zenoh: Option<zenoh::Session>,
         result: Result<(), String>,
     },
+    CloseZenoh {
+        gen: u64,
+    },
 }
 
 impl SessionOutcome {
@@ -109,7 +118,8 @@ impl SessionOutcome {
             | Self::RejoinJoin { gen, .. }
             | Self::Kick { gen, .. }
             | Self::Leave { gen }
-            | Self::Reopen { gen, .. } => *gen,
+            | Self::Reopen { gen, .. }
+            | Self::CloseZenoh { gen } => *gen,
         }
     }
 }
@@ -128,6 +138,7 @@ pub(in crate::surface::desktop) struct SessionAsync {
     pub rejoin_in_flight: bool,
     pub kick_in_flight: bool,
     pub reopen_in_flight: bool,
+    pub close_in_flight: bool,
     pub reopen_backoff: super::session_gen::ReopenBackoff,
     pub pending_bind: Option<super::room_bind::PendingRoomBind>,
     pub defer_leave: bool,
@@ -135,6 +146,9 @@ pub(in crate::surface::desktop) struct SessionAsync {
     pub defer_leave_stop_host: bool,
     pub resume_enter: Option<ResumeEnter>,
     pub drop_app_pending_bind: bool,
+    pub exit_teardown_started: bool,
+    pub exit_leave_queued: bool,
+    pub exit_teardown_complete: bool,
 }
 
 impl SessionAsync {
@@ -163,6 +177,7 @@ impl SessionAsync {
             rejoin_in_flight: false,
             kick_in_flight: false,
             reopen_in_flight: false,
+            close_in_flight: false,
             reopen_backoff: super::session_gen::ReopenBackoff::default(),
             pending_bind: None,
             defer_leave: false,
@@ -170,18 +185,27 @@ impl SessionAsync {
             defer_leave_stop_host: false,
             resume_enter: None,
             drop_app_pending_bind: false,
+            exit_teardown_started: false,
+            exit_leave_queued: false,
+            exit_teardown_complete: false,
         }
     }
 
     /// Bump generation so in-flight bind/reopen/kick cannot commit. Does not join the worker.
     /// Leave teardown keeps its generation and flags so Join / Login stay blocked until
-    /// the Leave outcome lands. Bind / rejoin / reopen flags stay set until the worker
-    /// returns the session, so Leave can wait instead of sending `zenoh: None`.
+    /// the Leave outcome lands. Kick in flight also keeps generation so `request_kick_evict`
+    /// stays fenced by the worker, not only by caller busy checks. Bind / rejoin / reopen /
+    /// close flags stay set until the worker returns the session, so Leave can wait instead
+    /// of sending `zenoh: None`.
     pub(in crate::surface::desktop) fn invalidate(&mut self) {
-        if self.leave_in_flight {
+        if self.leave_in_flight || self.kick_in_flight {
             self.resume_enter = None;
             return;
         }
+        self.bump_generation();
+    }
+
+    fn bump_generation(&mut self) {
         self.gen = self.gen.wrapping_add(1);
         self.live_gen.store(self.gen, Ordering::SeqCst);
         self.kick_in_flight = false;
@@ -203,17 +227,17 @@ impl SessionAsync {
         self.outcome_rx.try_recv()
     }
 
-    pub(in crate::surface::desktop) fn recv(&self) -> Result<SessionOutcome, TryRecvError> {
-        self.outcome_rx
-            .recv()
-            .map_err(|_| TryRecvError::Disconnected)
-    }
-
-    /// Always bump generation, including during Leave, so Exit/Close can cancel in-flight bind.
+    /// Always bump generation, including during Leave / Kick, so Exit/Close can cancel in-flight bind.
     pub(in crate::surface::desktop) fn force_invalidate(&mut self) {
+        let kick = self.kick_in_flight;
+        let close = self.close_in_flight;
         self.leave_in_flight = false;
         self.clear_auth_on_leave = false;
-        self.invalidate();
+        self.kick_in_flight = false;
+        self.bump_generation();
+        // Worker may still be finishing Kick / Close; keep flags so Exit waits for the outcome.
+        self.kick_in_flight = kick;
+        self.close_in_flight = close;
     }
 
     pub(in crate::surface::desktop) fn busy_for_new_session_op(&self) -> bool {
@@ -222,6 +246,8 @@ impl SessionAsync {
             || self.rejoin_in_flight
             || self.reopen_in_flight
             || self.kick_in_flight
+            || self.close_in_flight
+            || self.exit_teardown_started
     }
 
     /// In-flight session transitions must finish before Join / Start / Login / Apply.
@@ -295,7 +321,11 @@ fn session_worker_loop(
                 room_id,
                 target,
             } => {
-                let result = kick_with_timeout(&world_url, &access, &room_id, &target);
+                let result = if session_result_is_current(live_gen.load(Ordering::SeqCst), gen) {
+                    kick_with_timeout(&world_url, &access, &room_id, &target)
+                } else {
+                    Err("session generation cancelled".into())
+                };
                 if result.is_ok() && session_result_is_current(live_gen.load(Ordering::SeqCst), gen)
                 {
                     if let Err(err) = shared.host_supervisor.request_kick_evict(&target) {
@@ -335,6 +365,10 @@ fn session_worker_loop(
                     Err("session generation cancelled".into())
                 };
                 SessionOutcome::Reopen { gen, zenoh, result }
+            }
+            SessionCmd::CloseZenoh { gen, mut zenoh } => {
+                crate::close_zenoh(&mut zenoh);
+                SessionOutcome::CloseZenoh { gen }
             }
         };
         if outcome_tx.send(outcome).is_err() {

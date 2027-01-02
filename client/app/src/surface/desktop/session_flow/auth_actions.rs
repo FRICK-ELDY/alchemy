@@ -202,7 +202,7 @@ pub(in crate::surface::desktop) fn auth_login(
                         .clone()
                         .zip(gate.access_expires_in_remaining())
                 };
-                // Leave/Logout keep supervised host — re-login must refresh child JWT.
+                // Guest Leave/Logout keep supervised host — re-login must refresh child JWT.
                 if let Some((tok, exp)) = push {
                     shared_job
                         .host_supervisor
@@ -310,7 +310,7 @@ pub(in crate::surface::desktop) fn auth_register(
                         .clone()
                         .zip(gate.access_expires_in_remaining())
                 };
-                // Leave/Logout keep supervised host — register must refresh child JWT.
+                // Guest Leave/Logout keep supervised host — register must refresh child JWT.
                 if let Some((tok, exp)) = push {
                     shared_job
                         .host_supervisor

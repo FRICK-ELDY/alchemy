@@ -5,9 +5,9 @@
 //! before the session worker runs `bind_room_after_join`), the Waiting host-session poll
 //! and the per-frame Live / stall shell. Auth HTTP runs on `super::job`; room bind /
 //! rejoin / kick / leave teardown / mTLS reopen run on the dedicated `room-session`
-//! worker; the UI thread only applies generation-fenced outcomes (s-1217). Failed reopen
+//! worker; the UI thread only applies generation-fenced outcomes (s-1217 / #1273). Failed reopen
 //! retries with exponential backoff. Leave precedes `set_room_id`; Logout / Leave bump
-//! the auth epoch before touching Zenoh.
+//! the auth epoch before touching Zenoh. Kick is rejected during Leave / Bind / Rejoin.
 //! Non-guarantee: host claim / lease / ACL authority stays on world / auth servers; this
 //! module only mirrors their results into `SystemUi`.
 
@@ -22,6 +22,7 @@ mod leave_rejoin;
 mod logout;
 mod resume;
 mod room_bind;
+mod session_exit;
 mod session_gen;
 mod session_poll;
 mod session_tick;
@@ -45,9 +46,8 @@ pub(super) use logout::{
     auth_logout, queue_logout_leave, reproject_persisted_mismatch, reset_operator_mismatch,
 };
 pub(super) use room_bind::{complete_pending_room_bind, PendingRoomBind, RoomBindDefer};
-pub(super) use session_poll::{
-    poll_mtls_reopen, poll_session_worker, start_room_bind_on_worker, teardown_session_for_exit,
-};
+pub(super) use session_exit::{exit_teardown_complete, teardown_session_for_exit};
+pub(super) use session_poll::{poll_mtls_reopen, poll_session_worker, start_room_bind_on_worker};
 pub(super) use session_tick::{tick_worlds_session_ui, WaitingSessionSnapshot};
 pub(super) use session_worker::SessionAsync;
 pub(super) use worlds_catalog::{apply_worlds_peer_request, start_worlds_catalog_refresh};

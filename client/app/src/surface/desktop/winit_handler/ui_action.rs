@@ -2,7 +2,7 @@
 //!
 //! Guarantees: routes each `UiAction` variant to its owning flow (`session_flow`,
 //! `inventory_flow`, `hotswitch_flow`, `tos_flow`, or prefs persistence) and coordinates
-//! process exit teardown on `ActiveEventLoop`.
+//! process Exit by queueing session Leave; `about_to_wait` polls completion.
 //! Non-guarantees: implementing flow business logic directly.
 
 use std::sync::mpsc::Receiver;
@@ -24,7 +24,7 @@ impl App {
     pub(in crate::surface::desktop) fn dispatch_ui_action(
         &mut self,
         action: UiAction,
-        event_loop: &ActiveEventLoop,
+        _event_loop: &ActiveEventLoop,
     ) {
         let was_entering =
             self.ui.state.room.session_enter_active && !self.ui.state.room.worlds_in_room;
@@ -81,7 +81,6 @@ impl App {
                 },
                 session: &mut self.session_async,
             },
-            event_loop,
         );
         match action {
             UiAction::DisplayPrefsChanged => {
@@ -138,7 +137,6 @@ pub(in crate::surface::desktop) fn handle_ui_action(
     zenoh: &mut Option<zenoh::Session>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     refs: SessionActionRefs<'_>,
-    event_loop: &ActiveEventLoop,
 ) {
     match action {
         UiAction::HotswitchAutoChanged => hotswitch_flow::apply_hotswitch_auto_changed(ui, shared),
@@ -186,19 +184,14 @@ pub(in crate::surface::desktop) fn handle_ui_action(
             );
         }
         UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
-            // Intentional thin glue (x00d0): host stop is session_flow; process teardown
-            // needs `ActiveEventLoop` so it stays in the dispatcher (not a flow).
             // Exit Client only abolished: stop supervisor-owned host only.
-            // Handover needs room + live host; stop next; then leave_room closes Zenoh
-            // before GPU / JobObject teardown races bus threads.
+            // Handover needs room + live host; Leave is queued, then `about_to_wait`
+            // stops the host and exits after the session worker finishes.
             // Do **not** request_exit yet — `exiting` drops Desktop GPU first, then
             // signals XR so OpenXR teardown does not race companion Vulkan.
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
             shared.cancel_boot_restore();
             session_flow::teardown_session_for_exit(shared, zenoh, refs.session);
-            session_flow::exit_stop_supervised_host(shared);
-            crate::prefs::laser::flush_blocking();
-            event_loop.exit();
         }
         UiAction::ApplyOperatorEndpoints => {
             if refs.session.busy_for_new_session_op() {
@@ -207,7 +200,7 @@ pub(in crate::surface::desktop) fn handle_ui_action(
                 ui.rebuild();
             } else {
                 refs.session.invalidate();
-                session_flow::apply_operator_endpoints(ui, shared, zenoh)
+                session_flow::apply_operator_endpoints(ui, shared, zenoh, refs.session)
             }
         }
         UiAction::RetryConnectionProbe => session_flow::retry_connection_probe(ui, shared),

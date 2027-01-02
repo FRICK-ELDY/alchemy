@@ -1,15 +1,13 @@
 //! Room Leave, KeyStale Rejoin, owner Kick, and operator endpoint retarget.
 //!
 //! Guarantees: Leave bumps auth epoch, queues handover → Zenoh close → host stop on the
-//! session worker, and refreshes the Worlds catalog; Rejoin leave+join HTTP run on that
-//! worker then deferred bind; operator endpoint switch clears prior cluster tokens/Zenoh.
-//! Non-guarantees: per-frame Waiting/stall ticks (see `session_tick.rs`); mTLS reopen
-//! poll lives in `session_poll.rs`.
+//! session worker, and refreshes the Worlds catalog; Rejoin HTTP then deferred bind;
+//! operator switch clears prior cluster tokens/Zenoh (close on the session worker).
+//! Non-guarantees: per-frame Waiting/stall ticks (`session_tick.rs`); mTLS reopen (`session_poll.rs`).
 
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
-use crate::close_zenoh;
 use crate::prefs;
 use crate::prefs::operator::{endpoints_for, OperatorKind};
 use crate::scene::SharedState;
@@ -34,7 +32,7 @@ pub(in crate::surface::desktop) fn worlds_leave(
     // Invalidate in-flight Join/Host so Leave status is not overwritten by Auth busy.
     // #434: after Leave, re-fetch catalog (auth_job is free post-discard) so kicked /
     // ended rooms do not linger as joinable rows. Brief Auth busy is preferred over ghosts.
-    let already_leaving = session.leave_in_flight;
+    let already_leaving = session.leave_in_flight || session.exit_teardown_started;
     if already_leaving {
         session.resume_enter = None;
     }
@@ -45,8 +43,10 @@ pub(in crate::surface::desktop) fn worlds_leave(
     if !already_leaving {
         let handover = local_host && !aborting_enter;
         let stop_host = aborting_enter || local_host;
-        let worker_holds_zenoh =
-            session.bind_in_flight || session.rejoin_in_flight || session.reopen_in_flight;
+        let worker_holds_zenoh = session.bind_in_flight
+            || session.rejoin_in_flight
+            || session.reopen_in_flight
+            || session.close_in_flight;
         if session.kick_in_flight {
             session.defer_leave = true;
             session.defer_leave_handover = handover;
@@ -196,6 +196,12 @@ pub(in crate::surface::desktop) fn room_kick(
         ui.rebuild();
         return;
     }
+    if session.busy_for_new_session_op() || session.leave_in_flight {
+        ui.state.room_kick_status = "Session transition in progress…".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
     let target = ui.state.room_kick_sub.trim().to_string();
     if target.is_empty() {
         ui.state.room_kick_status = "Enter a target sub to kick".into();
@@ -246,6 +252,7 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
+    session: &mut SessionAsync,
 ) {
     if ui.state.connection.operator == OperatorKind::Federation {
         return;
@@ -269,8 +276,8 @@ pub(in crate::surface::desktop) fn apply_operator_endpoints(
     super::auth_actions::clear_operator_runtime_caches(ui, shared);
     ui.mark_dash_logic_dirty();
     ui.rebuild();
-    // Drop any pre-join / stale session so join opens the new endpoint.
-    close_zenoh(zenoh);
+    // Drop leftover Zenoh on the session worker so Apply does not `close().wait()` on UI.
+    super::session_poll::start_close_zenoh_on_worker(zenoh, session);
     shared
         .room_bus_started
         .store(false, std::sync::atomic::Ordering::SeqCst);

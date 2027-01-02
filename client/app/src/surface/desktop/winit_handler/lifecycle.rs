@@ -1,7 +1,6 @@
 //! `winit::application::ApplicationHandler` lifecycle, device events, and event-loop pacing.
 //!
-//! Guarantees: manages window/GPU creation and teardown order (companion Vulkan drop before XR
-//! exit signal), IME / focus / close handling, and delegates pointer/keyboard/redraw events.
+//! Guarantees: window/GPU create/teardown order, IME/focus/close, event delegation. Exit Leave is polled.
 //! Non-guarantees: per-input gesture decoding or frame render assembly (see sibling modules).
 
 use std::sync::Arc;
@@ -160,9 +159,6 @@ impl ApplicationHandler for App {
                     &mut self.zenoh,
                     &mut self.session_async,
                 );
-                session_flow::exit_stop_supervised_host(&self.shared);
-                crate::prefs::laser::flush_blocking();
-                event_loop.exit();
             }
             WindowEvent::Focused(false) => {
                 self.cancel_garden_laser_grab();
@@ -287,14 +283,22 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_ime_bridge();
         self.poll_presentation_requests();
-        if self.shared.presentation.exit_requested() {
+        self.poll_session_worker();
+        if self.session_async.exit_teardown_started || self.shared.presentation.exit_requested() {
             session_flow::teardown_session_for_exit(
                 &self.shared,
                 &mut self.zenoh,
                 &mut self.session_async,
             );
-            crate::prefs::laser::flush_blocking();
-            event_loop.exit();
+            if session_flow::exit_teardown_complete(&self.session_async) {
+                session_flow::exit_stop_supervised_host(&self.shared);
+                crate::prefs::laser::flush_blocking();
+                event_loop.exit();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(16),
+                ));
+            }
             return;
         }
         self.on_input_ownership_edge();
@@ -305,7 +309,6 @@ impl ApplicationHandler for App {
         self.sync_ime_allowed();
         self.drain_inventory_peer_actions(event_loop);
         self.drain_worlds_peer_actions(event_loop);
-        self.poll_session_worker();
         self.poll_pending_room_bind();
         self.poll_mtls_reopen();
         self.apply_pending_world_mesh();
@@ -468,10 +471,7 @@ impl App {
             self.room_bind_progress_painted = false;
             return;
         }
-        if self.session_async.bind_in_flight
-            || self.session_async.reopen_in_flight
-            || self.session_async.rejoin_in_flight
-        {
+        if self.session_async.busy_for_new_session_op() {
             return;
         }
         let Some(pending) = self.pending_room_bind.take() else {

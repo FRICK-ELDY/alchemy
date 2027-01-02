@@ -28,7 +28,7 @@ pub(in crate::surface::desktop) fn queue_logout_leave(
     session: &mut SessionAsync,
 ) {
     session.clear_auth_on_leave = true;
-    if session.leave_in_flight {
+    if session.leave_in_flight || session.exit_teardown_started {
         return;
     }
     let local_host = shared.host_supervisor.owns_local_host();
@@ -36,6 +36,7 @@ pub(in crate::surface::desktop) fn queue_logout_leave(
         || session.rejoin_in_flight
         || session.reopen_in_flight
         || session.kick_in_flight
+        || session.close_in_flight
     {
         session.defer_leave = true;
         session.defer_leave_handover = local_host;
