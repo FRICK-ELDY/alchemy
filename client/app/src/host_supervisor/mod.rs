@@ -12,10 +12,18 @@
 //! - `ensure_running` does **not** hold the state mutex across ready-wait; Exit can cancel
 //! - [`HostSupervisor::latch_exit_and_shutdown`] sticks an exit latch that `ensure_running` never clears
 //!   (so Exit during Start's HTTP phase cannot be undone by a later ensure clearing cancel)
+//! - Pipe AUTH_PUSH / KICK_EVICT: timeout, close, or any non-`OK` reply marks the pipe
+//!   desynced (fail-closed). Late or extra `OK` is not consumed by the next RPC.
+//!   `SHUTDOWN` is still written while desynced. Recovery restarts the supervised
+//!   host (no in-place resync: reply lines have no request id) when AUTH_PUSH /
+//!   KICK_EVICT / same-room ensure have ParentBroker credentials or durable parent
+//!   env. Durable AUTH_PUSH stays a no-op. Ensure without those credentials refuses
+//!   restart and leaves the pipe desynced.
 //!
 //! Non-guarantees:
 //! - Exit Client only / host kept after client exit (abolished)
 //! - host crash auto-restart / launcher discovery LOOKUP
+//! - seamless room session across a pipe-desync host restart (IPC recovery restarts the child)
 //! - Handover success (see `supervisor::request_handover_stub`; MVP fails → room ends)
 //! - macOS hard-kill orphan prevention (Drop best-effort kill only)
 //! - Supervised spawn requires `ALCHEMY_HOST_BIN` or an adjacent `host-server` exe

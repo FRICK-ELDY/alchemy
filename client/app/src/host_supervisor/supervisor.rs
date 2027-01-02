@@ -31,6 +31,11 @@ pub struct HostSupervisor {
     exit_latched: AtomicBool,
     pub(super) state: Mutex<SupervisorState>,
     pub(super) shutdown_gate: Arc<super::shutdown::ShutdownGate>,
+    /// True while a desync restart is in flight so AUTH_PUSH cannot nest another restart.
+    pub(super) pipe_recovery: AtomicBool,
+    /// Last ParentBroker access JWT, expires_in at remember time, and Instant.
+    /// Memory-only; never logged. Durable-auth children skip broker push.
+    pub(super) last_broker: Mutex<Option<(String, u64, Instant)>>,
 }
 
 impl Default for HostSupervisor {
@@ -40,6 +45,8 @@ impl Default for HostSupervisor {
             exit_latched: AtomicBool::new(false),
             state: Mutex::new(SupervisorState::default()),
             shutdown_gate: Arc::new(super::shutdown::ShutdownGate::default()),
+            pipe_recovery: AtomicBool::new(false),
+            last_broker: Mutex::new(None),
         }
     }
 }
@@ -115,6 +122,8 @@ impl HostSupervisor {
     ///
     /// When a host is already Running/Starting for a **different** room, shut it
     /// down and respawn with `ROOM_ID=room_id` (x007c). Same-room Running (x009f):
+    /// - pipe desynced and (durable parent env or UI token + `expires_in ≥ 1`) → restart
+    /// - pipe desynced without those credentials → **Err** (stay desynced; no silent respawn)
     /// - UI token + `expires_in ≥ 1` → [`Self::push_access_token_retry`] then Ok
     /// - UI token without usable `expires_in` (and not durable parent env) → **Err**
     /// - no UI token / durable parent env → Ok without push
@@ -144,9 +153,29 @@ impl HostSupervisor {
             };
             g.refresh_exited();
             match &g.phase {
-                Phase::Running { .. } if g.active_room_id.as_deref() == Some(room_id) => {
-                    drop(g);
-                    return self.same_room_auth_push(auth_access_token, auth_expires_in);
+                Phase::Running { pipe, .. } if g.active_room_id.as_deref() == Some(room_id) => {
+                    if pipe.is_desynced() {
+                        // Reply lines have no request id; restart instead of resyncing in place.
+                        let has_broker = auth_access_token
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .is_some()
+                            && auth_expires_in.is_some_and(|e| e >= 1);
+                        if parent_env_prefers_durable_auth() || has_broker {
+                            log::warn!(
+                                "host supervisor: pipe IPC desynchronized; restarting local host"
+                            );
+                            retarget = true;
+                        } else {
+                            bail!(
+                                "host pipe IPC desynchronized; restart requires ParentBroker token and expires_in ≥ 1"
+                            );
+                        }
+                    } else {
+                        drop(g);
+                        self.same_room_auth_push(auth_access_token, auth_expires_in)?;
+                        return self.require_synced_running();
+                    }
                 }
                 Phase::Running { .. } => retarget = true,
                 Phase::Starting { .. } | Phase::Reserved
@@ -316,7 +345,20 @@ impl HostSupervisor {
         if let (Some(tok), Some(exp)) = (auth_access_token, auth_expires_in) {
             self.push_access_token_retry(tok, exp);
         }
-        Ok(())
+        self.require_synced_running()
+    }
+
+    /// After same-room AUTH_PUSH or start, the child must still be Running on a synced pipe.
+    fn require_synced_running(&self) -> Result<()> {
+        let mut g = self.state.lock().expect("host_supervisor state");
+        g.refresh_exited();
+        match &g.phase {
+            Phase::Running { pipe, .. } if pipe.is_desynced() => {
+                bail!("host pipe desynchronized after AUTH_PUSH");
+            }
+            Phase::Running { .. } => Ok(()),
+            _ => bail!("host not running after AUTH_PUSH"),
+        }
     }
 
     /// Client Exit: sticky latch + cancel + stop. Later [`Self::ensure_running`] will refuse.

@@ -20,7 +20,7 @@ pub(super) struct HostPipeIpc {
     replies: Mutex<Receiver<std::result::Result<String, String>>>,
     /// Serializes a full request/response so AUTH_PUSH and KICK_EVICT cannot swap `OK`s.
     rpc: Mutex<()>,
-    /// Set after a reply timeout so a late `OK` cannot be consumed by the next RPC.
+    /// Set after timeout, close, or a non-`OK` reply so a late `OK` cannot satisfy the next RPC.
     desynced: AtomicBool,
     reply_timeout: Duration,
 }
@@ -116,13 +116,20 @@ impl HostPipeIpc {
         bail!("timed out waiting for supervised host READY on pipe")
     }
 
+    /// Write `SHUTDOWN` even after a timed-out or unexpected reply.
+    ///
+    /// SHUTDOWN has no reply line, so a desynced stdout cannot make the parent
+    /// mis-attribute a later `OK`. AUTH_PUSH / KICK_EVICT stay refused until restart.
     pub(super) fn request_shutdown(&self, token: &str) -> Result<()> {
         let _rpc = self
             .rpc
             .lock()
             .map_err(|_| anyhow::anyhow!("host pipe rpc mutex poisoned"))?;
-        self.ensure_synced()?;
         self.write_line(&shutdown_line(token))
+    }
+
+    pub(super) fn is_desynced(&self) -> bool {
+        self.desynced.load(Ordering::SeqCst)
     }
 
     pub(super) fn request_auth_push(
@@ -153,7 +160,12 @@ impl HostPipeIpc {
     fn expect_ok(&self, op: &str) -> Result<()> {
         match self.recv_line(self.reply_timeout) {
             Ok(line) if line.trim() == "OK" => Ok(()),
-            Ok(line) => bail!("{op} reply not OK (len={})", line.len()),
+            Ok(line) => {
+                // Fail-closed: an extra/ERR line means a later `OK` must not satisfy
+                // the next AUTH_PUSH / KICK_EVICT (no request id on the wire).
+                self.mark_desynced();
+                bail!("{op} reply not OK (len={})", line.len())
+            }
             Err(RecvWait::Timeout) => {
                 self.mark_desynced();
                 bail!("{op} timed out waiting for OK")
@@ -167,7 +179,7 @@ impl HostPipeIpc {
 
     fn ensure_synced(&self) -> Result<()> {
         if self.desynced.load(Ordering::SeqCst) {
-            bail!("host pipe IPC desynchronized after a timed-out or closed reply");
+            bail!("host pipe IPC desynchronized after a timed-out, closed, or unexpected reply");
         }
         Ok(())
     }
