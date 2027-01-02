@@ -19,8 +19,8 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
     apply_operator_endpoints, auth_login, auth_register, clear_operator_runtime_caches,
-    exit_stop_supervised_host, retry_connection_probe, start_session, worlds_host_rescue,
-    worlds_leave, worlds_rejoin, RoomBindDefer,
+    retry_connection_probe, start_session, worlds_host_rescue, worlds_leave, worlds_rejoin,
+    RoomBindDefer,
 };
 
 /// Mirror the presentation gate's hotswitch state into Dash. Returns true when the
@@ -67,6 +67,13 @@ pub(super) fn poll_presentation_requests(
     mut room_bind: RoomBindDefer<'_>,
     session: &mut super::session_flow::SessionAsync,
 ) {
+    if session.exit_teardown_started {
+        let _ = shared.presentation.take_leave_requested();
+        let _ = shared.presentation.take_session_leave_requested();
+        let _ = shared.presentation.take_rejoin_requested();
+        let _ = shared.presentation.take_host_shutdown_requested();
+        return;
+    }
     if shared.presentation.take_reset_operator_mismatch_requested() {
         super::session_flow::reset_operator_mismatch(
             ui, shared, zenoh, auth_job, room_bind, session,
@@ -127,8 +134,7 @@ pub(super) fn poll_presentation_requests(
     }
     if shared.presentation.take_host_shutdown_requested() {
         super::session_flow::teardown_session_for_exit(shared, zenoh, session);
-        exit_stop_supervised_host(shared);
-        log::info!("hotswitch: Desktop graceful host stop for XR Exit");
+        log::info!("hotswitch: Desktop queued session Leave for XR Exit");
         shared.presentation.request_exit();
     }
 }
@@ -156,7 +162,7 @@ pub(super) fn poll_presentation_auth_requests(
             .take_apply_operator_endpoints_requested()
         {
             session.invalidate();
-            apply_operator_endpoints(ui, shared, zenoh);
+            apply_operator_endpoints(ui, shared, zenoh, session);
             log::info!("hotswitch: Desktop applied operator endpoints for XR Step1");
         }
     }

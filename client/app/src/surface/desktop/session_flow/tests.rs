@@ -327,6 +327,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     let mut ui = SystemUi::new();
     let mut zenoh: Option<zenoh::Session> = None;
     let mut auth_job = None;
+    let mut session = super::SessionAsync::start();
     let vault = MemoryRefreshVault::new();
 
     // 1. Connect to Operator A and populate profile, same-named room, inventory, permissions, voice.
@@ -334,7 +335,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://a.example".into();
     ui.state.set_custom_endpoints(&ep_a);
-    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh, &mut session);
 
     if let Ok(mut gate) = shared.auth.lock() {
         gate.apply_auth_session(AuthSession {
@@ -400,7 +401,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://b.example".into();
     ui.state.set_custom_endpoints(&ep_b);
-    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh, &mut session);
 
     assert!(ui.state.connection.home_logged_in_as.is_none());
     assert_eq!(
@@ -432,7 +433,7 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://a.example".into();
     ui.state.set_custom_endpoints(&ep_a);
-    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh, &mut session);
 
     assert!(ui.state.room.worlds_rooms.is_empty());
     assert!(ui.state.room.home_room_id.is_empty());
@@ -503,7 +504,6 @@ fn s965_a_to_b_to_a_switch_logout_and_same_room_name_leave_zero_residual_state()
     // 5. Normal logout while halted must keep the OperatorMismatch banner visible on Step1.
     let mut pending = None;
     let mut painted = false;
-    let mut session = super::SessionAsync::start();
     auth_logout(
         &mut ui,
         &shared,
@@ -799,4 +799,388 @@ fn worlds_leave_during_enter_leave_clears_resume() {
     assert!(session.leave_in_flight);
     assert!(!ui.state.room.worlds_in_room);
     assert_eq!(ui.state.connection.shell, OnboardingShell::MainHub);
+}
+
+#[test]
+fn room_kick_rejected_while_leave_in_flight() {
+    use super::leave_rejoin::room_kick;
+    use super::session_worker::SessionAsync;
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+
+    let shared = Arc::new(SharedState::new_for_test());
+    if let Ok(mut gate) = shared.auth.lock() {
+        gate.access_token = Some("tok".into());
+    }
+    shared.set_room_id(std::sync::Arc::<str>::from("room-1"));
+    let mut ui = SystemUi::new();
+    ui.state.room_kick_sub = "bob".into();
+    let mut session = SessionAsync::start();
+    session.leave_in_flight = true;
+
+    room_kick(&mut ui, &shared, &mut session);
+    assert!(
+        !session.kick_in_flight,
+        "Kick must not queue while Leave teardown is in flight"
+    );
+
+    session.leave_in_flight = false;
+    session.bind_in_flight = true;
+    room_kick(&mut ui, &shared, &mut session);
+    assert!(
+        !session.kick_in_flight,
+        "Kick must not queue while Bind is in flight"
+    );
+
+    session.bind_in_flight = false;
+    session.rejoin_in_flight = true;
+    room_kick(&mut ui, &shared, &mut session);
+    assert!(
+        !session.kick_in_flight,
+        "Kick must not queue while Rejoin is in flight"
+    );
+}
+
+#[test]
+fn pending_bind_waits_while_kick_in_flight() {
+    use super::session_worker::SessionAsync;
+
+    let mut session = SessionAsync::start();
+    session.kick_in_flight = true;
+    assert!(
+        session.busy_for_new_session_op(),
+        "deferred bind poll uses busy_for_new_session_op, which includes Kick"
+    );
+}
+
+#[test]
+fn deferred_leave_resumes_after_stale_close_zenoh() {
+    use super::leave_rejoin::worlds_leave;
+    use super::room_bind::RoomBindDefer;
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.close_in_flight = true;
+    ui.state.room.worlds_in_room = true;
+
+    worlds_leave(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+        &mut session,
+    );
+    assert!(session.defer_leave);
+    assert!(session.leave_in_flight);
+
+    session.inject_outcome(SessionOutcome::CloseZenoh {
+        gen: session.gen.wrapping_sub(1),
+    });
+    let _ = poll_session_worker(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        &mut session,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(!session.close_in_flight);
+    assert!(!session.defer_leave);
+    assert!(
+        session.leave_in_flight,
+        "Leave deferred behind CloseZenoh must be queued after close finishes"
+    );
+
+    let start = Instant::now();
+    while session.leave_in_flight && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!session.leave_in_flight);
+}
+
+#[test]
+fn worlds_rejoin_during_kick_does_not_advance_generation() {
+    use super::leave_rejoin::worlds_rejoin;
+    use super::room_bind::RoomBindDefer;
+    use super::session_worker::SessionAsync;
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.kick_in_flight = true;
+    let gen = session.gen;
+
+    worlds_rejoin(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+        &mut session,
+    );
+    assert_eq!(
+        session.gen, gen,
+        "Rejoin during Kick must not bump generation"
+    );
+    assert!(!session.rejoin_in_flight);
+    assert!(session.kick_in_flight);
+}
+
+#[test]
+fn kick_success_during_leave_does_not_set_key_stale() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.kick_in_flight = true;
+    session.defer_leave = true;
+    session.leave_in_flight = true;
+    session.inject_outcome(SessionOutcome::Kick {
+        gen: session.gen,
+        target: "bob".into(),
+        result: Ok(()),
+    });
+    let _ = poll_session_worker(
+        &mut ui,
+        &shared,
+        &mut zenoh,
+        &mut auth_job,
+        &mut session,
+        RoomBindDefer {
+            pending: &mut pending,
+            painted: &mut painted,
+        },
+    );
+    assert!(
+        !shared.key_stale(),
+        "Kick during Leave must not surface reconnect / KeyStale"
+    );
+}
+
+#[test]
+fn exit_teardown_completes_without_blocking_recv() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_exit::{exit_teardown_complete, teardown_session_for_exit};
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::SessionAsync;
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+
+    teardown_session_for_exit(&shared, &mut zenoh, &mut session);
+    teardown_session_for_exit(&shared, &mut zenoh, &mut session);
+    assert!(session.exit_teardown_started);
+
+    let start = Instant::now();
+    while !exit_teardown_complete(&session) && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        exit_teardown_complete(&session),
+        "Exit Leave must finish via poll, not a UI recv wait"
+    );
+}
+
+#[test]
+fn exit_during_in_flight_leave_does_not_queue_second_leave() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_exit::{exit_teardown_complete, teardown_session_for_exit};
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::SessionAsync;
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.leave_in_flight = true;
+    let gen = session.gen;
+
+    teardown_session_for_exit(&shared, &mut zenoh, &mut session);
+    assert_eq!(session.gen, gen, "in-flight Leave must keep its generation");
+    assert!(session.leave_in_flight);
+    assert!(session.exit_leave_queued);
+
+    session.inject_outcome(super::session_worker::SessionOutcome::Leave { gen });
+    let start = Instant::now();
+    while !exit_teardown_complete(&session) && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(exit_teardown_complete(&session));
+    assert!(!session.leave_in_flight);
+}
+
+#[test]
+fn exit_during_close_zenoh_still_runs_leave() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_exit::{exit_teardown_complete, teardown_session_for_exit};
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.close_in_flight = true;
+    let close_gen = session.gen;
+
+    teardown_session_for_exit(&shared, &mut zenoh, &mut session);
+    session.inject_outcome(SessionOutcome::CloseZenoh { gen: close_gen });
+
+    let start = Instant::now();
+    while !exit_teardown_complete(&session) && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        exit_teardown_complete(&session),
+        "Exit after CloseZenoh must still queue and finish Leave"
+    );
+}
+
+#[test]
+fn exit_during_deferred_leave_after_kick_still_completes() {
+    use super::room_bind::RoomBindDefer;
+    use super::session_exit::{exit_teardown_complete, teardown_session_for_exit};
+    use super::session_poll::poll_session_worker;
+    use super::session_worker::{SessionAsync, SessionOutcome};
+    use crate::scene::SharedState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let shared = Arc::new(SharedState::new_for_test());
+    let mut ui = SystemUi::new();
+    let mut zenoh = None;
+    let mut auth_job = None;
+    let mut pending = None;
+    let mut painted = false;
+    let mut session = SessionAsync::start();
+    session.kick_in_flight = true;
+    session.defer_leave = true;
+    session.leave_in_flight = true;
+    let kick_gen = session.gen;
+
+    teardown_session_for_exit(&shared, &mut zenoh, &mut session);
+    session.inject_outcome(SessionOutcome::Kick {
+        gen: kick_gen,
+        target: "bob".into(),
+        result: Ok(()),
+    });
+
+    let start = Instant::now();
+    while !exit_teardown_complete(&session) && start.elapsed() < Duration::from_secs(2) {
+        let _ = poll_session_worker(
+            &mut ui,
+            &shared,
+            &mut zenoh,
+            &mut auth_job,
+            &mut session,
+            RoomBindDefer {
+                pending: &mut pending,
+                painted: &mut painted,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        exit_teardown_complete(&session),
+        "Exit during deferred Leave must still queue Leave after Kick finishes"
+    );
 }

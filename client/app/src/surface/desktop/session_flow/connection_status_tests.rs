@@ -52,13 +52,14 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
     let mut affiliation_job = None;
     let mut pending = None;
     let mut painted = false;
+    let mut session = super::SessionAsync::start();
 
     // 1. Apply endpoints for server A -> begins Checking probe.
     let ep_a = operator::expand_custom("https://s993-a.example");
     ui.state.connection.operator = OperatorKind::Custom;
     ui.state.connection.custom_host = "https://s993-a.example".into();
     ui.state.set_custom_endpoints(&ep_a);
-    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh, &mut session);
     let epoch_a = shared.auth_work_epoch();
     let probe_gen_a = shared.pre_connect_probe_gen();
     let status_gen_a = ui.state.connection.connection_status.generation;
@@ -195,7 +196,7 @@ fn s993_poll_auth_job_fences_delayed_probe_switch_and_retry_outcomes() {
     let ep_b = operator::expand_custom("https://s993-b.example");
     ui.state.connection.custom_host = "https://s993-b.example".into();
     ui.state.set_custom_endpoints(&ep_b);
-    apply_operator_endpoints(&mut ui, &shared, &mut zenoh);
+    apply_operator_endpoints(&mut ui, &shared, &mut zenoh, &mut session);
     let epoch_b = shared.auth_work_epoch();
     let probe_gen_b = shared.pre_connect_probe_gen();
     let status_gen_b = ui.state.connection.connection_status.generation;

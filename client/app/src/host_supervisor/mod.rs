@@ -37,7 +37,8 @@
 //!   never run `cargo build`, and when an adjacent `host-server` exe is present they never
 //!   invoke `cargo` at all. (**no timeout / Enter progress** on missing-sibling sync build
 //!   — accepted for local target/dev only; ship with `ALCHEMY_HOST_BIN` or an adjacent exe)
-//! - Leave/Logout do **not** stop the supervised host (only Exit / failed Start / Drop)
+//! - Guest Leave / non-host Logout do **not** stop the supervised host. Local-host
+//!   Leave / Logout handover then stop it (x0080). Exit / failed Start / Drop also stop.
 //! - UI access JWT handoff (supervised pipe, not child env): **only when** parent env lacks
 //!   `AUTH_USER` (password optional — debug host may seed it) and lacks `ALCHEMY_AUTH_TOKEN`.
 //!   Parent writes ParentBroker JWT on the pipe and later pushes refreshed access JWT via

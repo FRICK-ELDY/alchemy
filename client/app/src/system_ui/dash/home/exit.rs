@@ -40,7 +40,7 @@ pub(crate) fn build_exit_view(out: &mut DashLayer, state: &DashState) {
         view.register_hit(WidgetId::ExitClientAndHost, exit_btn);
         view.push_label(
             Rect::new(cx, btn_y + btn_h + 32.0, cw, 40.0),
-            "Stops this client's supervised host only (if Start session spawned one). External/CI hosts are untouched. Leave/Logout keep host.",
+            "Stops this client's supervised host only (if Start session spawned one). External/CI hosts are untouched. Guest Leave keeps host; local-host Leave/Logout stop it.",
             MUTED,
             1.0,
         );

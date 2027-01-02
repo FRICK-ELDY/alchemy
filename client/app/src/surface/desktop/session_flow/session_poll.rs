@@ -53,6 +53,9 @@ pub(in crate::surface::desktop) fn poll_session_worker(
             }
         }
     }
+    if session.exit_teardown_started && !session.exit_teardown_complete {
+        super::session_exit::teardown_session_for_exit(shared, zenoh, session);
+    }
     effect
 }
 
@@ -86,12 +89,14 @@ fn apply_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: SessionOutcome) {
         } => {
             ctx.session.bind_in_flight = false;
             replace_ui_zenoh(ctx.zenoh, worker_zenoh);
-            if ctx.session.defer_leave {
+            if ctx.session.defer_leave && !ctx.session.exit_teardown_started {
                 finish_deferred_leave(ctx);
-            } else if let Some(pending) = ctx.session.pending_bind.take() {
-                complete_pending_room_bind(ctx.ui, ctx.shared, ctx.auth_job, pending, result);
-                ctx.effect.bind_finished = true;
-                ctx.effect.bind_in_room = ctx.ui.state.room.worlds_in_room;
+            } else if !ctx.session.exit_teardown_started {
+                if let Some(pending) = ctx.session.pending_bind.take() {
+                    complete_pending_room_bind(ctx.ui, ctx.shared, ctx.auth_job, pending, result);
+                    ctx.effect.bind_finished = true;
+                    ctx.effect.bind_in_room = ctx.ui.state.room.worlds_in_room;
+                }
             }
         }
         SessionOutcome::RejoinJoin {
@@ -101,15 +106,22 @@ fn apply_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: SessionOutcome) {
         } => {
             ctx.session.rejoin_in_flight = false;
             replace_ui_zenoh(ctx.zenoh, worker_zenoh);
-            if ctx.session.defer_leave {
+            if ctx.session.defer_leave && !ctx.session.exit_teardown_started {
                 finish_deferred_leave(ctx);
-            } else {
+            } else if !ctx.session.exit_teardown_started {
                 apply_rejoin_join_result(ctx.ui, ctx.room_bind, join);
             }
         }
         SessionOutcome::Kick { target, result, .. } => {
             ctx.session.kick_in_flight = false;
+            let leaving = ctx.session.defer_leave
+                || ctx.session.leave_in_flight
+                || ctx.session.exit_teardown_started;
             match result {
+                Ok(()) if leaving => {
+                    ctx.ui.state.room_kick_status =
+                        format!("Kicked {target} (leaving; skip reconnect)");
+                }
                 Ok(()) => {
                     ctx.ui.state.room_kick_status =
                         format!("Kicked {target} (key rotated; Rejoin if needed)");
@@ -127,13 +139,20 @@ fn apply_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: SessionOutcome) {
             }
             ctx.ui.mark_dash_form_dirty();
             ctx.ui.rebuild();
-            if ctx.session.defer_leave {
+            if ctx.session.defer_leave && !ctx.session.exit_teardown_started {
                 finish_deferred_leave(ctx);
             }
         }
         SessionOutcome::Leave { .. } => {
             ctx.session.leave_in_flight = false;
-            if ctx.session.clear_auth_on_leave {
+            if ctx.session.exit_teardown_started {
+                if ctx.zenoh.is_some() {
+                    start_close_zenoh_on_worker(ctx.zenoh, ctx.session);
+                    return;
+                }
+                crate::leave_room(ctx.shared, ctx.zenoh);
+                ctx.session.exit_teardown_complete = true;
+            } else if ctx.session.clear_auth_on_leave {
                 ctx.session.clear_auth_on_leave = false;
                 if let Ok(mut gate) = ctx.shared.auth.lock() {
                     gate.clear_session();
@@ -149,7 +168,7 @@ fn apply_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: SessionOutcome) {
         } => {
             ctx.session.reopen_in_flight = false;
             replace_ui_zenoh(ctx.zenoh, worker_zenoh);
-            if ctx.session.defer_leave {
+            if ctx.session.defer_leave && !ctx.session.exit_teardown_started {
                 finish_deferred_leave(ctx);
             } else {
                 match result {
@@ -170,6 +189,12 @@ fn apply_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: SessionOutcome) {
                 }
             }
         }
+        SessionOutcome::CloseZenoh { .. } => {
+            ctx.session.close_in_flight = false;
+            if !ctx.session.exit_teardown_started && ctx.session.defer_leave {
+                finish_deferred_leave(ctx);
+            }
+        }
     }
 }
 
@@ -187,6 +212,7 @@ fn clear_stale_in_flight(session: &mut SessionAsync, outcome: &SessionOutcome) {
         SessionOutcome::RejoinJoin { .. } => session.rejoin_in_flight = false,
         SessionOutcome::Kick { .. } => session.kick_in_flight = false,
         SessionOutcome::Reopen { .. } => session.reopen_in_flight = false,
+        SessionOutcome::CloseZenoh { .. } => session.close_in_flight = false,
         SessionOutcome::Leave { .. } => {}
     }
 }
@@ -252,20 +278,36 @@ fn apply_stale_session_outcome(ctx: &mut ApplyOutcomeCtx<'_, '_>, outcome: Sessi
             zenoh: worker_zenoh,
             ..
         } => {
-            if ctx.session.defer_leave {
-                replace_ui_zenoh(ctx.zenoh, worker_zenoh);
-                finish_deferred_leave(ctx);
-            } else {
-                let mut worker_zenoh = worker_zenoh;
-                crate::leave_room(ctx.shared, &mut worker_zenoh);
-            }
+            apply_stale_zenoh_outcome(ctx, worker_zenoh);
         }
         SessionOutcome::Kick { .. } => {
-            if ctx.session.defer_leave {
+            if ctx.session.defer_leave && !ctx.session.exit_teardown_started {
+                finish_deferred_leave(ctx);
+            }
+        }
+        SessionOutcome::CloseZenoh { .. } => {
+            if !ctx.session.exit_teardown_started && ctx.session.defer_leave {
                 finish_deferred_leave(ctx);
             }
         }
         SessionOutcome::Leave { .. } => {}
+    }
+}
+
+fn apply_stale_zenoh_outcome(
+    ctx: &mut ApplyOutcomeCtx<'_, '_>,
+    worker_zenoh: Option<zenoh::Session>,
+) {
+    if ctx.session.exit_teardown_started {
+        replace_ui_zenoh(ctx.zenoh, worker_zenoh);
+        return;
+    }
+    if ctx.session.defer_leave {
+        replace_ui_zenoh(ctx.zenoh, worker_zenoh);
+        finish_deferred_leave(ctx);
+    } else {
+        let mut worker_zenoh = worker_zenoh;
+        crate::leave_room(ctx.shared, &mut worker_zenoh);
     }
 }
 
@@ -336,15 +378,21 @@ fn recover_disconnected_worker(
     session.rejoin_in_flight = false;
     session.kick_in_flight = false;
     session.reopen_in_flight = false;
+    session.close_in_flight = false;
     if session.leave_in_flight {
         session.leave_in_flight = false;
         crate::leave_room(shared, zenoh);
-        if session.clear_auth_on_leave {
+        if session.exit_teardown_started {
+            session.exit_teardown_complete = true;
+        } else if session.clear_auth_on_leave {
             session.clear_auth_on_leave = false;
             if let Ok(mut gate) = shared.auth.lock() {
                 gate.clear_session();
             }
         }
+    } else if session.exit_teardown_started {
+        crate::leave_room(shared, zenoh);
+        session.exit_teardown_complete = true;
     }
     let pending = session
         .pending_bind
@@ -407,94 +455,24 @@ pub(in crate::surface::desktop) fn poll_mtls_reopen(
     start_reopen_on_worker(shared, zenoh, session);
 }
 
-pub(in crate::surface::desktop) fn teardown_session_for_exit(
-    shared: &Arc<SharedState>,
+/// Close a leftover Zenoh session on the worker (`close().wait()` stays off UI).
+pub(in crate::surface::desktop) fn start_close_zenoh_on_worker(
     zenoh: &mut Option<zenoh::Session>,
     session: &mut SessionAsync,
 ) {
-    session.force_invalidate();
-    if !reclaim_worker_zenoh_for_exit(shared, zenoh, session) {
-        crate::leave_room(shared, zenoh);
+    if zenoh.is_none() {
         return;
     }
+    session.close_in_flight = true;
     let taken = zenoh.take();
-    if let Err(SessionCmd::Leave {
+    if let Err(SessionCmd::CloseZenoh {
         zenoh: mut returned,
         ..
-    }) = session.send(SessionCmd::Leave {
+    }) = session.send(SessionCmd::CloseZenoh {
         gen: session.gen,
-        shared: Arc::clone(shared),
         zenoh: taken,
-        handover: shared.host_supervisor.owns_local_host(),
-        stop_host: false,
     }) {
-        crate::leave_room(shared, &mut returned);
-        *zenoh = returned;
-        return;
+        session.close_in_flight = false;
+        crate::close_zenoh(&mut returned);
     }
-    loop {
-        match session.recv() {
-            Ok(SessionOutcome::Leave { gen }) if gen == session.gen => {
-                crate::leave_room(shared, zenoh);
-                return;
-            }
-            Ok(
-                SessionOutcome::Bind {
-                    zenoh: worker_zenoh,
-                    ..
-                }
-                | SessionOutcome::RejoinJoin {
-                    zenoh: worker_zenoh,
-                    ..
-                }
-                | SessionOutcome::Reopen {
-                    zenoh: worker_zenoh,
-                    ..
-                },
-            ) => {
-                replace_ui_zenoh(zenoh, worker_zenoh);
-            }
-            Ok(SessionOutcome::Kick { .. } | SessionOutcome::Leave { .. }) => {}
-            Err(_) => {
-                crate::leave_room(shared, zenoh);
-                return;
-            }
-        }
-    }
-}
-
-fn reclaim_worker_zenoh_for_exit(
-    shared: &Arc<SharedState>,
-    zenoh: &mut Option<zenoh::Session>,
-    session: &mut SessionAsync,
-) -> bool {
-    while session.bind_in_flight || session.rejoin_in_flight || session.reopen_in_flight {
-        match session.recv() {
-            Ok(
-                SessionOutcome::Bind {
-                    zenoh: worker_zenoh,
-                    ..
-                }
-                | SessionOutcome::RejoinJoin {
-                    zenoh: worker_zenoh,
-                    ..
-                }
-                | SessionOutcome::Reopen {
-                    zenoh: worker_zenoh,
-                    ..
-                },
-            ) => {
-                session.bind_in_flight = false;
-                session.rejoin_in_flight = false;
-                session.reopen_in_flight = false;
-                replace_ui_zenoh(zenoh, worker_zenoh);
-            }
-            Ok(SessionOutcome::Kick { .. } | SessionOutcome::Leave { .. }) => {}
-            Err(_) => {
-                crate::leave_room(shared, zenoh);
-                return false;
-            }
-        }
-    }
-    true
 }

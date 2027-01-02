@@ -123,6 +123,20 @@ mod tests {
     }
 
     #[test]
+    fn invalidate_does_not_advance_generation_during_kick() {
+        let mut session = super::super::session_worker::SessionAsync::start();
+        session.kick_in_flight = true;
+        let gen = session.gen;
+        session.invalidate();
+        assert_eq!(
+            session.gen, gen,
+            "Kick in flight must keep generation so evict stays fenced"
+        );
+        assert!(session.kick_in_flight);
+        assert!(!session.prepare_for_enter());
+    }
+
+    #[test]
     fn reopen_backoff_grows_and_blocks_immediate_retry() {
         let t0 = Instant::now();
         let mut backoff = ReopenBackoff::default();
